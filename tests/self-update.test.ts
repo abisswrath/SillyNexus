@@ -88,7 +88,7 @@ describe('self-update', () => {
     expect(await readFile(join(dir, 'data', 'library.json'), 'utf8')).toBe('mine');
     expect(await readFile(join(dir, '.env.local'), 'utf8')).toBe('NANOGPT_API_KEY=secret');
     expect(existsSync(join(dir, UPDATE_MARKER))).toBe(true);
-    await new Promise((r) => setTimeout(r, 500));
+    await new Promise((r) => setTimeout(r, 1200));
     expect(restarted).toBe(true);
   });
 

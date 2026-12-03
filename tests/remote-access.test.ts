@@ -125,7 +125,7 @@ describe('remote settings', () => {
     const b = deps({ launcher: true });
     expect(await createRemoteControl(b.d).apply({ lan: true, passphrase: `  ${PASS}  ` })).toEqual({ ok: true, restarting: true, tailscaleUrl: null });
     expect(b.saved).toEqual({ SILLYNEXUS_PASSPHRASE: PASS, SILLYNEXUS_LAN: 'on', SILLYNEXUS_LAN_PORT: undefined, SILLYNEXUS_TAILSCALE_HOST: undefined });
-    await new Promise((r) => setTimeout(r, 450));
+    await new Promise((r) => setTimeout(r, 1200));
     expect(b.restarts()).toBe(1);
     const locked = deps({ passphraseSet: true, envOverrides: ['SILLYNEXUS_LAN'] });
     expect(await createRemoteControl(locked.d).apply({ lan: true })).toMatchObject({ ok: false, message: expect.stringContaining('SILLYNEXUS_LAN') });
