@@ -7,6 +7,7 @@ import { MAX_IMPORT_BYTES, parseSave, parseStory } from './storage.ts';
 import type { MediaExport } from './storage.ts';
 import type { PlayStyle, Story } from './types.ts';
 import { SCENERIES, TIMES } from './scene.ts';
+import { CARD_AVATAR, cardToStoryDocument, parseCard } from './characterCard.ts';
 
 export const STORY_FORMAT = 'sillynexus.story';
 export const STORY_FORMAT_VERSION = 2;
@@ -359,6 +360,11 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
     const r = parseSave(text);
     return r.ok ? { ok: true, stories: r.stories, media: r.media, warnings: [] } : { ok: false, reason: r.reason, errors: [r.reason] };
   }
+  // A SillyTavern character card (V1-V3) becomes a story document and takes the same checks.
+  const card = parseCard(data);
+  const converted = card ? cardToStoryDocument(card, !!images?.get(CARD_AVATAR)) : null;
+  if (converted) data = converted.doc;
+  if (!isRecord(data)) return { ok: false, reason: 'Not a SillyNexus story file.', errors: ['(root): must be a JSON object'] };
   if (data.format !== STORY_FORMAT) {
     return { ok: false, reason: 'Not a SillyNexus story file.', errors: ['format: must be "sillynexus.story"'] };
   }
@@ -397,7 +403,8 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
   }
 
   const story = (data as Record<string, unknown>).story as Record<string, unknown>;
-  const sem = semanticChecks(story, !legacy);
+  // A card without its picture (plain JSON) has no portrait to require.
+  const sem = semanticChecks(story, !legacy && !converted);
   if (sem.errors.length) return { ok: false, reason: 'The story file has inconsistent content.', errors: sem.errors.slice(0, MAX_ERRORS) };
 
   const raw: Record<string, unknown> = { ...story };
@@ -440,5 +447,5 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
   const parsed = parseStory(raw, 2);
   if (!parsed) return { ok: false, reason: 'The story could not be built.', errors: ['story: malformed'] };
   // Authored function settings are kept only as inert legacy data (see parseStory); nothing executes them.
-  return { ok: true, stories: [parsed], media: [], warnings: retired ? [retired, ...sem.warnings] : sem.warnings };
+  return { ok: true, stories: [parsed], media: [], warnings: [...(converted?.warnings ?? []), ...(retired ? [retired] : []), ...sem.warnings] };
 }

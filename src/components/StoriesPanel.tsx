@@ -109,7 +109,8 @@ export function StoriesPanel(p: StoriesProps) {
     const head = new Uint8Array(await f.slice(0, 4).arrayBuffer());
     const zip = head[0] === 0x50 && head[1] === 0x4b;
     const json = /\.json$/i.test(f.name) || f.type === 'application/json' || head[0] === 0x7b || head[0] === 0x5b;
-    if (!zip && !json) { setNotes([]); return setMsg('Drop a .zip story package or a .json story file.'); }
+    const png = head[0] === 0x89 && head[1] === 0x50;
+    if (!zip && !json && !png) { setNotes([]); return setMsg('Drop a .zip story package, a .json story file or a character card (.png or .json).'); }
     await doImport(f);
   };
 
@@ -121,6 +122,18 @@ export function StoriesPanel(p: StoriesProps) {
     if (/\.zip$/i.test(f.name) || f.type === 'application/zip' || f.type === 'application/x-zip-compressed') {
       setMsg(null);
       return setDialog({ kind: 'package', file: f });
+    }
+    if (/\.png$/i.test(f.name) || f.type === 'image/png') {
+      try {
+        setMsg('Reading the character card…');
+        const { readCardImage } = await import('../core/storyPackage.ts');
+        const r = await readCardImage(f, { endpoint: p.endpoint, playStyle: p.playStyle });
+        if (!r.ok) { setMsg(r.reason); return setNotes(r.errors); }
+        setMsg(null);
+        return setDialog({ kind: 'package', prepared: { stories: r.stories, media: r.media, warnings: r.warnings } });
+      } catch {
+        return setMsg('The importer could not be loaded. Reload the page and try again.');
+      }
     }
     if (f.size > MAX_BUNDLE_BYTES) return setMsg(`File is larger than ${mb(MAX_BUNDLE_BYTES)} MB.`);
     // Only protected bundles may exceed the readable-file limit: check the head before reading a large file.
@@ -263,8 +276,8 @@ export function StoriesPanel(p: StoriesProps) {
             }}
           >
             <button type="button" className="ghost" disabled={disabled} onClick={() => file.current?.click()}>Import a story…</button>
-            <input ref={file} type="file" accept="application/json,.json,application/zip,application/x-zip-compressed,.zip" hidden onChange={(e) => void doImport(e.target.files?.[0])} />
-            {canDrop && <span className="hint">or drop a .zip package or .json file here</span>}
+            <input ref={file} type="file" accept="application/json,.json,application/zip,application/x-zip-compressed,.zip,image/png,.png" hidden onChange={(e) => void doImport(e.target.files?.[0])} />
+            {canDrop && <span className="hint">or drop a .zip package, .json file or character card (.png) here</span>}
           </div>
           {(count >= 5 || query !== '') && (
             <input type="search" className="library-search" aria-label="Search stories" placeholder="Search stories" value={query} onChange={(e) => setQuery(e.target.value)} />
