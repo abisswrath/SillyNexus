@@ -14,7 +14,7 @@ export const RESTART_EXIT_CODE = 75;
 export const UPDATE_MARKER = '.update-pending';
 const MAX_DOWNLOAD = 64 * 1024 * 1024;
 const CHECK_TTL_MS = 6 * 60 * 60 * 1000;
-const PROTECTED = new Set(['data', '.env.local', '.env', 'node_modules', '.git', 'dist']);
+const PROTECTED = new Set(['data', '.env.local', '.env', 'node_modules', '.git', 'dist', '.tls']);
 const ALLOWED_DOWNLOAD_HOSTS = new Set(['api.github.com', 'codeload.github.com', 'github.com']);
 
 export interface UpdateOptions {

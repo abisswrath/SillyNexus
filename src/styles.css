@@ -874,3 +874,12 @@ button:not(:disabled):active, summary:active { transform: scale(.97); }
 }
 html[data-motion="reduced"] ::details-content { transition: none !important; }
 html[data-motion="reduced"] :is(button, summary):active { transform: none; }
+
+/* Other devices: addresses with a QR code a phone camera can open. */
+.remote-way { border: 1px solid var(--line, rgba(255,255,255,.12)); border-radius: 12px; padding: 12px 14px; margin: 0; }
+.remote-way > legend { padding: 0 6px; font-weight: 600; }
+.remote-address { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+.qr-code { width: 148px; height: 148px; flex: none; border-radius: 8px; background: #fff; }
+.remote-url { font-size: 1.05rem; word-break: break-all; user-select: all; }
+.remote-steps { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
+.fingerprint { word-break: break-all; font-size: .8em; }

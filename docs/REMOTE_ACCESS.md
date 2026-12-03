@@ -1,45 +1,74 @@
 # Using SillyNexus from other devices
 
-By default SillyNexus listens only on `127.0.0.1` and has no login. Nothing below is active until you set it.
+By default only the computer that runs SillyNexus can open it, and there is no login. To play from your phone, a tablet or another computer, turn on one or both of these ways in **Settings → Play on your phone or other devices**:
 
-Remote use always means three things:
+| | At home, on the same Wi‑Fi | Anywhere, with Tailscale |
+| --- | --- | --- |
+| Works | Only inside your home network | At home and away, on mobile data too |
+| Needs | Nothing extra | The free Tailscale app on the computer and on each device |
+| First visit | The phone warns once about the certificate (expected) | No warning |
+| Router changes | None | None |
 
-1. One computer runs the server (`npm run build`, then `npm start`) and keeps the NanoGPT key in `.env.local`. Browsers never receive the key.
-2. A passphrase protects every `/api/*` route. The server refuses to start in remote mode without a passphrase of at least 12 characters.
-3. Stories sync through the server's `data/` folder (git-ignored), so any signed-in device sees the same library. Only password-protected (encrypted) stories are stored: the server cannot read them and refuses unencrypted saves.
+Whichever you choose:
 
-Protected stories need a secure page: browsers only allow the encryption they use on HTTPS or on `localhost`. Over plain HTTP you can sign in, but you cannot create or open protected stories.
+- **Other devices sign in with an access passphrase** (12+ characters) that you choose in that card. After the restart, the computer that runs SillyNexus asks for it too.
+- **Stories stay on the computer that runs SillyNexus.** Each device keeps encrypted copies and syncs them through it. Each protected story still needs its own password on every device.
+- **API keys stay on that computer.** Save your key on the server (**Settings → Connection → Save key on server**) so that every device can play without typing it.
 
-Put the settings in `.env.local` (or the environment) and restart the server:
+## At home (same Wi‑Fi)
+
+1. On the computer that runs SillyNexus, open **Settings → Play on your phone or other devices**.
+2. Turn on **Allow devices on my home network**, choose an access passphrase and press **Save and restart**. (Started without the Windows launcher, press **Save** and start SillyNexus again.)
+3. Sign in again on the computer with the new passphrase and open the same card. It shows the address (for example `https://192.168.1.20:5443`) and a QR code.
+4. On the phone, connected to the same Wi‑Fi, scan the QR code with the camera or type the address.
+5. The phone warns that the connection is not private. That is expected: SillyNexus made its own certificate on your computer, and no public authority signed it. Tap **Advanced → Proceed** (Chrome, Edge, Samsung Internet) or **Show Details → visit this website** (Safari). Browsers remember the choice for that address.
+6. Sign in with the access passphrase. Open your stories with their passwords as usual.
+
+The connection is encrypted (HTTPS), which browsers require before they let SillyNexus encrypt and open protected stories.
+
+If the phone cannot reach the address:
+
+- Both devices must be on the same network, not a guest Wi‑Fi.
+- When Windows asks whether Node.js may use the network, choose **Allow**. Your Wi‑Fi must be a **Private** network in Windows (**Settings → Network & internet → Wi‑Fi → your network → Network profile type**).
+- If it is still blocked, run this once in PowerShell **as administrator** on the computer:
+
+  ```
+  New-NetFirewallRule -DisplayName SillyNexus -Direction Inbound -Protocol TCP -LocalPort 5443 -Action Allow -Profile Private
+  ```
+
+- Routers usually give the computer the same address, but it can change. If the card says the address changed, restart SillyNexus and scan the new code.
+
+## Anywhere, with Tailscale (recommended away from home)
+
+[Tailscale](https://tailscale.com) links your own devices in a private network (a "tailnet"), with trusted HTTPS certificates and no open ports on your router. It is free for personal use.
+
+1. Install Tailscale on the computer that runs SillyNexus ([tailscale.com/download](https://tailscale.com/download)) and sign in.
+2. Install the Tailscale app on your phone and sign in with the same account.
+3. In the [Tailscale admin console → DNS](https://login.tailscale.com/admin/dns), turn on **HTTPS Certificates** (once per tailnet).
+4. In SillyNexus, open **Settings → Play on your phone or other devices**, press **Check again**, turn on **Publish SillyNexus on my tailnet**, choose an access passphrase if you have none yet, and save.
+   - If Tailscale asks you to allow **Serve** for your tailnet, the card shows a link: open it, allow it, and save again.
+5. The card shows the address (for example `https://my-pc.your-tailnet.ts.net`) and a QR code. On the phone, with the Tailscale app connected, scan it and sign in.
+
+SillyNexus publishes itself with `tailscale serve` on the first free HTTPS port of 443, 8443 and 10000, and never replaces something else you published. Turning it off removes only its own entry. It never uses `tailscale funnel`, which would expose the app to the public internet.
+
+## Setting it up by hand
+
+The card stores its choices in `.env.local`. You can also set them yourself and restart:
 
 | Setting | Meaning |
 | --- | --- |
-| `SILLYNEXUS_PASSPHRASE` | Shared passphrase (12+ characters). Use a long, unique phrase. |
-| `SILLYNEXUS_ALLOWED_HOSTS` | Comma-separated host names (optionally `host:port`) that browsers use to reach the server. No wildcards. |
-| `SILLYNEXUS_HOST` | Interface to listen on. Keep `127.0.0.1` when a local proxy (Tailscale Serve, cloudflared) forwards traffic. |
+| `SILLYNEXUS_PASSPHRASE` | Access passphrase (12+ characters). Use a long, unique phrase. |
+| `SILLYNEXUS_LAN` | `on` adds the home-network HTTPS address with a self-signed certificate (kept in the `.tls` folder). |
+| `SILLYNEXUS_LAN_PORT` | Port for that address. Default `5443`. |
+| `SILLYNEXUS_TAILSCALE_HOST` | The Tailscale name SillyNexus is published at, with `:port` unless it is 443. |
+| `SILLYNEXUS_ALLOWED_HOSTS` | Other host names (optionally `host:port`) that browsers use to reach the server, comma-separated. No wildcards. |
+| `SILLYNEXUS_HOST` | Interface for the main (HTTP) port. Keep `127.0.0.1`: the home-network address and Tailscale do not need anything else. |
 | `SILLYNEXUS_DATA_DIR` | Folder for the synced library. Default `data`. |
-| `PORT` | Listening port. Default `5173`. |
+| `PORT` | Main port. Default `5173`. |
 
-Setting a passphrase alone (no other changes) adds a login and sync on the same computer.
+The server refuses to start with remote access and no passphrase. A passphrase alone (no other changes) adds a login and sync on the same computer.
 
-## Tailscale (recommended)
-
-Private to your own devices, with HTTPS, and no open ports on your router.
-
-1. Install Tailscale on the server computer and on each phone/laptop, signed in to the same tailnet. Enable MagicDNS and HTTPS certificates in the admin console.
-2. In `.env.local`:
-
-   ```
-   SILLYNEXUS_PASSPHRASE=a long phrase only you know
-   SILLYNEXUS_ALLOWED_HOSTS=my-pc.your-tailnet.ts.net
-   ```
-
-3. Start SillyNexus, then publish it on the tailnet only: `tailscale serve --bg 5173`.
-4. Open `https://my-pc.your-tailnet.ts.net` on any of your devices and sign in.
-
-If that address already serves something else, publish SillyNexus on another HTTPS port instead (Tailscale Serve offers 443, 8443 and 10000): `tailscale serve --bg --https=8443 5173`, list `my-pc.your-tailnet.ts.net:8443` in `SILLYNEXUS_ALLOWED_HOSTS`, and open `https://my-pc.your-tailnet.ts.net:8443`.
-
-Do not use `tailscale funnel`; it exposes the app to the public internet.
+To publish on Tailscale by hand: `tailscale serve --bg --https=443 http://127.0.0.1:5173` (or `--https=8443`), then set `SILLYNEXUS_TAILSCALE_HOST=my-pc.your-tailnet.ts.net` (or `…ts.net:8443`).
 
 ## Cloudflare Tunnel + Access
 
@@ -58,9 +87,9 @@ Use this to reach the app from devices that cannot run Tailscale.
 
 Cloudflare terminates TLS and can see traffic, including story text.
 
-## Local network (LAN)
+## Plain HTTP on the local network (not recommended)
 
-Only for a trusted home network. The traffic is plain HTTP, so anyone on the network can read it, and browsers do not allow protected stories on it. Prefer Tailscale.
+The older setup without HTTPS still works, but browsers do not allow protected stories on it, and anyone on the network can read the traffic. Use **At home (same Wi‑Fi)** above instead.
 
 ```
 SILLYNEXUS_HOST=0.0.0.0
@@ -68,13 +97,11 @@ SILLYNEXUS_ALLOWED_HOSTS=192.168.1.20
 SILLYNEXUS_PASSPHRASE=a long phrase only you know
 ```
 
-Use the computer's LAN address, and allow the port in the firewall (private networks only when Windows marks the home network as Private; if it marks it Public, either switch it to Private or allow the rule on that profile). Then open `http://192.168.1.20:5173`. You must list every address or name you type in the browser.
-
 ## Security notes
 
 - Each story and its original images are encrypted with the story password (Argon2id, AES-256-GCM) before storage, sync or export. Story passwords and keys stay in memory, so reloading or signing out locks the story. Titles and dates are public metadata. A cover thumbnail can be displayed on the browser that imported or unlocked the story, independently of its password; this device-local cache has its own encryption key and never syncs. On another browser, unlock the story once to make its preview there. A forgotten story password cannot be reset; an optional recovery key is the only other way to open the story.
-- While a story is open its text is decrypted in that tab and sent to NanoGPT for each reply, exactly as before. Encryption does not protect against a compromised device, a malicious browser extension or a malicious app update while a story is unlocked.
-- The NanoGPT key stays on the server. It is stripped from synced files, and a save containing it is rejected.
+- While a story is open its text is decrypted in that tab and sent to your AI provider for each reply. Encryption does not protect against a compromised device, a malicious browser extension or a malicious app update while a story is unlocked.
+- Keys saved on the server stay there. They are stripped from synced files, and a save containing one is rejected.
 - Sessions use an `HttpOnly`, `SameSite=Strict` cookie that lasts 30 days. The cookie is marked `Secure` behind HTTPS, and signing out ends the session.
 - Requests with a Host or Origin header that is not listed are refused. That blocks DNS rebinding and cross-site requests.
 - After 5 wrong passphrases from one address, login is blocked for a minute. Behind a local proxy every visitor shares one address, so the lockout applies to everyone.
@@ -92,7 +119,7 @@ Use the computer's LAN address, and allow the port in the firewall (private netw
   - on **Sync now**.
 
   A failed sync is retried by the next of these triggers. Sync never needs a password; it moves encrypted copies only. Each upload sends the whole encrypted story file, which grows with every turn, plus any image not yet on the server.
-- Each address you open SillyNexus at (localhost, the LAN address, the Tailscale name) keeps its own copies, like a separate device.
+- Each address you open SillyNexus at (this computer, the home-network address, the Tailscale name) keeps its own copies, like a separate device.
 - If two devices edit the same story from the same synced version, the newest edit wins. The other version is kept on the server as an encrypted `<id>.conflict-<time>.json`.
   - The Stories panel lets you review it, keep it as a separate story or delete it.
   - A copy whose story was deleted shows as **Copy of a deleted story**. It can only be deleted, which also frees its images.

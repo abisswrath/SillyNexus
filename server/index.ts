@@ -5,7 +5,15 @@ import type { AppOptions } from './app.ts';
 import { resolveConfig } from './auth.ts';
 import type { ServerConfig } from './auth.ts';
 import { validateEndpoint } from '../src/core/endpoint.ts';
-import { createUpdater } from './update.ts';
+import { createUpdater, RESTART_EXIT_CODE } from './update.ts';
+import { createServer as createHttpsServer } from 'node:https';
+import type { Server as HttpsServer } from 'node:https';
+import type { RequestListener } from 'node:http';
+import { join } from 'node:path';
+import { createRemoteControl, ensureLanCert, lanAddresses } from './remote.ts';
+import { cliRunner, findTailscale } from './tailscale.ts';
+import { parseAllowedHosts } from './auth.ts';
+import { X509Certificate } from 'node:crypto';
 
 const dev = process.argv.includes('--dev');
 
@@ -88,6 +96,32 @@ async function main(): Promise<void> {
     opts.updater = createUpdater({ appDir: process.cwd(), currentVersion: version, repo: repo || undefined, launcher: process.env.SILLYNEXUS_LAUNCHER === '1' });
   }
   console.log(`SillyNexus ${version}${opts.updater ? '' : ' (update check off)'}`);
+  const launcher = process.env.SILLYNEXUS_LAUNCHER === '1';
+  // Home network: a second, HTTPS listener with a self-signed certificate for this computer's LAN addresses.
+  let lan: { key: string; cert: string; addresses: string[]; fingerprint: string } | null = null;
+  if (cfg.lanPort !== null) {
+    const addresses = lanAddresses();
+    const tls = ensureLanCert(join(process.cwd(), '.tls'), [...addresses, '127.0.0.1', 'localhost']);
+    lan = { ...tls, addresses, fingerprint: new X509Certificate(tls.cert).fingerprint256 };
+    for (const a of addresses) if (!cfg.allowedHosts.includes(a)) cfg.allowedHosts.push(a);
+    if (!addresses.length) console.log('Home network access is on, but this computer has no home-network address right now.');
+  }
+  const tailscaleBin = findTailscale();
+  const ENV_NAMES = ['SILLYNEXUS_PASSPHRASE', 'SILLYNEXUS_LAN', 'SILLYNEXUS_LAN_PORT', 'SILLYNEXUS_TAILSCALE_HOST', 'SILLYNEXUS_HOST', 'SILLYNEXUS_ALLOWED_HOSTS'];
+  opts.remote = createRemoteControl({
+    appPort: port,
+    bindHost: host,
+    manualHosts: parseAllowedHosts(loadLocal('SILLYNEXUS_ALLOWED_HOSTS')),
+    running: { lanPort: cfg.lanPort, tailscaleHost: cfg.tailscaleHost },
+    passphraseSet: !!cfg.passphrase,
+    launcher,
+    lanCertAddresses: lan?.addresses ?? [],
+    lanFingerprint: lan?.fingerprint ?? null,
+    tailscale: tailscaleBin ? cliRunner(tailscaleBin) : null,
+    persist: (name, value) => writeEnvKey('.env.local', name, value),
+    envOverrides: ENV_NAMES.filter((n) => !!process.env[n]?.trim()),
+    restart: () => process.exit(RESTART_EXIT_CODE),
+  });
   if (process.env.NANOGPT_API_KEY?.trim()) console.log('Note: NANOGPT_API_KEY is set in the environment; it overrides a key saved from the app after a restart.');
   if (process.env.OPENROUTER_API_KEY?.trim()) console.log('Note: OPENROUTER_API_KEY is set in the environment; it overrides a key saved from the app after a restart.');
   if (process.env.OPENROUTER_MANAGEMENT_KEY?.trim()) console.log('Note: OPENROUTER_MANAGEMENT_KEY is set in the environment; it overrides a key saved from the app after a restart.');
@@ -113,7 +147,20 @@ async function main(): Promise<void> {
   app.listen(port, host, () => {
     console.log(`SillyNexus ${dev ? '(dev) ' : ''}listening on http://${host}:${port}`);
   });
+  let secure: HttpsServer | null = null;
+  if (lan && cfg.lanPort !== null) {
+    const lanPort = cfg.lanPort;
+    const handler = app.listeners('request')[0] as RequestListener;
+    secure = createHttpsServer({ key: lan.key, cert: lan.cert }, handler);
+    secure.on('error', (e: NodeJS.ErrnoException) => {
+      console.error(e.code === 'EADDRINUSE' ? `Home network port ${lanPort} is already in use. Choose another one in Settings → Other devices.` : String(e));
+    });
+    secure.listen(lanPort, '0.0.0.0', () => {
+      for (const a of lan!.addresses) console.log(`Home network: https://${a}:${lanPort}`);
+    });
+  }
   const stop = (): void => {
+    secure?.close();
     void (vite?.close() ?? Promise.resolve()).finally(() => app.close(() => process.exit(0)));
   };
   process.on('SIGINT', stop);

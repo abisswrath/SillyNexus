@@ -520,3 +520,41 @@ export async function installUpdate(): Promise<{ ok: true; version: string } | {
     return { ok: false, message: 'Could not reach the SillyNexus server.' };
   }
 }
+
+/** Other-device access as the server sees it (see server/remote.ts). */
+export interface RemoteStatus {
+  launcher: boolean;
+  passphraseSet: boolean;
+  appPort: number;
+  bindHost: string;
+  manualHosts: string[];
+  lan: { enabled: boolean; port: number; addresses: string[]; urls: string[]; fingerprint: string | null; addressChanged: boolean };
+  tailscale: { installed: boolean; state: string | null; dnsName: string | null; https: boolean; servedOn: number | null; busy: number[]; enabled: boolean; url: string | null };
+  envOverrides: string[];
+  pendingRestart: boolean;
+}
+
+export async function fetchRemoteStatus(): Promise<({ ok: true } & RemoteStatus) | { ok: false; message: string }> {
+  try {
+    const res = await call('/api/remote');
+    if (!res.ok) return { ok: false, message: await errorOf(res, 'Could not read the other-device settings.') };
+    return { ok: true, ...((await res.json()) as RemoteStatus) };
+  } catch {
+    return { ok: false, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+export async function applyRemote(body: { lan?: boolean; tailscale?: boolean; lanPort?: number; passphrase?: string }): Promise<{ ok: true; restarting: boolean; tailscaleUrl: string | null } | { ok: false; message: string; enableUrl?: string }> {
+  try {
+    const res = await call('/api/remote', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    if (!res.ok) {
+      const j = (await res.clone().json().catch(() => ({}))) as { error?: { enableUrl?: unknown } };
+      const enableUrl = typeof j.error?.enableUrl === 'string' ? j.error.enableUrl : undefined;
+      return { ok: false, message: await errorOf(res, 'Could not save the other-device settings.'), enableUrl };
+    }
+    const j = (await res.json()) as { restarting?: unknown; tailscaleUrl?: unknown };
+    return { ok: true, restarting: j.restarting === true, tailscaleUrl: typeof j.tailscaleUrl === 'string' ? j.tailscaleUrl : null };
+  } catch {
+    return { ok: false, message: 'Could not reach the SillyNexus server.' };
+  }
+}

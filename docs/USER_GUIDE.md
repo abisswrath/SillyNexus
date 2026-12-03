@@ -186,7 +186,7 @@ Lab stories have **no password**. They are stored readable in the app's `data/la
 
 ## Playing on other devices
 
-Run SillyNexus on one PC and open it from your phone or laptop through Tailscale (recommended) or your home network. Stories sync between devices as encrypted copies. See [remote access](REMOTE_ACCESS.md).
+Run SillyNexus on one computer and play from your phone, tablet or laptop. In **Settings → Play on your phone or other devices**, turn on **At home, on the same Wi‑Fi**, **Anywhere, with Tailscale**, or both, and choose an access passphrase. The card then shows the address and a QR code to scan with the phone. Stories sync between devices as encrypted copies. Step-by-step help and troubleshooting: [remote access](REMOTE_ACCESS.md).
 
 ## Tips
 

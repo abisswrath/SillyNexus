@@ -32,6 +32,7 @@ import { DEGENERATE_MESSAGE, DegenerateOutputError, checkComplete } from '../src
 import type { GenerateErr, GenerateFrame, GenerationAccounting } from '../src/core/types.ts';
 import { isReasoningEffort } from '../src/core/reasoning.ts';
 import type { createUpdater } from './update.ts';
+import type { RemoteControl } from './remote.ts';
 export type Updater = ReturnType<typeof createUpdater>;
 
 export interface AppOptions {
@@ -69,6 +70,8 @@ export interface AppOptions {
   customApiKey?: string;
   /** The normalized endpoint (CUSTOM_BASE_URL) the custom key belongs to. */
   customBaseUrl?: string;
+  /** Guided remote access (home network HTTPS, Tailscale); the route is disabled when unset. */
+  remote?: RemoteControl;
   /** Self-update from GitHub releases; the update routes are disabled when unset. */
   updater?: Updater;
   /** The running app version, reported by /api/health. */
@@ -199,6 +202,36 @@ async function customKeyRoute(req: IncomingMessage, res: ServerResponse, opts: A
   opts.customBaseUrl = ep.url;
   store?.addSecret(k);
   send(res, 200, { ok: true, customKeyUrl: ep.url });
+}
+
+async function remoteRoute(req: IncomingMessage, res: ServerResponse, opts: AppOptions): Promise<void> {
+  const remote = opts.remote;
+  if (!remote) return fail(res, 404, 'bad_request', 'Remote access setup is not available on this server.');
+  // Without a passphrase only this computer may see or change it; with one, any signed-in device may.
+  if (!opts.passphrase && !isLoopback(clientIp(req))) return fail(res, 403, 'forbidden', 'Open SillyNexus on the computer that runs it to set up other devices.');
+  if (req.method === 'GET') {
+    if (!readAllowed(req, opts)) return fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+    return send(res, 200, { ok: true, ...(await remote.status()) });
+  }
+  if (req.method !== 'POST') return fail(res, 405, 'bad_request', 'Use GET or POST.');
+  if (!originAllowed(req, opts)) return fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+  let body: Record<string, unknown>;
+  try {
+    const text = await readBody(req, 16 * 1024);
+    const parsed: unknown = text ? JSON.parse(text) : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return fail(res, 400, 'bad_request', 'Invalid request.');
+  }
+  const bool = (v: unknown) => (typeof v === 'boolean' ? v : undefined);
+  const r = await remote.apply({
+    lan: bool(body.lan),
+    tailscale: bool(body.tailscale),
+    lanPort: typeof body.lanPort === 'number' ? body.lanPort : undefined,
+    passphrase: typeof body.passphrase === 'string' ? body.passphrase : undefined,
+  });
+  return r.ok ? send(res, 200, r) : fail(res, r.status, r.code, r.message, r.enableUrl ? { enableUrl: r.enableUrl } : {});
 }
 
 async function updateRoute(req: IncomingMessage, res: ServerResponse, opts: AppOptions): Promise<void> {
@@ -968,6 +1001,7 @@ export function createApp(opts: AppOptions = {}): Server {
         if (path === '/api/openrouter-balance') return await creditsRoute(req, res, opts, credits);
         if (path === '/api/server-key') return await serverKeyRoute(req, res, opts, store);
         if (path === '/api/update') return await updateRoute(req, res, opts);
+        if (path === '/api/remote') return await remoteRoute(req, res, opts);
         if ((path === '/api/extra-prompt' || path === '/api/saved-protagonist') && opts.dataDir) {
           const dataDir = opts.dataDir;
           return await protectedPresetRoute(req, res, { dataDir, send, fail, readBody, readAllowed: (r) => readAllowed(r, opts), originAllowed: (r) => originAllowed(r, opts) },

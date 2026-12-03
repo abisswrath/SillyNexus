@@ -1,0 +1,207 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import qrcode from 'qrcode-generator';
+import { applyRemote, fetchHealth, fetchRemoteStatus } from '../api.ts';
+import type { RemoteStatus } from '../api.ts';
+import { Field } from './common.tsx';
+
+const MIN_PASSPHRASE = 12;
+
+/** A QR code for an address, drawn as one SVG path so a phone camera can open it. */
+export function QrCode({ text, label }: { text: string; label: string }) {
+  const { size, path } = useMemo(() => {
+    const q = qrcode(0, 'M');
+    q.addData(text);
+    q.make();
+    const n = q.getModuleCount();
+    let d = '';
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) d += `M${c + 4} ${r + 4}h1v1h-1z`;
+    return { size: n + 8, path: d };
+  }, [text]);
+  return (
+    <svg className="qr-code" viewBox={`0 0 ${size} ${size}`} role="img" aria-label={label} shapeRendering="crispEdges">
+      <rect width={size} height={size} fill="#fff" />
+      <path d={path} fill="#000" />
+    </svg>
+  );
+}
+
+function Address({ url, qrLabel }: { url: string; qrLabel: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="remote-address">
+      <QrCode text={url} label={qrLabel} />
+      <div className="stack">
+        <code className="remote-url">{url}</code>
+        <div className="row">
+          <button type="button" className="ghost small-btn" onClick={() => { void navigator.clipboard?.writeText(url).then(() => setCopied(true)); }}>{copied ? 'Copied' : 'Copy address'}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Restarts are quick, but a rebuild by the launcher can take a little while. */
+async function waitForRestart(): Promise<boolean> {
+  await new Promise((r) => setTimeout(r, 2500));
+  const until = Date.now() + 5 * 60 * 1000;
+  while (Date.now() < until) {
+    if ((await fetchHealth()).reachable) return true;
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  return false;
+}
+
+/** Settings card that walks through home-network and Tailscale access. */
+export function RemoteAccessCard() {
+  const [status, setStatus] = useState<RemoteStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [lan, setLan] = useState(false);
+  const [ts, setTs] = useState(false);
+  const [passphrase, setPassphrase] = useState('');
+  const [showPass, setShowPass] = useState(false);
+  const [busy, setBusy] = useState<{ text: string; warn?: boolean; link?: string } | null>(null);
+  // What is saved (it may differ from what runs until the restart).
+  const [saved, setSaved] = useState<{ lan: boolean; ts: boolean } | null>(null);
+
+  const load = useCallback(async () => {
+    setChecking(true);
+    const r = await fetchRemoteStatus();
+    setChecking(false);
+    if (!r.ok) { setError(r.message); return; }
+    setError(null);
+    setStatus(r);
+    setSaved((s) => {
+      // After a save that waits for a manual restart, keep showing the saved choice.
+      const next = r.pendingRestart && s ? s : { lan: r.lan.enabled, ts: r.tailscale.enabled };
+      setLan(next.lan);
+      setTs(next.ts);
+      return next;
+    });
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  if (error) return <section className="card stack" aria-labelledby="remote-heading"><h3 id="remote-heading">Play on your phone or other devices</h3><p className="hint">{error}</p></section>;
+  if (!status) return <section className="card stack" aria-labelledby="remote-heading"><h3 id="remote-heading">Play on your phone or other devices</h3><p className="hint">Checking…</p></section>;
+
+  const t = status.tailscale;
+  const tsReady = t.installed && t.state === 'Running' && !!t.dnsName && t.https;
+  const changed = !saved || lan !== saved.lan || ts !== saved.ts;
+  const needsPass = (lan || ts) && !status.passphraseSet && !(saved && status.pendingRestart && (saved.lan || saved.ts));
+  const passOk = !needsPass || passphrase.trim().length >= MIN_PASSPHRASE;
+
+  const save = async () => {
+    setBusy({ text: ts && !status.tailscale.enabled ? 'Publishing SillyNexus on your tailnet…' : 'Saving…' });
+    const r = await applyRemote({ lan, tailscale: ts, ...(needsPass ? { passphrase: passphrase.trim() } : {}) });
+    if (!r.ok) { setBusy({ text: r.message, warn: true, link: r.enableUrl }); return; }
+    if (!r.restarting) {
+      setSaved({ lan, ts });
+      setPassphrase('');
+      setBusy({ text: 'Saved. Close SillyNexus and start it again to apply these settings.' });
+      setStatus((s) => (s ? { ...s, pendingRestart: true } : s));
+      return;
+    }
+    setBusy({ text: 'Saved. SillyNexus is restarting… this page reloads by itself.' });
+    if (await waitForRestart()) window.location.reload();
+    else setBusy({ text: 'SillyNexus has not come back yet. Check its window on this computer for errors, then reload this page.', warn: true });
+  };
+
+  return (
+    <section className="card stack" aria-labelledby="remote-heading">
+      <h3 id="remote-heading">Play on your phone or other devices</h3>
+      <p className="hint">
+        By default only this computer can open SillyNexus. Turn on one or both ways below. Other devices sign in once with an access passphrase, and each protected story still needs its own password. Your stories stay on this computer and sync to the other devices encrypted.
+      </p>
+
+      <fieldset className="stack remote-way">
+        <legend>At home, on the same Wi‑Fi</legend>
+        <label className="switch">
+          <input type="checkbox" checked={lan} onChange={(e) => setLan(e.target.checked)} />
+          <span>Allow devices on my home network</span>
+        </label>
+        {status.lan.enabled && status.lan.urls.length > 0 && (
+          <>
+            <p className="hint">On your phone, connected to the same Wi‑Fi, scan this code or type the address:</p>
+            {status.lan.urls.slice(0, 2).map((u) => <Address key={u} url={u} qrLabel={`QR code for ${u}`} />)}
+            <ol className="remote-steps">
+              <li>The first time, the phone warns that the connection is not private. That is expected: SillyNexus made its own certificate on this computer. Tap <strong>Advanced → Proceed</strong> (Chrome) or <strong>Show Details → visit this website</strong> (Safari).</li>
+              <li>Sign in with your access passphrase.</li>
+              <li>Open a story with its password, as on this computer.</li>
+            </ol>
+            <details className="hint">
+              <summary>The page does not load on the phone?</summary>
+              <ul>
+                <li>Both devices must be on the same Wi‑Fi (not a guest network).</li>
+                <li>When Windows asks whether Node.js may use the network, choose <strong>Allow</strong>. Your Wi‑Fi must be a <strong>Private</strong> network in Windows (Settings → Network &amp; internet → Wi‑Fi → your network).</li>
+                <li>Still blocked? In PowerShell <em>as administrator</em> on this computer: <code>{`New-NetFirewallRule -DisplayName SillyNexus -Direction Inbound -Protocol TCP -LocalPort ${status.lan.port} -Action Allow -Profile Private`}</code></li>
+                {status.lan.fingerprint && <li>Certificate fingerprint (SHA-256), if your browser shows it: <code className="fingerprint">{status.lan.fingerprint}</code></li>}
+              </ul>
+            </details>
+          </>
+        )}
+        {status.lan.enabled && status.lan.addressChanged && <p className="warn">This computer’s network address changed. Restart SillyNexus to use the new one.</p>}
+        {lan && status.lan.addresses.length === 0 && <p className="warn">This computer is not connected to a home network right now.</p>}
+        {!status.lan.enabled && <p className="hint">Works only inside your home. Nothing changes on your router.</p>}
+      </fieldset>
+
+      <fieldset className="stack remote-way">
+        <legend>Anywhere, with Tailscale (free)</legend>
+        <p className="hint">Tailscale links your own devices privately, at home or away, with a trusted HTTPS certificate and no router changes. It is free for personal use.</p>
+        {!t.installed && (
+          <ol className="remote-steps">
+            <li>Install Tailscale on this computer from <a href="https://tailscale.com/download" target="_blank" rel="noreferrer">tailscale.com/download</a> and sign in.</li>
+            <li>Install the Tailscale app on your phone and sign in with the same account.</li>
+            <li>Come back here and press <strong>Check again</strong>.</li>
+          </ol>
+        )}
+        {t.installed && t.state !== 'Running' && <p className="warn">Tailscale is installed but not connected. Open Tailscale on this computer, sign in, then press <strong>Check again</strong>.</p>}
+        {t.installed && t.state === 'Running' && !t.https && (
+          <ol className="remote-steps">
+            <li>Open the <a href="https://login.tailscale.com/admin/dns" target="_blank" rel="noreferrer">Tailscale admin console → DNS</a>.</li>
+            <li>Under <strong>HTTPS Certificates</strong>, press <strong>Enable HTTPS</strong>.</li>
+            <li>Come back here and press <strong>Check again</strong>.</li>
+          </ol>
+        )}
+        {tsReady && (
+          <label className="switch">
+            <input type="checkbox" checked={ts} onChange={(e) => setTs(e.target.checked)} />
+            <span>Publish SillyNexus on my tailnet ({t.dnsName})</span>
+          </label>
+        )}
+        {status.tailscale.enabled && status.tailscale.url && (
+          <>
+            <p className="hint">On your phone, with the Tailscale app connected, scan this code or type the address:</p>
+            <Address url={status.tailscale.url} qrLabel={`QR code for ${status.tailscale.url}`} />
+          </>
+        )}
+        <div className="row"><button type="button" className="ghost small-btn" disabled={checking} onClick={() => void load()}>{checking ? 'Checking…' : 'Check again'}</button></div>
+      </fieldset>
+
+      {needsPass && (
+        <Field label="Access passphrase" hint={`At least ${MIN_PASSPHRASE} characters. Every other device signs in with it once, and after the restart this computer asks for it too. Write it down: it is saved in .env.local on this computer.`}>
+          <div className="row">
+            <input aria-label="Access passphrase" type={showPass ? 'text' : 'password'} autoComplete="new-password" spellCheck={false} value={passphrase} onChange={(e) => setPassphrase(e.target.value)} aria-invalid={passphrase !== '' && !passOk} />
+            <button type="button" className="ghost small-btn" onClick={() => setShowPass((v) => !v)}>{showPass ? 'Hide' : 'Show'}</button>
+          </div>
+        </Field>
+      )}
+
+      {(status.bindHost !== '127.0.0.1' || status.manualHosts.length > 0) && (
+        <p className="hint">Also set by hand in .env.local, and kept as they are: {[status.bindHost !== '127.0.0.1' ? `SILLYNEXUS_HOST=${status.bindHost}` : '', status.manualHosts.length ? `SILLYNEXUS_ALLOWED_HOSTS=${status.manualHosts.join(',')}` : ''].filter(Boolean).join(' · ')}</p>
+      )}
+      {status.envOverrides.length > 0 && <p className="hint">Set in the system environment (not editable here): {status.envOverrides.join(', ')}.</p>}
+      {status.pendingRestart && !status.launcher && !busy && <p className="warn">Saved changes apply after you restart SillyNexus.</p>}
+
+      <div className="row">
+        <button type="button" disabled={!changed || !passOk || (!!busy && !busy.warn)} onClick={() => void save()}>
+          {status.launcher ? 'Save and restart' : 'Save'}
+        </button>
+      </div>
+      {busy && (
+        <p className={busy.warn ? 'warn' : 'hint'} role="status" aria-live="polite">
+          {busy.text} {busy.link && <a href={busy.link} target="_blank" rel="noreferrer">Open Tailscale</a>}
+        </p>
+      )}
+    </section>
+  );
+}

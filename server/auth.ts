@@ -69,6 +69,10 @@ export interface ServerConfig {
   passphrase?: string;
   dataDir: string;
   remote: boolean;
+  /** HTTPS listener port for the home network (SILLYNEXUS_LAN=on), or null. */
+  lanPort: number | null;
+  /** Tailscale Serve host (SILLYNEXUS_TAILSCALE_HOST), also allowed as a Host, or null. */
+  tailscaleHost: string | null;
 }
 
 /** Resolves SILLYNEXUS_* settings. `get` reads a name from the environment (or .env.local). Throws on unsafe config. */
@@ -79,14 +83,19 @@ export function resolveConfig(get: (name: string) => string | undefined): Server
   const allowedHosts = parseAllowedHosts(get('SILLYNEXUS_ALLOWED_HOSTS'));
   const passphrase = get('SILLYNEXUS_PASSPHRASE') || undefined;
   const dataDir = get('SILLYNEXUS_DATA_DIR')?.trim() || 'data';
-  const remote = !isLoopback(host) || allowedHosts.length > 0;
+  const lanOn = /^(on|1|true|yes)$/i.test(get('SILLYNEXUS_LAN')?.trim() ?? '');
+  const lanPort = lanOn ? Number(get('SILLYNEXUS_LAN_PORT') ?? 5443) : null;
+  if (lanPort !== null && (!Number.isInteger(lanPort) || lanPort < 1 || lanPort > 65535 || lanPort === port)) throw new Error('SILLYNEXUS_LAN_PORT must be a free port number, different from PORT.');
+  const tailscaleHost = parseAllowedHosts(get('SILLYNEXUS_TAILSCALE_HOST'))[0] ?? null;
+  if (tailscaleHost && !allowedHosts.includes(tailscaleHost)) allowedHosts.push(tailscaleHost);
+  const remote = !isLoopback(host) || allowedHosts.length > 0 || lanPort !== null;
   if (remote && !passphrase) {
-    throw new Error('Remote access (SILLYNEXUS_HOST not loopback or SILLYNEXUS_ALLOWED_HOSTS set) requires SILLYNEXUS_PASSPHRASE.');
+    throw new Error('Remote access (home network, Tailscale, SILLYNEXUS_HOST not loopback or SILLYNEXUS_ALLOWED_HOSTS set) requires SILLYNEXUS_PASSPHRASE.');
   }
   if (passphrase !== undefined && passphrase.length < MIN_PASSPHRASE) {
     throw new Error(`SILLYNEXUS_PASSPHRASE must be at least ${MIN_PASSPHRASE} characters.`);
   }
-  return { host, port, allowedHosts, passphrase, dataDir, remote };
+  return { host, port, allowedHosts, passphrase, dataDir, remote, lanPort, tailscaleHost };
 }
 
 export function checkPassphrase(given: string, expected: string): boolean {

@@ -7,6 +7,7 @@ import type { Catalog, CatalogResult } from '../core/models.ts';
 import type { ProviderResult } from '../core/providers.ts';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
+import { RemoteAccessCard } from './RemoteAccess.tsx';
 import { saveServerKey, saveManagementKey, type ServerKeyProvider } from '../api.ts';
 import { OPENROUTER_DELAY_NOTE, fmtUsd } from '../core/balance.ts';
 import type { BalanceState, OpenRouterBalanceState } from '../core/balance.ts';
@@ -343,7 +344,7 @@ export function SettingsPanel({ updatesCard, settings, setSettings, apiKey, setA
       <section className="card stack" aria-labelledby="sync-heading">
         <h3 id="sync-heading">Sync and access</h3>
         <p className="muted">
-          Protected stories are uploaded to this SillyNexus server's data folder only as encrypted copies, so any signed-in device sees the same library and still needs each story's password. This browser keeps its own encrypted copy. See docs/REMOTE_ACCESS.md to reach it from your phone.
+          Protected stories are uploaded to this SillyNexus server's data folder only as encrypted copies, so any signed-in device sees the same library and still needs each story's password. This browser keeps its own encrypted copy. To use it from your phone, see the next card.
         </p>
         <p role="status" aria-live="polite" className={sync.available ? '' : 'warn'}>
           {sync.busy ? 'Syncing…' : sync.status}
@@ -359,6 +360,7 @@ export function SettingsPanel({ updatesCard, settings, setSettings, apiKey, setA
           {sync.authRequired && <button type="button" className="ghost" onClick={onLogout}>Sign out</button>}
         </div>
       </section>
+      <RemoteAccessCard />
       <section className="card stack">
         <h3>Privacy and cost</h3>        <ul className="plain">
           <li>Calls go from this app's local server straight to the endpoint above. Your prompt is visible to that provider and, for NanoGPT and OpenRouter, to the upstream provider that serves the model. Auto lets the provider choose; fixed choices are separate for default/story narration, media selection and manual summaries. This app does not use NanoGPT Private Mode.</li>

@@ -26,7 +26,7 @@ if %NODE_MAJOR% LSS 24 (
   exit /b 1
 )
 
-rem Started from here, the app can install updates: it exits with code 75 and this loop restarts it.
+rem Started from here, the app can restart itself (updates, other-device settings): it exits with code 75 and this loop starts it again.
 set "SILLYNEXUS_LAUNCHER=1"
 set "SN_OPENED="
 
@@ -65,7 +65,7 @@ set "SN_OPENED=1"
 node server/index.ts
 if errorlevel 75 if not errorlevel 76 (
   echo.
-  echo  Update downloaded. Restarting SillyNexus...
+  echo  Restarting SillyNexus...
   echo.
   goto run
 )

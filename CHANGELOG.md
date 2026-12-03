@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 — play from your phone
+
+- **Settings → Play on your phone or other devices** sets up other devices without editing files: choose an access passphrase, turn on the home network and/or Tailscale, and SillyNexus restarts itself with the launcher.
+- **At home, on the same Wi‑Fi:** a second, HTTPS address for the home network with a certificate SillyNexus makes on your computer, so protected stories work on the phone (one certificate warning on the first visit). Virtual adapters (WSL, Hyper-V, VPNs) are left out of the addresses shown.
+- **Anywhere, with Tailscale:** detects Tailscale, explains each missing step, and publishes SillyNexus with `tailscale serve` on a free HTTPS port without replacing anything else you publish.
+- Each address comes with a QR code to scan with the phone and a copy button.
+- New settings `SILLYNEXUS_LAN`, `SILLYNEXUS_LAN_PORT` and `SILLYNEXUS_TAILSCALE_HOST`; the remote access guide is rewritten around the new card.
+
 ## 0.2.0 — play your way, any AI, automatic updates
 
 ### Play styles

@@ -12,7 +12,7 @@ A local AI roleplay app for one player. Write what your character does, or what 
 - **Scenes with art.** One background and one character sprite per scene, picked automatically by an optional, cheap second model.
 - **Everything is editable.** Narrator prompts, reminders, cast, lore (codex), character sheets and dice. **Inspect request** shows exactly what is sent.
 - **Shareable story packages.** Import and export `.zip` stories with their images.
-- **Use it from your phone** (optional), through Tailscale or your home network.
+- **Use it from your phone** (optional): turn it on in Settings and scan a QR code, at home over Wi‑Fi or anywhere through Tailscale.
 
 The interface is in English.
 
