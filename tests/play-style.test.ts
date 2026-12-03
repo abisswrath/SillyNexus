@@ -3,7 +3,7 @@ import { createSampleStory } from './fixtures.ts';
 import { describeCast, narrativePreferences } from '../src/core/prompts.ts';
 import { loadSettings, parsePlay } from '../src/core/storage.ts';
 import { parseStoryImport } from '../src/core/storyImport.ts';
-import { DEFAULT_PLAY_STYLE, PLAY_PRESETS, composerPlaceholder, parsePlayStyle, presetOf, styleOf } from '../src/core/playStyle.ts';
+import { DEFAULT_PLAY_STYLE, PLAY_PRESETS, cleanLanguage, composerPlaceholder, parsePlayStyle, presetOf, styleOf } from '../src/core/playStyle.ts';
 import type { PlayStyle, Story } from '../src/core/types.ts';
 
 const withStyle = (style: Partial<PlayStyle>): Story => {
@@ -93,5 +93,37 @@ describe('play style on import', () => {
 
   it('without a default style, behaves as before', () => {
     expect(first(pkg())).toEqual(DEFAULT_PLAY_STYLE);
+  });
+});
+
+describe('story language', () => {
+  it('asks for the chosen language in the cached system part, and says nothing when unset', () => {
+    const s = withStyle({ language: 'Spanish (Spain)' });
+    expect(narrativePreferences(s)).toContain('Story language: write all narration, dialogue, System notices and OOC answers in Spanish (Spain)');
+    expect(narrativePreferences(createSampleStory())).not.toContain('Story language');
+  });
+
+  it('cleans what is typed and stores it with the story and the default style', () => {
+    expect(cleanLanguage('  Spanish\n(Spain)\u0007 ')).toBe('Spanish (Spain)');
+    expect(cleanLanguage('x'.repeat(80))).toHaveLength(60);
+    expect(cleanLanguage(42)).toBe('');
+    expect(parsePlay({ language: 'Japanese' }).language).toBe('Japanese');
+    expect(parsePlay({ language: '   ' })).not.toHaveProperty('language');
+    expect(parsePlayStyle({ language: 'French' }).language).toBe('French');
+    expect(styleOf({ ...DEFAULT_PLAY_STYLE, language: 'German' })).toEqual({ ...DEFAULT_PLAY_STYLE, language: 'German' });
+    // A preset is about how you play, not the language: it still matches.
+    expect(presetOf({ ...DEFAULT_PLAY_STYLE, language: 'German' })?.id).toBe('director');
+  });
+
+  it('lets packages set it, or follows the player when they do not', () => {
+    const pkg = (play?: Record<string, unknown>) => JSON.stringify({ format: 'sillynexus.story', version: 2, story: { title: 'T', premise: 'P', ...(play ? { play } : {}) } });
+    const lang = (text: string, s?: PlayStyle) => {
+      const r = parseStoryImport(text, undefined, undefined, s);
+      if (!r.ok) throw new Error(r.errors.join('; '));
+      return r.stories[0]!.play!.language;
+    };
+    expect(lang(pkg({ language: 'Italian' }), { ...DEFAULT_PLAY_STYLE, language: 'Spanish (Spain)' })).toBe('Italian');
+    expect(lang(pkg(), { ...DEFAULT_PLAY_STYLE, language: 'Spanish (Spain)' })).toBe('Spanish (Spain)');
+    expect(lang(pkg())).toBeUndefined();
   });
 });

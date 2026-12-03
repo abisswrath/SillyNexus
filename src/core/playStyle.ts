@@ -56,8 +56,20 @@ export const CONTROL_OPTIONS: readonly { value: PlayStyle['protagonistControl'];
   { value: 'free', label: 'The AI plays your character too', hint: 'The AI acts, speaks and decides for your character in keeping with who they are. Your messages steer the story.' },
 ];
 
-export function styleOf(play: Pick<PlaySettings, 'perspective' | 'protagonistControl' | 'responseLength' | 'tense'>): PlayStyle {
-  return { perspective: play.perspective, tense: play.tense ?? 'present', protagonistControl: play.protagonistControl, responseLength: play.responseLength };
+/** Common story languages offered as suggestions; any other language can be typed. */
+export const LANGUAGE_SUGGESTIONS = [
+  'English', 'Spanish (Spain)', 'Spanish (Latin America)', 'Portuguese (Brazil)', 'Portuguese (Portugal)', 'French', 'German', 'Italian',
+  'Dutch', 'Polish', 'Russian', 'Ukrainian', 'Turkish', 'Japanese', 'Korean', 'Chinese (Simplified)', 'Chinese (Traditional)', 'Indonesian', 'Vietnamese',
+] as const;
+
+/** A language name as typed: one line, no control characters, at most 60 characters; empty means "the model decides". */
+export function cleanLanguage(v: unknown): string {
+  return typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+}
+
+export function styleOf(play: Pick<PlaySettings, 'perspective' | 'protagonistControl' | 'responseLength' | 'tense' | 'language'>): PlayStyle {
+  const language = cleanLanguage(play.language);
+  return { perspective: play.perspective, tense: play.tense ?? 'present', protagonistControl: play.protagonistControl, responseLength: play.responseLength, ...(language ? { language } : {}) };
 }
 
 const same = (a: PlayStyle, b: PlayStyle) =>
@@ -76,6 +88,7 @@ export function parsePlayStyle(v: unknown, fallback: PlayStyle = DEFAULT_PLAY_ST
     tense: pick(r.tense, ['present', 'past'], fallback.tense),
     protagonistControl: pick(r.protagonistControl, ['directed', 'free', 'player', 'own'], fallback.protagonistControl),
     responseLength: pick(r.responseLength, ['short', 'medium', 'long'], fallback.responseLength),
+    ...((r.language !== undefined ? cleanLanguage(r.language) : fallback.language) ? { language: r.language !== undefined ? cleanLanguage(r.language) : fallback.language } : {}),
   };
 }
 

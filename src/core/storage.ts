@@ -15,7 +15,8 @@ import { statsFromRounds } from './stats.ts';
 import { backfillLedger, pricingOf, usdFromRaw } from './spend.ts';
 import { isReasoningEffort } from './reasoning.ts';
 import { providerIdValid } from './providers.ts';
-import { parsePlayStyle } from './playStyle.ts';
+import { cleanLanguage, parsePlayStyle } from './playStyle.ts';
+import { cleanKeys, MAX_LORE_PER_TURN } from './lore.ts';
 import { parseMechanics, remapIds } from './mechanics/parse.ts';
 import { MechanicsHistoryError } from './mechanics/ledger.ts';
 import { parseReceipts, parseRolls, remapReceipt, remapRoll } from './mechanics/records.ts';
@@ -338,6 +339,7 @@ function parseCodex(v: unknown): CodexEntry[] {
       origin: r.origin === 'ai' ? 'ai' : 'author',
       pinned: r.pinned === true,
       revealed: r.revealed !== false,
+      ...(cleanKeys(r.keys).length ? { keys: cleanKeys(r.keys) } : {}),
     });
   }
   return out;
@@ -685,6 +687,11 @@ function parseSwipes(v: unknown, keepAfter: boolean): Swipe[] {
   return out;
 }
 
+/** Lore blocks exactly as sent; a malformed list is dropped whole rather than altered. */
+function parseLore(v: unknown): string[] | undefined {
+  return Array.isArray(v) && v.length && v.length <= MAX_LORE_PER_TURN && v.every((x) => typeof x === 'string' && x.length <= 30000) ? v.slice() : undefined;
+}
+
 function parseTurns(v: unknown): Turn[] {
   const out: Turn[] = [];
   // No cap: slicing would silently drop turns on the next save. The import size limit is the only bound.
@@ -720,6 +727,7 @@ function parseTurns(v: unknown): Turn[] {
       media: parseMediaOutcome(r.media),
       ...(swipes.length ? { swipes, swipeIndex: Math.min(swipes.length - 1, Math.floor(si ?? swipes.length - 1)) } : {}),
       ...(receipts ? { receipts } : {}), ...(playerRolls ? { playerRolls } : {}),
+      ...(parseLore(r.lore) ? { lore: parseLore(r.lore) } : {}),
     });
   });
   return out;
@@ -799,6 +807,7 @@ export function parsePlay(v: unknown): PlaySettings {
     protagonistControl: r.protagonistControl === 'free' || r.protagonistControl === 'player' || r.protagonistControl === 'own' ? r.protagonistControl : 'directed',
     ...(r.tense === 'past' || r.tense === 'present' ? { tense: r.tense } : {}),
     responseLength: r.responseLength === 'short' || r.responseLength === 'long' ? r.responseLength : 'medium',
+    ...(cleanLanguage(r.language) ? { language: cleanLanguage(r.language) } : {}),
     streaming: r.streaming !== false,
     ...(parseReasoning(r.reasoning) ? { reasoning: parseReasoning(r.reasoning) } : {}),
     ...(r.provider === null ? { provider: null } : parseProviderChoice(r.provider) ? { provider: parseProviderChoice(r.provider) } : {}),

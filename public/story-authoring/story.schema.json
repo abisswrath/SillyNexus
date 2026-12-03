@@ -135,7 +135,10 @@
     "authoredOpening": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["title", "narration"],
+      "required": [
+        "title",
+        "narration"
+      ],
       "properties": {
         "title": {
           "type": "string",
@@ -385,6 +388,15 @@
         },
         "revealed": {
           "type": "boolean"
+        },
+        "keys": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "maxLength": 60,
+            "pattern": "\\S"
+          }
         }
       }
     },
@@ -424,6 +436,10 @@
             "present",
             "past"
           ]
+        },
+        "language": {
+          "type": "string",
+          "maxLength": 60
         },
         "responseLength": {
           "enum": [

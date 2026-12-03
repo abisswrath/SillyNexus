@@ -6,8 +6,8 @@ var story_validator_default = validate20;
 var schema32 = { "type": "object", "additionalProperties": false, "required": ["title", "premise"], "properties": { "title": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "\\S" }, "premise": { "type": "string", "minLength": 1, "maxLength": 2e4, "pattern": "\\S" }, "opening": { "type": "string", "minLength": 1, "maxLength": 1e5, "pattern": "\\S" }, "openings": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "$ref": "#/definitions/authoredOpening" } }, "prompts": { "$ref": "#/definitions/prompts" }, "scene": { "$ref": "#/definitions/scene" }, "cast": { "type": "array", "maxItems": 40, "items": { "$ref": "#/definitions/character" } }, "turns": { "type": "array", "minItems": 1, "maxItems": 2e3, "items": { "$ref": "#/definitions/turn" } }, "codex": { "type": "array", "maxItems": 500, "items": { "$ref": "#/definitions/codexEntry" } }, "play": { "$ref": "#/definitions/play" }, "cover": { "$ref": "#/definitions/imagePath" }, "coverPrompt": { "$ref": "#/definitions/prompt" }, "backgrounds": { "type": "array", "maxItems": 200, "items": { "$ref": "#/definitions/background" } }, "foregrounds": { "type": "array", "maxItems": 200, "items": { "$ref": "#/definitions/foreground" } } } };
 var schema35 = { "type": "object", "additionalProperties": false, "properties": { "system": { "type": "string", "maxLength": 2e4 }, "narrator": { "type": "string", "maxLength": 2e4 }, "context": { "type": "string", "maxLength": 2e4 }, "turn": { "type": "string", "maxLength": 2e4 }, "opening": { "type": "string", "maxLength": 2e4 }, "codex": { "type": "string", "maxLength": 2e4 }, "memory": { "type": "string", "maxLength": 2e4 }, "state": { "type": "string", "maxLength": 2e4 }, "summary": { "type": "string", "maxLength": 2e4 }, "summaryHigh": { "type": "string", "maxLength": 2e4 }, "summaryDetailed": { "type": "string", "maxLength": 2e4 }, "control": { "type": "string", "maxLength": 2e4 }, "reminder": { "type": "string", "maxLength": 2e4 }, "characters": { "type": "string", "maxLength": 2e4 }, "advance": { "type": "string", "maxLength": 2e4 }, "continue": { "type": "string", "maxLength": 2e4 }, "retry": { "type": "string", "maxLength": 2e4 } } };
 var schema40 = { "type": "object", "additionalProperties": false, "required": ["narration"], "properties": { "kind": { "enum": ["opening", "action"] }, "input": { "type": "string", "maxLength": 2e4 }, "narration": { "type": "string", "minLength": 1, "maxLength": 1e5, "pattern": "\\S" } } };
-var schema41 = { "type": "object", "additionalProperties": false, "required": ["title"], "properties": { "slug": { "type": "string", "maxLength": 60 }, "title": { "type": "string", "maxLength": 200, "pattern": "\\S" }, "description": { "type": "string", "maxLength": 300 }, "content": { "type": "string", "maxLength": 2e4 }, "category": { "enum": ["lore", "character", "location", "faction", "item", "event", "rule", "record", "quest", "creature", "ability"] }, "writable": { "type": "boolean" }, "origin": { "enum": ["author", "ai"] }, "pinned": { "type": "boolean" }, "revealed": { "type": "boolean" } } };
-var schema42 = { "type": "object", "additionalProperties": false, "properties": { "model": { "type": "string", "maxLength": 200 }, "temperature": { "type": "string", "maxLength": 10 }, "maxTokens": { "type": "string", "maxLength": 10 }, "perspective": { "enum": ["first", "second", "third"] }, "protagonistControl": { "enum": ["directed", "free", "player", "own"] }, "tense": { "enum": ["present", "past"] }, "responseLength": { "enum": ["short", "medium", "long"] }, "streaming": { "type": "boolean" }, "media": { "type": "object", "additionalProperties": false, "properties": { "enabled": { "type": "boolean" }, "model": { "type": "string", "maxLength": 200 }, "prompt": { "type": "string", "maxLength": 2e4 }, "turnTemplate": { "type": "string", "maxLength": 1e4 } } } } };
+var schema41 = { "type": "object", "additionalProperties": false, "required": ["title"], "properties": { "slug": { "type": "string", "maxLength": 60 }, "title": { "type": "string", "maxLength": 200, "pattern": "\\S" }, "description": { "type": "string", "maxLength": 300 }, "content": { "type": "string", "maxLength": 2e4 }, "category": { "enum": ["lore", "character", "location", "faction", "item", "event", "rule", "record", "quest", "creature", "ability"] }, "writable": { "type": "boolean" }, "origin": { "enum": ["author", "ai"] }, "pinned": { "type": "boolean" }, "revealed": { "type": "boolean" }, "keys": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 60, "pattern": "\\S" } } } };
+var schema42 = { "type": "object", "additionalProperties": false, "properties": { "model": { "type": "string", "maxLength": 200 }, "temperature": { "type": "string", "maxLength": 10 }, "maxTokens": { "type": "string", "maxLength": 10 }, "perspective": { "enum": ["first", "second", "third"] }, "protagonistControl": { "enum": ["directed", "free", "player", "own"] }, "tense": { "enum": ["present", "past"] }, "language": { "type": "string", "maxLength": 60 }, "responseLength": { "enum": ["short", "medium", "long"] }, "streaming": { "type": "boolean" }, "media": { "type": "object", "additionalProperties": false, "properties": { "enabled": { "type": "boolean" }, "model": { "type": "string", "maxLength": 200 }, "prompt": { "type": "string", "maxLength": 2e4 }, "turnTemplate": { "type": "string", "maxLength": 1e4 } } } } };
 var func1 = Object.prototype.hasOwnProperty;
 var pattern4 = new RegExp("\\S", "u");
 function validate22(data, { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {}) {
@@ -1986,110 +1986,108 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
                 errors++;
               }
             }
+            if (data36.keys !== void 0) {
+              let data46 = data36.keys;
+              if (Array.isArray(data46)) {
+                if (data46.length > 20) {
+                  const err96 = { instancePath: instancePath + "/codex/" + i3 + "/keys", schemaPath: "#/definitions/codexEntry/properties/keys/maxItems", keyword: "maxItems", params: { limit: 20 }, message: "must NOT have more than 20 items" };
+                  if (vErrors === null) {
+                    vErrors = [err96];
+                  } else {
+                    vErrors.push(err96);
+                  }
+                  errors++;
+                }
+                const len4 = data46.length;
+                for (let i4 = 0; i4 < len4; i4++) {
+                  let data47 = data46[i4];
+                  if (typeof data47 === "string") {
+                    if (data47.length > 60) {
+                      const err97 = { instancePath: instancePath + "/codex/" + i3 + "/keys/" + i4, schemaPath: "#/definitions/codexEntry/properties/keys/items/maxLength", keyword: "maxLength", params: { limit: 60 }, message: "must NOT have more than 60 characters" };
+                      if (vErrors === null) {
+                        vErrors = [err97];
+                      } else {
+                        vErrors.push(err97);
+                      }
+                      errors++;
+                    }
+                    if (!pattern4.test(data47)) {
+                      const err98 = { instancePath: instancePath + "/codex/" + i3 + "/keys/" + i4, schemaPath: "#/definitions/codexEntry/properties/keys/items/pattern", keyword: "pattern", params: { pattern: "\\S" }, message: 'must match pattern "\\S"' };
+                      if (vErrors === null) {
+                        vErrors = [err98];
+                      } else {
+                        vErrors.push(err98);
+                      }
+                      errors++;
+                    }
+                  } else {
+                    const err99 = { instancePath: instancePath + "/codex/" + i3 + "/keys/" + i4, schemaPath: "#/definitions/codexEntry/properties/keys/items/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                    if (vErrors === null) {
+                      vErrors = [err99];
+                    } else {
+                      vErrors.push(err99);
+                    }
+                    errors++;
+                  }
+                }
+              } else {
+                const err100 = { instancePath: instancePath + "/codex/" + i3 + "/keys", schemaPath: "#/definitions/codexEntry/properties/keys/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+                if (vErrors === null) {
+                  vErrors = [err100];
+                } else {
+                  vErrors.push(err100);
+                }
+                errors++;
+              }
+            }
           } else {
-            const err96 = { instancePath: instancePath + "/codex/" + i3, schemaPath: "#/definitions/codexEntry/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+            const err101 = { instancePath: instancePath + "/codex/" + i3, schemaPath: "#/definitions/codexEntry/type", keyword: "type", params: { type: "object" }, message: "must be object" };
             if (vErrors === null) {
-              vErrors = [err96];
+              vErrors = [err101];
             } else {
-              vErrors.push(err96);
+              vErrors.push(err101);
             }
             errors++;
           }
         }
       } else {
-        const err97 = { instancePath: instancePath + "/codex", schemaPath: "#/properties/codex/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+        const err102 = { instancePath: instancePath + "/codex", schemaPath: "#/properties/codex/type", keyword: "type", params: { type: "array" }, message: "must be array" };
         if (vErrors === null) {
-          vErrors = [err97];
+          vErrors = [err102];
         } else {
-          vErrors.push(err97);
+          vErrors.push(err102);
         }
         errors++;
       }
     }
     if (data.play !== void 0) {
-      let data46 = data.play;
-      if (data46 && typeof data46 == "object" && !Array.isArray(data46)) {
-        for (const key5 in data46) {
+      let data48 = data.play;
+      if (data48 && typeof data48 == "object" && !Array.isArray(data48)) {
+        for (const key5 in data48) {
           if (!func1.call(schema42.properties, key5)) {
-            const err98 = { instancePath: instancePath + "/play", schemaPath: "#/definitions/play/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key5 }, message: "must NOT have additional properties" };
+            const err103 = { instancePath: instancePath + "/play", schemaPath: "#/definitions/play/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key5 }, message: "must NOT have additional properties" };
             if (vErrors === null) {
-              vErrors = [err98];
+              vErrors = [err103];
             } else {
-              vErrors.push(err98);
+              vErrors.push(err103);
             }
             errors++;
           }
         }
-        if (data46.model !== void 0) {
-          let data47 = data46.model;
-          if (typeof data47 === "string") {
-            if (data47.length > 200) {
-              const err99 = { instancePath: instancePath + "/play/model", schemaPath: "#/definitions/play/properties/model/maxLength", keyword: "maxLength", params: { limit: 200 }, message: "must NOT have more than 200 characters" };
-              if (vErrors === null) {
-                vErrors = [err99];
-              } else {
-                vErrors.push(err99);
-              }
-              errors++;
-            }
-          } else {
-            const err100 = { instancePath: instancePath + "/play/model", schemaPath: "#/definitions/play/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-            if (vErrors === null) {
-              vErrors = [err100];
-            } else {
-              vErrors.push(err100);
-            }
-            errors++;
-          }
-        }
-        if (data46.temperature !== void 0) {
-          let data48 = data46.temperature;
-          if (typeof data48 === "string") {
-            if (data48.length > 10) {
-              const err101 = { instancePath: instancePath + "/play/temperature", schemaPath: "#/definitions/play/properties/temperature/maxLength", keyword: "maxLength", params: { limit: 10 }, message: "must NOT have more than 10 characters" };
-              if (vErrors === null) {
-                vErrors = [err101];
-              } else {
-                vErrors.push(err101);
-              }
-              errors++;
-            }
-          } else {
-            const err102 = { instancePath: instancePath + "/play/temperature", schemaPath: "#/definitions/play/properties/temperature/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-            if (vErrors === null) {
-              vErrors = [err102];
-            } else {
-              vErrors.push(err102);
-            }
-            errors++;
-          }
-        }
-        if (data46.maxTokens !== void 0) {
-          let data49 = data46.maxTokens;
+        if (data48.model !== void 0) {
+          let data49 = data48.model;
           if (typeof data49 === "string") {
-            if (data49.length > 10) {
-              const err103 = { instancePath: instancePath + "/play/maxTokens", schemaPath: "#/definitions/play/properties/maxTokens/maxLength", keyword: "maxLength", params: { limit: 10 }, message: "must NOT have more than 10 characters" };
+            if (data49.length > 200) {
+              const err104 = { instancePath: instancePath + "/play/model", schemaPath: "#/definitions/play/properties/model/maxLength", keyword: "maxLength", params: { limit: 200 }, message: "must NOT have more than 200 characters" };
               if (vErrors === null) {
-                vErrors = [err103];
+                vErrors = [err104];
               } else {
-                vErrors.push(err103);
+                vErrors.push(err104);
               }
               errors++;
             }
           } else {
-            const err104 = { instancePath: instancePath + "/play/maxTokens", schemaPath: "#/definitions/play/properties/maxTokens/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-            if (vErrors === null) {
-              vErrors = [err104];
-            } else {
-              vErrors.push(err104);
-            }
-            errors++;
-          }
-        }
-        if (data46.perspective !== void 0) {
-          let data50 = data46.perspective;
-          if (!(data50 === "first" || data50 === "second" || data50 === "third")) {
-            const err105 = { instancePath: instancePath + "/play/perspective", schemaPath: "#/definitions/play/properties/perspective/enum", keyword: "enum", params: { allowedValues: schema42.properties.perspective.enum }, message: "must be equal to one of the allowed values" };
+            const err105 = { instancePath: instancePath + "/play/model", schemaPath: "#/definitions/play/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
             if (vErrors === null) {
               vErrors = [err105];
             } else {
@@ -2098,22 +2096,20 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
         }
-        if (data46.protagonistControl !== void 0) {
-          let data51 = data46.protagonistControl;
-          if (!(data51 === "directed" || data51 === "free" || data51 === "player" || data51 === "own")) {
-            const err106 = { instancePath: instancePath + "/play/protagonistControl", schemaPath: "#/definitions/play/properties/protagonistControl/enum", keyword: "enum", params: { allowedValues: schema42.properties.protagonistControl.enum }, message: "must be equal to one of the allowed values" };
-            if (vErrors === null) {
-              vErrors = [err106];
-            } else {
-              vErrors.push(err106);
+        if (data48.temperature !== void 0) {
+          let data50 = data48.temperature;
+          if (typeof data50 === "string") {
+            if (data50.length > 10) {
+              const err106 = { instancePath: instancePath + "/play/temperature", schemaPath: "#/definitions/play/properties/temperature/maxLength", keyword: "maxLength", params: { limit: 10 }, message: "must NOT have more than 10 characters" };
+              if (vErrors === null) {
+                vErrors = [err106];
+              } else {
+                vErrors.push(err106);
+              }
+              errors++;
             }
-            errors++;
-          }
-        }
-        if (data46.tense !== void 0) {
-          let data52 = data46.tense;
-          if (!(data52 === "present" || data52 === "past")) {
-            const err107 = { instancePath: instancePath + "/play/tense", schemaPath: "#/definitions/play/properties/tense/enum", keyword: "enum", params: { allowedValues: schema42.properties.tense.enum }, message: "must be equal to one of the allowed values" };
+          } else {
+            const err107 = { instancePath: instancePath + "/play/temperature", schemaPath: "#/definitions/play/properties/temperature/type", keyword: "type", params: { type: "string" }, message: "must be string" };
             if (vErrors === null) {
               vErrors = [err107];
             } else {
@@ -2122,21 +2118,20 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
         }
-        if (data46.responseLength !== void 0) {
-          let data53 = data46.responseLength;
-          if (!(data53 === "short" || data53 === "medium" || data53 === "long")) {
-            const err108 = { instancePath: instancePath + "/play/responseLength", schemaPath: "#/definitions/play/properties/responseLength/enum", keyword: "enum", params: { allowedValues: schema42.properties.responseLength.enum }, message: "must be equal to one of the allowed values" };
-            if (vErrors === null) {
-              vErrors = [err108];
-            } else {
-              vErrors.push(err108);
+        if (data48.maxTokens !== void 0) {
+          let data51 = data48.maxTokens;
+          if (typeof data51 === "string") {
+            if (data51.length > 10) {
+              const err108 = { instancePath: instancePath + "/play/maxTokens", schemaPath: "#/definitions/play/properties/maxTokens/maxLength", keyword: "maxLength", params: { limit: 10 }, message: "must NOT have more than 10 characters" };
+              if (vErrors === null) {
+                vErrors = [err108];
+              } else {
+                vErrors.push(err108);
+              }
+              errors++;
             }
-            errors++;
-          }
-        }
-        if (data46.streaming !== void 0) {
-          if (typeof data46.streaming !== "boolean") {
-            const err109 = { instancePath: instancePath + "/play/streaming", schemaPath: "#/definitions/play/properties/streaming/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" };
+          } else {
+            const err109 = { instancePath: instancePath + "/play/maxTokens", schemaPath: "#/definitions/play/properties/maxTokens/type", keyword: "type", params: { type: "string" }, message: "must be string" };
             if (vErrors === null) {
               vErrors = [err109];
             } else {
@@ -2145,89 +2140,93 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
         }
-        if (data46.media !== void 0) {
-          let data55 = data46.media;
-          if (data55 && typeof data55 == "object" && !Array.isArray(data55)) {
-            for (const key6 in data55) {
+        if (data48.perspective !== void 0) {
+          let data52 = data48.perspective;
+          if (!(data52 === "first" || data52 === "second" || data52 === "third")) {
+            const err110 = { instancePath: instancePath + "/play/perspective", schemaPath: "#/definitions/play/properties/perspective/enum", keyword: "enum", params: { allowedValues: schema42.properties.perspective.enum }, message: "must be equal to one of the allowed values" };
+            if (vErrors === null) {
+              vErrors = [err110];
+            } else {
+              vErrors.push(err110);
+            }
+            errors++;
+          }
+        }
+        if (data48.protagonistControl !== void 0) {
+          let data53 = data48.protagonistControl;
+          if (!(data53 === "directed" || data53 === "free" || data53 === "player" || data53 === "own")) {
+            const err111 = { instancePath: instancePath + "/play/protagonistControl", schemaPath: "#/definitions/play/properties/protagonistControl/enum", keyword: "enum", params: { allowedValues: schema42.properties.protagonistControl.enum }, message: "must be equal to one of the allowed values" };
+            if (vErrors === null) {
+              vErrors = [err111];
+            } else {
+              vErrors.push(err111);
+            }
+            errors++;
+          }
+        }
+        if (data48.tense !== void 0) {
+          let data54 = data48.tense;
+          if (!(data54 === "present" || data54 === "past")) {
+            const err112 = { instancePath: instancePath + "/play/tense", schemaPath: "#/definitions/play/properties/tense/enum", keyword: "enum", params: { allowedValues: schema42.properties.tense.enum }, message: "must be equal to one of the allowed values" };
+            if (vErrors === null) {
+              vErrors = [err112];
+            } else {
+              vErrors.push(err112);
+            }
+            errors++;
+          }
+        }
+        if (data48.language !== void 0) {
+          let data55 = data48.language;
+          if (typeof data55 === "string") {
+            if (data55.length > 60) {
+              const err113 = { instancePath: instancePath + "/play/language", schemaPath: "#/definitions/play/properties/language/maxLength", keyword: "maxLength", params: { limit: 60 }, message: "must NOT have more than 60 characters" };
+              if (vErrors === null) {
+                vErrors = [err113];
+              } else {
+                vErrors.push(err113);
+              }
+              errors++;
+            }
+          } else {
+            const err114 = { instancePath: instancePath + "/play/language", schemaPath: "#/definitions/play/properties/language/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+            if (vErrors === null) {
+              vErrors = [err114];
+            } else {
+              vErrors.push(err114);
+            }
+            errors++;
+          }
+        }
+        if (data48.responseLength !== void 0) {
+          let data56 = data48.responseLength;
+          if (!(data56 === "short" || data56 === "medium" || data56 === "long")) {
+            const err115 = { instancePath: instancePath + "/play/responseLength", schemaPath: "#/definitions/play/properties/responseLength/enum", keyword: "enum", params: { allowedValues: schema42.properties.responseLength.enum }, message: "must be equal to one of the allowed values" };
+            if (vErrors === null) {
+              vErrors = [err115];
+            } else {
+              vErrors.push(err115);
+            }
+            errors++;
+          }
+        }
+        if (data48.streaming !== void 0) {
+          if (typeof data48.streaming !== "boolean") {
+            const err116 = { instancePath: instancePath + "/play/streaming", schemaPath: "#/definitions/play/properties/streaming/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" };
+            if (vErrors === null) {
+              vErrors = [err116];
+            } else {
+              vErrors.push(err116);
+            }
+            errors++;
+          }
+        }
+        if (data48.media !== void 0) {
+          let data58 = data48.media;
+          if (data58 && typeof data58 == "object" && !Array.isArray(data58)) {
+            for (const key6 in data58) {
               if (!(key6 === "enabled" || key6 === "model" || key6 === "prompt" || key6 === "turnTemplate")) {
-                const err110 = { instancePath: instancePath + "/play/media", schemaPath: "#/definitions/play/properties/media/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key6 }, message: "must NOT have additional properties" };
-                if (vErrors === null) {
-                  vErrors = [err110];
-                } else {
-                  vErrors.push(err110);
-                }
-                errors++;
-              }
-            }
-            if (data55.enabled !== void 0) {
-              if (typeof data55.enabled !== "boolean") {
-                const err111 = { instancePath: instancePath + "/play/media/enabled", schemaPath: "#/definitions/play/properties/media/properties/enabled/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" };
-                if (vErrors === null) {
-                  vErrors = [err111];
-                } else {
-                  vErrors.push(err111);
-                }
-                errors++;
-              }
-            }
-            if (data55.model !== void 0) {
-              let data57 = data55.model;
-              if (typeof data57 === "string") {
-                if (data57.length > 200) {
-                  const err112 = { instancePath: instancePath + "/play/media/model", schemaPath: "#/definitions/play/properties/media/properties/model/maxLength", keyword: "maxLength", params: { limit: 200 }, message: "must NOT have more than 200 characters" };
-                  if (vErrors === null) {
-                    vErrors = [err112];
-                  } else {
-                    vErrors.push(err112);
-                  }
-                  errors++;
-                }
-              } else {
-                const err113 = { instancePath: instancePath + "/play/media/model", schemaPath: "#/definitions/play/properties/media/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-                if (vErrors === null) {
-                  vErrors = [err113];
-                } else {
-                  vErrors.push(err113);
-                }
-                errors++;
-              }
-            }
-            if (data55.prompt !== void 0) {
-              let data58 = data55.prompt;
-              if (typeof data58 === "string") {
-                if (data58.length > 2e4) {
-                  const err114 = { instancePath: instancePath + "/play/media/prompt", schemaPath: "#/definitions/play/properties/media/properties/prompt/maxLength", keyword: "maxLength", params: { limit: 2e4 }, message: "must NOT have more than 20000 characters" };
-                  if (vErrors === null) {
-                    vErrors = [err114];
-                  } else {
-                    vErrors.push(err114);
-                  }
-                  errors++;
-                }
-              } else {
-                const err115 = { instancePath: instancePath + "/play/media/prompt", schemaPath: "#/definitions/play/properties/media/properties/prompt/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-                if (vErrors === null) {
-                  vErrors = [err115];
-                } else {
-                  vErrors.push(err115);
-                }
-                errors++;
-              }
-            }
-            if (data55.turnTemplate !== void 0) {
-              let data59 = data55.turnTemplate;
-              if (typeof data59 === "string") {
-                if (data59.length > 1e4) {
-                  const err116 = { instancePath: instancePath + "/play/media/turnTemplate", schemaPath: "#/definitions/play/properties/media/properties/turnTemplate/maxLength", keyword: "maxLength", params: { limit: 1e4 }, message: "must NOT have more than 10000 characters" };
-                  if (vErrors === null) {
-                    vErrors = [err116];
-                  } else {
-                    vErrors.push(err116);
-                  }
-                  errors++;
-                }
-              } else {
-                const err117 = { instancePath: instancePath + "/play/media/turnTemplate", schemaPath: "#/definitions/play/properties/media/properties/turnTemplate/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                const err117 = { instancePath: instancePath + "/play/media", schemaPath: "#/definitions/play/properties/media/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key6 }, message: "must NOT have additional properties" };
                 if (vErrors === null) {
                   vErrors = [err117];
                 } else {
@@ -2236,122 +2235,117 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
                 errors++;
               }
             }
+            if (data58.enabled !== void 0) {
+              if (typeof data58.enabled !== "boolean") {
+                const err118 = { instancePath: instancePath + "/play/media/enabled", schemaPath: "#/definitions/play/properties/media/properties/enabled/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" };
+                if (vErrors === null) {
+                  vErrors = [err118];
+                } else {
+                  vErrors.push(err118);
+                }
+                errors++;
+              }
+            }
+            if (data58.model !== void 0) {
+              let data60 = data58.model;
+              if (typeof data60 === "string") {
+                if (data60.length > 200) {
+                  const err119 = { instancePath: instancePath + "/play/media/model", schemaPath: "#/definitions/play/properties/media/properties/model/maxLength", keyword: "maxLength", params: { limit: 200 }, message: "must NOT have more than 200 characters" };
+                  if (vErrors === null) {
+                    vErrors = [err119];
+                  } else {
+                    vErrors.push(err119);
+                  }
+                  errors++;
+                }
+              } else {
+                const err120 = { instancePath: instancePath + "/play/media/model", schemaPath: "#/definitions/play/properties/media/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                if (vErrors === null) {
+                  vErrors = [err120];
+                } else {
+                  vErrors.push(err120);
+                }
+                errors++;
+              }
+            }
+            if (data58.prompt !== void 0) {
+              let data61 = data58.prompt;
+              if (typeof data61 === "string") {
+                if (data61.length > 2e4) {
+                  const err121 = { instancePath: instancePath + "/play/media/prompt", schemaPath: "#/definitions/play/properties/media/properties/prompt/maxLength", keyword: "maxLength", params: { limit: 2e4 }, message: "must NOT have more than 20000 characters" };
+                  if (vErrors === null) {
+                    vErrors = [err121];
+                  } else {
+                    vErrors.push(err121);
+                  }
+                  errors++;
+                }
+              } else {
+                const err122 = { instancePath: instancePath + "/play/media/prompt", schemaPath: "#/definitions/play/properties/media/properties/prompt/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                if (vErrors === null) {
+                  vErrors = [err122];
+                } else {
+                  vErrors.push(err122);
+                }
+                errors++;
+              }
+            }
+            if (data58.turnTemplate !== void 0) {
+              let data62 = data58.turnTemplate;
+              if (typeof data62 === "string") {
+                if (data62.length > 1e4) {
+                  const err123 = { instancePath: instancePath + "/play/media/turnTemplate", schemaPath: "#/definitions/play/properties/media/properties/turnTemplate/maxLength", keyword: "maxLength", params: { limit: 1e4 }, message: "must NOT have more than 10000 characters" };
+                  if (vErrors === null) {
+                    vErrors = [err123];
+                  } else {
+                    vErrors.push(err123);
+                  }
+                  errors++;
+                }
+              } else {
+                const err124 = { instancePath: instancePath + "/play/media/turnTemplate", schemaPath: "#/definitions/play/properties/media/properties/turnTemplate/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                if (vErrors === null) {
+                  vErrors = [err124];
+                } else {
+                  vErrors.push(err124);
+                }
+                errors++;
+              }
+            }
           } else {
-            const err118 = { instancePath: instancePath + "/play/media", schemaPath: "#/definitions/play/properties/media/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+            const err125 = { instancePath: instancePath + "/play/media", schemaPath: "#/definitions/play/properties/media/type", keyword: "type", params: { type: "object" }, message: "must be object" };
             if (vErrors === null) {
-              vErrors = [err118];
+              vErrors = [err125];
             } else {
-              vErrors.push(err118);
+              vErrors.push(err125);
             }
             errors++;
           }
         }
       } else {
-        const err119 = { instancePath: instancePath + "/play", schemaPath: "#/definitions/play/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        const err126 = { instancePath: instancePath + "/play", schemaPath: "#/definitions/play/type", keyword: "type", params: { type: "object" }, message: "must be object" };
         if (vErrors === null) {
-          vErrors = [err119];
+          vErrors = [err126];
         } else {
-          vErrors.push(err119);
+          vErrors.push(err126);
         }
         errors++;
       }
     }
     if (data.cover !== void 0) {
-      let data60 = data.cover;
-      if (typeof data60 === "string") {
-        if (data60.length > 240) {
-          const err120 = { instancePath: instancePath + "/cover", schemaPath: "#/definitions/imagePath/maxLength", keyword: "maxLength", params: { limit: 240 }, message: "must NOT have more than 240 characters" };
+      let data63 = data.cover;
+      if (typeof data63 === "string") {
+        if (data63.length > 240) {
+          const err127 = { instancePath: instancePath + "/cover", schemaPath: "#/definitions/imagePath/maxLength", keyword: "maxLength", params: { limit: 240 }, message: "must NOT have more than 240 characters" };
           if (vErrors === null) {
-            vErrors = [err120];
+            vErrors = [err127];
           } else {
-            vErrors.push(err120);
+            vErrors.push(err127);
           }
           errors++;
         }
-        if (data60.length < 1) {
-          const err121 = { instancePath: instancePath + "/cover", schemaPath: "#/definitions/imagePath/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
-          if (vErrors === null) {
-            vErrors = [err121];
-          } else {
-            vErrors.push(err121);
-          }
-          errors++;
-        }
-        if (!pattern4.test(data60)) {
-          const err122 = { instancePath: instancePath + "/cover", schemaPath: "#/definitions/imagePath/pattern", keyword: "pattern", params: { pattern: "\\S" }, message: 'must match pattern "\\S"' };
-          if (vErrors === null) {
-            vErrors = [err122];
-          } else {
-            vErrors.push(err122);
-          }
-          errors++;
-        }
-      } else {
-        const err123 = { instancePath: instancePath + "/cover", schemaPath: "#/definitions/imagePath/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-        if (vErrors === null) {
-          vErrors = [err123];
-        } else {
-          vErrors.push(err123);
-        }
-        errors++;
-      }
-    }
-    if (data.coverPrompt !== void 0) {
-      let data61 = data.coverPrompt;
-      if (typeof data61 === "string") {
-        if (data61.length > 2e3) {
-          const err124 = { instancePath: instancePath + "/coverPrompt", schemaPath: "#/definitions/prompt/maxLength", keyword: "maxLength", params: { limit: 2e3 }, message: "must NOT have more than 2000 characters" };
-          if (vErrors === null) {
-            vErrors = [err124];
-          } else {
-            vErrors.push(err124);
-          }
-          errors++;
-        }
-      } else {
-        const err125 = { instancePath: instancePath + "/coverPrompt", schemaPath: "#/definitions/prompt/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-        if (vErrors === null) {
-          vErrors = [err125];
-        } else {
-          vErrors.push(err125);
-        }
-        errors++;
-      }
-    }
-    if (data.backgrounds !== void 0) {
-      let data62 = data.backgrounds;
-      if (Array.isArray(data62)) {
-        if (data62.length > 200) {
-          const err126 = { instancePath: instancePath + "/backgrounds", schemaPath: "#/properties/backgrounds/maxItems", keyword: "maxItems", params: { limit: 200 }, message: "must NOT have more than 200 items" };
-          if (vErrors === null) {
-            vErrors = [err126];
-          } else {
-            vErrors.push(err126);
-          }
-          errors++;
-        }
-        const len4 = data62.length;
-        for (let i4 = 0; i4 < len4; i4++) {
-          if (!validate26(data62[i4], { instancePath: instancePath + "/backgrounds/" + i4, parentData: data62, parentDataProperty: i4, rootData, dynamicAnchors })) {
-            vErrors = vErrors === null ? validate26.errors : vErrors.concat(validate26.errors);
-            errors = vErrors.length;
-          }
-        }
-      } else {
-        const err127 = { instancePath: instancePath + "/backgrounds", schemaPath: "#/properties/backgrounds/type", keyword: "type", params: { type: "array" }, message: "must be array" };
-        if (vErrors === null) {
-          vErrors = [err127];
-        } else {
-          vErrors.push(err127);
-        }
-        errors++;
-      }
-    }
-    if (data.foregrounds !== void 0) {
-      let data64 = data.foregrounds;
-      if (Array.isArray(data64)) {
-        if (data64.length > 200) {
-          const err128 = { instancePath: instancePath + "/foregrounds", schemaPath: "#/properties/foregrounds/maxItems", keyword: "maxItems", params: { limit: 200 }, message: "must NOT have more than 200 items" };
+        if (data63.length < 1) {
+          const err128 = { instancePath: instancePath + "/cover", schemaPath: "#/definitions/imagePath/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
           if (vErrors === null) {
             vErrors = [err128];
           } else {
@@ -2359,29 +2353,111 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
           }
           errors++;
         }
-        const len5 = data64.length;
+        if (!pattern4.test(data63)) {
+          const err129 = { instancePath: instancePath + "/cover", schemaPath: "#/definitions/imagePath/pattern", keyword: "pattern", params: { pattern: "\\S" }, message: 'must match pattern "\\S"' };
+          if (vErrors === null) {
+            vErrors = [err129];
+          } else {
+            vErrors.push(err129);
+          }
+          errors++;
+        }
+      } else {
+        const err130 = { instancePath: instancePath + "/cover", schemaPath: "#/definitions/imagePath/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+        if (vErrors === null) {
+          vErrors = [err130];
+        } else {
+          vErrors.push(err130);
+        }
+        errors++;
+      }
+    }
+    if (data.coverPrompt !== void 0) {
+      let data64 = data.coverPrompt;
+      if (typeof data64 === "string") {
+        if (data64.length > 2e3) {
+          const err131 = { instancePath: instancePath + "/coverPrompt", schemaPath: "#/definitions/prompt/maxLength", keyword: "maxLength", params: { limit: 2e3 }, message: "must NOT have more than 2000 characters" };
+          if (vErrors === null) {
+            vErrors = [err131];
+          } else {
+            vErrors.push(err131);
+          }
+          errors++;
+        }
+      } else {
+        const err132 = { instancePath: instancePath + "/coverPrompt", schemaPath: "#/definitions/prompt/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+        if (vErrors === null) {
+          vErrors = [err132];
+        } else {
+          vErrors.push(err132);
+        }
+        errors++;
+      }
+    }
+    if (data.backgrounds !== void 0) {
+      let data65 = data.backgrounds;
+      if (Array.isArray(data65)) {
+        if (data65.length > 200) {
+          const err133 = { instancePath: instancePath + "/backgrounds", schemaPath: "#/properties/backgrounds/maxItems", keyword: "maxItems", params: { limit: 200 }, message: "must NOT have more than 200 items" };
+          if (vErrors === null) {
+            vErrors = [err133];
+          } else {
+            vErrors.push(err133);
+          }
+          errors++;
+        }
+        const len5 = data65.length;
         for (let i5 = 0; i5 < len5; i5++) {
-          if (!validate28(data64[i5], { instancePath: instancePath + "/foregrounds/" + i5, parentData: data64, parentDataProperty: i5, rootData, dynamicAnchors })) {
+          if (!validate26(data65[i5], { instancePath: instancePath + "/backgrounds/" + i5, parentData: data65, parentDataProperty: i5, rootData, dynamicAnchors })) {
+            vErrors = vErrors === null ? validate26.errors : vErrors.concat(validate26.errors);
+            errors = vErrors.length;
+          }
+        }
+      } else {
+        const err134 = { instancePath: instancePath + "/backgrounds", schemaPath: "#/properties/backgrounds/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+        if (vErrors === null) {
+          vErrors = [err134];
+        } else {
+          vErrors.push(err134);
+        }
+        errors++;
+      }
+    }
+    if (data.foregrounds !== void 0) {
+      let data67 = data.foregrounds;
+      if (Array.isArray(data67)) {
+        if (data67.length > 200) {
+          const err135 = { instancePath: instancePath + "/foregrounds", schemaPath: "#/properties/foregrounds/maxItems", keyword: "maxItems", params: { limit: 200 }, message: "must NOT have more than 200 items" };
+          if (vErrors === null) {
+            vErrors = [err135];
+          } else {
+            vErrors.push(err135);
+          }
+          errors++;
+        }
+        const len6 = data67.length;
+        for (let i6 = 0; i6 < len6; i6++) {
+          if (!validate28(data67[i6], { instancePath: instancePath + "/foregrounds/" + i6, parentData: data67, parentDataProperty: i6, rootData, dynamicAnchors })) {
             vErrors = vErrors === null ? validate28.errors : vErrors.concat(validate28.errors);
             errors = vErrors.length;
           }
         }
       } else {
-        const err129 = { instancePath: instancePath + "/foregrounds", schemaPath: "#/properties/foregrounds/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+        const err136 = { instancePath: instancePath + "/foregrounds", schemaPath: "#/properties/foregrounds/type", keyword: "type", params: { type: "array" }, message: "must be array" };
         if (vErrors === null) {
-          vErrors = [err129];
+          vErrors = [err136];
         } else {
-          vErrors.push(err129);
+          vErrors.push(err136);
         }
         errors++;
       }
     }
   } else {
-    const err130 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+    const err137 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
     if (vErrors === null) {
-      vErrors = [err130];
+      vErrors = [err137];
     } else {
-      vErrors.push(err130);
+      vErrors.push(err137);
     }
     errors++;
   }

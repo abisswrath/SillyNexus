@@ -369,6 +369,7 @@ export async function runTurn(story: Story, settings: Settings, input: string | 
     media: r.media,
     ...(built.sheets ? { receipts: r.receipts } : {}),
     ...(built.sheets && opts.playerRolls?.length ? { playerRolls: clone([...opts.playerRolls]) } : {}),
+    ...(built.lore ? { lore: built.lore } : {}),
   };
   if (built.sheets) {
     turn.swipes = [swipeOf(turn, '', takeSnapshot(work))];

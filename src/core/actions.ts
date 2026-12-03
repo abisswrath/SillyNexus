@@ -156,6 +156,8 @@ export async function retryLast(story: Story, settings: Settings, transport: Tra
     swipeIndex: swipes.length - 1,
   };
   mirror(turn, swipes[swipes.length - 1]!);
+  // The retried request may meet different lore (an edited codex); the turn keeps what this version was sent.
+  if (built.lore) turn.lore = built.lore; else delete turn.lore;
   work.turns.push(turn);
   pruneSnapshots(work.turns);
   work.updatedAt = now;

@@ -5,6 +5,8 @@ import { reasoningParameters } from './reasoning.ts';
 import { providerParameter } from './providers.ts';
 import { functionsOn, mechanicsOn, renderRecord, renderRules, renderSheetsBlock, toolCatalogue } from './mechanics/index.ts';
 import { chapterAccount } from './mechanics/render.ts';
+import { cleanLanguage } from './playStyle.ts';
+import { renderLore, triggeredLore } from './lore.ts';
 
 export function render(template: string, vars: Record<string, string>): string {
   return template.replace(/\{\{(\w+)\}\}/g, (m, k: string) => (Object.hasOwn(vars, k) ? (vars[k] as string) : m));
@@ -117,11 +119,18 @@ export function narrativePreferences(story: Story, autonomous = false): string {
     own: 'The user plays the protagonist and writes their part of the story: control of the protagonist excludes you. The user\'s message is already part of the story exactly as written. Do not retell, quote, paraphrase or summarize it, even where other instructions ask you to bring the user\'s action onto the page. Continue from where it ends with how the world and the other characters respond. Never write the protagonist\'s actions, dialogue, thoughts or feelings.',
     player: 'The user plays the protagonist: control of the protagonist excludes you. Write only the protagonist actions and dialogue the user explicitly gives. Leave every other choice, thought and reaction of the protagonist to the user, without prompting for them; describe how the world and other characters respond.',
   };
-  return render(story.prompts.control, {
+  const language = cleanLanguage(p.language);
+  const preferences = render(story.prompts.control, {
     perspective: perspectives[p.perspective],
     protagonistControl: controls[autonomous ? 'free' : p.protagonistControl],
     responseLength: `Narration length: write ${paragraphRange(p.responseLength)} paragraphs of new prose, separated by blank lines. On Continue count only the new passage. This budget is for narration, not reasoning, System notices or a direct OOC answer.`,
   }).trim();
+  // Part of the cached system message: it changes only when the player changes the language.
+  return language
+    ? `${preferences}
+
+Story language: write all narration, dialogue, System notices and OOC answers in ${language}, whatever language the user or these instructions use. Keep names as the story established them.`
+    : preferences;
 }
 
 /**
@@ -168,7 +177,8 @@ export function historyTurns(story: Story, limit: number): Turn[] {
 }
 
 export type SheetsTail = ReturnType<typeof renderSheetsBlock>;
-export type BuildResult = { ok: true; body: ChatBody; sheets?: SheetsTail } | { ok: false; reason: string };
+/** lore: keyword-lore blocks attached to the newest message; store them on the turn it creates. */
+export type BuildResult = { ok: true; body: ChatBody; sheets?: SheetsTail; lore?: string[] } | { ok: false; reason: string };
 
 function sheetsTail(story: Story): SheetsTail | undefined {
   return mechanicsOn(story) ? renderSheetsBlock(story.mechanics, story.prompts) : undefined;
@@ -220,15 +230,18 @@ export function buildRequest(story: Story, settings: Settings, input: string | n
     if (previous?.role === 'user') previous.content += `\n\n${content}`;
     else messages.push({ role: 'user', content });
   };
-  for (const t of historyTurns(story, settings.historyLimit)) {
+  const history = historyTurns(story, settings.historyLimit);
+  for (const t of history) {
     const text = t.kind === 'continue' ? t.input : userText(story, t.kind === 'opening' ? null : t.input);
-    const record = turnRecord(story, t);
-    appendUser(record ? [text, record].filter(Boolean).join('\n\n') : text);
+    appendUser([renderLore(t.lore), text, turnRecord(story, t)].filter(Boolean).join('\n\n'));
     if (t.narration) messages.push({ role: 'assistant', content: t.narration });
   }
   const sheets = sheetsTail(story);
   const newest = options.advance ?? (options.continue ? story.prompts.continue : userText(story, input));
-  appendUser([newest, ...closingParts(story, options.playerRolls, sheets)].filter(Boolean).join('\n\n'));
+  // Extend adds to the latest reply instead of starting a turn, so it brings no lore of its own.
+  const scan = options.continue ? '' : [options.advance === undefined ? input ?? '' : '', story.turns.at(-1)?.narration ?? ''].join('\n');
+  const lore = triggeredLore(story.codex, history, scan);
+  appendUser([renderLore(lore), newest, ...closingParts(story, options.playerRolls, sheets)].filter(Boolean).join('\n\n'));
   const body: ChatBody = { model, messages };
   const inherits = !story.play?.model?.trim();
   const ownReasoning = story.play?.reasoning;
@@ -258,7 +271,7 @@ export function buildRequest(story: Story, settings: Settings, input: string | n
   const max = (story.play?.maxTokens || settings.maxTokens).trim();
   if (max !== '' && Number.isInteger(Number(max)) && Number(max) > 0) body.max_tokens = Number(max);
   if (settings.includeUsage) body.include_usage = true;
-  return { ok: true, body, ...(sheets ? { sheets } : {}) };
+  return { ok: true, body, ...(sheets ? { sheets } : {}), ...(lore.length ? { lore } : {}) };
 }
 
 export function fnv1a(s: string): string {
