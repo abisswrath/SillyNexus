@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import type { Character, ChatBody, DiceResult, MemorySettings, PlayStyle, Settings, Story, Turn } from './core/types.ts';
 import type { Catalog, ModelDescriptor } from './core/models.ts';
@@ -38,27 +38,18 @@ import type { TurnActions } from './components/TurnView.tsx';
 import { HeaderMeter, BalancePill } from './components/HeaderMeter.tsx';
 import { useBalance, useOpenRouterBalance } from './components/useBalance.ts';
 import { Toasts, useToasts } from './components/Toasts.tsx';
-import { GalleryPanel } from './components/GalleryPanel.tsx';
 import { applyPlayerSheetEdit, canRetryFrom, continuedText, continueLast, deleteFrom, deleteTurnOnly, editTurn, oocInput, retryFrom, selectSwipe, setCastPresence, swipeUnavailableReason } from './core/actions.ts';
 import { mechanicsOn } from './core/mechanics/index.ts';
 import { CastWing } from './components/CastWing.tsx';
-import { SheetsPanel } from './components/SheetsPanel.tsx';
 import type { SheetDestination } from './components/SheetsPanel.tsx';
 import { DiceRoller } from './components/DiceRoller.tsx';
 import { StoriesPanel } from './components/StoriesPanel.tsx';
-import { ConnectWizard } from './components/ConnectWizard.tsx';
 import { UpdateNotice, UpdatesCard, useReleaseCheck } from './components/Updates.tsx';
 import { UpdateBanner, useAppUpdate } from './components/UpdateBanner.tsx';
-import { PromptsPanel } from './components/PromptsPanel.tsx';
-import { InspectorPanel } from './components/InspectorPanel.tsx';
 import type { LastSent } from './components/InspectorPanel.tsx';
-import { SettingsPanel } from './components/SettingsPanel.tsx';
-import { CodexPanel } from './components/CodexPanel.tsx';
-import { MemoryPanel } from './components/MemoryPanel.tsx';
-import { StorySettings } from './components/StorySettings.tsx';
-import { ModelPicker } from './components/ModelPicker.tsx';
 import { reasoningProfile } from './core/reasoning.ts';
 import { useReadingScroll } from './components/useReadingScroll.ts';
+import { CodexPanel, ConnectWizard, GalleryPanel, InspectorPanel, MemoryPanel, ModelPicker, PromptsPanel, SettingsPanel, SheetsPanel, StorySettings, preloadPanels } from './components/lazyPanels.ts';
 import { Icon } from './components/icons.tsx';
 
 type Panel = 'menu' | 'models' | 'visuals' | 'cast' | 'gallery' | 'prompts' | 'codex' | 'memory' | 'inspector' | 'settings' | 'stories' | 'sheets';
@@ -219,6 +210,7 @@ export default function App() {
     });
     void controller.start();
     void refreshHealth();
+    preloadPanels();
     return () => setUnauthorizedHandler(null);
   }, [refreshHealth, dropOpenStory]);
   useEffect(() => {
@@ -939,7 +931,7 @@ export default function App() {
     playStyle: settings.playStyle ?? DEFAULT_PLAY_STYLE,
     intro: <>
       <UpdateNotice rc={releases} />
-      {setup === 'pending' && reachable && !serverKey && !openRouterKey && !customKeyUrl && <ConnectWizard settings={settings} setSettings={setSettings} setApiKey={setApiKey} onSavedKey={() => void refreshHealth()} onDone={finishSetup} />}
+      {setup === 'pending' && reachable && !serverKey && !openRouterKey && !customKeyUrl && <Suspense fallback={null}><ConnectWizard settings={settings} setSettings={setSettings} setApiKey={setApiKey} onSavedKey={() => void refreshHealth()} onDone={finishSetup} /></Suspense>}
     </>,
     onOpened: () => { if (labRef.current.open) void labCtl.close(); setPanel(null); }, onOpenLab: async (id: string) => {
     if (snap.open) {
@@ -976,6 +968,8 @@ export default function App() {
       }}
     />;
 
+  const suspended = <Suspense fallback={<p className="note" role="status">Loading…</p>}>{body}</Suspense>;
+
   if (auth === 'login') return <LoginScreen onSignedIn={() => void refreshHealth()} />;
 
   if (!open) {
@@ -997,7 +991,7 @@ export default function App() {
         <div className="sr" role="status" aria-live="polite">{status}</div>
         {panel === 'settings' && (
           <Drawer title={panelTitle} onClose={() => setPanel(null)}>
-            {body}
+            {suspended}
           </Drawer>
         )}
         {recoveryShown && <RecoveryKeyDialog recoveryKey={recoveryShown.key} label={recoveryShown.label} onDone={() => setRecoveryShown(null)} />}
@@ -1137,7 +1131,7 @@ export default function App() {
       <div className="sr" role="status" aria-live="polite">{status}</div>
       {panel && (
         <Drawer title={panelTitle} wide={panel === 'inspector'} catalogue={panel === 'models'} onClose={() => setPanel(panel === 'models' ? modelsReturnPanel : null)}>
-          {body}
+          {suspended}
         </Drawer>
       )}
       {keepMineDialog}

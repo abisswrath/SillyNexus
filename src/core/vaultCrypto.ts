@@ -1,7 +1,6 @@
 // SN-008V: per-story authenticated encryption. Argon2id (hash-wasm) -> AES-256-GCM key wrap of a random data key;
 // native WebCrypto AES-GCM for the story and media parts. Pure: no storage, logging, or global state.
 // Note: JS cannot guarantee memory zeroization; owned transient byte buffers are overwritten best-effort only.
-import { argon2id } from 'hash-wasm';
 import {
   IV_BYTES, KDF_CREATE, KEY_BYTES, SALT_BYTES, MAX_STORY_PLAIN_BYTES, MAX_STORY_INDEX_BYTES, VAULT_FORMAT, VAULT_VERSION, VAULT_VERSION_2,
   MAX_MEDIA_COUNT_V2, MAX_MEDIA_ITEM_BYTES, MAX_MEDIA_TOTAL_BYTES_V2, MEDIA_BLOB_OVERHEAD, MEDIA_ID_RE, MEDIA_MAGIC,
@@ -94,6 +93,8 @@ function parseRecovery(s: string): Uint8Array | null {
 }
 async function kdfKey(kdf: PasswordKdf, password: string): Promise<CryptoKey> {
   const salt = b64decode(kdf.salt) as Uint8Array;
+  // Loaded on first use: only typing a story password needs it, and it keeps the start-up bundle smaller.
+  const { argon2id } = await import('./argon2.ts');
   const out = await argon2id({ password, salt, parallelism: kdf.p, iterations: kdf.t, memorySize: kdf.m, hashLength: KEY_BYTES, outputType: 'binary' });
   try { return await aesKey(out); } finally { wipe(out); }
 }
