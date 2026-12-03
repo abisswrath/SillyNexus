@@ -1,0 +1,62 @@
+.mech-panel { min-width: 0; gap: 18px; }
+.mech-panel h3, .mech-panel h4 { margin: 0; font-family: var(--sans); }
+.mech-panel h4 { font-size: .94rem; font-weight: 650; }
+.mech-panel button, .mech-panel input:not([type=checkbox]), .mech-panel select { min-height: 44px; }
+.mech-roster-tools, .mech-pair, .mech-roll-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: end; }
+.mech-roster-tools { grid-template-columns: minmax(0, 1fr) auto; }
+.mech-primary, .mech-back { align-self: flex-start; }
+.mech-group + .mech-group { margin-top: 6px; }
+.mech-group h3, .mech-section-head h4 { display: flex; align-items: center; gap: 8px; }
+.mech-group h3 { font-size: .95rem; padding-bottom: 6px; border-bottom: 1px solid var(--ink4); }
+.mech-group .count, .mech-entries .count { font-variant-numeric: tabular-nums; }
+.mech-roster-row, .mech-entry-toggle { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto; gap: 12px; align-items: center; text-align: left; background: transparent; color: var(--paper); border: 0; border-radius: 0; padding: 10px 4px; font-weight: 400; overflow-wrap: anywhere; }
+.mech-roster-row { min-height: 60px; border-bottom: 1px solid var(--ink4); }
+.mech-roster-row small { display: block; font-size: .77rem; color: var(--dim); }
+.mech-roster-row:hover:not(:disabled), .mech-entry-toggle:hover:not(:disabled) { background: var(--ink3); }
+.mech-roster-row .mech-vitals { max-width: 16ch; font-size: .82rem; text-align: right; color: var(--amber2); font-variant-numeric: tabular-nums; }
+.mech-chevron { color: var(--dim); font-size: 1.15rem; }
+.mech-empty { padding: 18px 0; }
+.mech-empty p, .mech-confirm p { color: var(--dim); margin: 3px 0; }
+.mech-back.ghost { border: 0; padding: 4px 8px; color: var(--amber2); }
+.mech-detail { gap: 16px; }
+.mech-nameplate { overflow-wrap: anywhere; }
+.mech-nameplate h3 { font-size: 1.45rem; line-height: 1.24; color: var(--paper); }
+.mech-nameplate > span { display: block; margin-top: 4px; color: var(--dim); font-size: .85rem; }
+.mech-section-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 4px 0; }
+.mech-section-head > button.ghost { border: 0; padding: 4px 8px; color: var(--amber2); }
+.mech-entries, .mech-lifecycle, .mech-save-note { border-top: 1px solid var(--ink4); }
+.mech-entry + .mech-entry { border-top: 1px solid var(--ink4); }
+.mech-entry-toggle { grid-template-columns: minmax(6ch, 1fr) minmax(0, 1.5fr) auto; }
+.mech-entry-toggle > span:not(.mech-chevron) { text-align: right; color: var(--dim); font-size: .86rem; font-variant-numeric: tabular-nums; }
+.mech-entry-form, .mech-add-row, .mech-confirm { padding: 12px; background: var(--ink3); border-radius: 6px; }
+.mech-entry-form > button { align-self: flex-start; }
+.mech-add-row { display: grid; gap: 8px; }
+.mech-field { min-width: 0; }
+.mech-field textarea { resize: vertical; }
+.mech-pair .check { min-height: 44px; }
+.mech-invalid { margin-top: 4px; color: var(--danger); font-size: .82rem; }
+.mech-save-note, .mech-lifecycle { padding-top: 12px; }
+.sheet .mech-badge.ghost { margin-left: auto; padding: 3px 8px; color: var(--amber2); font-size: .75rem; min-height: 32px; }
+.mech-roller { width: min(100%, 960px); margin: 0 auto; padding: 0 8px 8px; }
+.mech-roll-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: 10px; padding: 10px; border: 1px solid var(--ink4); border-radius: 8px; background: var(--ink2); }
+.mech-roll-form > .warn { grid-column: 1/-1; }
+.mech-roll-actions, .mech-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.mech-chips { max-height: 16vh; overflow-y: auto; padding: 4px; }
+.mech-chip { display: inline-flex; align-items: center; max-width: 100%; gap: 5px; background: var(--ink3); border: 1px solid var(--copper); border-radius: 8px; padding-inline-start: 8px; color: var(--paper); font-size: .8rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.mech-chip button.ghost { flex: none; min-height: 32px; min-width: 32px; border: 0; padding: 4px; }
+.mech-round-data { font-variant-numeric: tabular-nums; }
+.mech-sizes { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; font-size: .85rem; font-variant-numeric: tabular-nums; }
+.mech-sizes dt { color: var(--dim); }
+.mech-sizes dd { margin: 0; }
+.mech-saved-receipt { padding-inline-start: .7em; }
+@media (max-width: 700px) {
+  .mech-roll-form { grid-template-columns: 1fr 1fr; }
+  .mech-roll-form > .field { grid-column: 1/-1; }
+  .mech-roll-actions { justify-content: end; }
+}
+@media (max-width: 440px) {
+  .mech-roll-form { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .mech-roll-actions { justify-content: start; }
+  .mech-roller:has(.mech-roll-form) { max-height: 34dvh; overflow-y: auto; }
+  .mech-panel .mech-section-head { gap: 4px; }
+}

@@ -1,0 +1,502 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sillynexus.local/story-authoring/story.schema.json",
+  "title": "SillyNexus authored story (sillynexus.story v2)",
+  "description": "Creator template for importing a story into SillyNexus. Only title and premise are required. Images are never embedded: every cover, background and foreground is a relative path to an image file inside the .zip story package (ISO/IEC 21320). A story.json that references images only imports from its package. Do not add endpoints, keys, usage, snapshots or code. SKILL.md explains what each field does, what reaches the model and how to import.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "version",
+    "story"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "format": {
+      "const": "sillynexus.story"
+    },
+    "version": {
+      "const": 2
+    },
+    "story": {
+      "$ref": "#/definitions/story"
+    }
+  },
+  "definitions": {
+    "safeKey": {
+      "not": {
+        "enum": [
+          "__proto__",
+          "constructor",
+          "prototype"
+        ]
+      }
+    },
+    "imagePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 240,
+      "pattern": "\\S"
+    },
+    "prompt": {
+      "type": "string",
+      "maxLength": 2000
+    },
+    "story": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "premise"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "premise": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000,
+          "pattern": "\\S"
+        },
+        "opening": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100000,
+          "pattern": "\\S"
+        },
+        "openings": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/definitions/authoredOpening"
+          }
+        },
+        "prompts": {
+          "$ref": "#/definitions/prompts"
+        },
+        "scene": {
+          "$ref": "#/definitions/scene"
+        },
+        "cast": {
+          "type": "array",
+          "maxItems": 40,
+          "items": {
+            "$ref": "#/definitions/character"
+          }
+        },
+        "turns": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2000,
+          "items": {
+            "$ref": "#/definitions/turn"
+          }
+        },
+        "codex": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/definitions/codexEntry"
+          }
+        },
+        "play": {
+          "$ref": "#/definitions/play"
+        },
+        "cover": {
+          "$ref": "#/definitions/imagePath"
+        },
+        "coverPrompt": {
+          "$ref": "#/definitions/prompt"
+        },
+        "backgrounds": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/definitions/background"
+          }
+        },
+        "foregrounds": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/definitions/foreground"
+          }
+        }
+      }
+    },
+    "authoredOpening": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "narration"],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "\\S"
+        },
+        "narration": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100000,
+          "pattern": "\\S"
+        },
+        "scene": {
+          "$ref": "#/definitions/scene"
+        },
+        "present": {
+          "type": "array",
+          "maxItems": 40,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    "prompts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "system": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "narrator": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "context": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "turn": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "opening": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "codex": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "memory": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "state": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "summaryHigh": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "summaryDetailed": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "control": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "reminder": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "characters": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "advance": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "continue": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "retry": {
+          "type": "string",
+          "maxLength": 20000
+        }
+      }
+    },
+    "scene": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "time": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "scenery": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "background": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "foreground": {
+          "type": "string",
+          "maxLength": 120
+        }
+      }
+    },
+    "character": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 120,
+          "pattern": "\\S"
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "appearance": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "personality": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "present": {
+          "type": "boolean"
+        },
+        "hue": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 360
+        },
+        "isPlayer": {
+          "type": "boolean"
+        },
+        "cover": {
+          "$ref": "#/definitions/imagePath"
+        },
+        "coverPrompt": {
+          "$ref": "#/definitions/prompt"
+        }
+      }
+    },
+    "turn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "narration"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "opening",
+            "action"
+          ]
+        },
+        "input": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "narration": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100000,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "codexEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title"
+      ],
+      "properties": {
+        "slug": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "category": {
+          "enum": [
+            "lore",
+            "character",
+            "location",
+            "faction",
+            "item",
+            "event",
+            "rule",
+            "record",
+            "quest",
+            "creature",
+            "ability"
+          ]
+        },
+        "writable": {
+          "type": "boolean"
+        },
+        "origin": {
+          "enum": [
+            "author",
+            "ai"
+          ]
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "revealed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "play": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "temperature": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "maxTokens": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "perspective": {
+          "enum": [
+            "first",
+            "second",
+            "third"
+          ]
+        },
+        "protagonistControl": {
+          "enum": [
+            "directed",
+            "free",
+            "player"
+          ]
+        },
+        "responseLength": {
+          "enum": [
+            "short",
+            "medium",
+            "long"
+          ]
+        },
+        "streaming": {
+          "type": "boolean"
+        },
+        "media": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "model": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "prompt": {
+              "type": "string",
+              "maxLength": 20000
+            },
+            "turnTemplate": {
+              "type": "string",
+              "maxLength": 10000
+            }
+          }
+        }
+      }
+    },
+    "background": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "image"
+      ],
+      "properties": {
+        "label": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "\\S"
+        },
+        "image": {
+          "$ref": "#/definitions/imagePath"
+        },
+        "prompt": {
+          "$ref": "#/definitions/prompt"
+        }
+      }
+    },
+    "foreground": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "image"
+      ],
+      "properties": {
+        "label": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "\\S"
+        },
+        "image": {
+          "$ref": "#/definitions/imagePath"
+        },
+        "character": {
+          "type": "string",
+          "maxLength": 120,
+          "pattern": "\\S"
+        },
+        "prompt": {
+          "$ref": "#/definitions/prompt"
+        }
+      }
+    }
+  }
+}

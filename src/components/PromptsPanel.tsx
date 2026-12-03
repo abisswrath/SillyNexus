@@ -1,0 +1,46 @@
+import type { Prompts, Story } from '../core/types.ts';
+import { DEFAULT_PROMPTS, FULL_STORYTELLER_PROMPT, PROMPT_LABELS } from '../core/defaults.ts';
+import { estimateTokens } from '../core/prompts.ts';
+import { Field } from './common.tsx';
+
+type Update = (f: (s: Story) => Story) => void;
+const ORDER: Array<keyof Prompts> = ['system', 'narrator', 'control', 'reminder', 'context', 'characters', 'codex', 'mechanics', 'mechanicsTools', 'diceDm', 'diceRules', 'dicePlayer', 'memory', 'turn', 'state', 'mechanicsState', 'mechanicsRolls', 'opening', 'advance', 'continue', 'retry', 'mechanicsFinal', 'summary', 'summaryHigh', 'summaryDetailed', 'mechanicsRecord'];
+const ROWS: Partial<Record<keyof Prompts, number>> = { system: 12, narrator: 10, context: 6, state: 4, mechanics: 4, mechanicsTools: 8, mechanicsState: 3, summary: 5, summaryHigh: 5, summaryDetailed: 5 };
+
+export function PromptsPanel({ story, update }: { story: Story; update: Update }) {
+  return (
+    <div className="stack">
+      <p className="note">The next request uses your current storyteller and character profiles, not their edit history. Editing them can change the cached prefix. Earlier dialogue and chapter summaries are not rewritten. The Inspector shows the exact request.</p>
+      <Field label="Title"><input value={story.title} maxLength={200} onChange={(e) => update((s) => ({ ...s, title: e.target.value }))} /></Field>
+      <Field label="Premise" hint="Who the protagonist is, the setting, and where the story starts. Sent with every request (cached)."><textarea rows={5} value={story.premise} onChange={(e) => update((s) => ({ ...s, premise: e.target.value }))} /></Field>
+
+      <fieldset className="card stack">
+        <legend>Backgrounds &amp; foregrounds</legend>
+        <p className="hint">Manage scene art in the Gallery. Backgrounds fill the frame; foreground sprites are shown whole. The visual picker sees labels, never image files. {story.backgrounds.length} backgrounds · {story.foregrounds.length} foregrounds.</p>
+      </fieldset>
+
+      {ORDER.map((key) => {
+        const changed = story.prompts[key] !== DEFAULT_PROMPTS[key];
+        const full = key === 'narrator' && story.prompts.narrator === FULL_STORYTELLER_PROMPT;
+        const suffix = full ? ' · full preset' : changed ? ' · edited' : '';
+        return (
+          <details key={key} className="prompt-block" open={key === 'narrator' || undefined}>
+            <summary>{PROMPT_LABELS[key].label}{suffix}</summary>
+            <div className="stack">
+            <Field label={PROMPT_LABELS[key].label} hint={PROMPT_LABELS[key].hint}>
+              <textarea className="mono" rows={ROWS[key] ?? 3} value={story.prompts[key]} onChange={(e) => update((s) => ({ ...s, prompts: { ...s.prompts, [key]: e.target.value } }))} />
+            </Field>
+            {key === 'turn' && !story.prompts.turn.includes('{{input}}') && <p className="warn" role="alert">The turn template needs {'{{input}}'}; sending is blocked until it is added.</p>}
+            <div className="row tight">
+              <span className="hint">≈ {estimateTokens(story.prompts[key]).toLocaleString()} tokens{suffix}</span>
+              {key === 'narrator' && !changed
+                ? <button type="button" className="ghost small-btn" onClick={() => update((s) => ({ ...s, prompts: { ...s.prompts, narrator: FULL_STORYTELLER_PROMPT } }))}>Use full writing modes</button>
+                : <button type="button" className="ghost small-btn" disabled={!changed} onClick={() => update((s) => ({ ...s, prompts: { ...s.prompts, [key]: DEFAULT_PROMPTS[key] } }))}>{full ? 'Use compact writing modes' : 'Reset to default'}</button>}
+            </div>
+            </div>
+          </details>
+        );
+      })}
+    </div>
+  );
+}

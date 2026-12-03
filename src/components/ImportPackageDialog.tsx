@@ -1,0 +1,181 @@
+import { Fragment, useEffect, useId, useState } from 'react';
+import { applyExtraPrompt, readExtraPrompt } from '../core/extraPrompt.ts';
+import type { Story } from '../core/types.ts';
+import type { MediaExport } from '../core/storage.ts';
+import type { PackageProgress, PackageResult } from '../core/storyPackage.ts';
+import type { ImportedVaults, ImportInput, ImportOptions, VaultResult } from '../core/vaultTypes.ts';
+import { ExtraPromptOption, noExtra, type ExtraChoice } from './ExtraPromptPanel.tsx';
+import { ProtagonistOption, noProtagonist, type ProtagonistChoice } from './ProtagonistPanel.tsx';
+import { applyProtagonist, protagonistPreset } from '../core/protagonist.ts';
+import { applyImport, applyPackage, endPackage, ImportSteps, importMessage, LinksList, newRun } from './ImportProgress.tsx';
+import type { RunState } from './ImportProgress.tsx';
+import { emptySecret, NewPasswordFields, secretValid, VaultDialog } from './VaultDialog.tsx';
+import './ImportPackageDialog.css';
+
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const kinds = (s: Story) => [
+  count(s.cover ? 1 : 0, 'cover'),
+  count(s.cast.filter((c) => c.portrait).length, 'character cover'),
+  count(s.backgrounds.length, 'background'),
+  count(s.foregrounds.length, 'foreground'),
+].join(' · ');
+const size = (n: number) => (n >= 1073741824 ? `${+(n / 1073741824).toFixed(1)} GB` : `${(n / 1048576).toFixed(1)} MB`);
+
+export interface PreparedImport { stories: Story[]; media: MediaExport[]; warnings: string[] }
+
+interface Props {
+  endpoint: string;
+  /** A .zip package to check first; omit when `prepared` stories (from a JSON file) are given. */
+  file?: File;
+  prepared?: PreparedImport;
+  onClose: () => void;
+  importStories: (input: ImportInput, opts?: ImportOptions) => Promise<VaultResult<ImportedVaults>>;
+  onImported: (ids: number, recoveryKey?: string, result?: ImportedVaults) => void;
+  /** Test lab: no password, no extra prompt; `importStories` stores readable lab stories. */
+  lab?: boolean;
+}
+
+/** Checks a story package (nothing is created), then imports it in one operation after the user chooses a password. */
+export function ImportPackageDialog({ file, prepared, endpoint, onClose, importStories, onImported, lab = false }: Props) {
+  const [run, setRun] = useState<RunState>(() => newRun(!prepared, lab));
+  const [stage, setStage] = useState<'form' | 'import' | 'done'>('form');
+  const [outcomes, setOutcomes] = useState<ImportedVaults | null>(null);
+  const [result, setResult] = useState<PackageResult | null>(() => prepared ? {
+    ok: true, stories: prepared.stories, media: prepared.media, warnings: prepared.warnings, links: [],
+    stats: { images: prepared.media.length, optimizedImages: 0, originalBytes: 0, storedBytes: 0, limitBytes: 0, limitImages: 0 },
+  } : null);
+  const [secret, setSecret] = useState({ ...emptySecret });
+  const [extra, setExtra] = useState<ExtraChoice>(noExtra);
+  const [protagonist, setProtagonist] = useState<ProtagonistChoice>(noProtagonist);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const id = useId();
+
+  useEffect(() => {
+    if (!file) return;
+    let live = true;
+    void (async () => {
+      try {
+        const { readStoryPackage } = await import('../core/storyPackage.ts');
+        const r = await readStoryPackage(file, { endpoint, onProgress: (p: PackageProgress) => { if (live) setRun((s) => applyPackage(s, p)); } });
+        if (live) {
+          setRun((s) => endPackage(s, r.ok, r.ok ? undefined : r.reason));
+          setResult(r);
+        }
+      } catch {
+        if (live) setRun((s) => endPackage(s, false));
+        if (live) setResult({ ok: false, reason: 'This package could not be checked. Nothing was imported.', errors: [] });
+      }
+    })();
+    return () => { live = false; };
+  }, [file, endpoint]);
+
+  const submit = async () => {
+    if (!result?.ok) return;
+    setBusy(true);
+    setError(null);
+    setRun((s) => ({ ...newRun(!prepared, lab), steps: newRun(!prepared, lab).steps.map((x) => s.steps.find((o) => o.id === x.id && ['open', 'manifest', 'validate', 'images', 'link'].includes(x.id)) ?? x) }));
+    setStage('import');
+    let stories = result.stories;
+    if (extra.on && !lab) {
+      try {
+        const text = await readExtraPrompt(extra.password);
+        stories = stories.map((s) => applyExtraPrompt(s, text));
+      } catch (x) {
+        setBusy(false);
+        setStage('form');
+        return setError(x instanceof Error ? x.message : 'The extra storyteller prompt could not be read.');
+      }
+    }
+    if (protagonist.on && !lab) {
+      try {
+        const profile = await protagonistPreset.read(protagonist.password);
+        stories = stories.map(s => applyProtagonist(s, profile));
+      } catch (x) {
+        setBusy(false);
+        setStage('form');
+        return setError(x instanceof Error ? x.message : 'The saved protagonist could not be read.');
+      }
+    }
+    const r = await importStories(
+      { stories, media: result.media, password: secret.password, recovery: secret.recovery },
+      { onProgress: (e) => setRun((s) => applyImport(s, e)) },
+    );
+    setBusy(false);
+    if (!r.ok) {
+      setRun((s) => (s.steps.some((x) => x.status === 'failed') ? s : { ...s, steps: s.steps.map((x) => (x.status === 'running' ? { ...x, status: 'failed' as const } : x)) }));
+      return setError(r.message);
+    }
+    setProtagonist(noProtagonist); setExtra(noExtra); setSecret({ ...emptySecret });
+    setOutcomes(r.value);
+    setStage('done');
+  };
+
+  const warned = outcomes?.outcomes?.some((o) => o.upload === 'warning') ?? false;
+
+  const details = result && !result.ok ? result.errors.filter((e) => e !== result.reason) : [];
+  const links = result ? (result.ok ? result.links : result.links ?? []) : [];
+  const locked = busy || stage === 'done';
+  return (
+    <VaultDialog title={prepared ? 'Import stories' : 'Import story package'} onClose={locked ? undefined : onClose} dismissible={!locked}>
+      <div className="stack package-import" data-testid="package-import">
+        {(!result || stage !== 'form' || !result.ok) && (!prepared || stage !== 'form') && <ImportSteps run={run} label="Import progress" />}
+        {result && !result.ok && (
+          <div role="alert" data-testid="package-errors">
+            <p className="warn">{result.reason}</p>
+            {details.length > 0 && <ul className="package-errors">{details.map((e, i) => <li key={i}>{e}</li>)}</ul>}
+          </div>
+        )}
+        {result && (stage !== 'form' || !result.ok) && <LinksList links={links} verified={run.verified} />}
+        {stage === 'import' && error && (
+          <div className="stack">
+            <p className="warn" role="alert">{error}</p>
+            <div className="row tight wrap vault-actions">
+              <button type="button" onClick={() => setStage('form')}>Back</button>
+              <button type="button" className="ghost" onClick={onClose}>Close</button>
+            </div>
+          </div>
+        )}
+        {stage === 'done' && outcomes && (
+          <div className="stack">
+            <p role="status" className={warned ? 'warn' : undefined} data-testid="import-result">{lab ? `Imported into the lab (${outcomes.outcomes?.reduce((a, x) => a + x.images, 0) ?? 0} images). It is readable and fully logged.` : importMessage(outcomes)}</p>
+            <div className="row tight wrap vault-actions">
+              <button type="button" data-testid="import-done" onClick={() => onImported(outcomes.ids.length, outcomes.recoveryKey, outcomes)}>Done</button>
+            </div>
+          </div>
+        )}
+        {result?.ok && stage === 'form' && (
+          <form className="stack" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+            <div className="note" data-testid="package-summary">
+              <dl className="package-summary">
+                {result.stories.map((s, i) => (
+                  <Fragment key={i}>
+                    <dt>Story</dt><dd data-testid="package-title">{s.title}</dd>
+                    <dt>Images</dt><dd data-testid="package-counts">{kinds(s)}</dd>
+                  </Fragment>
+                ))}
+                <dt>Total</dt><dd>{count(result.stats.images, 'image')}{prepared ? '' : ` of ${result.stats.limitImages} allowed`}</dd>
+                {!prepared && <><dt>Size</dt><dd>{size(result.stats.originalBytes)} in the package{result.stats.optimizedImages > 0 ? `, ${size(result.stats.storedBytes)} after optimising ${result.stats.optimizedImages} ${result.stats.optimizedImages === 1 ? 'image' : 'images'}` : ''}; {size(result.stats.limitBytes)} allowed per story</dd></>}
+              </dl>
+              {result.warnings.length > 0 && <ul id={`${id}-warn`}>{result.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
+            </div>
+            {!lab && <ExtraPromptOption value={extra} onChange={setExtra} />}
+            {!lab && <ProtagonistOption value={protagonist} onChange={setProtagonist} many={result.stories.length > 1} />}
+            {!lab && <NewPasswordFields value={secret} onChange={setSecret} />}
+            {error && <p className="warn" role="alert">{error}</p>}
+            <div className="row tight wrap vault-actions">
+              <button type="submit" disabled={busy || (!lab && (!secretValid(secret) || (protagonist.on && !protagonist.password) || (extra.on && !extra.password)))}>{busy ? 'Importing…' : lab ? 'Import into lab' : 'Import and protect'}</button>
+              <button type="button" className="ghost" disabled={busy} onClick={onClose}>Cancel</button>
+            </div>
+          </form>
+        )}
+        {result?.ok && stage === 'form' && <LinksList links={links} verified={false} />}
+        {(!result || !result.ok) && (
+          <div className="row tight wrap vault-actions">
+            <button type="button" className="ghost" onClick={onClose}>{result ? 'Close' : 'Cancel'}</button>
+          </div>
+        )}
+      </div>
+    </VaultDialog>
+  );
+}

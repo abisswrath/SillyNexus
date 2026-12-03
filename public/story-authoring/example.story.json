@@ -1,0 +1,109 @@
+{
+  "format": "sillynexus.story",
+  "version": 2,
+  "story": {
+    "title": "The Lantern Keeper of Marrow Quay",
+    "cover": "images/cover.png",
+    "coverPrompt": "Vertical 2:3 painting of a dark lighthouse above a foggy harbor at dusk.",
+    "premise": "You are Wren, a newly arrived apprentice at a storm-battered harbor town. The old lighthouse has gone dark, and the town believes the lantern keeper vanished with its flame. Captain Odalys, the harbor master, is wary of you because you carry a brass key she recognizes. You direct Wren's choices; the narrator describes the world in second person and answers each action.",
+    "prompts": {
+      "turn": "The player directs the protagonist with this instruction:\n{{input}}\nNarrate the result in second person."
+    },
+    "scene": {
+      "time": "dusk",
+      "scenery": "harbor",
+      "background": "harbor dusk",
+      "foreground": "captain odalys stern"
+    },
+    "cast": [
+      {
+        "name": "Wren",
+        "role": "Protagonist, apprentice",
+        "appearance": "Slight, salt-stained coat, a brass key on a cord.",
+        "personality": "Curious, stubborn, quietly brave. Fears deep water.",
+        "notes": "Controlled by the player.",
+        "present": true,
+        "hue": 200,
+        "isPlayer": true,
+        "cover": "images/characters/wren.png",
+        "coverPrompt": "3:4 portrait of Wren, a slight apprentice in a salt-stained coat."
+      },
+      {
+        "name": "Captain Odalys",
+        "role": "Harbor master",
+        "appearance": "Broad-shouldered, grey braid, lantern-scarred hands.",
+        "personality": "Gruff, protective, hides grief. Wary of Wren until the brass key is explained.",
+        "present": true,
+        "hue": 30,
+        "cover": "images/characters/odalys.png"
+      }
+    ],
+    "turns": [
+      {
+        "kind": "opening",
+        "narration": "Fog swallows the quay as you step off the ferry. Above the rooftops, the lighthouse stands cold and black. Captain Odalys watches you from the harbor office door."
+      },
+      {
+        "kind": "action",
+        "input": "Ask the captain what happened to the keeper.",
+        "narration": "Odalys folds her arms. \"Keeper's gone three nights. The flame went with him.\" She studies the brass key at your neck, and her stern look flickers."
+      }
+    ],
+    "codex": [
+      {
+        "title": "Marrow Quay",
+        "description": "A fog-prone harbor town.",
+        "content": "Marrow Quay lives by its lighthouse. Ships steer by the flame; without it, the reef claims them. For forty years the flame was tended by the Lantern Keeper. The flame has been out for three nights.",
+        "category": "location",
+        "writable": false,
+        "pinned": true
+      },
+      {
+        "title": "The Lantern Keeper",
+        "description": "The missing keeper.",
+        "content": "Keeper of the lighthouse for forty years. Vanished three nights ago, leaving the twin of Wren's brass key in the lamp room.",
+        "category": "character",
+        "writable": false,
+        "revealed": false
+      },
+      {
+        "title": "Harbor ledger",
+        "description": "Ships lost and debts owed since the flame went out.",
+        "content": "No ships lost yet. Captain Odalys owes the ferryman for three crossings.",
+        "category": "record"
+      }
+    ],
+    "play": {
+      "perspective": "second",
+      "protagonistControl": "directed",
+      "responseLength": "medium",
+      "streaming": true,
+      "media": {
+        "enabled": false
+      }
+    },
+    "backgrounds": [
+      {
+        "label": "harbor dusk",
+        "image": "images/backgrounds/harbor-dusk.png",
+        "prompt": "Vertical 2:3 view of foggy harbor docks at dusk."
+      },
+      {
+        "label": "lighthouse interior",
+        "image": "images/backgrounds/lighthouse-interior.png"
+      }
+    ],
+    "foregrounds": [
+      {
+        "label": "captain odalys stern",
+        "image": "images/foregrounds/odalys-stern.png",
+        "character": "Captain Odalys"
+      },
+      {
+        "label": "captain odalys softened",
+        "image": "images/foregrounds/odalys-softened.png",
+        "character": "Captain Odalys"
+      }
+    ]
+  }
+}

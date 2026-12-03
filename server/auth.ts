@@ -1,0 +1,203 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { IncomingMessage } from 'node:http';
+
+export const SESSION_COOKIE = 'sn_session';
+export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const MIN_PASSPHRASE = 12;
+
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+export function isLoopback(host: string): boolean {
+  return LOOPBACK.has(host.trim().toLowerCase()) || /^127\.\d+\.\d+\.\d+$/.test(host.trim());
+}
+
+const HOST_ENTRY = /^(?:\[[0-9a-f:.]+\]|[a-z0-9.-]{1,253})(?::\d{1,5})?$/;
+
+/** Parses SILLYNEXUS_ALLOWED_HOSTS ("host[:port], ..."). Throws on an invalid entry. */
+export function parseAllowedHosts(raw: string | undefined): string[] {
+  if (!raw?.trim()) return [];
+  const out: string[] = [];
+  for (const part of raw.split(',')) {
+    const h = part.trim().toLowerCase();
+    if (!h) continue;
+    if (!HOST_ENTRY.test(h) || h.includes('*')) throw new Error(`Invalid SILLYNEXUS_ALLOWED_HOSTS entry: "${part.trim()}"`);
+    out.push(h);
+  }
+  return out;
+}
+
+/** An entry without a port matches the bare host (proxy on 80/443) and host:<listening port>. */
+export function hostMatches(host: string | undefined, localPort: number | undefined, extra: readonly string[]): boolean {
+  if (!host) return false;
+  const h = host.toLowerCase();
+  if (h === `127.0.0.1:${localPort}` || h === `localhost:${localPort}`) return true;
+  for (const e of extra) {
+    if (h === e) return true;
+    if (!/:\d+$/.test(e) && h === `${e}:${localPort}`) return true;
+  }
+  return false;
+}
+
+export function fetchSiteOk(req: IncomingMessage): boolean {
+  const site = req.headers['sec-fetch-site'];
+  return site === undefined || site === 'same-origin' || site === 'none';
+}
+
+/** Same-origin check for state-changing calls: the Origin must be a host this server answers to. */
+export function originMatches(req: IncomingMessage, extra: readonly string[]): boolean {
+  const o = req.headers.origin;
+  if (!o || !fetchSiteOk(req)) return false;
+  const port = req.socket.localPort;
+  if (o === `http://127.0.0.1:${port}` || o === `http://localhost:${port}`) return true;
+  if (!extra.length) return false;
+  let u: URL;
+  try {
+    u = new URL(o);
+  } catch {
+    return false;
+  }
+  if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.origin !== o) return false;
+  return extra.some((e) => u.host === e || (!/:\d+$/.test(e) && u.host === `${e}:${port}`));
+}
+
+const digest = (s: string) => createHash('sha256').update(s, 'utf8').digest();
+
+export interface ServerConfig {
+  host: string;
+  port: number;
+  allowedHosts: string[];
+  passphrase?: string;
+  dataDir: string;
+  remote: boolean;
+}
+
+/** Resolves SILLYNEXUS_* settings. `get` reads a name from the environment (or .env.local). Throws on unsafe config. */
+export function resolveConfig(get: (name: string) => string | undefined): ServerConfig {
+  const host = get('SILLYNEXUS_HOST')?.trim() || '127.0.0.1';
+  const port = Number(get('PORT') ?? 5173);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('PORT must be a number between 0 and 65535.');
+  const allowedHosts = parseAllowedHosts(get('SILLYNEXUS_ALLOWED_HOSTS'));
+  const passphrase = get('SILLYNEXUS_PASSPHRASE') || undefined;
+  const dataDir = get('SILLYNEXUS_DATA_DIR')?.trim() || 'data';
+  const remote = !isLoopback(host) || allowedHosts.length > 0;
+  if (remote && !passphrase) {
+    throw new Error('Remote access (SILLYNEXUS_HOST not loopback or SILLYNEXUS_ALLOWED_HOSTS set) requires SILLYNEXUS_PASSPHRASE.');
+  }
+  if (passphrase !== undefined && passphrase.length < MIN_PASSPHRASE) {
+    throw new Error(`SILLYNEXUS_PASSPHRASE must be at least ${MIN_PASSPHRASE} characters.`);
+  }
+  return { host, port, allowedHosts, passphrase, dataDir, remote };
+}
+
+export function checkPassphrase(given: string, expected: string): boolean {
+  return timingSafeEqual(digest(given), digest(expected));
+}
+
+export class SessionStore {
+  private readonly sessions = new Map<string, number>();
+  private readonly ttl: number;
+  private readonly max: number;
+
+  constructor(ttl = SESSION_TTL_MS, max = 1000) {
+    this.ttl = ttl;
+    this.max = max;
+  }
+
+  create(now = Date.now()): string {
+    this.prune(now);
+    if (this.sessions.size >= this.max) {
+      const oldest = this.sessions.keys().next().value;
+      if (oldest !== undefined) this.sessions.delete(oldest);
+    }
+    const token = randomBytes(32).toString('base64url');
+    this.sessions.set(token, now + this.ttl);
+    return token;
+  }
+
+  /** Sliding expiry: a valid session is extended on each use. */
+  verify(token: string | undefined, now = Date.now()): boolean {
+    if (!token) return false;
+    const exp = this.sessions.get(token);
+    if (exp === undefined) return false;
+    if (exp <= now) {
+      this.sessions.delete(token);
+      return false;
+    }
+    this.sessions.delete(token);
+    this.sessions.set(token, now + this.ttl);
+    return true;
+  }
+
+  delete(token: string | undefined): void {
+    if (token) this.sessions.delete(token);
+  }
+
+  private prune(now: number): void {
+    for (const [t, exp] of this.sessions) if (exp <= now) this.sessions.delete(t);
+  }
+}
+
+/** Counts failed logins per client address in a fixed window. */
+export class RateLimiter {
+  private readonly hits = new Map<string, { count: number; start: number }>();
+  private readonly limit: number;
+  private readonly windowMs: number;
+
+  constructor(limit = 5, windowMs = 60_000) {
+    this.limit = limit;
+    this.windowMs = windowMs;
+  }
+
+  blocked(key: string, now = Date.now()): boolean {
+    const h = this.hits.get(key);
+    if (!h) return false;
+    if (now - h.start >= this.windowMs) {
+      this.hits.delete(key);
+      return false;
+    }
+    return h.count >= this.limit;
+  }
+
+  fail(key: string, now = Date.now()): void {
+    const h = this.hits.get(key);
+    if (!h || now - h.start >= this.windowMs) {
+      if (this.hits.size > 10_000) this.hits.clear();
+      this.hits.set(key, { count: 1, start: now });
+    } else h.count++;
+  }
+
+  reset(key: string): void {
+    this.hits.delete(key);
+  }
+}
+
+export function readCookie(req: IncomingMessage, name: string): string | undefined {
+  const raw = req.headers.cookie;
+  if (!raw) return undefined;
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    if (part.slice(0, i).trim() === name) return part.slice(i + 1).trim() || undefined;
+  }
+  return undefined;
+}
+
+export function isSecureRequest(req: IncomingMessage): boolean {
+  if ((req.socket as { encrypted?: boolean }).encrypted) return true;
+  // X-Forwarded-Proto is only trusted from a proxy on this machine (tailscale serve, cloudflared).
+  const peer = (req.socket.remoteAddress ?? '').replace(/^::ffff:/, '');
+  if (peer !== '127.0.0.1' && peer !== '::1') return false;
+  const xf = req.headers['x-forwarded-proto'];
+  const v = Array.isArray(xf) ? xf[0] : xf;
+  return (v ?? '').split(',')[0]?.trim().toLowerCase() === 'https';
+}
+
+export function sessionCookie(req: IncomingMessage, token: string, maxAgeMs = SESSION_TTL_MS): string {
+  const parts = [`${SESSION_COOKIE}=${token}`, 'HttpOnly', 'SameSite=Strict', 'Path=/', `Max-Age=${Math.floor(maxAgeMs / 1000)}`];
+  if (isSecureRequest(req)) parts.push('Secure');
+  return parts.join('; ');
+}
+
+export function clearedCookie(req: IncomingMessage): string {
+  return sessionCookie(req, '', 0);
+}

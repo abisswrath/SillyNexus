@@ -1,0 +1,289 @@
+import type { ChatMessage, Mechanics, Settings, Story, Swipe, Turn, TurnStats } from './types.ts';
+import type { RunOptions, RunResult, Transport } from './runTurn.ts';
+import { joinReasoning, pruneSnapshots, restoreSnapshot, runLoop, sumUsage, swipeOf } from './runTurn.ts';
+import { buildRequest, firstDiff, liveFrom, prefixHash, render } from './prompts.ts';
+import { clone, takeSnapshot } from './factory.ts';
+import { statsFromRounds, turnStats as computeTurnStats } from './stats.ts';
+import { mechanicsOn, setStatus } from './mechanics/index.ts';
+
+export const MAX_SWIPES = 20;
+
+/** Apply an I1 player edit (or surface its validation error) without a turn, receipt or inference. */
+export function applyPlayerSheetEdit(story: Story, edit: Mechanics | string): Story | string {
+  if (typeof edit === 'string') return edit;
+  const presence = new Map<string, boolean>();
+  for (const sheet of edit.sheets) {
+    const old = story.mechanics?.sheets.find((s) => s.id === sheet.id);
+    if (sheet.castId && (old?.castId !== sheet.castId || old?.status !== sheet.status)) presence.set(sheet.castId, sheet.status === 'active');
+  }
+  return { ...story, mechanics: edit, cast: story.cast.map((c) => presence.has(c.id) ? { ...c, present: presence.get(c.id)! } : c), updatedAt: Date.now() };
+}
+
+export function setCastPresence(story: Story, castId: string, present: boolean): Story | string {
+  if (!story.cast.some((c) => c.id === castId)) return 'That cast member is no longer in the story.';
+  let mechanics = story.mechanics;
+  if (mechanicsOn(story)) {
+    const sheet = story.mechanics.sheets.find((s) => s.castId === castId);
+    if (sheet && (sheet.status === 'active') !== present) {
+      const edit = setStatus(story.mechanics, sheet.id, present ? 'active' : 'absent');
+      if (typeof edit === 'string') return edit;
+      mechanics = edit;
+    }
+  }
+  return { ...story, ...(mechanics ? { mechanics } : {}), cast: story.cast.map((c) => c.id === castId ? { ...c, present } : c), updatedAt: Date.now() };
+}
+
+/** Aggregates provider-reported usage over all rounds of a turn. Unknown stays null. */
+export function turnStats(turn: Turn): TurnStats {
+  return computeTurnStats(turn);
+}
+
+/** Index is a live (not frozen) turn. */
+function isLive(story: Story, index: number): boolean {
+  return Number.isInteger(index) && index >= liveFrom(story) && index < story.turns.length;
+}
+
+function mirror(turn: Turn, s: Swipe): void {
+  turn.source = s.source === 'author' ? 'author' : 'api';
+  turn.narration = s.narration;
+  turn.reasoning = s.reasoning;
+  turn.toolEvents = s.toolEvents;
+  turn.exchange = s.exchange;
+  turn.rounds = s.rounds;
+  turn.usage = s.usage;
+  turn.model = s.model;
+  turn.stats = statsFromRounds(s.rounds);
+  turn.media = s.media;
+  if (s.receipts) turn.receipts = s.receipts;
+  else delete turn.receipts;
+}
+
+/** Keeps every authored alternative and at most MAX_SWIPES generated ones, dropping the oldest generated first. */
+export function evictSwipes(swipes: Swipe[]): void {
+  let generated = swipes.filter((s) => s.source !== 'author').length;
+  for (let i = 0; generated > MAX_SWIPES && i < swipes.length;) {
+    if (swipes[i]!.source === 'author') i++;
+    else {
+      swipes.splice(i, 1);
+      generated--;
+    }
+  }
+}
+
+/** True when the turn at `index` can be regenerated (latest live turn with a snapshot). */
+export function canRetry(story: Story, index: number): boolean {
+  return index === story.turns.length - 1 && isLive(story, index) && story.turns[index]!.snapshot !== null;
+}
+
+export function canRetryFrom(story: Story, index: number): boolean {
+  return isLive(story, index) && story.turns[index]!.snapshot !== null
+    && (index === story.turns.length - 1 || story.turns[index + 1]?.snapshot != null);
+}
+
+export function continuedText(previous: string, addition: string): string {
+  const prev = previous.replace(/\s+$/, '');
+  if (!addition) return prev;
+  const sep = /[.!?\u2026"'\u201d\u2019)*\]]$/.test(prev) ? '\n\n' : ' ';
+  return prev ? `${prev}${sep}${addition}` : addition;
+}
+
+/** Replaces a selected reply and its descendants atomically: a failed request leaves the original intact. */
+export async function retryFrom(story: Story, index: number, settings: Settings, transport: Transport, guidance = '', opts: RunOptions = {}): Promise<RunResult> {
+  if (!canRetryFrom(story, index)) return { ok: false, aborted: false, message: 'This turn has no retained snapshot or is covered by a frozen chapter.', requests: [] };
+  if (index === story.turns.length - 1) return retryLast(story, settings, transport, guidance, opts);
+  const base = clone(story);
+  base.turns = base.turns.slice(0, index + 1);
+  // The next turn captured exactly the state after the selected one.
+  const after = story.turns[index + 1]?.snapshot;
+  if (!after) return { ok: false, aborted: false, message: 'The state after this turn is no longer retained. Retry a newer turn.', requests: [] };
+  restoreSnapshot(base, after);
+  return retryLast(base, settings, transport, guidance, opts);
+}
+
+export function oocInput(draft: string): string {
+  const text = draft.trim();
+  return text ? `[OOC: ${text}]` : '';
+}
+
+/**
+ * Regenerates the latest turn from its pre-turn snapshot and stores the result as a new swipe
+ * (the previous narration stays as an earlier swipe). `guidance` makes it a retry+: an extra
+ * instruction appended only to this request's final user message, never to the cached prefix.
+ */
+export async function retryLast(story: Story, settings: Settings, transport: Transport, guidance = '', opts: RunOptions = {}): Promise<RunResult> {
+  const index = story.turns.length - 1;
+  if (!canRetry(story, index)) return { ok: false, aborted: false, message: 'Only the latest live turn can be retried.', requests: [] };
+  const old = story.turns[index]!;
+  const before = clone(story);
+  before.turns.pop();
+  restoreSnapshot(before, old.snapshot!);
+  const built = buildRequest(before, settings, old.kind === 'opening' ? null : old.input, {
+    playerRolls: old.playerRolls, advance: old.kind === 'continue' ? old.input : undefined,
+  });
+  if (!built.ok) return { ok: false, aborted: false, message: built.reason, requests: [] };
+  const first = built.body;
+  const g = guidance.trim();
+  if (g) {
+    const last = first.messages[first.messages.length - 1] as ChatMessage;
+    first.messages = [...first.messages.slice(0, -1), { ...last, content: `${last.content ?? ''}\n\n${render(story.prompts.retry, { guidance: g })}` }];
+  }
+  const r = await runLoop(before, first, transport, { ...opts, baseUrl: settings.baseUrl }, { sheets: built.sheets, playerInput: old.kind === 'action' ? old.input : null });
+  if (!r.ok) return r;
+  const work = r.work;
+  const now = Date.now();
+  const swipes = old.swipes?.length ? clone(old.swipes) : old.narration ? [swipeOf(old, '', takeSnapshot(story))] : [];
+  swipes.push({
+    narration: r.narration,
+    reasoning: r.reasoning,
+    toolEvents: [],
+    exchange: [],
+    rounds: r.rounds,
+    usage: sumUsage(r.rounds.map((x) => x.usage)),
+    model: r.model,
+    createdAt: now,
+    guidance: g,
+    after: takeSnapshot(work),
+    media: r.media,
+    ...(built.sheets ? { receipts: r.receipts } : {}),
+  });
+  evictSwipes(swipes);
+  const turn: Turn = {
+    ...clone(old),
+    source: opts.source ?? 'api',
+    prefixHash: prefixHash(first),
+    firstDiff: opts.prevBody ? firstDiff(opts.prevBody, first) : null,
+    swipes,
+    swipeIndex: swipes.length - 1,
+  };
+  mirror(turn, swipes[swipes.length - 1]!);
+  work.turns.push(turn);
+  pruneSnapshots(work.turns);
+  work.updatedAt = now;
+  return { ok: true, story: work, turn, requests: r.requests, lastBody: r.lastBody };
+}
+
+export function swipeUnavailableReason(story: Story, turnIndex: number, swipeIndex: number): string | null {
+  const t = story.turns[turnIndex];
+  const s = t?.swipes?.[swipeIndex];
+  if (!s || !Number.isInteger(swipeIndex) || turnIndex !== story.turns.length - 1 || !isLive(story, turnIndex)) return 'This version cannot be selected.';
+  if (!s.after && (s.receipts?.length || (!t?.snapshot && (story.mechanics || t?.receipts?.length)))) return "This version's state was not kept.";
+  return null;
+}
+
+export function selectSwipe(story: Story, turnIndex: number, swipeIndex: number): Story | null {
+  if (swipeUnavailableReason(story, turnIndex, swipeIndex)) return null;
+  const next = clone(story);
+  const turn = next.turns[turnIndex]!;
+  const chosen = turn.swipes![swipeIndex]!;
+  mirror(turn, chosen);
+  turn.swipeIndex = swipeIndex;
+  if (chosen.after) restoreSnapshot(next, chosen.after);
+  else if (turn.snapshot) {
+    restoreSnapshot(next, turn.snapshot);
+    const present = chosen.openingId ? next.openings?.find((o) => o.id === chosen.openingId)?.present : undefined;
+    if (present) for (const c of next.cast) c.present = present.includes(c.id);
+  }
+  next.updatedAt = Date.now();
+  return next;
+}
+
+/** Asks the model to continue the latest narration; the continuation is appended to it. */
+export async function continueLast(story: Story, settings: Settings, transport: Transport, opts: RunOptions = {}): Promise<RunResult> {
+  const index = story.turns.length - 1;
+  if (!isLive(story, index) || index !== story.turns.length - 1) {
+    return { ok: false, aborted: false, message: 'Only the latest live reply can be extended.', requests: [] };
+  }
+  const built = buildRequest(story, settings, '', { continue: true });
+  if (!built.ok) return { ok: false, aborted: false, message: built.reason, requests: [] };
+  const first = built.body;
+  const old = story.turns[index]!;
+  if (!old.narration) return { ok: false, aborted: false, message: 'The reply was deleted; retry the turn instead.', requests: [] };
+  const r = await runLoop(story, first, transport, { ...opts, baseUrl: settings.baseUrl, mediaPrefix: old.narration },
+    { sheets: built.sheets, priorReceipts: old.receipts });
+  if (!r.ok) return r;
+  const work = r.work;
+  const turn = work.turns[index]!;
+  turn.narration = continuedText(turn.narration, r.narration);
+  turn.rounds = [...turn.rounds, ...r.rounds];
+  turn.usage = sumUsage(turn.rounds.map((x) => x.usage));
+  turn.reasoning = joinReasoning(turn.rounds);
+  turn.stats = statsFromRounds(turn.rounds);
+  turn.model = r.model;
+  turn.media = r.media;
+  if (built.sheets || turn.receipts) turn.receipts = r.receipts;
+  const si = turn.swipeIndex ?? -1;
+  const active = turn.swipes?.[si];
+  if (active) {
+    turn.swipes![si] = swipeOf(turn, active.guidance, takeSnapshot(work), active.createdAt, active);
+  } else if (built.sheets) {
+    turn.swipes = [swipeOf(turn, '', takeSnapshot(work))];
+    turn.swipeIndex = 0;
+  }
+  work.updatedAt = Date.now();
+  return { ok: true, story: work, turn, requests: r.requests, lastBody: r.lastBody };
+}
+
+/** Rewinds: removes turn `index` and every later turn, restoring the state from before `index`. */
+export function deleteFrom(story: Story, index: number): Story | null {
+  if (!isLive(story, index)) return null;
+  const snap = story.turns[index]!.snapshot;
+  if (!snap) return null;
+  const next = clone(story);
+  next.turns = next.turns.slice(0, index);
+  restoreSnapshot(next, snap);
+  next.updatedAt = Date.now();
+  return next;
+}
+
+/**
+ * Deletes only the narrator reply of turn `index`; the player's input stays in place with an empty reply.
+ * The latest turn with a snapshot also discards its effects. Turns without a player input (opening, Continue) are
+ * removed entirely so no phantom turn remains. Ledger spend is untouched and nothing is generated.
+ */
+export function deleteTurnOnly(story: Story, index: number): Story | null {
+  if (!isLive(story, index) || !story.turns[index]!.narration) return null;
+  const next = clone(story);
+  const turn = next.turns[index]!;
+  const latest = index === next.turns.length - 1;
+  const rewind = latest && !!turn.snapshot;
+  if (rewind) restoreSnapshot(next, turn.snapshot!);
+  if (turn.kind !== 'action') {
+    next.turns.splice(index, 1);
+  } else {
+    turn.narration = '';
+    turn.reasoning = null;
+    turn.toolEvents = [];
+    turn.exchange = [];
+    turn.rounds = [];
+    turn.usage = null;
+    turn.stats = null;
+    turn.model = null;
+    turn.prefixHash = null;
+    turn.firstDiff = null;
+    turn.source = 'api';
+    delete turn.swipes;
+    delete turn.swipeIndex;
+    delete turn.media;
+    // When later turns still depend on this state, its mechanical facts remain true without the prose.
+    if (rewind) delete turn.receipts;
+  }
+  next.updatedAt = Date.now();
+  return next;
+}
+
+/** Edits the player input and/or narration of turn `index` in place. */
+export function editTurn(story: Story, index: number, patch: { input?: string; narration?: string }): Story | null {
+  if (!isLive(story, index)) return null;
+  if (patch.narration !== undefined && !patch.narration.trim()) return null;
+  if (patch.input === undefined && patch.narration === undefined) return null;
+  const next = clone(story);
+  const turn = next.turns[index]!;
+  if (patch.input !== undefined && turn.kind === 'action') turn.input = patch.input;
+  if (patch.narration !== undefined) {
+    turn.narration = patch.narration;
+    const active = turn.swipes?.[turn.swipeIndex ?? -1];
+    if (active) active.narration = patch.narration;
+  }
+  next.updatedAt = Date.now();
+  return next;
+}

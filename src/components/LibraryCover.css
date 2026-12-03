@@ -1,0 +1,14 @@
+.jacket-art, .jacket-bookplate { display: block; width: 100%; height: 100%; }
+.jacket-art { object-fit: cover; object-position: center; }
+.jacket-bookplate {
+  --cloth: #412735; --foil: #f0bf97;
+  position: relative; display: grid; place-items: center; overflow: hidden;
+  color: var(--foil); background: linear-gradient(90deg, #0004, transparent 9%, #fff1 10%, transparent 13%), var(--cloth);
+}
+.jacket-bookplate.tone-1 { --cloth: #243d3c; --foil: #c4dbb8; }
+.jacket-bookplate.tone-2 { --cloth: #303754; --foil: #cfcef1; }
+.jacket-bookplate.tone-3 { --cloth: #4a362c; --foil: #e9c990; }
+.jacket-bookplate svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: .8; opacity: .63; }
+.jacket-bookplate .plate-emblem { fill: currentColor; }
+.jacket-monogram { margin-inline-start: 9%; font: 500 clamp(1.7rem, 3.2vw, 3.6rem)/1 var(--serif); letter-spacing: -.025em; }
+.library-cover-setting > p { margin: 5px 0 0; max-width: 62ch; }

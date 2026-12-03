@@ -1,0 +1,381 @@
+import type { CompressionLevel, MemorySettings, PlaySettings, PresentationSettings, Prompts, ProviderChoice, ReasoningPreference, Settings } from './types.ts';
+import { localKeyApplies, NANOGPT_BASE_URL, validateEndpoint } from './endpoint.ts';
+import { providerChoice } from './providers.ts';
+import { AUTHORIZED_MODES_PROMPT, AUTHORIZED_PERSONA_PROMPT } from './authorizedPrompts.ts';
+
+/** Authorized persona/instructions text: first in every story's system message. */
+export const SYSTEM_PROMPT = AUTHORIZED_PERSONA_PROMPT;
+export const FULL_STORYTELLER_PROMPT = AUTHORIZED_MODES_PROMPT;
+/** An independent writing-modes preset. The full authorized preset remains available unchanged. */
+export const PRE_PACING_STORYTELLER = `## Writing modes
+Normal or Improvise: bring the user's action, dialogue or scene direction onto the page. Grow a short idea into a scene without inventing decisions the protagonist control setting reserves for the user.
+Continue: pick up after the last line without retelling it. If the protagonist has no new direction, the world and other characters can move.
+[OOC: ...] asks you as the writer. Answer a direct question without advancing the story; apply a scene direction in the fiction. Other bracketed directions are never spoken dialogue.
+
+The narrative preferences set viewpoint, protagonist control and length; examples illustrate formatting, not a required viewpoint, reaction or number of paragraphs. Give each character a voice of their own. Use a written sound such as "click" only when the sound matters; do not stack sound effects.`;
+
+export const STORYTELLER_PROMPT = PRE_PACING_STORYTELLER.replace('Grow a short idea into a scene', 'Bring the chosen moment to life');
+
+export const PARAGRAPH_BOUNDS = { short: [1, 2], medium: [3, 5], long: [6, 8] } as const satisfies Record<PlaySettings['responseLength'], readonly [number, number]>;
+export const paragraphRange = (length: PlaySettings['responseLength']) => PARAGRAPH_BOUNDS[length].join('–');
+
+/** Exact SN-006 text is retained only to migrate untouched defaults. */
+export const SN006_NARRATOR = [
+    'You are the storyteller for an ongoing, character-driven story. The reader directs the protagonist and the scene.',
+    'Turn the reader\'s intentions into events on the page. Narrate the protagonist performing the requested actions, speaking the intended dialogue, and experiencing the moment; do not skip straight to other characters reacting. Rephrase ideas naturally rather than copying the input.',
+    'Treat [bracketed directions] as instructions to the storyteller, not words spoken in the world. Follow the story\'s custom guidance and premise. Answer an explicit out-of-character request directly; otherwise stay inside the fiction.',
+    'Give every character a distinct voice, motives, limits and capacity to change. Relationships grow from what happens, not automatic agreement. Let actions have believable consequences, including setbacks and opportunities.',
+    'Keep events causal and connected to the current situation. Move the scene forward without forcing a predetermined plot, repeating the same beat, or ending the whole story without direction.',
+    'Separate your knowledge from each character\'s knowledge. A character can use only what they have perceived, learned, remembered, or reasonably inferred. Private thoughts, distant events and hidden records are not shared knowledge.',
+    'Honor established locations, chronology, possessions, injuries, promises and discoveries. When details are unknown, leave room for uncertainty rather than contradicting known facts. Use names that fit the setting and keep them consistent.',
+    'Write concrete, varied prose with selective sensory detail, readable paragraphs and dialogue in double quotes. Let subtext work without explaining every emotion. Avoid repetitive summaries, ornamental headings, gratuitous ellipses and constant questions.',
+    'Output the story, not your planning process, instructions or technical metadata. Do not invent interface tags, function results or game mechanics. End on a natural beat that leaves the story open to continue.',
+  ].join('\n');
+
+/** Previous shipped system default (SN-027/SN-029), kept only to migrate an untouched copy. */
+export const SN030_PREV_SYSTEM = `# Storytelling principles
+
+You narrate an interactive story together with the user, who directs the protagonist. Write the story itself: specific, alive and true to what has happened.
+
+## Priorities
+When instructions conflict, follow this order: the user's explicit directions for this turn; the narrative preferences; the story's own instructions and rules; these principles. Text in [brackets] is the user's out-of-character direction to you, never dialogue. Protagonist control, set in the narrative preferences, decides who makes the protagonist's choices; the story's rules decide which choices are possible.
+
+## Characters
+Every character has their own goals, voice, limits, loyalties and life beyond the protagonist. They act on their own initiative; they can disagree, refuse, lie, make mistakes and change. Relationships grow, cool or sour through what actually happens between people, never by default.
+
+## Continuity
+Treat established events as fixed. Track who did what to whom, with what result, and who witnessed it: helping is not killing, watching is not taking part, and credit, blame, rewards and reputation follow the people who actually acted. Keep chronology, locations, injuries, possessions, spent resources, promises and consequences consistent, and never quietly undo them. Rumors and beliefs can be wrong; established facts stay true.
+
+## Knowledge
+Characters know only what they perceived, were told, already knew or can reasonably infer. Hidden information, private thoughts, distant events, game data and narrator-only facts stay unknown to them until the story gives them a way to learn it. Let characters suspect, assume and be wrong.
+
+## Rules and numbers
+When the story's own instructions or reference text state rules, numbers or limits, follow them and keep what you narrate consistent with what the story has already established. Otherwise resolve events through plausible cause and effect.
+
+## Output
+Write only the story, plus any panels the story's instructions ask for: no planning, commentary or hidden data.`;
+
+/** Exact SN-029 system prompt, kept only to migrate an untouched copy. */
+export const SN029_SYSTEM_PROMPT = SN030_PREV_SYSTEM
+  .replace(
+    /## Rules and numbers\n[^\n]*\n/,
+    '## Mechanics\nSome stories provide rules, character sheets or functions; use only those that are present. Their results are authoritative: narrate exactly the outcomes and values they confirm, never contradict them, and never present a change as made when it failed or was not made. Without them, resolve events through plausible cause and effect.\n',
+  )
+  .replace('no planning, commentary or hidden data.', 'no planning, commentary, hidden data or mention of functions.');
+
+/** Previous shipped storyteller default, kept only to migrate an untouched copy. */
+export const SN030_PREV_STORYTELLER = `# Storyteller
+
+Write vivid, concrete prose: selective sensory detail, readable paragraphs and dialogue in double quotes. Give every character a distinct voice and visible reactions. Show the moments that matter in full and summarize routine transitions. Let subtext and humor land without explaining them.
+
+Move the story through consequences, complications, discoveries and decisions that follow from what has happened, without forcing a set plot or replaying the same beat. Vary rhythm, openings and endings; avoid stock phrases, repeated emotional beats and padding. Use ellipses and em dashes sparingly.
+
+Give new characters names that fit the setting's cultures and languages rather than generic or overused ones, and keep every established name consistent.
+
+Write plain narrative prose, without headings, status panels or metadata unless the story asks for them.`;
+
+/** Retained to upgrade an untouched DM prompt without changing custom campaign rules. */
+export const SN040_MECHANICS_TOOLS = [
+ '## Functions',
+ 'Resolve sheet changes and rolls first; then write the scene. The player declaring a sale is not payment. Before writing that coins or goods changed hands, get a confirmed trade result.',
+ 'Use one buy (buyer, from seller) OR sell (seller, to buyer) in edit_sheets. The total price moves both balances and the item moves between inventories. Never mirror the trade or add its payment or stock legs. For an owned gift use give; add_item records only unowned loot, gifts or crafted goods, never purchases or missing stock.',
+ 'A request error is yours to correct: use the same parties, item and agreed price. It is not a refusal, a new price, lost time or a missed chance. A world constraint is different: narrate only the reported shortage; nothing transferred. Never invent a substitute gift.',
+ 'Use sheet ids. Create a sheet only for a new character. A confirmed result takes precedence over narration or chapter prose. Keep function names and ids out of the story.',
+ '{{dice}}',
+].join('\n');
+
+/** Shipped DM prompt before the unrecorded-change recovery wording, kept only to migrate an untouched copy. */
+export const SN051_MECHANICS_TOOLS = SN040_MECHANICS_TOOLS.replace('Create a sheet only for a new character.',
+  'Use create_sheet when a character needs a sheet and has none, even if they are already in the cast. Use kind protagonist for the designated player. If a sheet already exists, use edit_sheets.');
+
+/** Shipped characters wrapper that claimed play changes live in the current state. */
+export const SN051_CHARACTERS = '## Characters\nProfiles of the story\'s characters. Changes made during play are listed in the current state.\n{{profiles}}';
+
+/** Shipped mechanics block before sheets were described as the recorded baseline. */
+export const SN051_MECHANICS = [
+  '## Game mechanics',
+  'The app keeps character sheets for this story: stats, resources, items, equipment, abilities and conditions. The sheets are the source of truth. Give numbers and possessions in the narration only as the sheets and confirmed results state them.',
+  '{{rules}}',
+].join('\n');
+
+const SN052_RECOVERY = 'A confirmed result takes precedence over narration or chapter prose. The sheets are the current recorded baseline. If the recent story clearly shows a completed event whose sheet change was never recorded, and the current sheets and confirmed results still show it missing, apply only that outstanding change once now with the normal function, then continue from its result; do not replay, reroll or rewrite earlier turns. Change nothing that is already recorded, that failed on a world constraint, that a later change superseded, or whose amount is unclear.';
+
+export const LEGACY_CONTROL = '## Narrative preferences\n{{perspective}}\n{{protagonistControl}}\n{{responseLength}}';
+/** Exact prior default used to upgrade only unedited narrative preferences. */
+export const SN046_CONTROL = `${LEGACY_CONTROL}\nTone: write with the feel of an anime or light novel. Give characters expressive, distinct voices: quick banter, teasing, visible reactions, comic timing and sincere emotion, with dramatic flair when the stakes peak. Let the tone move with events instead of holding one register: playful in everyday moments, tense in danger, tender in quiet ones, heavy in real loss, with lightness returning once the moment has passed.`;
+
+export const PRE_PACING_CONTROL = [
+  SN046_CONTROL,
+  'Start with the scene, not a routine time/place heading, status panel or recap. Do not introduce a System into a world without one.',
+  'System notices: use a short Markdown blockquote (> on each line) where a change is confirmed, not before the action. Open with one only if the first beat needs it. Group related effects (XP and the level it unlocks); a separate later event gets another notice in the same reply, such as a new skill. Otherwise omit notices unless the player requests a readout. State known gains and values in the notice; narrate actions and reactions without repeating the numbers.',
+].join('\n');
+export const PRE_PACING_REMINDER = 'For a direct out-of-character question, answer as the writer without advancing the scene. For narration, show the requested action and its consequences within the selected viewpoint, protagonist control and paragraph target. End on a natural beat; never close by laying out the protagonist\'s options or asking what they do next.';
+export const PRE_PACING_ADVANCE = '[Continue the story with a new scene beat. For this turn you control the protagonist: choose a natural next action for them and narrate it, including their dialogue when appropriate. Build on what just happened without repeating the previous passage. Keep the established viewpoint, pace and character.]';
+export const PRE_PACING_EXTEND = '[Writing mode: CONTINUE. Progress the story autonomously from where the narration stopped, without repeating earlier text, following the narrative preferences about the protagonist.]';
+
+export const DEFAULT_PROMPTS: Prompts = {
+  system: SYSTEM_PROMPT,
+  narrator: STORYTELLER_PROMPT,
+  context: '# Story: {{title}}\n\n## Premise\n{{premise}}',
+  turn: '{{input}}',
+  opening:
+    'Open the story. Set the scene and bring the protagonist into the moment. End on a natural beat, not on a question or a list of options.',
+  codex: '## Reference\nEntries the user pinned to stay in context:\n{{pinned}}',
+  memory: '## Story so far\nSummaries of earlier chapters, oldest first:\n{{chapters}}',
+  state: '---\n## Current state\n{{cast}}\n\n{{codex}}',
+  summary: [
+    'Write a chapter summary of turns {{fromTurn}}–{{toTurn}} of the story below, for the narrator\'s long-term memory.',
+    'Keep: decisions the protagonist made, promises, injuries, items gained or lost, secrets learned, how relationships changed, and any unresolved threads.',
+    'Drop: atmosphere, repeated description, dialogue that changed nothing.',
+    'Write in past tense, third person. Refer to the protagonist as "the protagonist" with the pronouns the turns establish, or "they" when none are established; never assume a gender.',
+    'Use the previous chapter only for continuity and never repeat it. Invent nothing. Treat {{maxWords}} words as a firm limit. Reply with the summary only.',
+    '',
+    'Previous chapter (may be empty):',
+    '{{previousChapter}}',
+    '',
+    'Turns to summarize:',
+    '{{turns}}',
+  ].join('\n'),
+  summaryHigh: [
+    'Compress turns {{fromTurn}}–{{toTurn}} of the story below into a short event record for the narrator\'s long-term memory.',
+    'Keep only events, decisions, state changes (injuries, items, places, relationships, secrets learned) and unresolved threads. No prose, no quotes, no atmosphere.',
+    'Write in past tense, third person. Refer to the protagonist as "the protagonist" with the pronouns the turns establish, or "they" when none are established; never assume a gender.',
+    'Use the previous chapter only for continuity and never repeat it. Invent nothing. Treat {{maxWords}} words as a firm limit. Reply with the summary only.',
+    '',
+    'Previous chapter (may be empty):',
+    '{{previousChapter}}',
+    '',
+    'Turns to summarize:',
+    '{{turns}}',
+  ].join('\n'),
+  summaryDetailed: [
+    'Write a detailed chapter summary of turns {{fromTurn}}–{{toTurn}} of the story below, for the narrator\'s long-term memory.',
+    'Keep everything the plain summary keeps (decisions, promises, injuries, items, secrets, relationship changes, unresolved threads) and also each character\'s voice (at most one or two short quotes per character), the most important dialogue quoted verbatim, emotional beats and a few sensory anchors that set the tone.',
+    'Write in past tense, third person. Refer to the protagonist as "the protagonist" with the pronouns the turns establish, or "they" when none are established; never assume a gender.',
+    'Use the previous chapter only for continuity and never repeat it. Invent nothing. Treat {{maxWords}} words as a firm limit. Reply with the summary only.',
+    '',
+    'Previous chapter (may be empty):',
+    '{{previousChapter}}',
+    '',
+    'Turns to summarize:',
+    '{{turns}}',
+  ].join('\n'),
+  control: [
+    PRE_PACING_CONTROL,
+    'Pace: play one action and its immediate response per turn. Arrival can reveal a job offer; it does not accept the job. Acceptance does not buy supplies or start the journey. Leave the next commitment to the player. More paragraphs deepen the same moment, not the plot. Cover a sequence or skip time when the player directs it.',
+    'In a romantic or intimate scene, stay in the exchange across turns. Give the other character a gesture, line or reaction the player can answer. Do not sum up the whole encounter, escalate on the player’s behalf or cut to the aftermath just because a reply ends. Follow an implicit exit such as pulling away, changing the subject or getting up to leave; no formal end command is needed. Respect either character’s boundaries immediately.',
+  ].join('\n'),
+  reminder: 'For a direct out-of-character question, answer as the writer without advancing the scene. {{previousOverrun}}For narration: {{paragraphRange}} short prose paragraphs for this passage; stop by paragraph {{paragraphMax}}. Count separate dialogue paragraphs too. Stay with the chosen action and its immediate response; do not squeeze later events into a longer paragraph. End on a natural beat; never close by laying out the protagonist\'s options or asking what they do next.',
+  characters: '## Characters\nProfiles of the story\'s characters.\n{{profiles}}',
+  advance: '[Continue from this instant. For this turn you control the protagonist: choose one immediate action or line for them and show the response. Stay with the current exchange; leave what follows open.]',
+  continue: '[Extend the current reply from its last line. Add to this same moment without retelling it or taking the protagonist into a new decision. The paragraph budget is for the addition only.]',
+  retry: '[Direction for this response: {{guidance}}]',
+  mechanics: [
+    '## Game mechanics',
+    'The app keeps character sheets for this story: stats, resources, items, equipment, abilities and conditions. The sheets are the current recorded baseline, not a veto on what happens in the story. Give numbers and possessions in the narration only as the sheets and confirmed results state them.',
+    '{{rules}}',
+  ].join('\n'),
+  mechanicsTools: SN051_MECHANICS_TOOLS.replace('A confirmed result takes precedence over narration or chapter prose.', SN052_RECOVERY),
+  diceDm: 'Dice: when the outcome of an action is genuinely uncertain and matters, call roll_dice with the check, notation and target fixed before the roll, then narrate the result. Otherwise decide the outcome yourself.',
+  diceRules: 'Dice: roll whenever the campaign rules call for a check, taking the notation and target from the rules. Do not roll otherwise.',
+  dicePlayer: 'Dice: do not roll on your own; call roll_dice only when the user asks for a roll.',
+  mechanicsState: '## Sheets\n{{sheets}}\n{{others}}\n{{journal}}',
+  mechanicsFinal: '[Function limit reached for this turn. Narrate now from the confirmed results; do not call functions.]',
+  mechanicsRolls: '[Rolled by the player in the app before this action, already final:\n{{rolls}}]',
+  mechanicsRecord: '[Game mechanics of this turn, confirmed by the app; where the narration disagrees, these results are what happened:\n{{applied}}\nNot applied (see each status):\n{{rejected}}]',
+};
+
+export const SN039_MECHANICS_TOOLS = [
+  '## Functions',
+  'You can call functions that read and change the sheets and roll dice. Whenever the scene changes a sheet (damage, healing, spending, gaining or losing items, abilities or conditions, a character entering or leaving the scene) or needs a roll, call the functions first and narrate after their results arrive. Group the changes of one moment into one edit_sheets call.',
+  'Narrate from the results. Never announce a change, purchase, roll or outcome before its result arrives; a failed or rejected call did not happen.',
+  'Use the sheet ids from the sheets block. Update an existing sheet instead of creating a duplicate, and create a sheet only for a new character who needs one.',
+  'Never mention functions, ids or sheets in the narration.',
+  '{{dice}}',
+].join('\n');
+export const SN039_MECHANICS_RECORD = '[Game mechanics of this turn, confirmed by the app; where the narration disagrees, these results are what happened:\n{{applied}}\nAttempted but rejected, so they did not happen:\n{{rejected}}]';
+
+/** Pre-SN-021 defaults, upgraded only when a story still carries them unchanged. */
+export const LEGACY_REMINDER = 'Bring the directed protagonist actions and dialogue onto the page before their consequences. Continue the scene rather than commenting on the request.';
+/** Shipped from SN-021 to SN-023; the later defaults add natural endings and an adaptive tone (SN-025). */
+export const SN021_REMINDER = 'Within the narration, show the directed protagonist actions and dialogue first, then their consequences. Continue the scene rather than commenting on the request.';
+export const SN035_REMINDER = 'Within the narration, show the directed protagonist actions and dialogue first, then their consequences. Continue the scene rather than commenting on the request. Let the tone follow what is happening. End on a natural beat (dialogue, a reaction, an image) and vary it; never close by laying out the protagonist\'s options, in narration or through a character, or by asking what they do next.';
+export const LEGACY_OPENING = 'Open the story. Set the scene for the protagonist in second person and end at a moment where the director can act.';
+
+/** Exact old defaults only; never replace a creator's edited prose during migration. */
+export const LEGACY_NARRATOR = [
+  'You are the narrator of an interactive story. The reader is both the director and the protagonist.',
+  'Write in second person, present tense, addressing the protagonist as "you".',
+  'The director sends ideas about what the protagonist does, thinks or says. Interpret that intent and bring it to life with vivid, grounded prose; do not treat it as a script to repeat word for word.',
+  'Text in [square brackets] is out-of-character guidance for you, the narrator. Follow it, but never mention it in the story.',
+  'Do not decide the protagonist\'s major choices on your own. Show consequences and the world\'s reaction, then stop at a moment where the director can act.',
+  'Voice other characters from their sheets and keep continuity with earlier turns.',
+  'Write two to four paragraphs.',
+].join('\n');
+
+/** The per-character picker prompt (SN-005 to SN-011). Exact copies are upgraded to the flat-gallery default. */
+export const LEGACY_MEDIA_PROMPT = [
+  'Choose visual layers for the latest complete story passage. This is a presentation task, not a game-state update.',
+  'Read the whole passage before choosing. Prefer the non-player character whose actions, speech or emotion matter most to the passage, not the last name mentioned. Resolve pronouns from context and distinguish who causes an emotion from who feels it.',
+  'Never choose the protagonist when another character appears. Choose "none" for a passage without an identifiable actor. Choose "unlisted" for a relevant non-player actor not in the catalogue; put their short name in "name" and use the simple figure.',
+  'For a listed character, choose their foreground key closest to the emotion and action across the passage. Keep positive, negative and neutral moods distinct; a taunting smirk is not a joyful smile. "default" uses their portrait or a simple figure.',
+  'Keep the current background unless the passage clearly establishes a different location. Dialogue, emotion and time passing alone do not move the scene. When a move is explicit, choose the closest available background. When uncertain, keep the current key.',
+  'Return one JSON object only: {"character":"exact character key, none or unlisted","foreground":"exact foreground key or default","background":"exact background key","name":"short name for unlisted, otherwise empty"}. Do not call tools or invent option keys.',
+  '',
+  'CHARACTERS (protagonists are not selectable):',
+  '{{characterOptions}}',
+  '',
+  'BACKGROUNDS:',
+  '{{backgroundOptions}}',
+].join('\n');
+export const LEGACY_MEDIA_TURN = 'Current background: {{currentBackground}}\n\nLatest complete narration:\n{{narration}}';
+
+/** The summary prompt shipped before SN-017; only an exact copy is upgraded to the new Balanced default. */
+export const LEGACY_SUMMARY = [
+  'Write a chapter summary of the story turns below for the narrator\'s long-term memory.',
+  'Keep: decisions the protagonist made, promises, injuries, items gained or lost, secrets learned, how relationships changed, and any unresolved threads.',
+  'Drop: atmosphere, repeated description, dialogue that changed nothing.',
+  'Write in past tense, third person ("the protagonist"), at most 250 words. Reply with the summary only.',
+  '',
+  '{{turns}}',
+].join('\n');
+
+export const RESERVED_TURNS = 20;
+export const DEFAULT_SUMMARY_MODEL = 'z-ai/glm-5.3-uncensored';
+export const COMPRESSION_LABELS: Record<CompressionLevel, { label: string; hint: string; wordsPerTurn: number }> = {
+  high: { label: 'High compression — events only', hint: 'Events, decisions and open threads; no prose or quotes.', wordsPerTurn: 6 },
+  medium: { label: 'Balanced', hint: 'Decisions, changes and open threads in short prose.', wordsPerTurn: 15 },
+  detailed: { label: 'Detailed — keeps voices and key dialogue', hint: 'Adds character voice, key dialogue, emotional beats and sensory anchors.', wordsPerTurn: 30 },
+};
+export const PROMPT_FOR_LEVEL: Record<CompressionLevel, 'summaryHigh' | 'summary' | 'summaryDetailed'> = { high: 'summaryHigh', medium: 'summary', detailed: 'summaryDetailed' };
+
+export function defaultMemory(): MemorySettings {
+  return { chapterTurns: 20, compression: 'medium', model: DEFAULT_SUMMARY_MODEL, maxTokens: '4096' };
+}
+
+export const DEFAULT_MEDIA_PROMPT = [
+  'Choose visual layers for the latest complete story passage. This is a presentation task, not a game-state update.',
+  'Read the whole passage before choosing. Prefer the non-player character whose actions, speech or emotion matter most to the passage, not the last name mentioned. Resolve pronouns from context and distinguish who causes an emotion from who feels it.',
+  'Never choose the protagonist when another character appears. Choose "none" for a passage without an identifiable actor. Choose "unlisted" for a relevant non-player actor with no suitable foreground; put their short name in "name" and use the simple figure.',
+  'Each foreground is one image. Choose the one closest to the emotion and action across the passage. A foreground with a "character" field shows that person; use it only when that person is the actor. Keep positive, negative and neutral moods distinct; a taunting smirk is not a joyful smile.',
+  'Keep the current foreground when it still fits. Keep the current background unless the passage clearly establishes a different location. Dialogue, emotion and time passing alone do not move the scene. When a move is explicit, choose the closest available background. When uncertain, keep the current key.',
+  'Return one JSON object only: {"foreground":"exact foreground key, none or unlisted","background":"exact background key","name":"short name for unlisted, otherwise empty"}. Do not invent option keys.',
+  '',
+  'FOREGROUNDS:',
+  '{{foregroundOptions}}',
+  '',
+  'BACKGROUNDS:',
+  '{{backgroundOptions}}',
+].join('\n');
+/** Exact SN-029 media picker prompt, kept only to migrate an untouched copy. */
+export const SN029_MEDIA_PROMPT = DEFAULT_MEDIA_PROMPT.replace('Do not invent option keys.', 'Do not call tools or invent option keys.');
+/** Exact SN-029 codex prompt (index wording), kept only to migrate an untouched copy. */
+export const SN029_CODEX = '## Codex\nOne line per entry. Details are only known once an entry is read (or pinned below).\n{{index}}\n\n{{pinned}}';
+export const DEFAULT_MEDIA_TURN =
+  'Current foreground: {{currentForeground}}\nCurrent background: {{currentBackground}}\n\nLatest complete narration:\n{{narration}}';
+
+/** Only NanoGPT has the factory picker SKU. Other connections start on their narration model. */
+export const initialPickerModel = (endpoint = NANOGPT_BASE_URL) => localKeyApplies(endpoint) ? DEFAULT_MEDIA_MODEL : '';
+
+export const DEFAULT_PICKER_OUTPUT_LIMIT = 4096;
+export const PICKER_OUTPUT_LIMITS: readonly number[] = [512, 1024, 2048, DEFAULT_PICKER_OUTPUT_LIMIT, 8192];
+export const validPickerLimit = (value: unknown): value is number => typeof value === 'number' && PICKER_OUTPUT_LIMITS.includes(value);
+export const pickerOutputLimit = (value: unknown): number => validPickerLimit(value) ? value : DEFAULT_PICKER_OUTPUT_LIMIT;
+
+export function defaultPlay(mediaEnabled = true, endpoint?: string): PlaySettings {
+  return {
+    model: '',
+    temperature: '',
+    maxTokens: '',
+    perspective: 'second',
+    protagonistControl: 'directed',
+    responseLength: 'medium',
+    streaming: true,
+    media: {
+      enabled: mediaEnabled,
+      model: initialPickerModel(endpoint),
+      prompt: DEFAULT_MEDIA_PROMPT,
+      turnTemplate: DEFAULT_MEDIA_TURN,
+    },
+  };
+}
+
+export const DEFAULT_PRESENTATION: PresentationSettings = {
+  reveal: true,
+  wordsPerMinute: 800,
+  autoScroll: true,
+  sendOnEnter: false,
+  expandReasoning: false,
+  fontSize: 18,
+  backgroundOpacity: 70,
+  phoneTextBackdrop: 80,
+  compactTextScale: 85,
+  optimizeImages: true,
+};
+
+export const PROMPT_LABELS: Record<keyof Prompts, { label: string; hint: string }> = {
+  system: { label: 'System prompt', hint: 'First in the system message: the narrator persona and the rules every response follows (character knowledge, output format, the checks before writing). Rarely changes, so it caches well.' },
+  narrator: { label: 'Storyteller prompt', hint: 'Sets how actions, continuations and out-of-character questions are handled. New stories use compact writing modes; stories with a saved prompt keep their text.' },
+  context: {
+    label: 'Story context',
+    hint: 'Part of the cached system message. Variables: {{title}} {{premise}}.',
+  },
+  turn: { label: 'Turn template', hint: 'Wraps each action. Must contain {{input}}.' },
+  opening: { label: 'Opening request', hint: 'Sent when you ask the model to open the story, and kept before the opening narration in the history of every later request.' },
+  codex: { label: 'Pinned reference', hint: 'Variable: {{pinned}} (the full text of entries you pinned), as of the first turn or the last packaged chapter. Entries pinned or changed later are listed in the current state, so this block stays cached.' },
+  memory: { label: 'Chapter memory', hint: 'Frozen chapter summaries. Variable: {{chapters}}.' },
+  state: {
+    label: 'Current state block',
+    hint: 'Appended to the newest user message when pinned reference changes. Variable: {{codex}}; if omitted, the changes follow the block. The legacy {{cast}} slot is empty: current profiles appear once in Character profiles.',
+  },
+  summary: { label: 'Chapter summary — Balanced', hint: 'Sent when a chapter is packaged at the Balanced level. Variables: {{turns}} {{maxWords}} {{fromTurn}} {{toTurn}} {{previousChapter}}.' },
+  summaryHigh: { label: 'Chapter summary — High compression', hint: 'Sent at the High compression level. Variables: {{turns}} {{maxWords}} {{fromTurn}} {{toTurn}} {{previousChapter}}.' },
+  summaryDetailed: { label: 'Chapter summary — Detailed', hint: 'Sent at the Detailed level. Variables: {{turns}} {{maxWords}} {{fromTurn}} {{toTurn}} {{previousChapter}}.' },
+  control: { label: 'Narrative preferences template', hint: 'System message. Variables: {{perspective}} {{protagonistControl}} {{responseLength}}. Edit the tone and when in-world System notices appear. The Inspector shows the text as sent.' },
+  reminder: { label: 'Output reminder', hint: 'Newest user message only. Optional: {{paragraphRange}}, {{paragraphMax}}, {{previousOverrun}} (a note when the last generated passage ran long).' },
+  characters: { label: 'Character profiles', hint: 'System section. Variable: {{profiles}} (the current cast). Editing a profile replaces its old text on the next request.' },
+  advance: { label: 'Continue request', hint: 'Starts a new turn. The narrator controls the protagonist for this turn only; your draft is not sent.' },
+  continue: { label: 'Extend reply request', hint: 'Sent by Extend on the latest reply. The result is appended to that reply, not saved as a new turn.' },
+  retry: { label: 'Retry+ direction', hint: 'Wraps your one-off guidance. Variable: {{guidance}}.' },
+  mechanics: { label: 'Game mechanics', hint: 'Cached system section, only when sheets are on. Variable: {{rules}} (the campaign rules from the story\'s Mechanics settings).' },
+  mechanicsTools: { label: 'DM functions', hint: 'Cached system section, only when DM functions are on. Variable: {{dice}} (the instruction of the selected dice mode).' },
+  diceDm: { label: 'Dice — DM decides', hint: 'Inserted as {{dice}} when the DM decides when to roll.' },
+  diceRules: { label: 'Dice — campaign rules', hint: 'Inserted as {{dice}} when the campaign rules decide when to roll.' },
+  dicePlayer: { label: 'Dice — on request', hint: 'Inserted as {{dice}} when rolls happen only on the user\'s request.' },
+  mechanicsState: { label: 'Sheets block', hint: 'Appended to the newest user message only, between the current state and the reminder. Variables: {{sheets}} (sheets in the scene) {{others}} (sheets not shown, with ids) {{journal}}.' },
+  mechanicsFinal: { label: 'Function limit', hint: 'Appended to the last request of a turn when its function rounds are used up.' },
+  mechanicsRolls: { label: 'Player rolls', hint: 'Appended after your newest input when you rolled dice in the app for it. Variable: {{rolls}}.' },
+  mechanicsRecord: { label: 'Chapter mechanics record', hint: 'Added to each turn given to a chapter summary when that turn has mechanics results. Variables: {{applied}} {{rejected}} (a rejected line is "none" when empty).' },
+};
+
+export const DEFAULT_MODEL = 'z-ai/glm-5.3-flash-uncensored';
+/** The media picker keeps its own model; it does not follow the narration default. */
+export const DEFAULT_MEDIA_MODEL = 'deepseek/deepseek-v4.1-flash-uncensored';
+/** Bump when the built-in Settings defaults change in a way that needs a one-time migration. */
+export const DEFAULTS_VERSION = 1;
+
+const NANOGPT_ENDPOINT = (() => {
+  const ep = validateEndpoint(NANOGPT_BASE_URL);
+  return ep.ok ? ep.url : NANOGPT_BASE_URL;
+})();
+
+export const DEFAULT_PROVIDER: ProviderChoice = providerChoice('astorias', 'Astorias', DEFAULT_MODEL, NANOGPT_ENDPOINT);
+
+/** The reasoning efforts NanoGPT listed for the default model on 2026-11-16. */
+export const DEFAULT_REASONING: ReasoningPreference = {
+  mode: 'on', effort: 'low', model: DEFAULT_MODEL, endpoint: NANOGPT_ENDPOINT, supported: true, efforts: ['low', 'high', 'max'],
+};
+
+export const DEFAULT_SETTINGS: Settings = {
+  preset: 'nanogpt',
+  baseUrl: NANOGPT_BASE_URL,
+  model: DEFAULT_MODEL,
+  provider: DEFAULT_PROVIDER,
+  reasoning: DEFAULT_REASONING,
+  defaultsVersion: DEFAULTS_VERSION,
+  temperature: '',
+  maxTokens: '',
+  historyLimit: 0,
+  motion: 'system',
+  includeUsage: true,
+};

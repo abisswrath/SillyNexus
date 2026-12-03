@@ -1,0 +1,4 @@
+.extra-prompt > summary { cursor: pointer; display: flex; gap: 0.6rem; align-items: baseline; }
+.extra-prompt .stack { margin-top: 0.75rem; }
+.extra-prompt textarea, .extra-option input[type='password'] { width: 100%; }
+.extra-option { padding: 0.5rem 0; }

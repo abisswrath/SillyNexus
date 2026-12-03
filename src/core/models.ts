@@ -1,0 +1,307 @@
+/**
+ * Provider model catalogue: typed descriptors, a tolerant parser and pure filter/sort helpers.
+ *
+ * Source of truth for NanoGPT fields: https://docs.nano-gpt.com/api-reference/endpoint/models
+ * (GET /api/v1/models?detailed=true). `pricing.prompt` / `pricing.completion` are USD per MILLION tokens
+ * (`pricing.unit === "per_million_tokens"`); cache prices are USD per 1,000 tokens and are converted here.
+ * Anything the provider does not state stays `null` (unknown). Unknown is never zero and never false.
+ */
+
+import { fmtSARate } from './spend.ts';
+import { REASONING_EFFORTS } from './types.ts';
+
+export const CAPABILITY_KEYS = [
+  'reasoning',
+  'toolCalling',
+  'vision',
+  'videoInput',
+  'audioInput',
+  'structuredOutput',
+  'pdfUpload',
+  'parallelToolCalls',
+  'batchApi',
+] as const;
+export type CapabilityKey = (typeof CAPABILITY_KEYS)[number];
+
+export const CAPABILITY_LABELS: Record<CapabilityKey, string> = {
+  reasoning: 'Reasoning',
+  toolCalling: 'Tools',
+  vision: 'Vision',
+  videoInput: 'Video input',
+  audioInput: 'Audio input',
+  structuredOutput: 'Structured output',
+  pdfUpload: 'PDF input',
+  parallelToolCalls: 'Parallel tools',
+  batchApi: 'Batch API',
+};
+
+/** `true`/`false` only when the provider said so; `null` means the provider did not say. */
+export type Capabilities = Record<CapabilityKey, boolean | null>;
+
+export interface ModelDescriptor {
+  id: string;
+  name: string;
+  ownedBy: string | null;
+  description: string | null;
+  /** Total window shared by input and output, in tokens. */
+  contextLength: number | null;
+  maxOutputTokens: number | null;
+  /** USD per 1,000,000 input tokens at the base (shortest-context) tier. */
+  inputPerM: number | null;
+  /** USD per 1,000,000 output tokens at the base tier. */
+  outputPerM: number | null;
+  /** USD per 1,000,000 cached input tokens, converted from the provider's per-1k figure. */
+  cacheReadPerM: number | null;
+  /** True when the provider lists higher prices above a context threshold (base prices are then a floor). */
+  tieredPricing: boolean;
+  capabilities: Capabilities;
+  inputModalities: string[] | null;
+  outputModalities: string[] | null;
+  reasoningEfforts: string[] | null;
+  subscriptionIncluded: boolean | null;
+  category: string | null;
+  providers?: string[];
+  openWeights?: boolean | null;
+  cacheWritePerM?: number | null;
+}
+
+export interface Catalog {
+  models: ModelDescriptor[];
+  /** Human-readable origin, e.g. a host name. Never contains credentials. */
+  source: string;
+  /** ISO timestamp of the fetch. */
+  fetchedAt: string;
+  priceUnit: 'USD per 1M tokens';
+  /** True when the provider only returned bare IDs (no prices/capabilities). */
+  basic: boolean;
+}
+
+export type CatalogErrorCode =
+  | 'invalid_endpoint'
+  | 'redirect_blocked'
+  | 'unauthorized'
+  | 'upstream_error'
+  | 'bad_upstream_response'
+  | 'too_large'
+  | 'timeout'
+  | 'unreachable'
+  | 'aborted';
+
+export type CatalogResult = { ok: true; catalog: Catalog } | { ok: false; code: CatalogErrorCode; message: string };
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+const bool = (v: unknown): boolean | null => (typeof v === 'boolean' ? v : null);
+const str = (v: unknown, max = 2000): string | null => (typeof v === 'string' && v.trim() ? v.slice(0, max) : null);
+const strList = (v: unknown): string[] | null => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 50) : null);
+
+/** Parses one catalogue entry; returns null when there is no usable id. */
+export function parseModel(raw: unknown): ModelDescriptor | null {
+  if (!isObj(raw)) return null;
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!id || id.length > 200) return null;
+
+  const cap = isObj(raw.capabilities) ? raw.capabilities : {};
+  const capabilities: Capabilities = {
+    reasoning: bool(cap.reasoning),
+    toolCalling: bool(cap.tool_calling),
+    vision: bool(cap.vision),
+    videoInput: bool(cap.video_input),
+    audioInput: bool(cap.audio_input),
+    structuredOutput: bool(cap.structured_output),
+    pdfUpload: bool(cap.pdf_upload),
+    parallelToolCalls: bool(cap.parallel_tool_calls),
+    batchApi: bool(cap.batch_api),
+  };
+
+  const p = isObj(raw.pricing) ? raw.pricing : {};
+  const currency = typeof p.currency === 'string' ? p.currency.trim().toUpperCase() : '';
+  const unit = typeof p.unit === 'string' ? p.unit.trim() : '';
+  // Explicit recognized currency AND unit required; a missing unit/currency is never assumed (custom providers may quote per token).
+  const priced = currency === 'USD' && unit === 'per_million_tokens';
+  // Provider cache price is per 1k tokens; only meaningful when the same explicit gate passes.
+  const cacheK = priced ? num(p.cacheReadInputPer1kTokens) : null;
+  const tiered = priced && (num(p.highContextThresholdTokens) !== null || num(p.firstContextThresholdTokens) !== null);
+
+  const arch = isObj(raw.architecture) ? raw.architecture : {};
+  const sub = isObj(raw.subscription) ? raw.subscription : {};
+
+  return {
+    id,
+    name: str(raw.name, 200) ?? id,
+    ownedBy: str(raw.owned_by, 100),
+    description: str(raw.description),
+    contextLength: num(raw.context_length),
+    maxOutputTokens: num(raw.max_output_tokens),
+    inputPerM: priced ? num(p.prompt) : null,
+    outputPerM: priced ? num(p.completion) : null,
+    cacheReadPerM: cacheK === null ? null : Math.round(cacheK * 1000 * 1e9) / 1e9,
+    tieredPricing: tiered,
+    capabilities,
+    inputModalities: strList(arch.input_modalities),
+    outputModalities: strList(arch.output_modalities),
+    reasoningEfforts: strList(raw.reasoning_efforts),
+    subscriptionIncluded: bool(sub.included),
+    category: str(raw.category, 60),
+    providers: strList(raw.providers) ?? [],
+    openWeights: bool(raw.open_weights),
+    cacheWritePerM: priced && num(p.cacheWriteInputPer1kTokens) !== null ? num(p.cacheWriteInputPer1kTokens)! * 1000 : null,
+  };
+}
+
+/** `openrouter` is chosen by the server only for the OpenRouter host; any other host keeps the default parser. */
+export type CatalogDialect = 'default' | 'openrouter';
+
+/** OpenRouter quotes USD per TOKEN as decimal strings; "-1" marks a variable-price router and stays unknown. */
+const perTokenToPerM = (v: unknown): number | null => {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN;
+  return Number.isFinite(n) && n >= 0 ? Math.round(n * 1e6 * 1e9) / 1e9 : null;
+};
+
+/**
+ * Parses one OpenRouter `GET /api/v1/models` entry (https://openrouter.ai/docs/api/api-reference/models).
+ * Reasoning metadata follows https://openrouter.ai/docs/guides/best-practices/reasoning-tokens:
+ * `supported_efforts` null = every gateway effort, omitted = no effort selection; `mandatory` = never offer Off.
+ * A non-mandatory model without listed efforts gets `['none']` so Off/On (no level) stay available.
+ */
+export function parseOpenRouterModel(raw: unknown): ModelDescriptor | null {
+  if (!isObj(raw)) return null;
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!id || id.length > 200) return null;
+  const params = Array.isArray(raw.supported_parameters) ? raw.supported_parameters.filter((x): x is string => typeof x === 'string') : null;
+  const has = (...names: string[]): boolean | null => (params ? names.some((n) => params.includes(n)) : null);
+  const arch = isObj(raw.architecture) ? raw.architecture : {};
+  const input = strList(arch.input_modalities);
+  const output = strList(arch.output_modalities);
+  const modality = (name: string): boolean | null => (input ? input.includes(name) : null);
+  const r = isObj(raw.reasoning) ? raw.reasoning : null;
+  const mandatory = r?.mandatory === true;
+  let efforts: string[] | null = null;
+  if (r) {
+    const listed = r.supported_efforts === null ? [...REASONING_EFFORTS] : Array.isArray(r.supported_efforts) ? r.supported_efforts : null;
+    if (listed) efforts = listed.filter((e): e is string => typeof e === 'string' && (REASONING_EFFORTS as readonly string[]).includes(e) && !(mandatory && e === 'none'));
+    else efforts = r.mandatory === false ? ['none'] : [];
+  }
+  const p = isObj(raw.pricing) ? raw.pricing : {};
+  const top = isObj(raw.top_provider) ? raw.top_provider : {};
+  const reasoningParam = has('reasoning');
+  return {
+    id,
+    name: str(raw.name, 200) ?? id,
+    ownedBy: id.includes('/') ? id.slice(0, id.indexOf('/')).slice(0, 100) || null : null,
+    description: str(raw.description),
+    contextLength: num(raw.context_length),
+    maxOutputTokens: num(top.max_completion_tokens),
+    inputPerM: perTokenToPerM(p.prompt),
+    outputPerM: perTokenToPerM(p.completion),
+    cacheReadPerM: perTokenToPerM(p.input_cache_read),
+    tieredPricing: Array.isArray(p.overrides) && p.overrides.length > 0,
+    capabilities: {
+      reasoning: r ? true : reasoningParam,
+      toolCalling: has('tools'),
+      vision: modality('image'),
+      videoInput: modality('video'),
+      audioInput: modality('audio'),
+      structuredOutput: has('structured_outputs', 'response_format'),
+      pdfUpload: modality('file'),
+      parallelToolCalls: null,
+      batchApi: null,
+    },
+    inputModalities: input,
+    outputModalities: output,
+    reasoningEfforts: efforts,
+    subscriptionIncluded: null,
+    category: null,
+    providers: [],
+    openWeights: null,
+    cacheWritePerM: perTokenToPerM(p.input_cache_write),
+  };
+}
+
+/** Parses an OpenAI-style `{ data: [...] }` list (basic, NanoGPT detailed or OpenRouter). Null when the shape is wrong. */
+export function parseModelList(json: unknown, source: string, fetchedAt: string, dialect: CatalogDialect = 'default'): Catalog | null {
+  if (!isObj(json) || !Array.isArray(json.data)) return null;
+  const parse = dialect === 'openrouter' ? parseOpenRouterModel : parseModel;
+  const seen = new Set<string>();
+  const models: ModelDescriptor[] = [];
+  for (const raw of json.data) {
+    const m = parse(raw);
+    if (!m || seen.has(m.id)) continue;
+    seen.add(m.id);
+    models.push(m);
+  }
+  const basic = models.length > 0 && models.every((m) => m.inputPerM === null && m.outputPerM === null && m.contextLength === null && CAPABILITY_KEYS.every((k) => m.capabilities[k] === null));
+  return { models, source, fetchedAt, priceUnit: 'USD per 1M tokens', basic };
+}
+
+export interface ModelFilter {
+  query?: string;
+  /** Only models whose provider metadata explicitly says `true` for every listed capability. */
+  require?: readonly CapabilityKey[];
+  /** Only models the provider says are included in a subscription. */
+  subscriptionOnly?: boolean;
+  creators?: readonly string[];
+  providers?: readonly string[];
+  categories?: readonly string[];
+  minContext?: number;
+  maxInputPrice?: number;
+  maxOutputPrice?: number;
+  cacheOnly?: boolean;
+  openWeightsOnly?: boolean;
+}
+
+/** Searches id, name, owner, category and description (all words must match). Unknown capability never matches a filter. */
+export function filterModels(models: readonly ModelDescriptor[], f: ModelFilter): ModelDescriptor[] {
+  const words = (f.query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+  const need = f.require ?? [];
+  return models.filter((m) => {
+    if (need.some((k) => m.capabilities[k] !== true)) return false;
+    if (f.subscriptionOnly && m.subscriptionIncluded !== true) return false;
+    if (f.creators?.length && !f.creators.includes(m.ownedBy ?? '')) return false;
+    if (f.providers?.length && !f.providers.some((p) => m.providers?.includes(p))) return false;
+    if (f.categories?.length && !f.categories.includes(m.category ?? '')) return false;
+    if (f.minContext !== undefined && (m.contextLength === null || m.contextLength < f.minContext)) return false;
+    if (f.maxInputPrice !== undefined && (m.inputPerM === null || m.inputPerM > f.maxInputPrice)) return false;
+    if (f.maxOutputPrice !== undefined && (m.outputPerM === null || m.outputPerM > f.maxOutputPrice)) return false;
+    if (f.cacheOnly && m.cacheReadPerM === null) return false;
+    if (f.openWeightsOnly && m.openWeights !== true) return false;
+    if (!words.length) return true;
+    const hay = `${m.id} ${m.name} ${m.ownedBy ?? ''} ${(m.providers ?? []).join(' ')} ${m.category ?? ''} ${m.description ?? ''}`.toLowerCase();
+    return words.every((w) => hay.includes(w));
+  });
+}
+
+export type SortKey = 'name' | 'inputPrice' | 'outputPrice' | 'context' | 'cachePrice' | 'outputLimit';
+export type SortDir = 'asc' | 'desc';
+
+const sortValue = (m: ModelDescriptor, k: Exclude<SortKey, 'name'>): number | null =>
+  k === 'inputPrice' ? m.inputPerM : k === 'outputPrice' ? m.outputPerM : k === 'cachePrice' ? m.cacheReadPerM : k === 'outputLimit' ? m.maxOutputTokens : m.contextLength;
+
+/** Stable sort. Numeric keys put unknown values last in both directions; ties fall back to name then id. */
+export function sortModels(models: readonly ModelDescriptor[], key: SortKey, dir: SortDir = 'asc'): ModelDescriptor[] {
+  const sign = dir === 'asc' ? 1 : -1;
+  const byName = (a: ModelDescriptor, b: ModelDescriptor) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+  return [...models].sort((a, b) => {
+    if (key === 'name') return sign * byName(a, b);
+    const x = sortValue(a, key);
+    const y = sortValue(b, key);
+    if (x === null && y === null) return byName(a, b);
+    if (x === null) return 1;
+    if (y === null) return -1;
+    return x === y ? byName(a, b) : sign * (x - y);
+  });
+}
+
+/** SillyArcane label for a catalogue rate in USD per 1M tokens (1 SA = 1 US cent); null -> "unknown". */
+export function formatPerM(v: number | null): string {
+  if (v === null) return 'unknown';
+  if (v === 0) return '0 SA/M (free)';
+  return fmtSARate(v);
+}
+
+export function formatTokens(v: number | null): string {
+  if (v === null) return 'unknown';
+  if (v >= 1_000_000) return `${Number((v / 1_000_000).toFixed(2))}M`;
+  if (v >= 1000) return `${Number((v / 1000).toFixed(1))}k`;
+  return String(v);
+}

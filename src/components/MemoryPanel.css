@@ -1,0 +1,23 @@
+.memory-panel .mem-timeline { display: flex; height: 14px; border-radius: 7px; overflow: hidden; background: var(--ink3); }
+.memory-panel .seg { display: block; height: 100%; }
+.memory-panel .seg.frozen { background: var(--amber); }
+.memory-panel .seg.pending { background: var(--amber2); opacity: 0.6; }
+.memory-panel .seg.loose { background: var(--ink4); }
+.memory-panel .seg.reserved { background: repeating-linear-gradient(135deg, var(--dim) 0 3px, var(--ink4) 3px 5px); }
+.memory-panel .mem-legend { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 12px; font-size: 0.82rem; }
+.memory-panel .mem-legend li { display: flex; align-items: center; gap: 6px; }
+.memory-panel .mem-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.memory-panel .mem-run { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.memory-panel .mem-btn { min-height: 44px; }
+.memory-panel .mem-error { color: var(--danger); }
+.memory-panel .mem-levels { border: 0; padding: 0; margin: 0; display: grid; gap: 8px; min-width: 0; }
+.memory-panel .mem-levels legend { padding: 0; margin-bottom: 6px; font-weight: 600; }
+.memory-panel .mem-level, .memory-panel .mem-switch { display: flex; gap: 10px; align-items: flex-start; min-height: 44px; padding: 8px 10px; border: 1px solid var(--ink4); border-radius: 10px; cursor: pointer; }
+.memory-panel .mem-level.on { border-color: var(--amber); background: var(--ink3); }
+.memory-panel .mem-level input, .memory-panel .mem-switch input { width: 22px; height: 22px; flex: none; margin-top: 2px; }
+.memory-panel .mem-level span, .memory-panel .mem-switch span { display: grid; gap: 2px; min-width: 0; }
+.memory-panel small { color: var(--dim); font-size: 0.78rem; }
+.memory-panel .mem-meta { display: block; overflow-wrap: anywhere; }
+.memory-panel .chapter > summary { min-height: 44px; }
+.memory-panel .model-card { display: grid; gap: 2px; text-align: left; min-height: 44px; overflow-wrap: anywhere; }
+.chapter-evidence { white-space: pre-line; overflow-wrap: anywhere; }

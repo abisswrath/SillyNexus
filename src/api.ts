@@ -1,0 +1,480 @@
+import type { ChatBody, GenerateFrame, GenerateOk, GenerateResponse, GenerationAccounting, GenerationDelta } from './core/types.ts';
+import type { CatalogResult } from './core/models.ts';
+import type { ProviderResult } from './core/providers.ts';
+import type { Balance, OpenRouterCredits } from './core/balance.ts';
+import { isWireToolCall, streamLines } from './core/stream.ts';
+import type { LabEvent, LabSummary, LabTag } from './core/labTypes.ts';
+
+export type ClientResult = GenerateResponse | { aborted: true; accounting?: GenerationAccounting };
+
+function validToolResult(result: GenerateOk): boolean {
+  return (result.toolCalls === undefined || (Array.isArray(result.toolCalls) && result.toolCalls.every(isWireToolCall)))
+    && (result.reasoningDetails == null || Array.isArray(result.reasoningDetails))
+    && (result.replayReasoning === undefined || typeof result.replayReasoning === 'string')
+    && (result.reasoning == null || typeof result.reasoning === 'string');
+}
+
+/** Whether the local server holds a NanoGPT key (from .env.local). The key itself never reaches the browser. */
+export async function fetchServerKey(): Promise<boolean> {
+  try {
+    const res = await fetch('/api/health', { credentials: 'same-origin', cache: 'no-store' });
+    const json = (await res.json()) as { serverKey?: unknown };
+    return json.serverKey === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function requestGenerate(baseUrl: string, apiKey: string, body: ChatBody, signal: AbortSignal, onDelta?: (delta: GenerationDelta) => void, lab?: LabTag): Promise<ClientResult> {
+  let streaming = false;
+  let requestId: string | null = null;
+  let accounting: GenerationAccounting | undefined;
+  const tools = !!body.tools?.length;
+  try {
+    const res = await fetch('/api/generate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(lab ? { baseUrl, apiKey, body, lab } : { baseUrl, apiKey, body }),
+      signal,
+      credentials: 'same-origin',
+      referrerPolicy: 'no-referrer',
+    });
+    if (res.status === 401) onUnauthorized?.();
+    if (res.headers.get('content-type')?.includes('application/x-ndjson') && res.body) {
+      streaming = true;
+      // Bound each frame in memory, not the lifetime number of bytes on an active connection.
+      // The final frame also echoes the (JSON-escaped) request, including exact tool replay.
+      for await (const line of streamLines(res.body, Infinity, 96 * 1024 * 1024)) {
+        if (!line.trim()) continue;
+        const frame = JSON.parse(line) as GenerateFrame;
+        if (!frame || typeof frame !== 'object') throw new Error('Invalid stream frame.');
+        if (frame.type === 'start') {
+          requestId = typeof frame.requestId === 'string' ? frame.requestId : null;
+        } else if (frame.type === 'delta') {
+          if (!frame.delta || (frame.delta.content !== undefined && typeof frame.delta.content !== 'string')
+            || (frame.delta.reasoning !== undefined && typeof frame.delta.reasoning !== 'string')
+            || (frame.delta.tool !== undefined && (!tools || typeof frame.delta.tool?.name !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(frame.delta.tool.name)
+              || !Number.isSafeInteger(frame.delta.tool.index) || frame.delta.tool.index < 0))) throw new Error('Invalid stream delta.');
+          onDelta?.(frame.delta);
+        } else if (frame.type === 'accounting' && tools) {
+          const a = frame.accounting;
+          if (!a || !('usage' in a) || !a.providerExtras || typeof a.providerExtras !== 'object' || Array.isArray(a.providerExtras)) {
+            throw new Error('Invalid stream accounting.');
+          }
+          accounting = a;
+        } else if (frame.type === 'result') {
+          if (!frame.response || typeof frame.response.ok !== 'boolean') throw new Error('Invalid stream result.');
+          if (frame.response.ok && (typeof frame.response.content !== 'string' || (tools && !validToolResult(frame.response)))) throw new Error('Invalid stream result.');
+          if (!frame.response.ok && !frame.response.accounting && accounting) return { ...frame.response, accounting };
+          return frame.response;
+        } else throw new Error('Unknown stream frame.');
+      }
+      throw new Error('The stream ended without a final result.');
+    }
+    const json = (await res.json()) as GenerateResponse;
+    if (typeof json !== 'object' || json === null || typeof json.ok !== 'boolean') throw new Error('shape');
+    if (json.ok && typeof json.content !== 'string') throw new Error('shape');
+    if (json.ok && tools && !validToolResult(json)) return { ok: false, error: { code: 'protocol_error', message: 'The server returned an invalid function response. Nothing was saved.' } };
+    return json;
+  } catch (e) {
+    const billed = accounting ? { accounting } : {};
+    if (signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) return { aborted: true, ...billed };
+    if (streaming) return { ok: false, error: {
+      code: 'stream_interrupted',
+      message: 'The response stream was interrupted or invalid. The incomplete reply was not saved; the provider may still bill it.',
+      ...(requestId ? { requestId } : {}),
+    }, ...billed };
+    return { ok: false, error: { code: 'local_server_unreachable', message: 'Could not reach the local SillyNexus server. Is it still running?' } };
+  }
+}
+
+export async function requestModels(baseUrl: string, apiKey: string, signal: AbortSignal): Promise<CatalogResult> {
+  try {
+    const res = await call('/api/models', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ baseUrl, apiKey }),
+      signal,
+    });
+    const value = await res.json() as CatalogResult & { error?: { message?: string } };
+    if (value.ok && value.catalog && Array.isArray(value.catalog.models)) return value;
+    if (!value.ok && typeof value.message === 'string' && typeof value.code === 'string') return value;
+    return { ok: false, code: res.status === 401 ? 'unauthorized' : 'bad_upstream_response', message: value.error?.message ?? 'Could not load the model catalogue. Check the connection and try again.' };
+  } catch {
+    return signal.aborted
+      ? { ok: false, code: 'aborted', message: 'Model lookup stopped.' }
+      : { ok: false, code: 'unreachable', message: 'Could not reach the SillyNexus server. Check the connection and try again.' };
+  }
+}
+
+export async function requestModelProviders(baseUrl: string, model: string, signal: AbortSignal): Promise<ProviderResult> {
+  try {
+    const res = await call('/api/model-providers', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ baseUrl, model }),
+      signal,
+    });
+    const value = await res.json() as ProviderResult & { error?: { message?: string } };
+    if (value.ok && value.discovery && Array.isArray(value.discovery.providers)) return value;
+    if (!value.ok && typeof value.message === 'string' && typeof value.code === 'string') return value;
+    return { ok: false, code: 'bad_upstream_response', message: value.error?.message ?? 'Could not load the provider list. Try again.' };
+  } catch {
+    return signal.aborted
+      ? { ok: false, code: 'aborted', message: 'Provider lookup stopped.' }
+      : { ok: false, code: 'unreachable', message: 'Could not reach the SillyNexus server. Check the connection and try again.' };
+  }
+}
+
+let onUnauthorized: (() => void) | null = null;
+/** Called whenever the server answers 401 (the session expired or was revoked). */
+export function setUnauthorizedHandler(f: (() => void) | null): void {
+  onUnauthorized = f;
+}
+
+async function call(path: string, init: RequestInit = {}): Promise<Response> {
+  const res = await fetch(path, { ...init, credentials: 'same-origin', cache: 'no-store', referrerPolicy: 'no-referrer' });
+  if (res.status === 401 && path !== '/api/login') onUnauthorized?.();
+  return res;
+}
+
+export interface Health {
+  reachable: boolean;
+  serverKey: boolean;
+  openRouterKey: boolean;
+  openRouterManagementKey: boolean;
+  authRequired: boolean;
+  session: boolean;
+}
+
+export async function fetchHealth(): Promise<Health> {
+  try {
+    const json = (await (await call('/api/health')).json()) as { serverKey?: unknown; openRouterKey?: unknown; openRouterManagementKey?: unknown; auth?: unknown; session?: unknown };
+    const authRequired = json.auth === 'required';
+    return { reachable: true, serverKey: json.serverKey === true, openRouterKey: json.openRouterKey === true, openRouterManagementKey: json.openRouterManagementKey === true, authRequired, session: authRequired ? json.session === true : true };
+  } catch {
+    return { reachable: false, serverKey: false, openRouterKey: false, openRouterManagementKey: false, authRequired: false, session: true };
+  }
+}
+
+async function errorOf(res: Response, fallback: string): Promise<string> {
+  try {
+    const j = (await res.json()) as { error?: { message?: unknown } };
+    return typeof j.error?.message === 'string' ? j.error.message : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export async function login(passphrase: string): Promise<{ ok: true } | { ok: false; message: string }> {
+  try {
+    const res = await call('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ passphrase }) });
+    return res.ok ? { ok: true } : { ok: false, message: await errorOf(res, 'Sign-in failed.') };
+  } catch {
+    return { ok: false, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+export type ServerKeyProvider = 'nanogpt' | 'openrouter';
+
+/** Saves, replaces or removes (with null) a provider key in the server's .env.local. The key is never read back. */
+export async function saveServerKey(apiKey: string | null, provider: ServerKeyProvider = 'nanogpt'): Promise<{ ok: true; saved: boolean } | { ok: false; message: string }> {
+  try {
+    const path = provider === 'openrouter' ? '/api/server-key?provider=openrouter' : '/api/server-key';
+    const res = await call(path, apiKey === null ? { method: 'DELETE' } : { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ apiKey }) });
+    if (!res.ok) return { ok: false, message: await errorOf(res, 'Could not save the key.') };
+    return { ok: true, saved: apiKey !== null };
+  } catch {
+    return { ok: false, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+/** Saves, replaces or removes (with null) the OpenRouter management key. Never read back. */
+export async function saveManagementKey(apiKey: string | null): Promise<{ ok: true; saved: boolean } | { ok: false; message: string }> {
+  try {
+    const path = '/api/server-key?provider=openrouter-management';
+    const res = await call(path, apiKey === null ? { method: 'DELETE' } : { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ apiKey }) });
+    if (!res.ok) return { ok: false, message: await errorOf(res, 'Could not save the key.') };
+    return { ok: true, saved: apiKey !== null };
+  } catch {
+    return { ok: false, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+/** OpenRouter account credits via the server, which uses only its saved management key. */
+export async function fetchOpenRouterCredits(): Promise<({ ok: true } & OpenRouterCredits) | { ok: false; message: string; retryAfterSeconds?: number }> {
+  try {
+    const res = await call('/api/openrouter-balance');
+    if (!res.ok) {
+      let retry: number | undefined;
+      try {
+        const j = (await res.clone().json()) as { error?: { retryAfterSeconds?: unknown } };
+        if (typeof j.error?.retryAfterSeconds === 'number') retry = j.error.retryAfterSeconds;
+      } catch { /* no detail */ }
+      return { ok: false, message: await errorOf(res, 'Could not read the OpenRouter balance.'), ...(retry === undefined ? {} : { retryAfterSeconds: retry }) };
+    }
+    const j = (await res.json()) as Partial<OpenRouterCredits>;
+    if (typeof j.totalCredits !== 'number' || typeof j.totalUsage !== 'number' || typeof j.remaining !== 'number') return { ok: false, message: 'The server returned an unexpected balance.' };
+    return { ok: true, totalCredits: j.totalCredits, totalUsage: j.totalUsage, remaining: j.remaining };
+  } catch {
+    return { ok: false, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+export type { Balance } from './core/balance.ts';
+
+/** NanoGPT balance via the server (uses the typed key, else the saved server key). */
+export async function fetchBalance(apiKey: string): Promise<({ ok: true } & Balance) | { ok: false; message: string }> {
+  try {
+    const res = await call('/api/balance', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(apiKey ? { apiKey } : {}) });
+    if (!res.ok) return { ok: false, message: await errorOf(res, 'Could not read the balance.') };
+    return { ok: true, ...((await res.json()) as Balance) };
+  } catch {
+    return { ok: false, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+export async function logout(): Promise<void> {
+  try {
+    await call('/api/logout', { method: 'POST' });
+  } catch {
+    /* the session is dropped client-side anyway */
+  }
+}
+
+export interface RemoteMeta {
+  id: string;
+  title: string;
+  updatedAt: number;
+  encrypted: boolean;
+}
+
+/** `deleted`: content-free tombstones of sealed stories deleted on the server (absent from older servers). */
+export type LibraryList =
+  | { ok: true; stories: RemoteMeta[]; conflicts: string[]; readableConflicts: string[]; deleted?: { id: string; at: number }[] }
+  | { ok: false; status: number; message: string };
+
+export async function listLibrary(): Promise<LibraryList> {
+  try {
+    const res = await call('/api/library');
+    if (!res.ok) return { ok: false, status: res.status, message: await errorOf(res, 'Could not list the synced library.') };
+    const j = (await res.json()) as { stories?: unknown; conflicts?: unknown; readableConflicts?: unknown; deleted?: unknown };
+    const stories = Array.isArray(j.stories)
+      ? j.stories
+          .filter((s): s is RemoteMeta => !!s && typeof s.id === 'string' && typeof s.updatedAt === 'number')
+          .map((s) => ({ id: s.id, title: String(s.title ?? ''), updatedAt: s.updatedAt, encrypted: s.encrypted === true }))
+      : [];
+    const conflicts = Array.isArray(j.conflicts) ? j.conflicts.filter((c): c is string => typeof c === 'string') : [];
+    const readableConflicts = Array.isArray(j.readableConflicts) ? j.readableConflicts.filter((c): c is string => typeof c === 'string') : [];
+    const deleted = Array.isArray(j.deleted)
+      ? j.deleted
+          .filter((d): d is { id: string; at: number } => !!d && typeof d.id === 'string' && typeof d.at === 'number')
+          .map((d) => ({ id: d.id, at: d.at }))
+      : [];
+    return { ok: true, stories, conflicts, readableConflicts, deleted };
+  } catch {
+    return { ok: false, status: 0, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+export async function getStory(id: string): Promise<{ ok: true; text: string } | { ok: false; status: number; message: string }> {
+  try {
+    const res = await call(`/api/library/${encodeURIComponent(id)}`);
+    return res.ok ? { ok: true, text: await res.text() } : { ok: false, status: res.status, message: await errorOf(res, 'Could not download a story.') };
+  } catch {
+    return { ok: false, status: 0, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+/** `missing`: image ids the server still lacks (409 media_missing). */
+export type PutResponse =
+  | { ok: true; updatedAt: number; conflict?: { kept: 'incoming' | 'server'; copy: string } }
+  | { ok: false; status: number; message: string; code?: string; missing?: string[] };
+
+async function errorDetail(res: Response, fallback: string): Promise<{ message: string; code?: string; missing?: string[] }> {
+  try {
+    const j = (await res.json()) as { error?: { message?: unknown; code?: unknown; missing?: unknown } };
+    const e = j.error;
+    return {
+      message: typeof e?.message === 'string' ? e.message : fallback,
+      ...(typeof e?.code === 'string' ? { code: e.code } : {}),
+      ...(Array.isArray(e?.missing) ? { missing: e.missing.filter((m): m is string => typeof m === 'string') } : {}),
+    };
+  } catch {
+    return { message: fallback };
+  }
+}
+
+const baseQuery = (base: number | undefined) => (base === undefined ? '' : `?base=${Math.trunc(base)}`);
+
+export async function putStory(id: string, text: string, base: number | undefined, opts?: { migrate?: boolean }): Promise<PutResponse> {
+  try {
+    const query = opts?.migrate ? `${baseQuery(base)}${base === undefined ? '?' : '&'}migrate=1` : baseQuery(base);
+    const res = await call(`/api/library/${encodeURIComponent(id)}${query}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: text });
+    if (!res.ok) return { ok: false, status: res.status, ...(await errorDetail(res, 'Could not upload a story.')) };
+    const j = (await res.json()) as { updatedAt?: unknown; conflict?: { kept?: unknown; copy?: unknown } };
+    const c = j.conflict;
+    return {
+      ok: true,
+      updatedAt: typeof j.updatedAt === 'number' ? j.updatedAt : 0,
+      ...(c && typeof c.copy === 'string' ? { conflict: { kept: c.kept === 'server' ? ('server' as const) : ('incoming' as const), copy: c.copy } } : {}),
+    };
+  } catch {
+    return { ok: false, status: 0, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+type StdResult = { ok: true } | { ok: false; status: number; message: string };
+
+const mediaUrl = (id: string, mediaId: string) => `/api/library/${encodeURIComponent(id)}/media/${encodeURIComponent(mediaId)}`;
+
+/** Which of these encrypted image ids does the server not have? */
+export async function missingMedia(id: string, ids: string[]): Promise<{ ok: true; missing: string[] } | { ok: false; status: number; message: string }> {
+  try {
+    const res = await call(`/api/library/${encodeURIComponent(id)}/media/missing`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids }) });
+    if (!res.ok) return { ok: false, status: res.status, message: await errorOf(res, 'Could not compare synced images.') };
+    const j = (await res.json()) as { missing?: unknown };
+    if (!Array.isArray(j.missing)) return { ok: false, status: res.status, message: 'The server answered with an unexpected image list.' };
+    return { ok: true, missing: j.missing.filter((m): m is string => typeof m === 'string') };
+  } catch {
+    return { ok: false, status: 0, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+/** Uploads one encrypted image blob. Immutable on the server: the same bytes again are a no-op. */
+export async function putMedia(id: string, mediaId: string, bytes: Uint8Array): Promise<StdResult> {
+  try {
+    const res = await call(mediaUrl(id, mediaId), { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array(bytes) });
+    return res.ok ? { ok: true } : { ok: false, status: res.status, message: await errorOf(res, 'Could not upload an image.') };
+  } catch {
+    return unreachable;
+  }
+}
+
+export async function getMedia(id: string, mediaId: string): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; status: number; message: string }> {
+  try {
+    const res = await call(mediaUrl(id, mediaId));
+    if (!res.ok) return { ok: false, status: res.status, message: await errorOf(res, 'Could not download an image.') };
+    return { ok: true, bytes: new Uint8Array(await res.arrayBuffer()) };
+  } catch {
+    return unreachable;
+  }
+}
+
+const unreachable = { ok: false as const, status: 0, message: 'Could not reach the SillyNexus server.' };
+// ---- Test lab (password-less, readable) -----------------------------------------------------------
+
+const labUrl = (id: string) => `/api/lab/${encodeURIComponent(id)}`;
+
+export async function listLab(): Promise<{ ok: true; stories: LabSummary[] } | { ok: false; status: number; message: string }> {
+  try {
+    const res = await call('/api/lab');
+    if (!res.ok) return { ok: false, status: res.status, message: await errorOf(res, 'Could not list lab stories.') };
+    const j = (await res.json()) as { stories?: unknown };
+    return { ok: true, stories: Array.isArray(j.stories) ? (j.stories as LabSummary[]) : [] };
+  } catch {
+    return unreachable;
+  }
+}
+
+export type LabGet = { ok: true; story: unknown; updatedAt: number; createdAt: number; media: string[] } | { ok: false; status: number; message: string };
+
+export async function getLabStory(id: string): Promise<LabGet> {
+  try {
+    const res = await call(labUrl(id));
+    if (!res.ok) return { ok: false, status: res.status, message: await errorOf(res, 'Could not open the lab story.') };
+    const j = (await res.json()) as { story?: unknown; updatedAt?: unknown; createdAt?: unknown; media?: unknown };
+    return {
+      ok: true,
+      story: j.story,
+      updatedAt: typeof j.updatedAt === 'number' ? j.updatedAt : 0,
+      createdAt: typeof j.createdAt === 'number' ? j.createdAt : 0,
+      media: Array.isArray(j.media) ? j.media.filter((m): m is string => typeof m === 'string') : [],
+    };
+  } catch {
+    return unreachable;
+  }
+}
+
+export async function putLabStory(id: string, story: unknown, base: number | null): Promise<{ ok: true; updatedAt: number } | { ok: false; status: number; message: string; code?: string }> {
+  try {
+    const res = await call(labUrl(id), { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ base, story }) });
+    if (!res.ok) return { ok: false, status: res.status, ...(await errorDetail(res, 'Could not save the lab story.')) };
+    const j = (await res.json()) as { updatedAt?: unknown };
+    return { ok: true, updatedAt: typeof j.updatedAt === 'number' ? j.updatedAt : 0 };
+  } catch {
+    return unreachable;
+  }
+}
+
+export async function deleteLabStory(id: string): Promise<StdResult> {
+  try {
+    const res = await call(labUrl(id), { method: 'DELETE' });
+    return res.ok ? { ok: true } : { ok: false, status: res.status, message: await errorOf(res, 'Could not delete the lab story.') };
+  } catch {
+    return unreachable;
+  }
+}
+
+export async function putLabMedia(id: string, mediaId: string, bytes: Uint8Array): Promise<StdResult> {
+  try {
+    const res = await call(`${labUrl(id)}/media/${encodeURIComponent(mediaId)}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array(bytes) });
+    return res.ok ? { ok: true } : { ok: false, status: res.status, message: await errorOf(res, 'Could not upload an image.') };
+  } catch {
+    return unreachable;
+  }
+}
+
+export const labMediaUrl = (id: string, mediaId: string) => `${labUrl(id)}/media/${encodeURIComponent(mediaId)}`;
+export const labTranscriptUrl = (id: string) => `${labUrl(id)}/transcript`;
+export const labLogUrl = (id: string) => `${labUrl(id)}/log`;
+
+/** Best effort: failures are swallowed so logging never blocks play. */
+export async function postLabLog(id: string, source: 'ui' | 'cli', events: LabEvent[]): Promise<boolean> {
+  try {
+    const res = await call(`${labUrl(id)}/log`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source, events }) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+const conflictUrl = (name: string) => `/api/library/conflicts/${encodeURIComponent(name)}`;
+
+export async function readLibraryConflict(name: string): Promise<{ ok: true; text: string; revision: string } | { ok: false; status: number; message: string }> {
+  try {
+    const res = await call(conflictUrl(name));
+    if (!res.ok) return { ok: false, status: res.status, message: await errorOf(res, 'Could not read the conflict copy.') };
+    const revision = (res.headers.get('etag') ?? '').replace(/^"|"$/g, '');
+    return { ok: true, text: await res.text(), revision };
+  } catch {
+    return unreachable;
+  }
+}
+
+export async function encryptLibraryConflict(name: string, text: string, revision: string): Promise<StdResult> {
+  try {
+    const res = await call(conflictUrl(name), { method: 'PUT', headers: { 'content-type': 'application/json', 'if-match': `"${revision}"` }, body: text });
+    return res.ok ? { ok: true } : { ok: false, status: res.status, message: await errorOf(res, 'Could not store the encrypted conflict copy.') };
+  } catch {
+    return unreachable;
+  }
+}
+
+export async function deleteLibraryConflict(name: string, revision: string): Promise<StdResult> {
+  try {
+    const res = await call(conflictUrl(name), { method: 'DELETE', headers: { 'if-match': `"${revision}"` } });
+    return res.ok ? { ok: true } : { ok: false, status: res.status, message: await errorOf(res, 'Could not delete the conflict copy.') };
+  } catch {
+    return unreachable;
+  }
+}
+
+export async function deleteStory(id: string, base: number | undefined): Promise<{ ok: true } | { ok: false; status: number; message: string }> {
+  try {
+    const res = await call(`/api/library/${encodeURIComponent(id)}${baseQuery(base)}`, { method: 'DELETE' });
+    return res.ok ? { ok: true } : { ok: false, status: res.status, message: await errorOf(res, 'Could not delete a synced story.') };
+  } catch {
+    return { ok: false, status: 0, message: 'Could not reach the SillyNexus server.' };
+  }
+}

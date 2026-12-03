@@ -1,0 +1,5 @@
+.package-import progress { width: 100%; }
+.package-import .package-errors { max-height: 40vh; overflow: auto; margin: 0; padding-left: 1.2rem; overflow-wrap: anywhere; }
+.package-import .package-summary { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.2rem 0.8rem; }
+.package-import .package-summary dt { opacity: 0.75; }
+.package-import .package-summary dd { margin: 0; }

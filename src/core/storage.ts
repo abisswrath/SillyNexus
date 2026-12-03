@@ -1,0 +1,1164 @@
+import type {
+  Background, Chapter, Character, CodexCategory, CodexEntry, CodexViewEntry, Engine, Foreground, InventoryItem, ItemChange, Prompts,
+  Progression, RoundInfo, RpgSchema, Swipe, Scene, SceneTime, Scenery, Settings, Sheet, SheetChange, SheetStat, Skill, SkillChange, Snapshot, StatChange, StatDef,
+  StatValue, Story, SpendBucket, SpendLedger, LegacyMessage, LegacyData, ToolEvent, ToolView, Turn, Usage, PlaySettings, PresentationSettings, MediaOutcome, ReasoningPreference, ProviderChoice, ProfileBase, CodexBaseEntry,
+  AuthoredOpening, ChapterSource, Mechanics, RoundMechanics,
+} from './types.ts';
+import { CODEX_CATEGORIES, COMPRESSION_LEVELS, MAX_CHAPTER_EVIDENCE, MAX_OPENINGS, MAX_POLICIES, OPENING_TITLE_MAX } from './types.ts';
+import type { DiceRollView, MemorySettings } from './types.ts';
+import { LEGACY_SUMMARY, SN029_CODEX, SN029_MEDIA_PROMPT, SN029_SYSTEM_PROMPT, SN030_PREV_STORYTELLER, SN030_PREV_SYSTEM, SN035_REMINDER, SN039_MECHANICS_RECORD, SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_CHARACTERS, SN051_MECHANICS, SN051_MECHANICS_TOOLS, defaultMemory } from './defaults.ts';
+import { DEFAULTS_VERSION, DEFAULT_MEDIA_MODEL, DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, LEGACY_CONTROL, LEGACY_MEDIA_PROMPT, LEGACY_MEDIA_TURN, LEGACY_NARRATOR, LEGACY_OPENING, LEGACY_REMINDER, SN006_NARRATOR, SN021_REMINDER, SN046_CONTROL, PRE_PACING_ADVANCE, PRE_PACING_CONTROL, PRE_PACING_EXTEND, PRE_PACING_REMINDER, PRE_PACING_STORYTELLER, defaultPlay, validPickerLimit } from './defaults.ts';
+import { SCENERIES, TIMES } from './scene.ts';
+import { newId } from './ids.ts';
+import { GALLERY_LABEL_MAX, MAX_BACKGROUNDS, MAX_CAST, MAX_FOREGROUNDS, defaultRpg, emptySheet, slugify } from './factory.ts';
+import { statsFromRounds } from './stats.ts';
+import { backfillLedger, pricingOf, usdFromRaw } from './spend.ts';
+import { isReasoningEffort } from './reasoning.ts';
+import { providerIdValid } from './providers.ts';
+import { parseMechanics, remapIds } from './mechanics/parse.ts';
+import { MechanicsHistoryError } from './mechanics/ledger.ts';
+import { parseReceipts, parseRolls, remapReceipt, remapRoll } from './mechanics/records.ts';
+
+export const LIBRARY_KEY = 'sillynexus.v1';
+export const SETTINGS_KEY = 'sillynexus.settings.v1';
+export const SAVE_FORMAT = 'sillynexus.save';
+export const SAVE_VERSION = 2;
+export const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
+const MAX_STORIES = 100;
+/** Undo snapshots are kept only on the most recent turns to bound localStorage use. */
+export const SNAPSHOT_KEEP = 20;
+
+export interface StorageLike {
+  getItem(k: string): string | null;
+  setItem(k: string, v: string): void;
+  removeItem(k: string): void;
+}
+
+const MEDIA_RE = /^[a-f0-9]{16,64}$/;
+
+function rec(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+function str(v: unknown, max: number, fallback = ''): string {
+  return typeof v === 'string' ? v.slice(0, max) : fallback;
+}
+/** Free story text is never shortened on hydration; only identifiers and structural metadata keep bounds. */
+function txt(v: unknown, fallback = ''): string {
+  return typeof v === 'string' ? v : fallback;
+}
+function optTxt(v: unknown): string | null {
+  return typeof v === 'string' && v.trim() ? v : null;
+}
+function nnum(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
+}
+function fnum(v: unknown, fallback = 0): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+function arr(v: unknown, max: number): unknown[] {
+  return Array.isArray(v) ? v.slice(0, max) : [];
+}
+function optText(v: unknown, max: number): string | null {
+  return typeof v === 'string' && v.trim() ? v.slice(0, max) : null;
+}
+function media(v: unknown): string | undefined {
+  return typeof v === 'string' && (v === '' || MEDIA_RE.test(v)) ? v : undefined;
+}
+
+/** Set only while hydrateStory runs (synchronous): parsers then keep valid stored ids instead of minting new ones. */
+let keepIds = false;
+/**
+ * While parseStory mints new ids (an import or a copy): one new id per stored id, so the undo snapshots and swipes keep
+ * naming the same character or codex entry as the live story, and the cached bases rebuilt from them still match.
+ */
+let mintedIds: Map<string, string> | null = null;
+const STORED_ID_RE = /^[\w-]{1,64}$/;
+function idOf(r: Record<string, unknown>, prefix: string): string {
+  const stored = typeof r.id === 'string' && STORED_ID_RE.test(r.id) ? r.id : null;
+  if (keepIds && stored) return stored;
+  if (!stored || !mintedIds) return newId(prefix);
+  const key = `${prefix}:${stored}`;
+  let id = mintedIds.get(key);
+  if (!id) {
+    id = newId(prefix);
+    mintedIds.set(key, id);
+  }
+  return id;
+}
+
+/** A stored reference to an id minted by idOf: kept on reload, mapped to the same new id on an import or copy. */
+function refOf(v: unknown, prefix: string): string | null {
+  return typeof v === 'string' && STORED_ID_RE.test(v) ? idOf({ id: v }, prefix) : null;
+}
+
+/** A live list keeps one item per id; a repeated stored id (a malformed file) gets a fresh one, as before id mapping. */
+function distinctIds<T extends { id: string }>(list: T[], prefix: string): T[] {
+  const seen = new Set<string>();
+  return list.map((x) => {
+    const item = seen.has(x.id) ? { ...x, id: newId(prefix) } : x;
+    seen.add(item.id);
+    return item;
+  });
+}
+
+/** The SN-001 default context put the volatile scene into the system prompt; strip it on migration. */
+function migrateContext(ctx: string): string {
+  return ctx.replace(/## Scene\s*\n\{\{scene\}\}\s*\n*/g, '');
+}
+
+function parsePrompts(v: unknown, version: number): Prompts {
+  const r = rec(v) ?? {};
+  const out = {} as Prompts;
+  for (const k of Object.keys(DEFAULT_PROMPTS) as (keyof Prompts)[]) out[k] = txt(r[k], DEFAULT_PROMPTS[k]);
+  if (version < 2) out.context = migrateContext(out.context);
+  out.narrator = upgradeLegacy(out.narrator, [LEGACY_NARRATOR, SN006_NARRATOR, SN030_PREV_STORYTELLER, PRE_PACING_STORYTELLER], DEFAULT_PROMPTS.narrator);
+  out.summary = upgradeLegacy(out.summary, LEGACY_SUMMARY, DEFAULT_PROMPTS.summary);
+  out.reminder = upgradeLegacy(out.reminder, [LEGACY_REMINDER, SN021_REMINDER, SN035_REMINDER, PRE_PACING_REMINDER], DEFAULT_PROMPTS.reminder);
+  out.opening = upgradeLegacy(out.opening, LEGACY_OPENING, DEFAULT_PROMPTS.opening);
+  out.control = upgradeLegacy(out.control, [LEGACY_CONTROL, SN046_CONTROL, PRE_PACING_CONTROL], DEFAULT_PROMPTS.control);
+  out.advance = upgradeLegacy(out.advance, PRE_PACING_ADVANCE, DEFAULT_PROMPTS.advance);
+  out.continue = upgradeLegacy(out.continue, PRE_PACING_EXTEND, DEFAULT_PROMPTS.continue);
+  out.system = upgradeLegacy(out.system, [SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM], DEFAULT_PROMPTS.system);
+  out.codex = upgradeLegacy(out.codex, SN029_CODEX, DEFAULT_PROMPTS.codex);
+  out.mechanicsTools = upgradeLegacy(out.mechanicsTools, [SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_MECHANICS_TOOLS], DEFAULT_PROMPTS.mechanicsTools);
+  out.mechanics = upgradeLegacy(out.mechanics, SN051_MECHANICS, DEFAULT_PROMPTS.mechanics);
+  out.characters = upgradeLegacy(out.characters, SN051_CHARACTERS, DEFAULT_PROMPTS.characters);
+  out.mechanicsRecord = upgradeLegacy(out.mechanicsRecord, SN039_MECHANICS_RECORD, DEFAULT_PROMPTS.mechanicsRecord);
+  return out;
+}
+
+export function parseMemory(v: unknown): MemorySettings {
+  const r = rec(v) ?? {};
+  const d = defaultMemory();
+  const turns = Math.floor(fnum(r.chapterTurns, d.chapterTurns));
+  const reasoning = parseReasoning(r.reasoning);
+  const provider = parseProviderChoice(r.provider);
+  return {
+    chapterTurns: Math.max(5, Math.min(100, turns)),
+    compression: COMPRESSION_LEVELS.find((l) => l === r.compression) ?? d.compression,
+    model: str(r.model, 200, d.model) || d.model,
+    maxTokens: str(r.maxTokens, 10, d.maxTokens),
+    ...(reasoning ? { reasoning } : {}),
+    ...(provider ? { provider } : {}),
+  };
+}
+
+function parseScene(v: unknown): Scene {
+  const r = rec(v) ?? {};
+  const scene: Scene = {
+    time: TIMES.includes(r.time as SceneTime) ? (r.time as SceneTime) : 'dusk',
+    scenery: SCENERIES.includes(r.scenery as Scenery) ? (r.scenery as Scenery) : 'harbor',
+  };
+  if (typeof r.background === 'string' && r.background) scene.background = r.background.slice(0, 80);
+  if (typeof r.foreground === 'string') scene.foreground = r.foreground.slice(0, 120);
+  if (typeof r.foregroundLabel === 'string') scene.foregroundLabel = r.foregroundLabel.slice(0, 120);
+  return scene;
+}
+
+function parseSheet(v: unknown): Sheet {
+  const r = rec(v);
+  if (!r) return emptySheet();
+  const stats: SheetStat[] = [];
+  for (const x of arr(r.stats, 60)) {
+    const s = rec(x);
+    if (!s || typeof s.name !== 'string' || !s.name.trim()) continue;
+    const base = typeof s.base === 'number' && Number.isFinite(s.base) ? s.base : str(s.base, 200);
+    stats.push({ name: s.name.slice(0, 60), base, modifier: fnum(s.modifier) });
+  }
+  const inventory: InventoryItem[] = [];
+  for (const x of arr(r.inventory, 200)) {
+    const s = rec(x);
+    if (!s || typeof s.name !== 'string' || !s.name.trim()) continue;
+    inventory.push({ name: s.name.slice(0, 120), qty: Math.max(1, Math.floor(fnum(s.qty, 1))), description: str(s.description, 1000), equipped: s.equipped === true });
+  }
+  const skills: Skill[] = [];
+  for (const x of arr(r.skills, 100)) {
+    const s = rec(x);
+    if (!s || typeof s.name !== 'string' || !s.name.trim()) continue;
+    skills.push({ name: s.name.slice(0, 120), description: str(s.description, 1000) });
+  }
+  const rev = nnum(r.rev);
+  return { stats, inventory, skills, custom: txt(r.custom), ...(rev ? { rev: Math.floor(rev) } : {}) };
+}
+
+interface LegacyCast {
+  portrait?: string;
+  expressions: Array<[label: string, media: string]>;
+  expression: string;
+}
+
+function parseCast(v: unknown, legacy?: LegacyCast[]): Character[] {
+  const out: Character[] = [];
+  for (const raw of arr(v, MAX_CAST)) {
+    const r = rec(raw);
+    if (!r) continue;
+    const hue = typeof r.hue === 'number' && Number.isFinite(r.hue) ? ((r.hue % 360) + 360) % 360 : 30;
+    const c: Character = {
+      id: idOf(r, 'c'),
+      name: str(r.name, 120),
+      role: str(r.role, 200),
+      appearance: txt(r.appearance),
+      personality: txt(r.personality),
+      notes: txt(r.notes),
+      present: r.present === true,
+      hue,
+      isPlayer: r.isPlayer === true,
+      sheet: parseSheet(r.sheet),
+    };
+    const portrait = media(r.portrait);
+    if (portrait) c.portrait = portrait;
+    if (legacy) {
+      const expressions: LegacyCast['expressions'] = [];
+      for (const [k, m] of Object.entries(rec(r.expressions) ?? {}).slice(0, 30)) {
+        const ref = media(m);
+        if (k.trim() && ref) expressions.push([k.slice(0, 40), ref]);
+      }
+      legacy.push({ ...(portrait ? { portrait } : {}), expressions, expression: typeof r.expression === 'string' ? r.expression : '' });
+    }
+    out.push(c);
+  }
+  return out;
+}
+
+const labelKey = (s: string) => s.trim().toLowerCase();
+
+/** A non-empty label, at most GALLERY_LABEL_MAX characters and unique (case-insensitively) among `taken`; repaired by suffix, never dropped. */
+function uniqueLabel(raw: string, taken: Set<string>): string | null {
+  let base = raw.slice(0, GALLERY_LABEL_MAX);
+  if (!base.trim()) return null;
+  if (labelKey(base) === '@figure') base = 'Figure';
+  let label = base;
+  for (let n = 2; taken.has(labelKey(label)); n++) {
+    const suffix = ` ${n}`;
+    label = base.slice(0, GALLERY_LABEL_MAX - suffix.length).trimEnd() + suffix;
+  }
+  taken.add(labelKey(label));
+  return label;
+}
+
+function parseForegrounds(v: unknown, cast: Character[]): Foreground[] {
+  const out: Foreground[] = [];
+  const taken = new Set<string>();
+  for (const x of arr(v, MAX_FOREGROUNDS)) {
+    const r = rec(x);
+    const m = media(r?.media);
+    if (!r || typeof r.label !== 'string' || !m) continue;
+    const label = uniqueLabel(r.label, taken);
+    if (!label) continue;
+    const owner = typeof r.character === 'string' ? cast.find((c) => c.name && labelKey(c.name) === labelKey(r.character as string)) : undefined;
+    out.push({ label, media: m, ...(owner ? { character: owner.name } : {}) });
+  }
+  return out;
+}
+
+/**
+ * SN-012: per-character expressions became one flat foreground gallery. Every expression image keeps its media id
+ * as "<Name> - <label>"; empty placeholders are dropped; the scene selection follows the image it showed.
+ * A story that already has a `foregrounds` array only has its dangling scene reference repaired, so this is idempotent.
+ */
+function migrateForegrounds(fgs: Foreground[], scene: Scene, cast: Character[], legacy: LegacyCast[], legacyStory: boolean): void {
+  const taken = new Set(fgs.map((f) => labelKey(f.label)));
+  const moved = new Map<string, string>();
+  const add = (label: string, mediaId: string, name: string): string | null => {
+    if (fgs.length >= MAX_FOREGROUNDS) return null;
+    const unique = uniqueLabel(label, taken);
+    if (!unique) return null;
+    fgs.push({ label: unique, media: mediaId, ...(name.trim() ? { character: name } : {}) });
+    return unique;
+  };
+  cast.forEach((c, i) => {
+    for (const [k, m] of legacy[i]?.expressions ?? []) {
+      const added = add(c.name.trim() ? `${c.name.trim()} - ${k}` : k, m, c.name);
+      if (added) moved.set(`${i}\n${k}`, added);
+    }
+  });
+  const current = scene.foreground;
+  if (!current || current === '@figure') return;
+  const existing = fgs.find((f) => labelKey(f.label) === labelKey(current));
+  if (existing && !legacyStory) {
+    scene.foreground = existing.label;
+    return;
+  }
+  delete scene.foreground;
+  delete scene.foregroundLabel;
+  if (!legacyStory) return;
+  const i = cast.findIndex((c) => !c.isPlayer && c.name === current);
+  const c = cast[i];
+  const old = legacy[i];
+  if (!c || !old) return;
+  let label = old.expression ? moved.get(`${i}\n${old.expression}`) : undefined;
+  if (!label && c.portrait) label = add(c.name, c.portrait, c.name) ?? undefined;
+  if (label) scene.foreground = label;
+}
+
+function parseUsage(v: unknown): Usage | null {
+  const r = rec(v);
+  if (!r) return null;
+  let diagnostics: unknown = null;
+  try {
+    const s = JSON.stringify(r.diagnostics ?? null);
+    diagnostics = s.length <= 8000 ? JSON.parse(s) : null;
+  } catch {
+    diagnostics = null;
+  }
+  const d = rec(diagnostics);
+  const costUsd = typeof r.costUsd === 'number' && Number.isFinite(r.costUsd) && r.costUsd >= 0
+    ? r.costUsd : usdFromRaw(d?.usage, pricingOf(d));
+  return {
+    promptTokens: nnum(r.promptTokens),
+    completionTokens: nnum(r.completionTokens),
+    ...(nnum(r.reasoningTokens) !== null ? { reasoningTokens: nnum(r.reasoningTokens) } : {}),
+    totalTokens: nnum(r.totalTokens),
+    cacheReadTokens: nnum(r.cacheReadTokens),
+    cacheWriteTokens: nnum(r.cacheWriteTokens),
+    cost: typeof r.cost === 'number' && Number.isFinite(r.cost) ? r.cost : null,
+    costUsd,
+    diagnostics,
+  };
+}
+
+function parseCodex(v: unknown): CodexEntry[] {
+  const out: CodexEntry[] = [];
+  const slugs = new Set<string>();
+  for (const x of arr(v, 500)) {
+    const r = rec(x);
+    if (!r || typeof r.title !== 'string' || !r.title.trim()) continue;
+    let slug = slugify(str(r.slug, 60) || r.title);
+    for (let i = 2; slugs.has(slug); i++) slug = `${slugify(r.title).slice(0, 55)}-${i}`;
+    slugs.add(slug);
+    out.push({
+      id: idOf(r, 'x'),
+      slug,
+      title: r.title.slice(0, 200),
+      description: str(r.description, 300),
+      content: txt(r.content),
+      category: CODEX_CATEGORIES.includes(r.category as CodexCategory) ? (r.category as CodexCategory) : 'lore',
+      writable: r.writable !== false,
+      origin: r.origin === 'ai' ? 'ai' : 'author',
+      pinned: r.pinned === true,
+      revealed: r.revealed !== false,
+    });
+  }
+  return out;
+}
+
+const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** A stat name → number map whose names exist in `names` (case-insensitive, stored with the schema spelling). */
+function statNumbers(v: unknown, names: string[], max = 40): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [k, n] of Object.entries(rec(v) ?? {}).slice(0, max)) {
+    const name = names.find((x) => x.toLowerCase() === k.trim().toLowerCase());
+    if (!name || RESERVED_KEYS.has(name) || typeof n !== 'number' || !Number.isFinite(n)) continue;
+    out[name] = n;
+  }
+  return out;
+}
+
+const statText = (v: unknown, max: number): string => (typeof v === 'number' && Number.isFinite(v) ? String(v) : str(v, max));
+
+function parseProgression(v: unknown, stats: StatDef[]): Progression | undefined {
+  const r = rec(v);
+  if (!r) return undefined;
+  const numeric = stats.filter((s) => s.kind === 'number').map((s) => s.name);
+  const pick = (x: unknown) => (typeof x === 'string' ? numeric.find((n) => n.toLowerCase() === x.trim().toLowerCase()) : undefined);
+  const level = pick(r.level);
+  const xp = pick(r.xp);
+  if (!level || !xp || level === xp) return undefined;
+  const table = arr(r.xpTable, 200).filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0);
+  const xpBase = fnum(r.xpBase);
+  const xpPerLevel = fnum(r.xpPerLevel);
+  if (!table.length && xpBase + xpPerLevel <= 0) return undefined;
+  const maxLevel = nnum(r.maxLevel);
+  return {
+    level,
+    xp,
+    xpBase,
+    xpPerLevel,
+    ...(table.length ? { xpTable: table } : {}),
+    xpMode: r.xpMode === 'total' ? 'total' : 'spend',
+    ...(maxLevel && maxLevel >= 1 ? { maxLevel: Math.floor(maxLevel) } : {}),
+    gains: statNumbers(r.gains, stats.filter((s) => s.kind === 'number' && s.name !== level).map((s) => s.name)),
+  };
+}
+
+function parseRpg(v: unknown): RpgSchema {
+  const r = rec(v);
+  if (!r) return defaultRpg(false);
+  const stats: StatDef[] = [];
+  const raw: Array<Record<string, unknown>> = [];
+  for (const x of arr(r.stats, 40)) {
+    const s = rec(x);
+    if (!s || typeof s.name !== 'string' || !s.name.trim()) continue;
+    if (stats.some((d) => d.name.toLowerCase() === (s.name as string).slice(0, 60).toLowerCase())) continue;
+    const d: StatDef = { name: s.name.slice(0, 60), kind: s.kind === 'text' ? 'text' : 'number', default: statText(s.default, 200) };
+    const max = statText(s.max, 60);
+    if (max.trim()) d.max = max;
+    stats.push(d);
+    raw.push(s);
+  }
+  const names = stats.map((s) => s.name);
+  stats.forEach((d, i) => {
+    const s = raw[i]!;
+    if (d.kind !== 'number') {
+      delete d.max;
+      return;
+    }
+    if (typeof s.min === 'number' && Number.isFinite(s.min)) d.min = s.min;
+    if (MAX_POLICIES.includes(s.onMaxChange as never)) d.onMaxChange = s.onMaxChange as StatDef['onMaxChange'];
+    const f = rec(s.formula);
+    if (f) d.formula = { base: fnum(f.base), per: statNumbers(f.per, names.filter((n) => n !== d.name)) };
+    const c = rec(s.cost);
+    const currency = typeof c?.stat === 'string' ? stats.find((x) => x.kind === 'number' && x.name !== d.name && x.name.toLowerCase() === (c.stat as string).trim().toLowerCase()) : undefined;
+    if (currency && typeof c?.amount === 'number' && Number.isFinite(c.amount) && c.amount > 0) d.cost = { stat: currency.name, amount: c.amount };
+  });
+  const progression = parseProgression(r.progression, stats);
+  return { enabled: r.enabled === true, stats, ...(progression ? { progression } : {}) };
+}
+
+const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+const MAX_CHAPTER_SOURCES = 10000;
+function parseProvenance(v: unknown): ChapterSource[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out: ChapterSource[] = [];
+  for (const raw of v) {
+    const r = rec(raw);
+    if (!r || !count(r.version) || !count(r.applied) || !count(r.rejected)) continue;
+    const turnId = refOf(r.turnId, 't');
+    if (!turnId) continue;
+    if (out.length >= MAX_CHAPTER_SOURCES) throw new MechanicsHistoryError(`A chapter cannot contain more than ${MAX_CHAPTER_SOURCES} provenance entries.`);
+    out.push({ turnId, version: r.version, applied: r.applied, rejected: r.rejected });
+  }
+  return out;
+}
+function parseChapters(v: unknown): Chapter[] {
+  const out: Chapter[] = [];
+  // No cap: a chapter beyond a cap would be dropped on the next save, and the live history it covers would be hidden.
+  for (const x of Array.isArray(v) ? v : []) {
+    const r = rec(x);
+    if (!r || typeof r.summary !== 'string') continue;
+    const fromTurn = Math.floor(nnum(r.fromTurn) ?? 0);
+    const toTurn = Math.floor(nnum(r.toTurn) ?? 0);
+    if (toTurn <= fromTurn) continue;
+    const level = COMPRESSION_LEVELS.find((l) => l === r.level);
+    const usage = parseUsage(r.usage);
+    const provenance = parseProvenance(r.provenance);
+    out.push({
+      id: idOf(r, 'ch'), title: str(r.title, 200, 'Chapter'), summary: r.summary, fromTurn, toTurn, frozenAt: nnum(r.frozenAt) ?? Date.now(),
+      ...(level ? { level } : {}),
+      ...(typeof r.model === 'string' && r.model ? { model: r.model.slice(0, 200) } : {}),
+      ...(usage ? { usage } : {}),
+      ...(provenance ? { provenance } : {}),
+      ...(typeof r.mechanicsEvidence === 'string' && r.mechanicsEvidence ? { mechanicsEvidence: r.mechanicsEvidence.slice(0, MAX_CHAPTER_EVIDENCE) } : {}),
+    });
+  }
+  return out.sort((a, b) => a.toTurn - b.toTurn);
+}
+
+/** Retired function settings are kept verbatim as inert data; nothing reads them. */
+function parseLegacy(r: Record<string, unknown>): LegacyData | undefined {
+  const out: LegacyData = {};
+  if (r.tools !== undefined && r.tools !== null) out.tools = r.tools;
+  const p = rec(r.prompts);
+  if (p) {
+    const kept: Record<string, string> = {};
+    for (const k of ['rpg', 'functionsFirst', 'finalRound'] as const) if (typeof p[k] === 'string' && p[k]) kept[k] = (p[k] as string);
+    if (Object.keys(kept).length) out.prompts = kept;
+  }
+  const prior = rec(r.legacy);
+  if (prior) {
+    if (out.tools === undefined && prior.tools !== undefined) out.tools = prior.tools;
+    const pp = rec(prior.prompts);
+    if (pp) {
+      const kept: Record<string, string> = { ...(out.prompts ?? {}) };
+      for (const [k, x] of Object.entries(pp)) if (typeof x === 'string' && kept[k] === undefined) kept[k] = x;
+      if (Object.keys(kept).length) out.prompts = kept;
+    }
+  }
+  return out.tools !== undefined || out.prompts ? out : undefined;
+}
+/** Passive legacy exchange (assistant calls and tool results of a retired version), stored losslessly and never sent. */
+function parseExchange(v: unknown): LegacyMessage[] {
+  const out: LegacyMessage[] = [];
+  for (const x of Array.isArray(v) ? v : []) {
+    const r = rec(x);
+    if (!r || typeof r.role !== 'string') return [];
+    const m: LegacyMessage = { role: r.role.slice(0, 20), content: typeof r.content === 'string' ? r.content : null };
+    if (Array.isArray(r.tool_calls)) {
+      m.tool_calls = [];
+      for (const c of r.tool_calls) {
+        const cr = rec(c);
+        const f = rec(cr?.function);
+        if (!cr || !f || typeof cr.id !== 'string' || typeof f.name !== 'string' || typeof f.arguments !== 'string') return [];
+        m.tool_calls.push({ id: cr.id.slice(0, 200), type: 'function', function: { name: f.name.slice(0, 64), arguments: f.arguments } });
+      }
+    }
+    if (typeof r.tool_call_id === 'string') m.tool_call_id = r.tool_call_id.slice(0, 200);
+    out.push(m);
+  }
+  return out;
+}
+const strs = (v: unknown, max: number, len = 120): string[] => arr(v, max).filter((x): x is string => typeof x === 'string').map((x) => x.slice(0, len));
+const statVal = (v: unknown): StatValue | null => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' ? v.slice(0, 200) : null);
+const int = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? Math.trunc(v) : 0);
+
+function parseSheetChange(v: unknown): SheetChange[] {
+  const r = rec(v);
+  if (!r || typeof r.name !== 'string') return [];
+  const stats: StatChange[] = arr(r.stats, 80).flatMap((x) => {
+    const s = rec(x);
+    if (!s || typeof s.name !== 'string') return [];
+    const max = typeof s.max === 'number' && Number.isFinite(s.max) ? s.max : null;
+    return [{ name: s.name.slice(0, 60), before: statVal(s.before), after: statVal(s.after), ...(max !== null ? { max } : {}), ...(s.auto === true ? { auto: true } : {}) }];
+  });
+  const items: ItemChange[] = arr(r.items, 80).flatMap((x) => {
+    const s = rec(x);
+    return s && typeof s.name === 'string'
+      ? [{ name: s.name.slice(0, 120), before: int(s.before), after: int(s.after), ...(typeof s.equipped === 'boolean' ? { equipped: s.equipped } : {}) }]
+      : [];
+  });
+  const skills: SkillChange[] = arr(r.skills, 40).flatMap((x) => {
+    const s = rec(x);
+    const change = s?.change === 'added' || s?.change === 'changed' || s?.change === 'removed' ? s.change : null;
+    return s && typeof s.name === 'string' && change ? [{ name: s.name.slice(0, 120), change, description: str(s.description, 1000) }] : [];
+  });
+  const lv = rec(r.level);
+  return [{
+    characterId: str(r.characterId, 64),
+    name: r.name.slice(0, 120),
+    isPlayer: r.isPlayer === true,
+    rev: Math.max(0, int(r.rev)),
+    reason: str(r.reason, 300),
+    stats,
+    items,
+    skills,
+    notes: r.notes === true,
+    ...(lv ? { level: { from: int(lv.from), to: int(lv.to), xpToNext: typeof lv.xpToNext === 'number' && Number.isFinite(lv.xpToNext) ? lv.xpToNext : null, ...(typeof lv.stat === 'string' && lv.stat ? { stat: lv.stat.slice(0, 60) } : {}) } } : {}),
+  }];
+}
+
+function parseCodexViewEntry(v: unknown): CodexViewEntry[] {
+  const r = rec(v);
+  if (!r || typeof r.slug !== 'string' || typeof r.title !== 'string') return [];
+  const n = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) && x >= 0 ? Math.floor(x) : undefined);
+  const extra: Partial<CodexViewEntry> = {};
+  if (n(r.edits) !== undefined) extra.edits = n(r.edits);
+  if (n(r.appended) !== undefined) extra.appended = n(r.appended);
+  if (n(r.charsBefore) !== undefined) extra.charsBefore = n(r.charsBefore);
+  if (n(r.charsAfter) !== undefined) extra.charsAfter = n(r.charsAfter);
+  return [{
+    slug: r.slug.slice(0, 120),
+    title: r.title.slice(0, 200),
+    category: CODEX_CATEGORIES.includes(r.category as CodexCategory) ? (r.category as CodexCategory) : 'lore',
+    wasHidden: r.wasHidden === true,
+    writable: r.writable === true,
+    ...extra,
+  }];
+}
+
+/** UI-only data of a stored function call; anything malformed is dropped and the card falls back to the raw result. */
+export function parseToolView(v: unknown): ToolView | undefined {
+  const r = rec(v);
+  if (!r) return undefined;
+  if (r.kind === 'sheets' && r.action === 'read') return { kind: 'sheets', action: 'read', names: strs(r.names, 10), unknown: strs(r.unknown, 10) };
+  if (r.kind === 'sheets' && r.action === 'update') {
+    return { kind: 'sheets', action: 'update', status: r.status === 'unchanged' ? 'unchanged' : 'applied', changes: arr(r.changes, 10).flatMap(parseSheetChange) };
+  }
+  if (r.kind === 'codex' && (r.action === 'read' || r.action === 'update' || r.action === 'create' || r.action === 'delete')) {
+    return { kind: 'codex', action: r.action, entries: arr(r.entries, 10).flatMap(parseCodexViewEntry) };
+  }
+  if (r.kind === 'dice') {
+    return {
+      kind: 'dice', notation: str(r.notation, 40), reason: str(r.reason, 300),
+      rolls: arr(r.rolls, 20).filter((x): x is number => typeof x === 'number' && Number.isFinite(x)), sides: int(r.sides), modifier: int(r.modifier), total: int(r.total),
+    };
+  }
+  if (r.kind === 'dice_batch') {
+    const rolls = arr(r.rolls, 10).flatMap((x): DiceRollView[] => {
+      const d = rec(x);
+      if (!d) return [];
+      return [{
+        notation: str(d.notation, 40), reason: str(d.reason, 300),
+        rolls: arr(d.rolls, 20).filter((n): n is number => typeof n === 'number' && Number.isFinite(n)), sides: int(d.sides), modifier: int(d.modifier), total: int(d.total),
+      }];
+    });
+    return rolls.length ? { kind: 'dice_batch', rolls } : undefined;
+  }
+  if (r.kind === 'cast' && r.action === 'create' && typeof r.name === 'string') {
+    return { kind: 'cast', action: 'create', characterId: str(r.characterId, 64), name: r.name.slice(0, 120), role: str(r.role, 200) };
+  }
+  return undefined;
+}
+
+function parseToolEvents(v: unknown): ToolEvent[] {
+  const out: ToolEvent[] = [];
+  for (const x of arr(v, Infinity)) {
+    const r = rec(x);
+    if (!r || typeof r.name !== 'string') continue;
+    const view = parseToolView(r.view);
+    out.push({
+      name: r.name.slice(0, 64), args: typeof r.args === 'string' ? r.args : '', result: typeof r.result === 'string' ? r.result : '', ok: r.ok === true,
+      ...(view ? { view } : {}),
+      ...(r.duplicate === true ? { duplicate: true } : {}),
+    });
+  }
+  return out;
+}
+
+function roundMechanics(v: unknown): RoundMechanics | undefined {
+  const r = rec(v);
+  if (!r || !count(r.catalogueChars) || !count(r.sheetsChars) || !count(r.resultsChars) || !count(r.omittedSheets) || !count(r.calls)) return undefined;
+  return { catalogueChars: r.catalogueChars, sheetsChars: r.sheetsChars, resultsChars: r.resultsChars, omittedSheets: r.omittedSheets, calls: r.calls };
+}
+function parseRounds(v: unknown): RoundInfo[] {
+  const out: RoundInfo[] = [];
+  for (const x of arr(v, Infinity)) {
+    const r = rec(x);
+    if (!r) continue;
+    const mechanics = roundMechanics(r.mechanics);
+    out.push({
+      usage: parseUsage(r.usage),
+      toolCalls: Math.floor(nnum(r.toolCalls) ?? 0),
+      finishReason: typeof r.finishReason === 'string' ? r.finishReason.slice(0, 60) : null,
+      toolChoice: typeof r.toolChoice === 'string' ? r.toolChoice.slice(0, 20) : null,
+      reasoning: optTxt(r.reasoning),
+      purpose: r.purpose === 'media' ? 'media' : 'narration',
+      model: optText(r.model, 200),
+      ...(r.narratedWithCalls === true ? { narratedWithCalls: true } : {}),
+      ...(mechanics ? { mechanics } : {}),
+    });
+  }
+  return out;
+}
+
+/** Source ids determine valid links; the same import memo remaps every incarnation of a sheet. */
+function storedMechanics(raw: unknown, rawCast: unknown): Mechanics | undefined {
+  if (!rec(raw)) return undefined;
+  const castMap = new Map<string, string>();
+  for (const c of arr(rawCast, MAX_CAST)) {
+    const id = rec(c)?.id, mapped = refOf(id, 'c');
+    if (typeof id === 'string' && mapped) castMap.set(id, mapped);
+  }
+  const m = parseMechanics(raw, [...castMap.keys()]);
+  if (!m || keepIds) return m;
+  return remapIds(m, new Map(m.sheets.map((s) => [s.id, idOf({ id: s.id }, 'sh')])), castMap);
+}
+function parseSnapshot(v: unknown): Snapshot | null {
+  const r = rec(v);
+  if (!r) return null;
+  const mechanics = storedMechanics(r.mechanics, r.cast);
+  return { cast: parseCast(r.cast), codex: parseCodex(r.codex), scene: parseScene(r.scene),
+    ...(mechanics || r.mechanics === null ? { mechanics: mechanics ?? null } : {}) };
+}
+
+function parseMediaOutcome(v: unknown): MediaOutcome | undefined {
+  const r = rec(v);
+  return r && (r.status === 'selected' || r.status === 'error')
+    ? { status: r.status, message: txt(r.message) } : undefined;
+}
+
+function parseSwipes(v: unknown, keepAfter: boolean): Swipe[] {
+  const out: Swipe[] = [];
+  for (const x of arr(v, Infinity)) {
+    const r = rec(x);
+    if (!r || typeof r.narration !== 'string') continue;
+    const openingId = r.source === 'author' ? refOf(r.openingId, 'op') : null;
+    const receipts = parseReceipts(r.receipts, MAX_IMPORT_BYTES);
+    out.push({
+      ...(r.source === 'author' ? { source: 'author' as const } : {}),
+      ...(openingId ? { openingId } : {}),
+      ...(receipts ? { receipts } : {}),
+      narration: txt(r.narration),
+      reasoning: optTxt(r.reasoning),
+      toolEvents: parseToolEvents(r.toolEvents),
+      exchange: parseExchange(r.exchange),
+      rounds: parseRounds(r.rounds),
+      usage: parseUsage(r.usage),
+      model: typeof r.model === 'string' ? r.model.slice(0, 200) : null,
+      createdAt: nnum(r.createdAt) ?? Date.now(),
+      guidance: txt(r.guidance),
+      after: keepAfter ? parseSnapshot(r.after) : null,
+      media: parseMediaOutcome(r.media),
+    });
+  }
+  return out;
+}
+
+function parseTurns(v: unknown): Turn[] {
+  const out: Turn[] = [];
+  // No cap: slicing would silently drop turns on the next save. The import size limit is the only bound.
+  const list = Array.isArray(v) ? v : [];
+  list.forEach((raw, i) => {
+    const r = rec(raw);
+    if (!r || typeof r.narration !== 'string') return;
+    const receipts = parseReceipts(r.receipts, MAX_IMPORT_BYTES), playerRolls = parseRolls(r.playerRolls);
+    // Keep an exported mechanical version restorable even if it is older than the legacy import window.
+    const hasState = (snap: unknown) => rec(snap)?.mechanics !== undefined;
+    const keep = keepIds || i >= list.length - SNAPSHOT_KEEP || !!receipts?.length || !!playerRolls?.length || hasState(r.snapshot)
+      || (Array.isArray(r.swipes) && r.swipes.some((sw) => { const s = rec(sw); return s && (hasState(s.after) || (Array.isArray(s.receipts) && s.receipts.length)); }));
+    const rounds = parseRounds(r.rounds);
+    const swipes = parseSwipes(r.swipes, keep);
+    const si = nnum(r.swipeIndex);
+    out.push({
+      id: idOf(r, 't'),
+      kind: r.kind === 'opening' || r.kind === 'continue' ? r.kind : 'action',
+      input: txt(r.input),
+      narration: txt(r.narration),
+      createdAt: nnum(r.createdAt) ?? Date.now(),
+      source: r.source === 'api' ? 'api' : 'author',
+      model: typeof r.model === 'string' ? r.model.slice(0, 200) : null,
+      usage: parseUsage(r.usage),
+      toolEvents: parseToolEvents(r.toolEvents),
+      exchange: parseExchange(r.exchange),
+      snapshot: keep ? parseSnapshot(r.snapshot) : null,
+      rounds,
+      prefixHash: typeof r.prefixHash === 'string' ? r.prefixHash.slice(0, 32) : null,
+      firstDiff: typeof r.firstDiff === 'string' ? r.firstDiff.slice(0, 300) : null,
+      reasoning: optTxt(r.reasoning),
+      stats: statsFromRounds(rounds),
+      media: parseMediaOutcome(r.media),
+      ...(swipes.length ? { swipes, swipeIndex: Math.min(swipes.length - 1, Math.floor(si ?? swipes.length - 1)) } : {}),
+      ...(receipts ? { receipts } : {}), ...(playerRolls ? { playerRolls } : {}),
+    });
+  });
+  return out;
+}
+
+/** SN-035 authored openings. `present` keeps only ids of this story's cast; absent stays absent (presence unchanged). */
+function parseOpenings(v: unknown, cast: Character[]): AuthoredOpening[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const castIds = new Set(cast.map((c) => c.id));
+  const out: AuthoredOpening[] = [];
+  for (const x of arr(v, MAX_OPENINGS)) {
+    const r = rec(x);
+    if (!r || typeof r.narration !== 'string' || !r.narration.trim()) continue;
+    const o: AuthoredOpening = {
+      id: idOf(r, 'op'),
+      title: str(r.title, OPENING_TITLE_MAX).trim() || `Opening ${out.length + 1}`,
+      narration: txt(r.narration),
+    };
+    if (rec(r.scene)) o.scene = parseScene(r.scene);
+    if (Array.isArray(r.present)) {
+      o.present = [...new Set(r.present.map((p) => refOf(p, 'c')).filter((p): p is string => p !== null && castIds.has(p)))];
+    }
+    out.push(o);
+  }
+  return out.length ? distinctIds(out, 'op') : undefined;
+}
+
+function parseBackgrounds(v: unknown): Background[] {
+  const out: Background[] = [];
+  const taken = new Set<string>();
+  for (const x of arr(v, MAX_BACKGROUNDS)) {
+    const r = rec(x);
+    const m = media(r?.media);
+    if (!r || typeof r.label !== 'string' || m === undefined) continue;
+    const label = uniqueLabel(r.label, taken);
+    if (label) out.push({ label, media: m });
+  }
+  return out;
+}
+
+function parseReasoning(v: unknown): ReasoningPreference | undefined {
+  const r = rec(v);
+  if (!r) return undefined;
+  return {
+    mode: r.mode === 'on' || r.mode === 'off' ? r.mode : 'default',
+    effort: isReasoningEffort(r.effort) && r.effort !== 'none' ? r.effort : '',
+    model: str(r.model, 200),
+    endpoint: str(r.endpoint, 500),
+    supported: typeof r.supported === 'boolean' ? r.supported : null,
+    efforts: Array.isArray(r.efforts) ? r.efforts.slice(0, 7).filter(isReasoningEffort) : null,
+  };
+}
+
+export function parseProviderChoice(v: unknown): ProviderChoice | undefined {
+  const r = rec(v);
+  if (!r || typeof r.id !== 'string') return undefined;
+  const model = str(r.model, 200);
+  const endpoint = str(r.endpoint, 500);
+  if (!model || !endpoint || !providerIdValid(r.id, endpoint)) return undefined;
+  return { id: r.id, name: str(r.name, 80) || r.id, model, endpoint };
+}
+
+/** Only a copy that exactly equals a shipped legacy default is upgraded; customised text is never touched. */
+function upgradeLegacy(value: string, legacy: string | readonly string[], current: string): string {
+  return (typeof legacy === 'string' ? value === legacy : legacy.includes(value)) ? current : value;
+}
+
+export function parsePlay(v: unknown): PlaySettings {
+  const r = rec(v) ?? {};
+  const d = defaultPlay();
+  const m = rec(r.media) ?? {};
+  return {
+    model: str(r.model, 200),
+    temperature: str(r.temperature, 10),
+    maxTokens: str(r.maxTokens, 10),
+    perspective: r.perspective === 'first' || r.perspective === 'third' ? r.perspective : 'second',
+    protagonistControl: r.protagonistControl === 'free' || r.protagonistControl === 'player' ? r.protagonistControl : 'directed',
+    responseLength: r.responseLength === 'short' || r.responseLength === 'long' ? r.responseLength : 'medium',
+    streaming: r.streaming !== false,
+    ...(parseReasoning(r.reasoning) ? { reasoning: parseReasoning(r.reasoning) } : {}),
+    ...(r.provider === null ? { provider: null } : parseProviderChoice(r.provider) ? { provider: parseProviderChoice(r.provider) } : {}),
+    media: {
+      enabled: typeof m.enabled === 'boolean' ? m.enabled : d.media.enabled,
+      model: str(m.model, 200, d.media.model),
+      prompt: upgradeLegacy(txt(m.prompt, d.media.prompt), [LEGACY_MEDIA_PROMPT, SN029_MEDIA_PROMPT], d.media.prompt),
+      turnTemplate: upgradeLegacy(txt(m.turnTemplate, d.media.turnTemplate), LEGACY_MEDIA_TURN, d.media.turnTemplate),
+      ...(validPickerLimit(m.maxOutputTokens) ? { maxOutputTokens: m.maxOutputTokens } : {}),
+      ...(parseProviderChoice(m.provider) ? { provider: parseProviderChoice(m.provider) } : {}),
+    },
+  };
+}
+
+export function parsePresentation(v: unknown): PresentationSettings {
+  const r = rec(v) ?? {};
+  const d = DEFAULT_PRESENTATION;
+  const bool = (key: keyof PresentationSettings) => typeof r[key] === 'boolean' ? r[key] as boolean : d[key] as boolean;
+  return {
+    reveal: bool('reveal'),
+    autoScroll: bool('autoScroll'),
+    sendOnEnter: bool('sendOnEnter'),
+    expandReasoning: bool('expandReasoning'),
+    optimizeImages: bool('optimizeImages'),
+    wordsPerMinute: Math.max(100, Math.min(3000, fnum(r.wordsPerMinute, d.wordsPerMinute))),
+    fontSize: Math.max(14, Math.min(28, fnum(r.fontSize, d.fontSize))),
+    backgroundOpacity: Math.max(0, Math.min(100, fnum(r.backgroundOpacity, d.backgroundOpacity))),
+    phoneTextBackdrop: Math.max(0, Math.min(100, fnum(r.phoneTextBackdrop, d.phoneTextBackdrop))),
+    compactTextScale: Math.max(60, Math.min(100, fnum(r.compactTextScale, d.compactTextScale))),
+  };
+}
+
+export function parseStory(raw: unknown, version = SAVE_VERSION): Story | null {
+  try { return normalizeStory(raw, version); }
+  catch (e) { if (e instanceof MechanicsHistoryError) return null; throw e; }
+}
+
+function normalizeStory(raw: unknown, version: number): Story | null {
+  if (keepIds || mintedIds) return readStory(raw, version);
+  mintedIds = new Map();
+  try {
+    const s = readStory(raw, version);
+    if (!s) return null;
+    return {
+      ...s,
+      cast: distinctIds(s.cast, 'c'),
+      codex: distinctIds(s.codex, 'x'),
+      chapters: distinctIds(s.chapters, 'ch'),
+      turns: distinctIds(s.turns, 't'),
+    };
+  } finally {
+    mintedIds = null;
+  }
+}
+
+function readStory(raw: unknown, version: number): Story | null {
+  const r = rec(raw);
+  if (!r) return null;
+  const now = Date.now();
+  const engine: Engine = 'api';
+  const rpg = parseRpg(r.rpg);
+  const legacy2 = parseLegacy(r);
+  const legacy: LegacyCast[] = [];
+  const cast = parseCast(r.cast, legacy);
+  const scene = parseScene(r.scene);
+  const foregrounds = parseForegrounds(r.foregrounds, cast);
+  const mechanics = storedMechanics(r.mechanics, r.cast);
+  const turns = parseTurns(r.turns);
+  if (mintedIds) remapTurnMechanics(turns, mintedIds);
+  const openings = parseOpenings(r.openings, cast);
+  const createdAt = nnum(r.createdAt) ?? now;
+  migrateForegrounds(foregrounds, scene, cast, legacy, !Array.isArray(r.foregrounds));
+  return {
+    id: idOf(r, 's'),
+    title: str(r.title, 200, 'Untitled story') || 'Untitled story',
+    engine,
+    premise: txt(r.premise),
+    prompts: parsePrompts(r.prompts, version),
+    scene,
+    cast,
+    turns,
+    codex: parseCodex(r.codex),
+    rpg,
+    chapters: parseChapters(r.chapters),
+    memory: parseMemory(r.memory),
+    ...(legacy2 ? { legacy: legacy2 } : {}),
+    play: parsePlay(r.play),
+    backgrounds: parseBackgrounds(r.backgrounds),
+    foregrounds,
+    ...(media(r.cover) ? { cover: media(r.cover) } : {}),
+    spend: parseSpend(r.spend, turns, createdAt),
+    ...(keepIds && Array.isArray(r.profileBase) ? { profileBase: parseProfileBase(r.profileBase) } : {}),
+    ...(keepIds && Array.isArray(r.codexBase) ? { codexBase: parseCodexBase(r.codexBase) } : {}),
+    ...(openings ? { openings } : {}),
+    ...(mechanics ? { mechanics } : {}),
+    createdAt,
+    updatedAt: nnum(r.updatedAt) ?? now,
+  };
+}
+
+function remapTurnMechanics(turns: Turn[], memo: Map<string, string>): void {
+  // A deleted sheet may now exist only in a receipt/roll. Register these first, before remapping keys from any version.
+  for (const t of turns) {
+    for (const r of t.playerRolls ?? []) if (r.sheetId) refOf(r.sheetId, 'sh');
+    for (const v of [t, ...(t.swipes ?? [])]) for (const r of v.receipts ?? []) {
+      for (const c of r.changes ?? []) refOf(c.sheetId, 'sh');
+      for (const d of r.rolls ?? []) if (d.sheetId) refOf(d.sheetId, 'sh');
+    }
+  }
+  const sheet = (id: string) => memo.get(`sh:${id}`) ?? id, cast = (id: string) => memo.get(`c:${id}`) ?? id;
+  for (const t of turns) {
+    if (t.playerRolls) t.playerRolls = t.playerRolls.map((r) => remapRoll(r, sheet));
+    for (const v of [t, ...(t.swipes ?? [])]) if (v.receipts) v.receipts = v.receipts.map((r) => remapReceipt(r, sheet, cast));
+  }
+}
+
+/** Kept only on an id-preserving reload, like the profile base: an import regenerates entry ids. */
+function parseCodexBase(v: unknown): CodexBaseEntry[] {
+  const out: CodexBaseEntry[] = [];
+  for (const raw of arr(v, 500)) {
+    const r = rec(raw);
+    if (!r || typeof r.id !== 'string' || !STORED_ID_RE.test(r.id)) continue;
+    out.push({
+      id: r.id,
+      slug: str(r.slug, 120),
+      title: str(r.title, 200),
+      line: typeof r.line === 'string' ? r.line : null,
+      pinned: typeof r.pinned === 'string' ? r.pinned : null,
+    });
+  }
+  return out;
+}
+
+/** Kept only on an id-preserving reload: an import regenerates character ids, so the base is rebuilt at the next turn. */
+function parseProfileBase(v: unknown): ProfileBase[] {
+  const out: ProfileBase[] = [];
+  for (const raw of arr(v, MAX_CAST)) {
+    const r = rec(raw);
+    if (!r || typeof r.id !== 'string' || !STORED_ID_RE.test(r.id)) continue;
+    out.push({
+      id: r.id,
+      name: str(r.name, 120),
+      role: str(r.role, 200),
+      appearance: txt(r.appearance),
+      personality: txt(r.personality),
+      notes: txt(r.notes),
+      isPlayer: r.isPlayer === true,
+    });
+  }
+  return out;
+}
+
+function parseBucket(v: unknown): SpendBucket | null {
+  const b = rec(v);
+  if (!b) return null;
+  const usd = nnum(b.usd);
+  const requests = nnum(b.requests);
+  const unknown = nnum(b.unknown);
+  return usd === null || requests === null || unknown === null ? null : { usd, requests: Math.floor(requests), unknown: Math.floor(unknown) };
+}
+
+/** Keeps a valid stored ledger. When absent, a loaded story is backfilled from its rounds and an imported one starts empty. */
+function parseSpend(v: unknown, turns: Turn[], createdAt: number): SpendLedger {
+  const r = rec(v);
+  const narration = parseBucket(r?.narration);
+  const media = parseBucket(r?.media);
+  const summary = parseBucket(r?.summary);
+  if (r && narration && media && summary) {
+    return { since: nnum(r.since) ?? createdAt, backfilled: r.backfilled === true, narration, media, summary };
+  }
+  return backfillLedger(turns, createdAt);
+}
+
+export interface MediaExport {
+  id: string;
+  type: string;
+  data: string;
+}
+
+export type ImportResult = { ok: true; stories: Story[]; media: MediaExport[] } | { ok: false; reason: string };
+
+/** Validates a save file (version 1 or 2). Story ids are regenerated so an import never overwrites existing stories. */
+export function parseSave(text: string): ImportResult {
+  if (text.length > MAX_IMPORT_BYTES) return { ok: false, reason: 'File is larger than 64 MB.' };
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return { ok: false, reason: 'File is not valid JSON.' };
+  }
+  const r = rec(data);
+  if (!r || r.format !== SAVE_FORMAT) return { ok: false, reason: 'Not a SillyNexus save file.' };
+  if (r.version !== 1 && r.version !== 2) return { ok: false, reason: 'Unsupported save version.' };
+  if (!Array.isArray(r.stories) || r.stories.length === 0) return { ok: false, reason: 'The save contains no stories.' };
+  if (r.stories.length > MAX_STORIES) return { ok: false, reason: `Too many stories (max ${MAX_STORIES}).` };
+  const stories: Story[] = [];
+  for (const s of r.stories) {
+    let p: Story | null;
+    try { p = normalizeStory(s, r.version); }
+    catch (e) { if (e instanceof MechanicsHistoryError) return { ok: false, reason: e.message }; throw e; }
+    if (!p) return { ok: false, reason: 'A story entry is malformed.' };
+    stories.push(p);
+  }
+  const mediaOut: MediaExport[] = [];
+  for (const x of arr(r.media, 2000)) {
+    const m = rec(x);
+    if (m && typeof m.id === 'string' && MEDIA_RE.test(m.id) && typeof m.type === 'string' && typeof m.data === 'string') {
+      mediaOut.push({ id: m.id, type: m.type.slice(0, 40), data: m.data });
+    }
+  }
+  return { ok: true, stories, media: mediaOut };
+}
+
+export function serializeSave(stories: Story[], mediaList: MediaExport[] = []): string {
+  const out: Record<string, unknown> = { format: SAVE_FORMAT, version: SAVE_VERSION, stories };
+  if (mediaList.length) out.media = mediaList;
+  return JSON.stringify(out, null, 2);
+}
+
+/** Parses one story from the synced library. Unlike an import, the story id is kept so the copies stay linked. */
+export function parseSyncedStory(text: string, id: string): { ok: true; story: Story; media: MediaExport[] } | { ok: false; reason: string } {
+  const r = parseSave(text);
+  if (!r.ok) return r;
+  const story = r.stories[0];
+  if (r.stories.length !== 1 || !story || !/^[\w-]{1,64}$/.test(id)) return { ok: false, reason: 'The synced story is malformed.' };
+  story.id = id;
+  return { ok: true, story, media: r.media };
+}
+
+/** Every media id a story references (portraits, foregrounds, backgrounds, cover). */
+export function storyMedia(s: Story): Set<string> {
+  const ids = new Set<string>();
+  for (const c of s.cast) if (c.portrait) ids.add(c.portrait);
+  for (const f of s.foregrounds) if (f.media) ids.add(f.media);
+  for (const b of s.backgrounds) if (b.media) ids.add(b.media);
+  if (s.cover) ids.add(s.cover);
+  return ids;
+}
+
+/**
+ * Validated, id-preserving reload for the encrypted vault: every stored id, snapshot, swipe and chapter is kept.
+ * Unlike parseStory (an import normalizer) it never regenerates ids. Returns null for malformed or id-less data.
+ */
+export function hydrateStory(raw: unknown): Story | null {
+  const r = rec(raw);
+  if (!r || typeof r.id !== 'string' || !STORED_ID_RE.test(r.id) || typeof r.createdAt !== 'number' || typeof r.updatedAt !== 'number') return null;
+  keepIds = true;
+  try {
+    return parseStory(raw, SAVE_VERSION);
+  } finally {
+    keepIds = false;
+  }
+}
+
+const MEDIA_REF_WHOLE = /^[a-f0-9]{16,64}$/;
+/** Every string value anywhere in a story (snapshots, swipes and undo included) that is shaped like a media id. */
+export function collectMediaRefs(value: unknown, into: Set<string> = new Set()): Set<string> {
+  const stack: unknown[] = [value];
+  while (stack.length) {
+    const v = stack.pop();
+    if (typeof v === 'string') { if (MEDIA_REF_WHOLE.test(v)) into.add(v); }
+    else if (Array.isArray(v)) for (const x of v) stack.push(x);
+    else if (v && typeof v === 'object') for (const x of Object.values(v as Record<string, unknown>)) stack.push(x);
+  }
+  return into;
+}
+
+export interface Library {
+  stories: Story[];
+  activeId: string;
+}
+
+/**
+ * Loads the library; keeps stored ids when valid and unique. An empty library is valid (activeId '').
+ * Corrupt data is backed up. Stories from the retired scripted demo engine are dropped.
+ */
+export function loadLibrary(storage: StorageLike): Library {
+  const raw = storage.getItem(LIBRARY_KEY);
+  if (raw) {
+    try {
+      const data = rec(JSON.parse(raw));
+      const list = data && Array.isArray(data.stories) ? data.stories : null;
+      const version = typeof data?.version === 'number' ? data.version : 1;
+      if (list) {
+        const stories: Story[] = [];
+        const seen = new Set<string>();
+        for (const s of list.slice(0, MAX_STORIES)) {
+          if (rec(s)?.engine === 'demo') continue;
+          const p = normalizeStory(s, version); // Overflow must reach the corrupt-data backup, not silently remove a version.
+          const sid = rec(s)?.id;
+          if (!p) continue;
+          if (typeof sid === 'string' && /^[\w-]{1,64}$/.test(sid) && !seen.has(sid)) p.id = sid;
+          seen.add(p.id);
+          stories.push(p);
+        }
+        const a = typeof data?.activeId === 'string' ? data.activeId : '';
+        return { stories, activeId: stories.some((s) => s.id === a) ? a : (stories[0]?.id ?? '') };
+      }
+      throw new Error('malformed');
+    } catch {
+      try {
+        storage.setItem(LIBRARY_KEY + '.corrupt', raw);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  return { stories: [], activeId: '' };
+}
+
+export function saveLibrary(storage: StorageLike, lib: Library): { ok: true } | { ok: false; reason: string } {
+  try {
+    storage.setItem(LIBRARY_KEY, JSON.stringify({ version: SAVE_VERSION, stories: lib.stories, activeId: lib.activeId }));
+    return { ok: true };
+  } catch {
+    return { ok: false, reason: 'Browser storage is full or unavailable. Export your stories to keep them.' };
+  }
+}
+
+export function loadSettings(storage: StorageLike): Settings {
+  try {
+    const r = rec(JSON.parse(storage.getItem(SETTINGS_KEY) ?? 'null'));
+    if (!r) return { ...DEFAULT_SETTINGS };
+    const preset = r.preset === 'custom' || r.preset === 'openrouter' ? r.preset : 'nanogpt';
+    const baseUrl = str(r.baseUrl, 500, DEFAULT_SETTINGS.baseUrl);
+    const savedModel = str(r.model, 200);
+    const versioned = typeof r.defaultsVersion === 'number' && r.defaultsVersion >= DEFAULTS_VERSION;
+    const onNano = preset === 'nanogpt' && baseUrl.trim().replace(/\/+$/, '') === DEFAULT_SETTINGS.baseUrl;
+    let model = savedModel || (preset === 'nanogpt' ? DEFAULT_SETTINGS.model : '');
+    let provider: ProviderChoice | undefined;
+    let reasoning: ReasoningPreference | undefined;
+    if (versioned) {
+      provider = parseProviderChoice(r.provider);
+      reasoning = parseReasoning(r.reasoning);
+    } else if (onNano && (savedModel === '' || savedModel === DEFAULT_MEDIA_MODEL)) {
+      model = DEFAULT_SETTINGS.model;
+      provider = DEFAULT_SETTINGS.provider;
+      reasoning = DEFAULT_SETTINGS.reasoning;
+    }
+    return {
+      preset,
+      baseUrl,
+      model,
+      ...(provider ? { provider } : {}),
+      ...(reasoning ? { reasoning } : {}),
+      defaultsVersion: DEFAULTS_VERSION,
+      temperature: str(r.temperature, 10),
+      maxTokens: str(r.maxTokens, 10),
+      historyLimit: typeof r.historyLimit === 'number' && r.historyLimit >= 0 && r.historyLimit <= 1000 ? Math.floor(r.historyLimit) : 0,
+      motion: r.motion === 'reduced' || r.motion === 'full' ? r.motion : 'system',
+      includeUsage: typeof r.includeUsage === 'boolean' ? r.includeUsage : preset !== 'custom',
+      presentation: parsePresentation(r.presentation),
+    };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+export function saveSettings(storage: StorageLike, s: Settings): void {
+  try {
+    storage.setItem(SETTINGS_KEY, JSON.stringify(s));
+  } catch {
+    /* settings are non-critical */
+  }
+}

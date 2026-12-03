@@ -1,0 +1,211 @@
+import type { GenerateResponse, SpendBucket, SpendLedger, Story, Usage } from './types.ts';
+
+/** 1 SillyArcane (SA) = 1 US cent. */
+export const SA_PER_USD = 100;
+export const SA_NOTE = '1 SA = 1 US cent';
+
+function rec(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+
+function good(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
+}
+
+const isUsd = (v: unknown) => typeof v === 'string' && v.trim().toUpperCase() === 'USD';
+
+/** The US-dollar cost of one provider response, or null when the provider did not report USD. */
+export function usdFromRaw(usage: unknown, pricing: unknown): number | null {
+  const u = rec(usage);
+  const p = rec(pricing);
+  const direct = good(p?.costUsd);
+  if (direct !== null) return direct;
+  // Server-set OpenRouter marker: usage.cost is the USD-credit amount charged.
+  if (p?.costSource === 'usage.cost' && isUsd(p.currency)) return good(u?.cost);
+  if (isUsd(u?.currency)) {
+    const c = good(u?.cost);
+    if (c !== null) return c;
+  }
+  if (isUsd(p?.currency)) return good(p?.cost) ?? good(p?.amount);
+  return null;
+}
+
+/** The pricing block of a response's provider extras: NanoGPT's x_nanogpt_pricing or the OpenRouter marker. */
+export function pricingOf(extras: unknown): unknown {
+  const e = rec(extras);
+  return e?.x_nanogpt_pricing ?? e?.x_openrouter;
+}
+
+/** Same as usdFromRaw for a stored Usage, including usage saved before costUsd existed. */
+export function usdOf(usage: Usage | null | undefined): number | null {
+  if (!usage) return null;
+  if (typeof usage.costUsd === 'number') return good(usage.costUsd);
+  const d = rec(usage.diagnostics);
+  return usdFromRaw(d?.usage, pricingOf(d));
+}
+
+const trim = (s: string) => s.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+
+function amount(sa: number): string {
+  if (sa < 100) return trim(sa.toFixed(2));
+  if (sa < 10_000) return trim(sa.toFixed(1)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return Math.round(sa).toLocaleString('en-US');
+}
+
+/** An amount in SillyArcane. Null (unknown) is never shown as 0. */
+export function fmtSA(usd: number | null | undefined): string {
+  if (usd === null || usd === undefined || !Number.isFinite(usd)) return 'unknown';
+  const sa = usd * SA_PER_USD;
+  if (sa === 0) return '0 SA';
+  if (sa < 0.01) return '<0.01 SA';
+  return `${amount(sa)} SA`;
+}
+
+/** Number only, for tight spaces (the unit is stated elsewhere). */
+export function fmtSAValue(usd: number | null | undefined): string {
+  const s = fmtSA(usd);
+  return s.endsWith(' SA') ? s.slice(0, -3) : s;
+}
+
+/** A catalogue rate: USD per million tokens shown as SA/M. */
+export function fmtSARate(usdPerM: number | null | undefined): string {
+  if (usdPerM === null || usdPerM === undefined || !Number.isFinite(usdPerM)) return 'unknown';
+  const sa = usdPerM * SA_PER_USD;
+  if (sa > 0 && sa < 0.01) return '<0.01 SA/M';
+  return `${sa < 100 ? trim(sa.toFixed(2)) : Math.round(sa).toLocaleString('en-US')} SA/M`;
+}
+
+/** Account balance: two decimals with grouping. */
+export function fmtSABalance(usd: number | null | undefined): string {
+  if (usd === null || usd === undefined || !Number.isFinite(usd)) return 'unknown';
+  return `${(usd * SA_PER_USD).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} SA`;
+}
+
+const bucket = (): SpendBucket => ({ usd: 0, requests: 0, unknown: 0 });
+
+export function emptyLedger(since: number): SpendLedger {
+  return { since, backfilled: false, narration: bucket(), media: bucket(), summary: bucket() };
+}
+
+export type SpendKind = 'narration' | 'media' | 'summary';
+
+export interface SpendRequest {
+  response?: GenerateResponse | null;
+  purpose?: 'narration' | 'media';
+}
+
+function add(b: SpendBucket, usd: number | null): SpendBucket {
+  return usd === null
+    ? { usd: b.usd, requests: b.requests + 1, unknown: b.unknown + 1 }
+    : { usd: b.usd + usd, requests: b.requests + 1, unknown: b.unknown };
+}
+
+/** A request may have reported its price before a stream error or cancellation. */
+export function requestUsd(r: SpendRequest): number | null {
+  const res = r.response;
+  const evidence = res?.ok ? res : res?.accounting;
+  return evidence ? usdFromRaw(evidence.usage, pricingOf(evidence.providerExtras)) : null;
+}
+
+/**
+ * Returns a new ledger with the requests recorded. A sent request without a usable cost counts as unknown;
+ * `inFlight` adds one unknown request for a request that was stopped before its response.
+ */
+export function recordSpend(ledger: SpendLedger | undefined, since: number, requests: SpendRequest[], inFlight = false, kind?: SpendKind): SpendLedger {
+  const out: SpendLedger = { ...(ledger ?? emptyLedger(since)) };
+  for (const r of requests) {
+    const k: SpendKind = kind ?? (r.purpose === 'media' ? 'media' : 'narration');
+    out[k] = add(out[k], requestUsd(r));
+  }
+  if (inFlight) {
+    const k: SpendKind = kind ?? 'narration';
+    out[k] = add(out[k], null);
+  }
+  return out;
+}
+
+export function applySpend(story: Story, requests: SpendRequest[], inFlight = false, kind?: SpendKind): Story {
+  if (!requests.length && !inFlight) return story;
+  return { ...story, spend: recordSpend(story.spend, story.createdAt, requests, inFlight, kind) };
+}
+
+export interface SpendTotal {
+  usd: number;
+  requests: number;
+  unknown: number;
+}
+
+export function ledgerTotal(l: SpendLedger | undefined): SpendTotal {
+  const parts = l ? [l.narration, l.media, l.summary] : [];
+  return {
+    usd: parts.reduce((a, b) => a + b.usd, 0),
+    requests: parts.reduce((a, b) => a + b.requests, 0),
+    unknown: parts.reduce((a, b) => a + b.unknown, 0),
+  };
+}
+
+/** "≥ X SA" when some requests had no cost; a plain amount otherwise. */
+export function fmtTotal(t: SpendTotal): string {
+  if (t.usd === 0 && t.unknown > 0) return 'unknown';
+  const s = fmtSA(t.usd);
+  return t.unknown > 0 ? `≥ ${s}` : s;
+}
+
+/** Session figure: same rule, from the in-memory accumulator. */
+export type SessionSpend = SpendTotal;
+export const emptySession = (): SessionSpend => ({ usd: 0, requests: 0, unknown: 0 });
+
+export function sessionAdd(s: SessionSpend, requests: SpendRequest[], inFlight = false): SessionSpend {
+  const next = { ...s };
+  for (const r of requests) {
+    const usd = requestUsd(r);
+    next.requests++;
+    if (usd === null) next.unknown++;
+    else next.usd += usd;
+  }
+  if (inFlight) { next.requests++; next.unknown++; }
+  return next;
+}
+
+interface RoundLike { usage: Usage | null; purpose?: 'narration' | 'media' }
+interface SwipeLike { rounds?: RoundLike[] }
+interface TurnLike { source?: string; rounds?: RoundLike[]; swipes?: SwipeLike[] }
+
+/** Spend across every stored version of a reply (selected or not); null when the reply has a single version. */
+export function allVersionsTotal(t: TurnLike): SpendTotal | null {
+  const swipes = t.swipes ?? [];
+  if (swipes.length < 2) return null;
+  const out: SpendTotal = { usd: 0, requests: 0, unknown: 0 };
+  for (const s of swipes) {
+    for (const r of s.rounds ?? []) {
+      const usd = usdOf(r.usage);
+      out.requests++;
+      if (usd === null) out.unknown++;
+      else out.usd += usd;
+    }
+  }
+  return out;
+}
+
+/**
+ * Rebuilds a ledger for a story saved before spending was recorded, from the rounds of every turn and swipe.
+ * Chapter summaries, failed requests and deleted replies were never stored, so they are not included.
+ */
+export function backfillLedger(turns: TurnLike[], createdAt: number): SpendLedger {
+  const l = emptyLedger(createdAt);
+  let any = false;
+  const take = (rounds: RoundLike[] | undefined) => {
+    for (const r of rounds ?? []) {
+      any = true;
+      const k: SpendKind = r.purpose === 'media' ? 'media' : 'narration';
+      l[k] = add(l[k], usdOf(r.usage));
+    }
+  };
+  for (const t of turns) {
+    const swipes = t.swipes ?? [];
+    if (swipes.length) for (const s of swipes) take(s.rounds);
+    else take(t.rounds);
+  }
+  l.backfilled = any;
+  return l;
+}

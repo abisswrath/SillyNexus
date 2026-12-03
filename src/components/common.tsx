@@ -1,0 +1,115 @@
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { ReactNode } from 'react';
+import { mediaSinkEpoch, mediaUrl, subscribeMediaSink } from '../core/media.ts';
+import { putUploadedImage } from '../core/imageOptimize.ts';
+import { Icon } from './icons.tsx';
+
+/** Resolves a local media id to an object URL (null while loading, or when missing). */
+export function useMediaUrl(id: string | undefined): string | null {
+  const [url, setUrl] = useState<string | null>(null);
+  const epoch = useSyncExternalStore(subscribeMediaSink, mediaSinkEpoch);
+  useEffect(() => {
+    let live = true;
+    if (!id) {
+      setUrl(null);
+      return;
+    }
+    void mediaUrl(id).then((u) => live && setUrl(u));
+    return () => {
+      live = false;
+    };
+  }, [id, epoch]);
+  return url;
+}
+
+export function Thumb({ id, alt, className }: { id: string | undefined; alt: string; className?: string }) {
+  const url = useMediaUrl(id);
+  return url ? <img className={className ?? 'thumb'} src={url} alt={alt} /> : <span className={`${className ?? 'thumb'} empty-thumb`} aria-hidden="true" />;
+}
+
+/** A button that picks an image, validates it and stores it locally. */
+export function UploadButton({ label, onStored }: { label: string; onStored: (id: string) => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <span className="upload">
+      <button type="button" className="ghost small-btn" disabled={busy} onClick={() => ref.current?.click()}>
+        {busy ? 'Saving…' : label}
+      </button>
+      <input
+        ref={ref}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        hidden
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (!f) return;
+          setBusy(true);
+          const r = await putUploadedImage(f);
+          setBusy(false);
+          if (r.ok) {
+            setErr(null);
+            onStored(r.id);
+          } else setErr(r.reason);
+        }}
+      />
+      {err && <span className="warn inline-warn" role="alert">{err}</span>}
+    </span>
+  );
+}
+
+/**
+ * A side panel (full-screen sheet on phones). Closing unmounts it at once: panels such as the gallery rely on
+ * that to discard work still in flight, so there is deliberately no delayed exit animation.
+ */
+export function Drawer({ title, onClose, children, wide, catalogue }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; catalogue?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null;
+    ref.current?.focus();
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close.current();
+      if (e.key === 'Tab' && ref.current) {
+        const nodes = [...ref.current.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, a[href], [tabindex="0"]')]
+          .filter((node) => node.offsetParent !== null);
+        const first = nodes[0];
+        const last = nodes[nodes.length - 1];
+        if (!first || !last) { e.preventDefault(); ref.current.focus(); }
+        else if (e.shiftKey && (document.activeElement === first || document.activeElement === ref.current)) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && (document.activeElement === last || document.activeElement === ref.current)) { e.preventDefault(); first.focus(); }
+      }
+    };
+    document.addEventListener('keydown', key);
+    return () => {
+      document.removeEventListener('keydown', key);
+      prev?.focus?.();
+    };
+  }, []);
+  return (
+    <div className="drawer-scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className={`drawer${wide ? ' wide' : ''}${catalogue ? ' catalogue' : ''}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={ref}>
+        <header>
+          <h2>{title}</h2>
+          <button type="button" className="ghost drawer-close" onClick={onClose} aria-label={`Close ${title}`} title="Close">
+            <Icon kind="close" />
+          </button>
+        </header>
+        <div className="drawer-body">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  return (
+    <label className="field">
+      <span className="label">{label}</span>
+      {children}
+      {hint && <span className="hint">{hint}</span>}
+    </label>
+  );
+}

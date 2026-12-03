@@ -1,0 +1,1120 @@
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { CSSProperties } from 'react';
+import type { Character, ChatBody, DiceResult, MemorySettings, Settings, Story, Turn } from './core/types.ts';
+import type { Catalog, ModelDescriptor } from './core/models.ts';
+import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, defaultPlay } from './core/defaults.ts';
+import { liveFrom } from './core/prompts.ts';
+import { freezeChapters, memoryOf, packageBlocks, planBlocks } from './core/chapters.ts';
+import type { Block, RunResult as PackageResult } from './core/chapters.ts';
+import { isOpenRouter, localKeyApplies, validateEndpoint } from './core/endpoint.ts';
+import { newId } from './core/ids.ts';
+import { authoredOpening, defaultRpg } from './core/factory.ts';
+import { hasOpeningChoice, openingTurn } from './core/openings.ts';
+import { SETTINGS_KEY, loadSettings, saveSettings } from './core/storage.ts';
+import { canUndo, runTurn, undoLast } from './core/runTurn.ts';
+import type { LiveFunctionActivity, RunOptions, RunRequest, RunResult, Transport } from './core/runTurn.ts';
+import { applySpend, emptySession, fmtSA, ledgerTotal, sessionAdd, usdOf } from './core/spend.ts';
+import type { SessionSpend, SpendKind, SpendRequest } from './core/spend.ts';
+import { setMediaSink } from './core/media.ts';
+import type { MediaSink } from './core/media.ts';
+import { createVaultController } from './core/vaultController.ts';
+import { createLabController } from './core/labController.ts';
+import { actionEvent, changedKeys, commitEvent, errorEvent, LAB_BADGE_TIP, LAB_STALE_NOTE, roundEvents, turnStartEvent } from './core/labTypes.ts';
+import type { VaultEntry, VaultResult, VaultSnapshot } from './core/vaultTypes.ts';
+import * as api from './api.ts';
+import { fetchHealth, logout, requestGenerate, requestModelProviders, requestModels, setUnauthorizedHandler } from './api.ts';
+import { LoginScreen } from './components/LoginScreen.tsx';
+import type { SyncView } from './components/SettingsPanel.tsx';
+import { RecoveryKeyDialog, SaveIndicator } from './components/VaultDialog.tsx';
+import { patient, SetPasswordDialog, UnlockDialog } from './components/VaultFlows.tsx';
+import { Scene } from './components/Scene.tsx';
+import { OpeningChooser } from './components/OpeningChooser.tsx';
+import { setOptimizeUploads } from './core/imageOptimize.ts';
+import { Drawer } from './components/common.tsx';
+import { TurnView } from './components/TurnView.tsx';
+import type { TurnActions } from './components/TurnView.tsx';
+import { HeaderMeter, BalancePill } from './components/HeaderMeter.tsx';
+import { useBalance, useOpenRouterBalance } from './components/useBalance.ts';
+import { Toasts, useToasts } from './components/Toasts.tsx';
+import { GalleryPanel } from './components/GalleryPanel.tsx';
+import { applyPlayerSheetEdit, canRetryFrom, continuedText, continueLast, deleteFrom, deleteTurnOnly, editTurn, oocInput, retryFrom, selectSwipe, setCastPresence, swipeUnavailableReason } from './core/actions.ts';
+import { mechanicsOn } from './core/mechanics/index.ts';
+import { CastWing } from './components/CastWing.tsx';
+import { SheetsPanel } from './components/SheetsPanel.tsx';
+import type { SheetDestination } from './components/SheetsPanel.tsx';
+import { DiceRoller } from './components/DiceRoller.tsx';
+import { StoriesPanel } from './components/StoriesPanel.tsx';
+import { UpdateBanner, useAppUpdate } from './components/UpdateBanner.tsx';
+import { PromptsPanel } from './components/PromptsPanel.tsx';
+import { InspectorPanel } from './components/InspectorPanel.tsx';
+import type { LastSent } from './components/InspectorPanel.tsx';
+import { SettingsPanel } from './components/SettingsPanel.tsx';
+import { CodexPanel } from './components/CodexPanel.tsx';
+import { MemoryPanel } from './components/MemoryPanel.tsx';
+import { StorySettings } from './components/StorySettings.tsx';
+import { ModelPicker } from './components/ModelPicker.tsx';
+import { reasoningProfile } from './core/reasoning.ts';
+import { useReadingScroll } from './components/useReadingScroll.ts';
+import { Icon } from './components/icons.tsx';
+
+type Panel = 'menu' | 'models' | 'visuals' | 'cast' | 'gallery' | 'prompts' | 'codex' | 'memory' | 'inspector' | 'settings' | 'stories' | 'sheets';
+interface PendingReply { index: number; turn: Turn; storyId: string; key: string; streaming: boolean; round?: number; activity?: LiveFunctionActivity }
+
+function blankStory(title: string, premise: string, opening: string, media: boolean, endpoint?: string): Story {
+  const now = Date.now();
+  return {
+    id: newId('s'),
+    title,
+    engine: 'api',
+    premise,
+    prompts: { ...DEFAULT_PROMPTS },
+    scene: { time: 'dusk', scenery: 'harbor' },
+    cast: [],
+    turns: opening.trim() ? [authoredOpening(opening.trim(), now)] : [],
+    codex: [],
+    rpg: defaultRpg(false),
+    chapters: [],
+    play: defaultPlay(media, endpoint),
+    backgrounds: [],
+    foregrounds: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+/** Stand-in while the library is empty; never stored, only keeps hooks and handlers well-typed. */
+const NO_STORY = blankStory('', '', '', false);
+
+function charMedia(c: Character): string[] {
+  return c.portrait ? [c.portrait] : [];
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+const turnErrorText = ({ message, detail }: { message: string; detail?: string }) =>
+  !detail || ['unresolved_function', 'unconfirmed_trade'].includes(detail) ? message : `${message} — ${detail}`;
+
+/** Library states that need the user's attention, shown under Sync in Settings. */
+function vaultNotices(s: VaultSnapshot): string[] {
+  const out: string[] = [];
+  const count = (k: VaultEntry['sync']) => s.library.filter((e) => e.sync === k).length;
+  if (s.conflicts.length) out.push(`${plural(s.conflicts.length, 'sync conflict copy needs', 'sync conflict copies need')} review. Open Stories to keep or delete them.`);
+  if (count('failed')) out.push(`${plural(count('failed'), 'story', 'stories')} failed to sync. They are still stored in this browser.`);
+  if (count('pending')) out.push(`${plural(count('pending'), 'story is', 'stories are')} waiting to upload.`);
+  if (s.legacy.length) out.push(`${plural(s.legacy.length, 'story is', 'stories are')} still stored unencrypted. Open Stories to protect ${s.legacy.length === 1 ? 'it' : 'them'}.`);
+  const readable = s.library.filter((e) => e.readable.length > 0).length;
+  if (readable) out.push(`${plural(readable, 'protected story has', 'protected stories have')} known readable copies. Open Stories to delete them.${s.remote === 'on' ? '' : ' Sign in to check the server too.'}`);
+  return out;
+}
+
+/** An open story's images that could not be loaded from this device or the server. */
+function brokenMediaNotice(n: number): string {
+  const it = n === 1 ? 'it' : 'them';
+  return `${plural(n, 'image in this story', 'images in this story')} could not be loaded and ${n === 1 ? 'appears' : 'appear'} empty. Add ${it} again to restore ${it}.`;
+}
+
+const controller = createVaultController({
+  remote: {
+    listLibrary: api.listLibrary, getStory: api.getStory, putStory: api.putStory, deleteStory: api.deleteStory,
+    readLibraryConflict: api.readLibraryConflict, encryptLibraryConflict: api.encryptLibraryConflict, deleteLibraryConflict: api.deleteLibraryConflict,
+  },
+});
+/** Password-less lab stories live on the server in readable form. */
+const labCtl = createLabController({
+  getStory: api.getLabStory, putStory: api.putLabStory, putMedia: api.putLabMedia,
+  mediaUrl: api.labMediaUrl, log: (id, events) => api.postLabLog(id, 'ui', events),
+});
+/** Installed before anything renders: no image is ever written to, or read from, the legacy plaintext store. */
+const closedSink: MediaSink = { put: async () => ({ ok: false, reason: 'Unlock a story before adding images.' }), url: () => null };
+setMediaSink(closedSink);
+/** The same controller for user-initiated library actions, which wait for a running sync instead of failing. */
+const vault = patient(controller);
+
+export default function App() {
+  const snap = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  const snapRef = useRef(snap);
+  snapRef.current = snap;
+  const labSnap = useSyncExternalStore(labCtl.subscribe, labCtl.getSnapshot);
+  const labRef = useRef(labSnap);
+  labRef.current = labSnap;
+  const labOpen = labSnap.open !== null;
+  /** The store behind the open story: the lab when a lab story is open, otherwise the protected library. */
+  const store = () => (labRef.current.open ? labCtl : controller);
+  const openNow = () => labRef.current.open ?? snapRef.current.open;
+  /** Records events in the open lab story's log; a no-op for protected stories. */
+  const labNote = (...events: Parameters<typeof labCtl.note>[0][]) => {
+    if (labRef.current.open) for (const e of events) labCtl.note(e);
+  };
+  const [settings, setSettingsState] = useState<Settings>(() => loadSettings(localStorage));
+  const [apiKey, setApiKey] = useState('');
+  const [serverKey, setServerKey] = useState(false);
+  const [openRouterKey, setOpenRouterKey] = useState(false);
+  const [openRouterManagementKey, setOpenRouterManagementKey] = useState(false);
+  const [mgmtRevision, setMgmtRevision] = useState(0);
+  const [auth, setAuth] = useState<'checking' | 'login' | 'ready'>('checking');
+  const [authRequired, setAuthRequired] = useState(false);
+  const [reachable, setReachable] = useState(false);
+  const [recoveryShown, setRecoveryShown] = useState<{ key: string; label: string } | null>(null);
+  const [vaultNotice, setVaultNotice] = useState<string | null>(null);
+  const updateReady = useAppUpdate();
+  // Unsaved changes that cannot be stored because another device or tab saved first (or saving keeps failing).
+  const [stale, setStale] = useState<string | null>(null);
+  const [keepMine, setKeepMine] = useState(false);
+  const [keptAs, setKeptAs] = useState<string | null>(null);
+  const [reopen, setReopen] = useState<{ id: string; title: string } | null>(null);
+
+  const refreshHealth = useCallback(async () => {
+    const h = await fetchHealth();
+    setServerKey(h.serverKey);
+    setOpenRouterKey(h.openRouterKey);
+    setAuthRequired(h.authRequired);
+    setOpenRouterManagementKey(h.openRouterManagementKey);
+    setReachable(h.reachable);
+    const signedIn = h.reachable && (!h.authRequired || h.session);
+    controller.setRemote(!!signedIn);
+    setAuth(h.reachable && h.authRequired && !h.session ? 'login' : 'ready');
+  }, []);
+  // Dropping the open story is how a sign-out or an auth loss forgets its key material. An unlock,
+  // create or sync still running could open a story afterwards, so wait (bounded) for it to settle first.
+  const dropOpenStory = useCallback(async (who: string) => {
+    abortRef.current?.abort();
+    if (labRef.current.open) await labCtl.close();
+    const until = Date.now() + 10_000;
+    while (controller.getSnapshot().busy && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+    if (!controller.getSnapshot().open) return;
+    const timeout = new Promise<VaultResult>((r) => setTimeout(() => r({ ok: false, code: 'busy', message: 'Saving took too long.' }), 10_000));
+    let r = await Promise.race([controller.lock(), timeout]);
+    if (!r.ok && r.code === 'busy') {
+      const f = await Promise.race([controller.flush(), timeout]);
+      r = f.ok ? await Promise.race([controller.lock(), timeout]) : f;
+    }
+    if (r.ok) { setVaultNotice(`${who}, so the open story was saved and locked.`); return; }
+    controller.discard();
+    setVaultNotice(`${who}, so the open story was locked. Changes made since its last save could not be written and were discarded: ${r.message}`);
+  }, []);
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      controller.setRemote(false);
+      setAuth('login');
+      void dropOpenStory('You were signed out');
+    });
+    void controller.start();
+    void refreshHealth();
+    return () => setUnauthorizedHandler(null);
+  }, [refreshHealth, dropOpenStory]);
+  useEffect(() => {
+    // signed in: a failed request only marks the server unreachable, and the next trigger must try again
+    const signedIn = () => snapRef.current.remote === 'on' || snapRef.current.remote === 'offline';
+    const visibility = () => {
+      // leaving the tab: store the open story, then upload any change still waiting for its automatic sync
+      if (document.visibilityState === 'hidden') { void controller.flush().then(() => controller.syncPending()); void labCtl.flush(); void labCtl.flushLog(); }
+      else if (labRef.current.open) void labCtl.check();
+      else if (signedIn()) void controller.sync();
+    };
+    const hide = () => void controller.flush();
+    const online = () => { if (signedIn()) void controller.sync(); };
+    document.addEventListener('visibilitychange', visibility);
+    window.addEventListener('pagehide', hide);
+    window.addEventListener('online', online);
+    return () => {
+      document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('pagehide', hide);
+      window.removeEventListener('online', online);
+    };
+  }, []);
+  const signOut = async () => {
+    await logout();
+    controller.setRemote(false);
+    setAuth('login');
+    await dropOpenStory('You signed out');
+  };
+  const keyReady = (url: string): boolean => apiKey.length > 0 || (serverKey && localKeyApplies(url)) || (openRouterKey && isOpenRouter(url));
+  // The NanoGPT balance is shown at the top whenever a key is available; checking it never calls a model.
+  const balanceOn = auth === 'ready' && reachable && settings.preset === 'nanogpt' && (apiKey.trim() !== '' || serverKey);
+  const { state: balance, refresh: refreshBalance, afterSpend: balanceAfterSpend } = useBalance(balanceOn, apiKey);
+  const orBalanceOn = auth === 'ready' && reachable && settings.preset === 'openrouter' && openRouterManagementKey;
+  const { state: orBalance, refresh: refreshOrBalance, afterSpend: orAfterSpend } = useOpenRouterBalance(orBalanceOn, mgmtRevision);
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const [session, setSession] = useState<SessionSpend>(emptySession);
+  const [sceneMode, setSceneMode] = useState(false);
+  const sceneBtnRef = useRef<HTMLButtonElement>(null);
+  const [galleryFocus, setGalleryFocus] = useState<string | undefined>();
+  const [draft, setDraft] = useState('');
+  const [sheetDestination, setSheetDestination] = useState<SheetDestination>();
+  const [playerRolls, setPlayerRolls] = useState<DiceResult[]>([]);
+  const [rollerOpen, setRollerOpen] = useState(false);
+  const [composerMode, setComposerMode] = useState<'message' | 'retry'>('message');
+  const [retryDraft, setRetryDraft] = useState('');
+  const [expandedInput, setExpandedInput] = useState(false);
+  const [commandsOpen, setCommandsOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState('');
+  const [lastSent, setLastSent] = useState<LastSent | null>(null);
+  const [revealing, setRevealing] = useState<{ id: string; from: number; key: string } | null>(null);
+  const [pendingReply, setPendingReply] = useState<PendingReply | null>(null);
+  const [catalog, setCatalog] = useState<{ endpoint: string; value: Catalog } | null>(null);
+  const [modelTarget, setModelTarget] = useState<'narration' | 'media' | 'summary'>('narration');
+  const [packaging, setPackaging] = useState<{ storyId: string; index: number; total: number; block: Block } | null>(null);
+  const [pkg, setPkg] = useState<{ storyId: string; error: string | null; paused: boolean } | null>(null);
+  const packagingRef = useRef<AbortController | null>(null);
+  const [modelsReturnPanel, setModelsReturnPanel] = useState<Panel | null>(null);
+  const [systemReduced, setSystemReduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const busyRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const prevBodies = useRef(new Map<string, ChatBody>());
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const draftRef = useRef<HTMLTextAreaElement>(null);
+  const toast = useToasts();
+
+  const open = labSnap.open ?? snap.open;
+  const epoch = open?.epoch ?? -1;
+  const story = open?.story ?? NO_STORY;
+  const sheetsOn = mechanicsOn(story);
+  const diceSettings = sheetsOn && story.mechanics.settings.dice !== 'off' ? story.mechanics.settings : null;
+  // Spend recorded in the open story (replies, image picker, chapters, or another device via sync) rechecks the balance once it settles.
+  const spendCount = open ? ledgerTotal(story.spend).requests : 0;
+  useEffect(() => {
+    if (spendCount > 0) {
+      balanceAfterSpend();
+      orAfterSpend();
+    }
+  }, [spendCount, balanceAfterSpend, orAfterSpend]);
+  const presentation = { ...DEFAULT_PRESENTATION, ...settings.presentation };
+  const reduced = settings.motion === 'reduced' || (settings.motion === 'system' && systemReduced);
+  const composerText = composerMode === 'retry' ? retryDraft : draft;
+  const setComposerText = composerMode === 'retry' ? setRetryDraft : setDraft;
+  const loadModels = useCallback(async (signal: AbortSignal) => {
+    const result = await requestModels(settings.baseUrl, apiKey, signal);
+    if (result.ok && !signal.aborted) setCatalog({ endpoint: settings.baseUrl, value: result.catalog });
+    return result;
+  }, [settings.baseUrl, apiKey]);
+  const loadProviders = useCallback((model: string, signal: AbortSignal) => requestModelProviders(settings.baseUrl, model, signal), [settings.baseUrl]);
+  const { request: scrollReading, resume: followLatest, handlers: scrollHandlers } = useReadingScroll(scrollerRef, presentation.autoScroll, reduced);
+
+  useEffect(() => {
+    if (!open) return;
+    const at = open.epoch;
+    setMediaSink({
+      put: (file) => store().putMedia(at, file).then((r) => (r.ok ? { ok: true as const, id: r.value } : { ok: false as const, reason: r.message })),
+      url: (id) => store().mediaUrl(id),
+    });
+    return () => setMediaSink(closedSink);
+  }, [open?.epoch]);
+  useEffect(() => {
+    if (!open) setMediaSink(closedSink);
+  }, [open]);
+  // Everything derived from a story is forgotten when it locks or another one opens.
+  useEffect(() => {
+    abortRef.current?.abort();
+    packagingRef.current?.abort();
+    packagingRef.current = null;
+    setPackaging(null);
+    setDraft('');
+    setPlayerRolls([]);
+    setRollerOpen(false);
+    setSheetDestination(undefined);
+    setRetryDraft('');
+    setComposerMode('message');
+    setPendingReply(null);
+    setRevealing(null);
+    setLastSent(null);
+    setError(null);
+    setPanel((p) => (p === 'stories' || p === 'settings' ? p : null));
+    setStale(null);
+    setKeepMine(false);
+    setKeptAs(null);
+    prevBodies.current.clear();
+    setSession(emptySession());
+  }, [open?.epoch, open?.story.id]);
+  useEffect(() => {
+    setOptimizeUploads(presentation.optimizeImages);
+  }, [presentation.optimizeImages]);
+  useEffect(() => {
+    if (!open) setSceneMode(false);
+  }, [open]);
+  useEffect(() => {
+    if (!commandsOpen) return;
+    // The quick-command list closes on a tap elsewhere or Escape, like any other popover.
+    const outside = (e: PointerEvent) => {
+      const el = e.target as Element | null;
+      if (!el?.closest('.command-list, [aria-controls="command-list"]')) setCommandsOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setCommandsOpen(false); };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', onKey); };
+  }, [commandsOpen]);
+  useEffect(() => {
+    if (!sceneMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSceneMode(false);
+    };
+    const onResize = () => {
+      if (window.innerWidth >= 900) setSceneMode(false);
+    };
+    // Back leaves scene mode instead of the app; other exits drop our history entry.
+    let popped = false;
+    const onPop = () => { popped = true; setSceneMode(false); };
+    window.history.pushState({ sceneView: true }, '');
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('popstate', onPop);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('popstate', onPop);
+      if (!popped && (window.history.state as { sceneView?: boolean } | null)?.sceneView) window.history.back();
+    };
+  }, [sceneMode]);
+  useEffect(() => saveSettings(localStorage, settings), [settings]);
+  useEffect(() => {
+    document.documentElement.dataset.motion = settings.motion;
+  }, [settings.motion]);
+  useEffect(() => {
+    scrollReading();
+  }, [story.turns.length, busy, scrollReading]);
+  useEffect(() => {
+    setRevealing(null);
+    setComposerMode('message');
+    setRetryDraft('');
+    followLatest();
+  }, [story.id, followLatest]);
+  useEffect(() => {
+    if (!presentation.reveal || reduced) setRevealing(null);
+  }, [presentation.reveal, reduced]);
+  useEffect(() => {
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const change = () => setSystemReduced(query.matches);
+    query.addEventListener('change', change);
+    const resize = () => {
+      if (!window.visualViewport || window.visualViewport.scale === 1) {
+        document.documentElement.style.setProperty('--app-height', `${window.visualViewport?.height ?? window.innerHeight}px`);
+      }
+    };
+    resize();
+    window.visualViewport?.addEventListener('resize', resize);
+    window.addEventListener('resize', resize);
+    return () => {
+      query.removeEventListener('change', change);
+      window.visualViewport?.removeEventListener('resize', resize);
+      window.removeEventListener('resize', resize);
+    };
+  }, []);
+  useEffect(() => {
+    const input = draftRef.current;
+    if (input) { input.style.height = 'auto'; input.style.height = `${expandedInput ? 220 : Math.min(110, input.scrollHeight)}px`; }
+  }, [composerText, story.id, expandedInput]);
+
+  const setSettings = useCallback((s: Settings) => {
+    setSettingsState((prev) => {
+      const keys = changedKeys(prev, s).filter((k) => k !== 'apiKey');
+      if (keys.length && labRef.current.open) labCtl.note(actionEvent('settings', { changed: Object.fromEntries(keys.map((k) => [k, (s as unknown as Record<string, unknown>)[k]])) }));
+      return s;
+    });
+  }, []);
+  // Counts story changes made by this app, so a generation can tell whether its base is still current.
+  const revRef = useRef(0);
+  const updateStory = useCallback((f: (s: Story) => Story) => {
+    const cur = openNow();
+    if (cur && store().update(cur.epoch, { ...f(cur.story), updatedAt: Date.now() }).ok) revRef.current++;
+  }, []);
+  const replaceStory = (next: Story) => { if (open && store().update(open.epoch, next).ok) revRef.current++; };
+
+  const openSheets = (where?: SheetDestination) => { setSheetDestination(where); setPanel('sheets'); };
+  const savePlayerEdit = (next: Story | string): string | null => {
+    if (typeof next === 'string') return next;
+    const cur = openNow();
+    if (busyRef.current || !cur || cur.story !== story || cur.epoch !== epoch) return 'The story changed. Try this edit again.';
+    const result = store().update(epoch, next);
+    if (!result.ok) return result.message;
+    revRef.current++;
+    return null;
+  };
+
+  const chooseOpening = (id: string) => {
+    if (busyRef.current) return;
+    const result = openingTurn(story, id);
+    if (typeof result === 'string') { toast.push(result, 'error'); return; }
+    replaceStory(result.story);
+    requestAnimationFrame(() => scrollerRef.current?.querySelector<HTMLElement>('.turn')?.focus({ preventScroll: true }));
+  };
+
+  const offerOrphanCleanup = (candidates: string[]) => {
+    if (!open || !candidates.length) return;
+    const r = store().releaseMedia(open.epoch, candidates);
+    if (r.ok && r.value > 0) setStatus(`Deleted ${r.value} unused image${r.value === 1 ? '' : 's'}.`);
+  };
+
+  const labTurnRef = useRef<string | undefined>(undefined);
+  /** Writes one finished generation into the lab log: the rounds, then the commit or the failure. */
+  const logRun = (turnId: string, res: RunResult, started: number, committed: boolean) => {
+    if (!labRef.current.open) return;
+    labNote(...roundEvents(turnId, res.requests));
+    if (res.ok) labNote(committed ? commitEvent(res.turn, Date.now() - started, null) : errorEvent(turnId, 'The reply was not applied because the story changed or was locked.'));
+    else labNote(res.aborted ? actionEvent('stopped', { turnId }) : errorEvent(turnId, res.message, res.detail));
+  };
+  const transportFor = (): { transport: Transport; settings: Settings } | { error: string } => {
+    const ep = validateEndpoint(settings.baseUrl);
+    if (!ep.ok) return { error: ep.reason };
+    if (!keyReady(ep.url)) return { error: 'Add your API key in Settings, or save a NanoGPT or OpenRouter key on the server (Settings → Save key on server).' };
+    return { transport: (body, signal, onDelta) => requestGenerate(ep.url, apiKey, body, signal ?? new AbortController().signal, onDelta, labRef.current.open ? { storyId: labRef.current.open.id, turnId: labTurnRef.current } : undefined), settings };
+  };
+  const reportPhase: NonNullable<RunOptions['onRequest']> = (_body, _round, purpose) => setStatus(purpose === 'media'
+    ? 'Narration received. Choosing visuals…'
+    : 'The narrator is writing…');
+
+  const previewReply = (base: Story, kind: Turn['kind'], input: string | null, index = base.turns.length, extend = false) => {
+    const original = base.turns[index];
+    const id = original?.id ?? newId('t');
+    const key = newId('stream');
+    const turn: Turn = { ...authoredOpening('', Date.now()), id, kind, input: kind === 'action' ? input ?? '' : '', source: 'api', model: base.play?.model || settings.model };
+    const before = extend ? original?.narration ?? '' : '';
+    turn.narration = before;
+    setPendingReply({ index, turn, storyId: base.id, key, streaming: true });
+    setRevealing(presentation.reveal && !reduced ? { id, from: before.length, key } : null);
+    followLatest();
+    const onProgress: NonNullable<RunOptions['onProgress']> = (progress) => {
+      setPendingReply((current) => current?.key === key ? {
+        ...current, streaming: !progress.complete, round: progress.round, activity: progress.activity,
+        turn: {
+          ...current.turn,
+          narration: extend ? continuedText(before, progress.content) : progress.content,
+          reasoning: [extend ? original?.reasoning : '', progress.reasoning].filter(Boolean).join('\n\n') || null,
+        },
+      } : current);
+    };
+    return { turnId: id, onProgress };
+  };
+  const discardPreview = () => { setPendingReply(null); setRevealing(null); };
+  /** Applies a finished generation only if the same story is still open and nothing changed it meanwhile. */
+  const commitGeneration = (base: Story, next: Story, at: number, rev: number) => {
+    const cur = openNow();
+    const current = !!cur && cur.epoch === at && cur.story.id === base.id && (cur.story === base || revRef.current === rev);
+    if (!current || !store().update(at, next).ok) {
+      discardPreview();
+      setError('The story changed or was locked while the reply was being generated. The new reply was not applied, so the current story is preserved. The provider may still bill this request.');
+      setStatus('Generation was not applied because the story changed.');
+      return false;
+    }
+    revRef.current++;
+    return true;
+  };
+  const stillOpen = (at: number) => openNow()?.epoch === at;
+  /** Spend that never reached a committed story (failure, stop, refused commit) goes to the open story's ledger once. */
+  const recordSpendOutside = (at: number, requests: SpendRequest[], inFlight = false, kind?: SpendKind) => {
+    if ((!requests.length && !inFlight) || !stillOpen(at)) return;
+    setSession((s) => sessionAdd(s, requests, inFlight));
+    updateStory((s) => applySpend(s, requests, inFlight, kind));
+  };
+  /** Commits a successful generation with its spend folded into the same write. */
+  const commitWithSpend = (base: Story, res: { story: Story; requests: RunRequest[] }, at: number, rev: number) => {
+    if (commitGeneration(base, applySpend(res.story, res.requests), at, rev)) {
+      setSession((s) => sessionAdd(s, res.requests));
+      return true;
+    }
+    recordSpendOutside(at, res.requests);
+    return false;
+  };
+
+  /** Runs a turn on `base` (defaults to the current story). The story only changes if the turn completes. */
+  const run = async (input: string | null, base: Story = story, label: 'Turn' | 'Opening' | 'OOC' | 'Continue' = 'Turn', submittedDraft = input) => {
+    const advance = label === 'Continue';
+    if (busyRef.current || (advance && !base.turns.length)) return;
+    const at = epoch;
+    const rev = revRef.current;
+    const t = transportFor();
+    if ('error' in t) return setError(t.error);
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
+    const kind = advance ? 'continue' : input === null ? 'opening' : 'action';
+    const preview = previewReply(base, kind, input);
+    const started = Date.now();
+    labTurnRef.current = preview.turnId;
+    labNote(turnStartEvent(preview.turnId, kind === 'action' ? (label === 'OOC' ? 'ooc' : 'new') : kind, advance ? base.prompts.advance : input));
+    setStatus('Waiting for the narrator…');
+    const ac = new AbortController();
+    abortRef.current = ac;
+    let res: Awaited<ReturnType<typeof runTurn>>;
+    const attached = input !== null && diceSettings && playerRolls.length ? playerRolls : undefined;
+    try {
+      res = await runTurn(base, t.settings, input, t.transport, { signal: ac.signal, baseUrl: t.settings.baseUrl, prevBody: prevBodies.current.get(base.id) ?? null, onRequest: reportPhase, ...preview, advance, ...(attached ? { playerRolls: attached } : {}) });
+    } catch (e) {
+      labNote(errorEvent(preview.turnId, `Unexpected failure: ${e instanceof Error ? e.message : String(e)}`));
+      setError(`The turn failed unexpectedly — ${e instanceof Error ? e.message : String(e)}`);
+      setStatus('The turn failed. Nothing was added to the story.');
+      discardPreview();
+      return;
+    } finally {
+      busyRef.current = false;
+      abortRef.current = null;
+      setBusy(false);
+    }
+    if (!res.ok) logRun(preview.turnId, res, started, false);
+    if (!res.ok && res.aborted) {
+      discardPreview();
+      recordSpendOutside(at, res.requests, res.inFlight);
+      setStatus('Stopped. Nothing was added to the story. The provider may still bill the request.');
+      return;
+    }
+    if (res.requests.length && stillOpen(at)) setLastSent({ label, requests: res.requests });
+    if (!res.ok) {
+      discardPreview();
+      recordSpendOutside(at, res.requests);
+      setError(turnErrorText(res));
+      setStatus('The turn failed. Nothing was added to the story.');
+      return;
+    }
+    const okRun = commitWithSpend(base, res, at, rev);
+    logRun(preview.turnId, res, started, okRun);
+    if (!okRun) return;
+    if (attached) setPlayerRolls([]);
+    prevBodies.current.set(base.id, res.lastBody);
+    setPendingReply(null);
+    if (res.turn.media?.status === 'error') toast.push(res.turn.media.message, 'error');
+    if (submittedDraft !== null && (label === 'Turn' || label === 'OOC')) setDraft((current) => current.trim() === submittedDraft.trim() ? '' : current);
+    setStatus('The narrator replied.');
+  };
+
+  /** Shared runner for operations on an existing reply. */
+  const runAction = async (label: 'Retry' | 'Retry+' | 'Extend', call: (t: Transport, s: Settings, signal: AbortSignal, options: RunOptions) => Promise<RunResult>, targetIndex: number) => {
+    if (busyRef.current) return;
+    const base = story;
+    const selected = base.turns[targetIndex];
+    if (!selected || (label === 'Extend' && (targetIndex !== base.turns.length - 1 || targetIndex < liveFrom(base)))) {
+      toast.push(`${label} is not available for this turn.`, 'error');
+      return;
+    }
+    const at = epoch;
+    const rev = revRef.current;
+    const t = transportFor();
+    if ('error' in t) { toast.push(t.error, 'error'); return setError(t.error); }
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
+    const preview = previewReply(base, selected.kind, selected.input, targetIndex, label === 'Extend');
+    const started = Date.now();
+    labTurnRef.current = preview.turnId;
+    labNote(turnStartEvent(preview.turnId, label === 'Extend' ? 'extend' : label === 'Retry+' ? 'retry+' : 'retry', selected.input));
+    setStatus(`${label}: waiting for the narrator…`);
+    const ac = new AbortController();
+    abortRef.current = ac;
+    let res: RunResult;
+    try {
+      res = await call(t.transport, t.settings, ac.signal, { ...preview, onRequest: reportPhase, prevBody: prevBodies.current.get(base.id) ?? null });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      labNote(errorEvent(preview.turnId, `${label} failed unexpectedly: ${msg}`));
+      toast.push(`${label} failed — ${msg}`, 'error');
+      setStatus(`${label} failed. Nothing changed.`);
+      discardPreview();
+      return;
+    } finally {
+      busyRef.current = false;
+      abortRef.current = null;
+      setBusy(false);
+    }
+    if (!res.ok) logRun(preview.turnId, res, started, false);
+    if (!res.ok && res.aborted) { discardPreview(); recordSpendOutside(at, res.requests, res.inFlight); setStatus('Stopped. Nothing changed. The provider may still bill the request.'); return; }
+    if (res.requests.length && stillOpen(at)) setLastSent({ label, requests: res.requests });
+    if (!res.ok) {
+      discardPreview();
+      recordSpendOutside(at, res.requests);
+      setError(turnErrorText(res));
+      toast.push(`${label} failed: ${res.message}`, 'error');
+      return;
+    }
+    const okRun = commitWithSpend(base, res, at, rev);
+    logRun(preview.turnId, res, started, okRun);
+    if (!okRun) return;
+    prevBodies.current.set(base.id, res.lastBody);
+    setPendingReply(null);
+    if (res.turn.media?.status === 'error') toast.push(res.turn.media.message, 'error');
+    setStatus(`${label} done.`);
+    toast.push(`${label} done.`, 'ok');
+  };
+
+  const guarded = (label: string, f: () => Story | null, ok: string) => {
+    if (busyRef.current) return;
+    try {
+      const next = f();
+      if (!next) { toast.push(`${label} is not possible for this turn.`, 'error'); return; }
+      replaceStory(next);
+      labNote(actionEvent(label));
+      setRevealing(null);
+      toast.push(ok, 'ok');
+    } catch (e) {
+      toast.push(`Not available yet: ${label} — ${e instanceof Error ? e.message : String(e)}`, 'error');
+    }
+  };
+
+  const actionsFor = (i: number): TurnActions => ({
+    retry: (guidance) => {
+      const later = story.turns.length - i - 1;
+      if (later > 0 && !window.confirm(`Retry from turn ${i + 1}? ${later} later turn${later === 1 ? '' : 's'} will be removed only if the new reply succeeds. A failed or stopped request keeps the original story.`)) return;
+      void runAction(guidance.trim() ? 'Retry+' : 'Retry', (tr, s, signal, options) =>
+        retryFrom(story, i, s, tr, guidance, { ...options, signal }), i);
+    },
+    extend: () =>
+      void runAction('Extend', (tr, s, signal, options) =>
+        continueLast(story, s, tr, { ...options, signal }), i),
+    swipe: (to) => {
+      const reason = swipeUnavailableReason(story, i, to);
+      if (reason) { toast.push(reason, 'error'); return; }
+      guarded('Switch swipe', () => selectSwipe(story, i, to), `Showing version ${to + 1}.`);
+    },
+    edit: (patch) => guarded('Edit', () => editTurn(story, i, patch), 'Turn edited.'),
+    deleteFrom: () => {
+      const n = story.turns.length - i;
+      if (window.confirm(`Rewind the story to before this turn? ${n} turn${n === 1 ? '' : 's'} will be removed and the world restored.`)) guarded('Rewind', () => deleteFrom(story, i), 'Story rewound.');
+    },
+    deleteOnly: () => {
+      const turn = story.turns[i];
+      if (!turn || (turn.kind === 'action' && !turn.narration)) return;
+      const latestWithState = i === story.turns.length - 1 && !!turn.snapshot;
+      if (window.confirm(`Delete the reply of turn ${i + 1}? ${turn.kind === 'action' ? 'Your input stays. ' : ''}${latestWithState ? 'The state before this turn will be restored.' : 'Other messages and the current story state will be kept.'}`)) {
+        guarded('Delete message', () => deleteTurnOnly(story, i), 'Reply deleted.');
+      }
+    },
+  });
+  const retryableAt = (i: number) => {
+    return canRetryFrom(story, i);
+  };
+
+  const send = () => {
+    const text = composerText.trim();
+    if (!text || busy) return;
+    if (composerMode === 'retry') {
+      actionsFor(story.turns.length - 1).retry(text);
+      setComposerMode('message');
+      setRetryDraft('');
+    } else void run(text);
+    setCommandsOpen(false);
+  };
+  const sendOoc = () => {
+    if (busyRef.current || composerMode !== 'message') return;
+    const text = oocInput(draft);
+    if (text) void run(text, story, 'OOC', draft);
+  };
+  const wrapDraft = (before: string, after = before) => {
+    const input = draftRef.current;
+    const start = input?.selectionStart ?? composerText.length;
+    const end = input?.selectionEnd ?? start;
+    setComposerText(composerText.slice(0, start) + before + composerText.slice(start, end) + after + composerText.slice(end));
+    requestAnimationFrame(() => { input?.focus(); input?.setSelectionRange(start + before.length, end + before.length); });
+    setCommandsOpen(false);
+  };
+  const last = story.turns[story.turns.length - 1];
+  const undoable = canUndo(story);
+
+  const undo = () => {
+    const prev = busy ? null : undoLast(story);
+    if (!prev) return;
+    replaceStory(prev);
+    setStatus('Last turn undone; the world, sheets, codex and scene were restored.');
+  };
+  const editLast = () => {
+    if (busy || last?.kind !== 'action') return;
+    const prev = undoLast(story);
+    if (!prev) return;
+    replaceStory(prev);
+    setDraft(last.input);
+    setStatus('Last turn undone; its input is back in the box.');
+  };
+  /** Packages blocks oldest first. Runs beside the composer; the freeze waits for any turn in flight. */
+  const runPackaging = async (base: Story, blocks: Block[], auto: boolean) => {
+    if (packagingRef.current || !blocks.length) return;
+    labNote(actionEvent('packaging', { blocks: blocks.length, auto }));
+    const ep = validateEndpoint(settings.baseUrl);
+    const at = epoch;
+    const fail = (message: string) => {
+      setPkg({ storyId: base.id, error: message, paused: auto });
+      toast.push(message, 'error');
+    };
+    if (!ep.ok) return fail(ep.reason);
+    if (!keyReady(ep.url)) return fail('Add your API key in Settings, or save a NanoGPT or OpenRouter key on the server (Settings → Save key on server).');
+    const ac = new AbortController();
+    packagingRef.current = ac;
+    const originLab = labRef.current.open ? { storyId: labRef.current.open.id, purpose: 'summary' as const } : undefined;
+    const live = () => packagingRef.current === ac && !ac.signal.aborted && openNow()?.epoch === at;
+    setPkg({ storyId: base.id, error: null, paused: false });
+    setPackaging({ storyId: base.id, index: 0, total: blocks.length, block: blocks[0]! });
+    let res: PackageResult;
+    try {
+      res = await packageBlocks(base, blocks, ep.url, {
+        includeUsage: settings.includeUsage,
+        generate: (body, signal) => requestGenerate(ep.url, apiKey, body, signal, undefined, originLab),
+        onProgress: (index, total, block) => { if (live()) setPackaging({ storyId: base.id, index, total, block }); },
+        onSent: (label, body, response) => { if (live()) setLastSent({ label, requests: [{ body, response }] }); },
+      }, ac.signal);
+    } catch (e) {
+      res = { done: [], requests: [], error: `Packaging failed unexpectedly — ${e instanceof Error ? e.message : String(e)}` };
+    }
+    while (busyRef.current && stillOpen(at)) await new Promise((r) => setTimeout(r, 150));
+    const mine = packagingRef.current === ac;
+    if (mine) {
+      packagingRef.current = null;
+      setPackaging(null);
+    }
+    const cur = openNow();
+    let message = res.error ?? null;
+    if (cur && cur.epoch === at && cur.story.id === base.id) {
+      const frozen = freezeChapters(cur.story, res.done);
+      const next = applySpend({ ...frozen.story, updatedAt: Date.now() }, res.requests, false, 'summary');
+      if (next !== cur.story && store().update(at, next).ok) revRef.current++;
+      setSession((s) => sessionAdd(s, res.requests));
+      if (frozen.discarded) message = frozen.discarded;
+      if (frozen.frozen.length) {
+        const last = frozen.frozen[frozen.frozen.length - 1]!;
+        const spent = frozen.frozen.reduce((sum, c) => sum + (usdOf(c.usage) ?? 0), 0);
+        const known = frozen.frozen.every((c) => usdOf(c.usage) !== null);
+        toast.push(frozen.frozen.length === 1
+          ? `${last.title} packaged · turns ${last.fromTurn + 1}–${last.toTurn}${known ? ` · ${fmtSA(spent)}` : ''}`
+          : `${frozen.frozen.length} chapters packaged · turns ${frozen.frozen[0]!.fromTurn + 1}–${last.toTurn}${known ? ` · ${fmtSA(spent)}` : ''}`, 'ok');
+      }
+      setPkg(message ? { storyId: base.id, error: message, paused: auto } : null);
+    } else {
+      setSession((s) => sessionAdd(s, res.requests));
+      if (mine) setPkg(null);
+    }
+    if (message && mine) toast.push(message, 'error');
+    else if (res.stopped) setStatus('Packaging stopped. Chapters already frozen are kept.');
+  };
+  const packageNow = () => {
+    if (!open) return;
+    const m = memoryOf(story);
+    void runPackaging(story, planBlocks(story, m.chapterTurns).blocks, false);
+  };
+  const stopPackaging = () => packagingRef.current?.abort();
+  const setMemory = (patch: Partial<MemorySettings>) => {
+    setPkg((p) => (p && p.storyId === story.id ? { ...p, error: null, paused: false } : p));
+    updateStory((s) => ({ ...s, memory: { ...memoryOf(s), ...patch } }));
+  };
+
+  const removeCharacter = (c: Character) => {
+    if (!open) return;
+    updateStory((s) => ({
+      ...s,
+      cast: s.cast.filter((x) => x.id !== c.id),
+      foregrounds: s.foregrounds.map((f) => (f.character === c.name ? { label: f.label, media: f.media } : f)),
+    }));
+    offerOrphanCleanup(charMedia(c));
+  };
+  const clearData = async () => {
+    abortRef.current?.abort();
+    const r = await vault.clearDevice();
+    localStorage.removeItem(SETTINGS_KEY);
+    setApiKey('');
+    prevBodies.current.clear();
+    setLastSent(null);
+    setSettingsState(DEFAULT_SETTINGS);
+    setPanel(null);
+    setVaultNotice(r.ok
+      ? 'This browser was cleared. Stories already uploaded to the server return, still locked, on the next sync.'
+      : `Settings were cleared, but some stored stories could not be removed from this browser: ${r.message}`);
+  };
+  const lockStory = async () => {
+    if (!open) return;
+    abortRef.current?.abort();
+    const r = await controller.lock();
+    if (!r.ok) {
+      setStale(`The story could not be saved before locking, so it is still open. ${r.message}`);
+      return;
+    }
+    setVaultNotice(null);
+  };
+  const reloadNewer = async () => {
+    abortRef.current?.abort();
+    const r = await (labRef.current.open ? labCtl.reloadOpen() : vault.reloadOpen());
+    if (!r.ok) setStale(`The newer version could not be opened because this tab has changes that are not saved. ${r.message}`);
+  };
+  /** Drops the unsaved changes and asks for the password again, so the latest stored version opens. */
+  const discardAndReopen = async () => {
+    if (!open) return;
+    const target = { id: open.id, title: open.story.title };
+    abortRef.current?.abort();
+    if (labRef.current.open) { const id = open.id; await labCtl.close(); setStale(null); await labCtl.open(id); return; }
+    controller.discard();
+    if (snapRef.current.remote === 'on' || snapRef.current.remote === 'offline') await controller.sync();
+    setReopen(target);
+  };
+  const keepMineDialog = keepMine && open && (
+    <SetPasswordDialog
+      title="Keep my version as a separate story"
+      intro="Your version, including the changes that could not be saved, becomes a new story with its own password. The original story is not changed."
+      submitLabel="Save as a separate story"
+      onClose={() => setKeepMine(false)}
+      onSubmit={async (pw, rec) => {
+        const title = `${open.story.title} (my version)`;
+        const r = await vault.duplicate(open.epoch, title, pw, rec);
+        if (!r.ok) return r.message;
+        setKeepMine(false);
+        setKeptAs(title);
+        if (r.value.recoveryKey) setRecoveryShown({ key: r.value.recoveryKey, label: `It unlocks “${title}”.` });
+        return null;
+      }}
+    />
+  );
+  const reopenDialog = reopen && (
+    <UnlockDialog
+      title={reopen.title}
+      onClose={() => setReopen(null)}
+      onSubmit={async (secret, kind) => {
+        const r = await vault.unlock(reopen.id, secret, kind);
+        if (!r.ok) return r.message;
+        setReopen(null);
+        setPanel(null);
+        return null;
+      }}
+    />
+  );
+  const syncView: SyncView = {
+    available: Boolean(reachable) && snap.remote === 'on',
+    busy: snap.sync.state === 'running',
+    status: !reachable ? 'The SillyNexus server is unreachable. Protected stories stay in this browser only until it is back.'
+      : snap.remote === 'unauthorized' ? 'Your session expired. Sign in again to sync protected stories.'
+      : snap.remote !== 'on' ? 'Sign in to sync protected stories.'
+      : snap.sync.state === 'failed' ? `Sync failed: ${snap.sync.message ?? 'unknown error'}. Your stories are still stored in this browser.`
+      : snap.sync.state === 'running' ? 'Syncing protected stories…'
+      : 'Protected stories sync as encrypted copies.',
+    lastAt: snap.sync.at ?? null,
+    notices: vaultNotices(snap),
+    authRequired,
+  };
+
+  const blockedTurn = !story.prompts.turn.includes('{{input}}');
+  const pendingBlocks = story.chapters.length === 0 && story.turns.length === 0 ? [] : planBlocks(story, memoryOf(story).chapterTurns).blocks;
+  const activePreview = pendingReply?.storyId === story.id ? pendingReply : null;
+  const displayedTurns = activePreview ? [...story.turns.slice(0, activePreview.index), activePreview.turn] : story.turns;
+  const openModels = (target: 'narration' | 'media' | 'summary') => { setModelTarget(target); setModelsReturnPanel(target === 'media' ? 'visuals' : target === 'summary' ? 'memory' : panel); setPanel('models'); };
+  const selectModel = (id: string, model?: ModelDescriptor) => {
+    if (modelTarget === 'summary') {
+      setMemory({ model: id, provider: undefined, reasoning: model ? reasoningProfile(model, settings.baseUrl) : undefined });
+      setPanel(modelsReturnPanel);
+      return;
+    }
+    updateStory((s) => {
+      const play = s.play ?? defaultPlay();
+      const inheritsMedia = !play.media.model;
+      return { ...s, play: modelTarget === 'media'
+        ? { ...play, media: { ...play.media, model: id, provider: undefined } }
+        : { ...play, model: id, provider: undefined, media: inheritsMedia ? { ...play.media, provider: undefined } : play.media, reasoning: model ? reasoningProfile(model, settings.baseUrl) : undefined } };
+    });
+    setPanel(modelsReturnPanel);
+  };
+  const openGalleryFromScene = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget || window.innerWidth < 900 || !story.scene.foreground || story.scene.foreground === '@figure') return;
+    const win = e.currentTarget.parentElement?.querySelector('.scene-window')?.getBoundingClientRect();
+    if (!win || e.clientX < win.left || e.clientX > win.right || e.clientY < win.top || e.clientY > win.bottom) return;
+    setGalleryFocus(story.scene.foreground);
+    setPanel('gallery');
+  };
+  const panelTitle = panel === 'sheets' ? 'Sheets' : panel === 'stories' ? 'Stories' : panel === 'models' ? 'Models' : panel === 'inspector' ? 'Request inspector' : open ? 'Story settings' : 'Connection';
+  const connection = <SettingsPanel settings={settings} setSettings={setSettings} apiKey={apiKey} setApiKey={setApiKey} serverKey={serverKey} setServerKey={setServerKey} openRouterKey={openRouterKey} setOpenRouterKey={setOpenRouterKey} balance={balance} onRefreshBalance={() => refreshBalance(true)} openRouterManagementKey={openRouterManagementKey} setOpenRouterManagementKey={setOpenRouterManagementKey} orBalance={orBalance} onRefreshOrBalance={() => refreshOrBalance(true)} onManagementKeyChanged={() => setMgmtRevision((n) => n + 1)} clearData={clearData} sync={syncView} onSyncNow={() => void controller.sync()} onLogout={() => void signOut()} loadModels={loadModels} loadProviders={loadProviders} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} />;
+  const storiesProps = { snap, controller: vault, endpoint: settings.baseUrl,
+    buildStory: (title: string, premise: string, opening: string, media: boolean) => blankStory(title, premise, opening, media, settings.baseUrl),
+    onOpened: () => { if (labRef.current.open) void labCtl.close(); setPanel(null); }, onOpenLab: async (id: string) => {
+    if (snap.open) {
+      abortRef.current?.abort();
+      const locked = await controller.lock();
+      if (!locked.ok) { toast.push(`The protected story could not be locked first — ${locked.message}`, 'error'); return; }
+    }
+    const r = await labCtl.open(id);
+    if (r.ok) setPanel(null); else toast.push(`The lab story could not be opened — ${r.message}`, 'error');
+  }, showRecoveryKey: (key: string, label: string) => setRecoveryShown({ key, label }), busy };
+  const history = <StoriesPanel {...storiesProps} />;
+  const body = panel === 'models'
+    ? <ModelPicker selected={modelTarget === 'summary' ? memoryOf(story).model : modelTarget === 'media' ? story.play?.media.model || story.play?.model || settings.model : story.play?.model || settings.model} load={loadModels} onSelect={selectModel} onClose={() => setPanel(modelsReturnPanel)} />
+    : panel === 'stories' ? history : panel === 'inspector'
+    ? <InspectorPanel story={story} settings={settings} hasKey={keyReady(settings.baseUrl.trim())} draft={draft} playerRolls={diceSettings ? playerRolls : undefined} lastSent={lastSent} session={session} prevBody={prevBodies.current.get(story.id) ?? null} />
+    : panel === 'sheets' && open ? <SheetsPanel story={story} initial={sheetDestination} apply={(edit) => savePlayerEdit(applyPlayerSheetEdit(story, edit))} />
+    : !open ? connection : <StorySettings
+      key={panel}
+      story={story} update={updateStory} settings={settings} setSettings={setSettings} initial={panel ?? undefined} onOpenSheets={() => openSheets()}
+      loadModels={loadModels} loadProviders={loadProviders} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} onBrowseModels={openModels} onInspect={() => setPanel('inspector')} onUndo={undo} onEditLast={editLast} undoable={!busy && undoable}
+      panels={{
+        cast: <CastWing story={story} update={updateStory} onRemove={removeCharacter} onSheet={openSheets} onPresence={(id, present) => {
+          const issue = savePlayerEdit(setCastPresence(story, id, present)); if (issue) toast.push(issue, 'error');
+        }} />,
+        gallery: <GalleryPanel story={story} update={updateStory} onReleased={(ids) => offerOrphanCleanup(ids)} focus={galleryFocus} />,
+        prompts: <PromptsPanel story={story} update={updateStory} />,
+        codex: <CodexPanel story={story} update={updateStory} />,
+        memory: <MemoryPanel story={story} update={updateStory} setMemory={setMemory}
+          packaging={packaging?.storyId === story.id ? packaging : null}
+          problem={pkg?.storyId === story.id ? pkg : null}
+          historyLimit={settings.historyLimit} endpoint={settings.baseUrl} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} loadModels={loadModels} loadProviders={loadProviders}
+          onPackage={packageNow} onStop={stopPackaging} onBrowseModels={() => openModels('summary')} />,
+        connection, history,
+      }}
+    />;
+
+  if (auth === 'login') return <LoginScreen onSignedIn={() => void refreshHealth()} />;
+
+  if (!open) {
+    return (
+      <div className="app">
+        <header className="bar">
+          <h1>SillyNexus</h1>
+          {balance.enabled && <BalancePill state={balance} onRefresh={() => refreshBalance(true)} />}
+          {orBalance.enabled && <BalancePill state={orBalance} openRouter onRefresh={() => refreshOrBalance(true)} />}
+          <nav className="tabs" aria-label="Panels">
+            <button type="button" className="tab" aria-haspopup="dialog" aria-expanded={panel === 'settings'} onClick={() => setPanel('settings')}>Settings</button>
+          </nav>
+        </header>
+        {updateReady && <UpdateBanner busy={busy} beforeReload={() => controller.flush()} />}
+        <main className="welcome">
+          {vaultNotice && <p className="note" role="status">{vaultNotice}</p>}
+          <StoriesPanel {...storiesProps} />
+        </main>
+        <div className="sr" role="status" aria-live="polite">{status}</div>
+        {panel === 'settings' && (
+          <Drawer title={panelTitle} onClose={() => setPanel(null)}>
+            {body}
+          </Drawer>
+        )}
+        {recoveryShown && <RecoveryKeyDialog recoveryKey={recoveryShown.key} label={recoveryShown.label} onDone={() => setRecoveryShown(null)} />}
+        {!recoveryShown && reopenDialog}
+        <Toasts toasts={toast.toasts} onDismiss={toast.dismiss} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="app reader" style={{ '--reading-font': `${presentation.fontSize}px`, '--compact-scale': presentation.compactTextScale / 100, '--scene-opacity': presentation.backgroundOpacity / 100, '--text-backdrop': presentation.phoneTextBackdrop / 100 } as CSSProperties}>
+      <a className="skip" href="#draft">Skip to the director input</a>
+      <header className="bar reader-bar">
+        <button type="button" className="ghost library-back" aria-label="Open stories" title="Stories" disabled={busy} onClick={() => { if (labOpen) void labCtl.close(); setPanel('stories'); }}>‹</button>
+        <h1 className="reader-title" title={story.title}>{story.title}</h1>
+        {labOpen && <span className="lab-badge" title={LAB_BADGE_TIP}>LAB</span>}
+        <HeaderMeter story={story} session={session} balance={balance.enabled ? balance : null} orBalance={orBalance.enabled ? orBalance : null} onOpen={() => { setPanel('inspector'); refreshBalance(); refreshOrBalance(); }} />
+        <SaveIndicator save={open.save} onRetry={() => void store().flush()} />
+        {!labOpen && <button type="button" className="ghost lock-open" aria-label="Lock story" title="Lock story" disabled={busy} onClick={() => void lockStory()}><span aria-hidden="true">🔒</span><span className="lock-text"> Lock</span></button>}
+        <button ref={sceneBtnRef} type="button" className="ghost scene-open" aria-pressed={sceneMode} title={sceneMode ? 'Show story' : 'View scene'} onClick={() => { setSceneMode((v) => !v); sceneBtnRef.current?.focus(); }}>
+          <Icon kind={sceneMode ? 'story' : 'scene'} /><span className="btn-label">{sceneMode ? 'Show story' : 'View scene'}</span>
+        </button>
+        <button type="button" className="ghost models-open" title="Models" disabled={busy} onClick={() => openModels('narration')}><Icon kind="models" /><span className="btn-label">Models</span></button>
+        <button type="button" className="ghost settings-open" title="Settings" aria-haspopup="dialog" aria-expanded={panel === 'menu'} disabled={busy} onClick={() => setPanel('menu')}><Icon kind="settings" /><span className="btn-label">Settings</span></button>
+      </header>
+      {updateReady && <UpdateBanner busy={busy} beforeReload={() => store().flush()} />}
+      {stale || open.save.state === 'failed' ? (
+        <div className="newer-banner stale" role="alert" data-testid="stale-banner">
+          <span>
+            {stale ?? `Your latest changes could not be saved. ${open.save.message ?? ''}`}{' '}
+            {labOpen ? LAB_STALE_NOTE : keptAs ? `Your version was saved as “${keptAs}”. You can now discard the changes here and reopen the saved story.` : 'Keep your version as a separate story, or discard the unsaved changes and reopen the latest saved version.'}
+          </span>
+          <span className="row tight wrap">
+            {!keptAs && !labOpen && <button type="button" className="ghost" onClick={() => setKeepMine(true)}>Keep my version as a separate story…</button>}
+            <button type="button" className="ghost danger" onClick={() => void discardAndReopen()}>Discard my changes and reopen</button>
+          </span>
+        </div>
+      ) : open.newer && (
+        <div className="newer-banner" role="status">
+          <span>A newer version of this story is available from another device.{busy ? ' Reloading stops the reply being written.' : ''}</span>
+          <button type="button" className="ghost" onClick={() => void reloadNewer()}>Reload</button>
+        </div>
+      )}
+      {vaultNotice && <p className="note vault-notice" role="status">{vaultNotice}</p>}
+      {open.brokenMedia?.length ? <p className="note vault-notice" role="status" data-testid="broken-media">{brokenMediaNotice(open.brokenMedia.length)}</p> : null}
+      <main className="theatre">
+        <section className="play" aria-label="Story" data-scene={sceneMode ? 'on' : undefined} onClick={(e) => { if (sceneMode && !(e.target as HTMLElement).closest('.scene-open')) setSceneMode(false); }}>
+          <div className="scene-canvas">
+            <Scene scenery={story.scene.scenery} time={story.scene.time} backgrounds={story.backgrounds} foregrounds={story.foregrounds} background={story.scene.background} foreground={story.scene.foreground} foregroundLabel={story.scene.foregroundLabel} />
+          </div>
+          <div className="narrative" aria-label="Narration" tabIndex={0} aria-live="off" ref={scrollerRef} {...scrollHandlers} onClick={openGalleryFromScene} inert={sceneMode}>
+            <div className="reading-column">
+            {(story.chapters.length > 0 || packaging?.storyId === story.id || pendingBlocks.length > 1) && (
+              <button type="button" className="chapter-marker" onClick={() => setPanel('memory')}>
+                {packaging?.storyId === story.id
+                  ? `Packaging chapter ${packaging.index + 1} of ${packaging.total}…`
+                  : pendingBlocks.length > 1
+                    ? `${pendingBlocks.length} chapters are ready to package — open Memory`
+                    : `${story.chapters.length} chapter${story.chapters.length === 1 ? '' : 's'} summarized · turns 1–${story.chapters[story.chapters.length - 1]!.toTurn} travel as summaries`}
+              </button>
+            )}
+            {displayedTurns.length === 0 && (hasOpeningChoice(story) ? (
+              <OpeningChooser title={story.title} premise={story.premise} openings={story.openings} busy={busy} generateDisabled={busy || blockedTurn}
+                onChoose={chooseOpening} onGenerate={() => void run(null, story, 'Opening')} />
+            ) : (
+              <div className="story-start">
+                <h2>{story.title}</h2>
+                <p>{story.premise || 'A new story, waiting for your first move.'}</p>
+                <button type="button" disabled={busy || blockedTurn} onClick={() => void run(null, story, 'Opening')}>Begin the story</button>
+                <p className="hint">Or write what you do below. The narrator brings your actions to life.</p>
+              </div>
+            ))}
+            {displayedTurns.map((t, i) => (
+              <TurnView key={t.id} turn={t} openings={story.openings} index={i} latest={i === displayedTurns.length - 1} busy={busy} retryable={retryableAt(i)} actions={actionsFor(i)} presentation={presentation}
+                pending={activePreview?.turn.id === t.id} streaming={activePreview?.turn.id === t.id && activePreview.streaming}
+                round={activePreview?.turn.id === t.id ? activePreview.round : undefined}
+                activity={activePreview?.turn.id === t.id ? activePreview.activity : undefined}
+                editable={i >= liveFrom(story)} rewindable={i >= liveFrom(story) && !!t.snapshot} reducedMotion={reduced}
+                revealFrom={revealing?.id === t.id && !reduced ? revealing.from : undefined} revealKey={revealing?.id === t.id ? revealing.key : undefined}
+                onRevealDone={() => setRevealing((current) => current?.id === t.id ? null : current)} onRevealProgress={scrollReading} />
+            ))}
+            {busy && (
+              <p className="waiting" role="status">
+                <span className="quill" aria-hidden="true" /> {status}
+              </p>
+            )}
+            </div>
+          </div>
+          <div className={`director${expandedInput ? ' expanded' : ''}`} inert={sceneMode}>
+            {error && <p className="warn" role="alert">{error}</p>}
+            {blockedTurn && <p className="warn" role="alert">The turn template has no {'{{input}}'} placeholder. Fix it in Settings → Overview → Custom prompts.</p>}
+            <div className="composer-toolbar" role="toolbar" aria-label="Story shortcuts">
+              <button type="button" className="ghost composer-settings" aria-label="Story settings" title="Story settings" disabled={busy} onClick={() => setPanel('menu')}>⚒</button>
+              {sheetsOn && <button type="button" className="ghost" disabled={busy} onClick={() => openSheets()}>Sheets</button>}
+              {diceSettings && <button type="button" className="ghost" disabled={busy || composerMode !== 'message'} aria-expanded={rollerOpen && composerMode === 'message'} onClick={() => setRollerOpen(!rollerOpen)}>Roll dice</button>}
+              <button type="button" className="ghost" disabled={busy || blockedTurn || !last || composerMode !== 'message'} title="Start a new turn and let the narrator choose what your protagonist does next" onClick={() => void run('', story, 'Continue', null)}><span aria-hidden="true">✦</span> Continue</button>
+              <button type="button" className="ghost" disabled={busy || !retryableAt(story.turns.length - 1)} aria-pressed={composerMode === 'retry'} onClick={() => { setComposerMode(composerMode === 'retry' ? 'message' : 'retry'); setRetryDraft(''); requestAnimationFrame(() => draftRef.current?.focus()); }}><span aria-hidden="true">↻</span> Retry +</button>
+              <button type="button" className="ghost" disabled={busy || !draft.trim() || composerMode !== 'message'} title="Send the current draft as [OOC: your direction]" onClick={sendOoc}>OOC</button>
+              <button type="button" className="ghost" disabled={busy || !last || story.turns.length <= liveFrom(story) || (last.kind === 'action' && !last.narration)} title="Delete the latest reply after confirmation; your input stays" aria-label="Erase last message" onClick={() => actionsFor(story.turns.length - 1).deleteOnly()}><span aria-hidden="true">⌫</span> Erase</button>
+              <span className="toolbar-divider" aria-hidden="true" />
+              <button type="button" className="format-button" aria-label="Insert quoted dialogue" title="Dialogue" disabled={busy} onClick={() => wrapDraft('"')}>❞</button>
+              <button type="button" className="format-button" aria-label="Insert emphasis" title="Emphasis" disabled={busy} onClick={() => wrapDraft('*')}>✳</button>
+              <button type="button" className="format-button" aria-label="Quick commands" aria-expanded={commandsOpen} aria-controls="command-list" title="Commands" disabled={busy} onClick={() => setCommandsOpen(!commandsOpen)}>/</button>
+              <button type="button" className="format-button" aria-label={expandedInput ? 'Collapse input' : 'Expand input'} aria-pressed={expandedInput} title={expandedInput ? 'Collapse input' : 'Expand input'} onClick={() => setExpandedInput(!expandedInput)}>⤢</button>
+              <div className="composer-meta"><span>RP · narrator only</span><span>Visuals {story.play?.media.enabled ? 'on' : 'off'}</span></div>
+            </div>
+            {commandsOpen && <div className="command-list" id="command-list">
+              <button type="button" onClick={() => { setGalleryFocus(undefined); setPanel('gallery'); setCommandsOpen(false); }}>Gallery</button>
+              <button type="button" onClick={() => { setPanel('memory'); setCommandsOpen(false); }}>Chapters and memory</button>
+              <button type="button" onClick={() => { setPanel('inspector'); setCommandsOpen(false); }}>Inspect request</button>
+              <button type="button" disabled={!draft.trim() || composerMode !== 'message'} onClick={() => { sendOoc(); setCommandsOpen(false); }}>Send OOC direction</button>
+            </div>}
+            {diceSettings && composerMode === 'message' && <DiceRoller settings={diceSettings} rolls={playerRolls} onChange={setPlayerRolls} disabled={busy} open={rollerOpen} onClose={() => setRollerOpen(false)} />}
+            {composerMode === 'retry' && <div className="retry-banner"><span>Retry the last reply with your guidance. Your ordinary draft is kept.</span><button type="button" className="ghost" onClick={() => setComposerMode('message')}>Cancel</button></div>}
+            <label className="sr" htmlFor="draft">{composerMode === 'retry' ? 'Guidance for retry' : 'What do you do, or what happens next?'}</label>
+            <div className="composer-surface">
+            <div className="composer-line">
+            <textarea
+              id="draft"
+              ref={draftRef}
+              rows={1}
+              value={composerText}
+              placeholder={composerMode === 'retry' ? 'How should this version differ?' : 'What do you do? [Direct the scene…]'}
+              onChange={(e) => setComposerText(e.target.value)}
+              onKeyDown={(e) => { if (!e.nativeEvent.isComposing && e.key === 'Enter' && (e.ctrlKey || e.metaKey || (presentation.sendOnEnter && !e.shiftKey))) { e.preventDefault(); send(); } }}
+            />
+            <div className="send-area">{busy
+              ? <button type="button" className="danger send-button" onClick={() => abortRef.current?.abort()} aria-label="Stop request">■</button>
+              : <button type="button" className="send-button" onClick={send} disabled={!composerText.trim() || blockedTurn} aria-label={composerMode === 'retry' ? 'Generate guided retry' : 'Send message'} title="Send (Ctrl+Enter)">➤</button>}
+              <span className="send-hint">Ctrl + Enter</span>
+            </div>
+            </div>
+            </div>
+          </div>
+        </section>
+      </main>
+      <div className="sr" role="status" aria-live="polite">{status}</div>
+      {panel && (
+        <Drawer title={panelTitle} wide={panel === 'inspector'} catalogue={panel === 'models'} onClose={() => setPanel(panel === 'models' ? modelsReturnPanel : null)}>
+          {body}
+        </Drawer>
+      )}
+      {keepMineDialog}
+      {recoveryShown && <RecoveryKeyDialog recoveryKey={recoveryShown.key} label={recoveryShown.label} onDone={() => setRecoveryShown(null)} />}
+      <Toasts toasts={toast.toasts} onDismiss={toast.dismiss} />
+    </div>
+  );
+}

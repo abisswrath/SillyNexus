@@ -1,0 +1,22 @@
+.import-progress { display: grid; gap: 0.5rem; }
+.import-bar { height: 0.6rem; border-radius: 999px; background: var(--ink3); overflow: hidden; }
+.import-bar-fill { height: 100%; width: 100%; background: var(--amber); transform-origin: left center; transform: scaleX(0); transition: transform 0.2s ease-out; will-change: transform; }
+.import-now { margin: 0; min-height: 1.3em; overflow-wrap: anywhere; }
+.import-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.3rem; }
+.import-step { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
+.import-step.import-pending, .import-step.import-skipped { opacity: 0.6; }
+.import-step.import-warning .import-icon { color: var(--amber2); }
+.import-step.import-failed .import-icon { color: var(--danger); }
+.import-icon { width: 1.2rem; text-align: center; flex: none; }
+.import-count { opacity: 0.75; font-variant-numeric: tabular-nums; }
+.import-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.import-links-box { border: 1px solid var(--ink4); border-radius: 8px; padding: 0.5rem 0.7rem; }
+.import-links-head, .import-links-box summary { margin: 0; cursor: default; }
+.import-links-box summary { cursor: pointer; }
+.import-links { list-style: none; margin: 0.4rem 0 0; padding: 0; max-height: 30vh; overflow: auto; display: grid; gap: 0.25rem; }
+.import-links li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem; overflow-wrap: anywhere; }
+.import-links .import-path { overflow-wrap: anywhere; }
+.import-links .import-bad { color: var(--danger); }
+.import-links .import-arrow { opacity: 0.6; }
+@media (prefers-reduced-motion: reduce) { .import-bar-fill { transition: none; } }
+html[data-motion="reduced"] .import-bar-fill { transition: none; }

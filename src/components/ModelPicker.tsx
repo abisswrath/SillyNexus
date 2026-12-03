@@ -1,0 +1,341 @@
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, KeyboardEvent } from 'react';
+import { CAPABILITY_KEYS, CAPABILITY_LABELS, filterModels, formatPerM, sortModels } from '../core/models.ts';
+import { SA_PER_USD } from '../core/spend.ts';
+import type { Catalog, CatalogResult, ModelDescriptor, SortDir, SortKey } from '../core/models.ts';
+import {
+  EMPTY_FILTERS, FAVORITES_KEY, activeFilterCount, applyLocalFilters, brandIconUrl, buildFacets, creatorOf, initialsOf,
+  parseFavorites, resolveBrand, toModelFilter, toggleInList,
+} from './modelBrands.ts';
+import type { Brand, BrowserFilters, Facet } from './modelBrands.ts';
+import './ModelPicker.css';
+
+export interface ModelPickerProps {
+  selected: string;
+  onSelect: (id: string, model?: ModelDescriptor) => void;
+  load: (signal: AbortSignal) => Promise<CatalogResult>;
+  onClose?: () => void;
+  onCatalog?: (catalog: Catalog) => void;
+}
+
+const SORTS: { key: SortKey; dir: SortDir; label: string; current?: boolean }[] = [
+  { key: 'name', dir: 'asc', label: 'Current model first', current: true },
+  { key: 'name', dir: 'asc', label: 'Name A–Z' },
+  { key: 'inputPrice', dir: 'asc', label: 'Input price, low to high' },
+  { key: 'inputPrice', dir: 'desc', label: 'Input price, high to low' },
+  { key: 'outputPrice', dir: 'asc', label: 'Output price, low to high' },
+  { key: 'outputPrice', dir: 'desc', label: 'Output price, high to low' },
+  { key: 'cachePrice', dir: 'asc', label: 'Cache price, low to high' },
+  { key: 'context', dir: 'desc', label: 'Context, largest first' },
+  { key: 'context', dir: 'asc', label: 'Context, smallest first' },
+  { key: 'outputLimit', dir: 'desc', label: 'Output limit, largest first' },
+];
+const PAGE = 60;
+const CONTEXT_STEPS = [
+  { v: '', l: 'Any context' }, { v: '8000', l: '8k+' }, { v: '32000', l: '32k+' }, { v: '128000', l: '128k+' },
+  { v: '200000', l: '200k+' }, { v: '500000', l: '500k+' }, { v: '1000000', l: '1M+' },
+];
+type State = { phase: 'loading' } | { phase: 'error'; message: string } | { phase: 'ready'; catalog: Catalog };
+const tokens = (n: number | null) => n === null ? 'Not reported' : n.toLocaleString('en-US');
+const price = (n: number | null) => n === null ? 'Not reported' : formatPerM(n);
+const priceHead = (n: number | null) => price(n).replace(/ SA\/M$/, ' SA');
+
+function Icon({ kind }: { kind: 'filter' | 'star' | 'cache' | 'reasoning' }) {
+  const paths = {
+    filter: 'M4 6h16M7 12h10M10 18h4',
+    star: 'm12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-2.9-5.6 2.9 1.1-6.2L3 9.6l6.2-.9Z',
+    cache: 'M4 9a8 8 0 0 1 13-4l3 3M20 3v5h-5M20 15a8 8 0 0 1-13 4l-3-3M4 21v-5h5',
+    reasoning: 'M9 4a3 3 0 0 0-5 3 4 4 0 0 0-1 7 4 4 0 0 0 6 6V4Zm6 0a3 3 0 0 1 5 3 4 4 0 0 1 1 7 4 4 0 0 1-6 6V4ZM6 10l3 2m9-2-3 2',
+  };
+  return <svg className="mp-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[kind]} /></svg>;
+}
+
+function BrandMark({ brand }: { brand: Brand }) {
+  const url = brandIconUrl(brand);
+  const style = {
+    '--brand': brand.color,
+    '--mark-color': brand.fg === '#100b1b' ? '#21152f' : brand.color,
+    ...(url ? { '--brand-icon': `url("${url}")` } : {}),
+  } as CSSProperties;
+  return <span className={`mp-mark${url ? '' : ' mp-mark-initials'}`} style={style} role="img" aria-label={url ? `${brand.label} logo` : `${brand.label} (no logo available)`}>
+    {url ? <span className="mp-mark-glyph" /> : initialsOf(brand.label)}
+  </span>;
+}
+
+interface CardProps {
+  m: ModelDescriptor; id: string; active: boolean; selected: boolean; favorite: boolean;
+  onPick: (m: ModelDescriptor) => void; onFavorite: (id: string) => void;
+}
+
+const ModelCard = memo(function ModelCard({ m, id, active, selected, favorite, onPick, onFavorite }: CardProps) {
+  const brand = resolveBrand(m);
+  const otherCaps = CAPABILITY_KEYS.filter((k) => k !== 'reasoning' && k !== 'toolCalling' && m.capabilities[k] === true);
+  const providers = m.providers ?? [];
+  return (
+    <li>
+      <article id={id} data-model-id={m.id} aria-label={m.name} aria-current={selected || undefined}
+        className={`mp-card${active ? ' is-active' : ''}${selected ? ' is-selected' : ''}`}
+        onClick={(event) => {
+          if (!(event.target as HTMLElement).closest('button, details, a, input') && !window.getSelection()?.toString()) onPick(m);
+        }}>
+        {selected && <span className="mp-tag">Current</span>}
+        <div className="mp-card-head">
+          <BrandMark brand={brand} />
+          <div className="mp-card-title">
+            <h3 className="mp-name">{m.name}</h3>
+            <span className="mp-creator">{creatorOf(m) ? brand.label : 'Creator not reported'}</span>
+          </div>
+        </div>
+        {m.description && <p className="mp-desc">{m.description}</p>}
+        <ul className="mp-features" aria-label="Reported capabilities">
+          {m.cacheReadPerM !== null && <li><Icon kind="cache" />Prompt caching price reported</li>}
+          {m.capabilities.reasoning === true && <li><Icon kind="reasoning" />Supports reasoning</li>}
+          {otherCaps.length > 0 && <li className="mp-other-caps">{otherCaps.map((k) => CAPABILITY_LABELS[k]).join(' · ')}</li>}
+        </ul>
+        {providers.length > 0 && <p className="mp-providers">Providers: <span>{providers.join(', ')}</span></p>}
+        {m.subscriptionIncluded === true && <span className="mp-included">Included in subscription</span>}
+        <dl className="mp-prices">
+          <div className="mp-price-row">
+            <dt>Input</dt>
+            <dd><strong className={m.inputPerM === null ? 'is-unknown' : ''}>{priceHead(m.inputPerM)}</strong>{m.inputPerM !== null && <span> per 1M tokens</span>}
+              {(m.cacheReadPerM !== null || m.cacheWritePerM != null) && <small>Cache read {price(m.cacheReadPerM)} · write {price(m.cacheWritePerM ?? null)}</small>}
+            </dd>
+          </div>
+          <div className="mp-price-row">
+            <dt>Output</dt>
+            <dd><strong className={m.outputPerM === null ? 'is-unknown' : ''}>{priceHead(m.outputPerM)}</strong>{m.outputPerM !== null && <span> per 1M tokens</span>}</dd>
+          </div>
+        </dl>
+        <dl className="mp-limits">
+          <div><dt>Context limit</dt><dd>{tokens(m.contextLength)}</dd></div>
+          {m.maxOutputTokens !== null && <div><dt>Maximum output</dt><dd>{tokens(m.maxOutputTokens)}</dd></div>}
+        </dl>
+        <details className="mp-details">
+          <summary>Model details</summary>
+          <div className="mp-detail-body">
+            <span className="mp-id">{m.id}</span>
+            {m.description && <p>{m.description}</p>}
+            <p>Creator: {creatorOf(m) ?? 'not reported'}<br />Providers: {providers.join(', ') || 'not reported'}</p>
+            <p>Input: {m.inputModalities?.join(', ') || 'not reported'}<br />Output: {m.outputModalities?.join(', ') || 'not reported'}</p>
+            {m.reasoningEfforts?.length ? <p>Reasoning levels: {m.reasoningEfforts.join(', ')}</p> : null}
+            {m.category && <p>Category: {m.category}</p>}
+            {m.openWeights === true && <p>Open weights</p>}
+            {m.subscriptionIncluded === false && <p>Not included in subscription</p>}
+            {m.tieredPricing && <p>Base-tier prices shown. Higher prices may apply above the provider's context threshold.</p>}
+            {m.cacheReadPerM === null && m.cacheWritePerM == null && <p>Cache pricing was not reported.</p>}
+          </div>
+        </details>
+        <div className="mp-card-actions">
+          <button type="button" className="mp-choose" onClick={() => onPick(m)} aria-label={`Use ${m.name} (${m.id})`}>{selected ? 'Keep current model' : 'Use model'}<span aria-hidden="true">→</span></button>
+          <button type="button" className="mp-favorite" aria-label={`Favorite ${m.name}`} aria-pressed={favorite} onClick={() => onFavorite(m.id)}><Icon kind="star" /></button>
+        </div>
+      </article>
+    </li>
+  );
+});
+
+function CheckList({ title, items, picked, onToggle }: { title: string; items: Facet[]; picked: string[]; onToggle: (v: string) => void }) {
+  const [find, setFind] = useState('');
+  if (!items.length) return null;
+  const rows = items.filter((item) => item.value.toLowerCase().includes(find.trim().toLowerCase()));
+  return <details className="mp-facet">
+    <summary>{title}{picked.length ? ` (${picked.length})` : ''}</summary>
+    <fieldset className="mp-fs">
+      <legend className="sr">{title}</legend>
+      {items.length > 8 && <input type="search" className="mp-find" aria-label={`Find ${title.toLowerCase()}`} placeholder={`Find ${title.toLowerCase()}`} value={find} onChange={(e) => setFind(e.target.value)} />}
+      <div className="mp-checks">
+        {rows.map((item) => <label key={item.value} className="mp-check">
+          <input type="checkbox" checked={picked.includes(item.value)} onChange={() => onToggle(item.value)} />
+          <span>{item.value}</span><span className="mp-count">{item.count}</span>
+        </label>)}
+        {!rows.length && <span className="mp-note">No match</span>}
+      </div>
+    </fieldset>
+  </details>;
+}
+
+function readFavorites(): Set<string> {
+  try { return new Set(parseFavorites(globalThis.localStorage?.getItem(FAVORITES_KEY) ?? null)); }
+  catch { return new Set(); }
+}
+
+export function ModelPicker({ selected, onSelect, load, onClose, onCatalog }: ModelPickerProps) {
+  const uid = useId();
+  const listId = `${uid}-list`;
+  const [state, setState] = useState<State>({ phase: 'loading' });
+  const [attempt, setAttempt] = useState(0);
+  const [f, setF] = useState<BrowserFilters>(EMPTY_FILTERS);
+  const [sortIx, setSortIx] = useState(0);
+  const [limit, setLimit] = useState(PAGE);
+  const [activeIx, setActiveIx] = useState(0);
+  const [manual, setManual] = useState('');
+  const [showManual, setShowManual] = useState(false);
+  const [showFilters, setShowFilters] = useState(false);
+  const [favorites, setFavorites] = useState<Set<string>>(readFavorites);
+  const [favoriteWarning, setFavoriteWarning] = useState('');
+  const [keyboardActive, setKeyboardActive] = useState(false);
+  const keyboardMove = useRef(false);
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const catalogRef = useRef(onCatalog);
+  catalogRef.current = onCatalog;
+
+  useEffect(() => {
+    const ac = new AbortController();
+    setState({ phase: 'loading' });
+    loadRef.current(ac.signal).then((result) => {
+      if (ac.signal.aborted) return;
+      if (result.ok) catalogRef.current?.(result.catalog);
+      setState(result.ok ? { phase: 'ready', catalog: result.catalog } : { phase: 'error', message: result.message });
+    }, () => {
+      if (!ac.signal.aborted) setState({ phase: 'error', message: 'Could not load models. Retry or use a custom model ID.' });
+    });
+    return () => ac.abort();
+  }, [attempt]);
+
+  const sort = SORTS[sortIx] ?? SORTS[0]!;
+  const models = useMemo(() => state.phase === 'ready' ? state.catalog.models : [], [state]);
+  const facets = useMemo(() => buildFacets(models), [models]);
+  const shown = useMemo(() => {
+    const mf = toModelFilter(f);
+    // The price boxes take SillyArcane per million tokens; the catalogue is in USD.
+    if (mf.maxInputPrice !== undefined) mf.maxInputPrice /= SA_PER_USD;
+    if (mf.maxOutputPrice !== undefined) mf.maxOutputPrice /= SA_PER_USD;
+    const sorted = sortModels(applyLocalFilters(filterModels(models, mf), f, favorites), sort.key, sort.dir);
+    const current = sort.current ? sorted.findIndex((model) => model.id === selected) : -1;
+    return current > 0 ? [sorted[current]!, ...sorted.slice(0, current), ...sorted.slice(current + 1)] : sorted;
+  }, [models, f, favorites, sort, selected]);
+  const visible = shown.slice(0, limit);
+  const safeActive = Math.min(activeIx, Math.max(visible.length - 1, 0));
+  const optId = (i: number) => `${uid}-model-${i}`;
+  const filterCount = activeFilterCount(f);
+  const dirty = filterCount > 0 || f.query.trim() !== '';
+  const cat = state.phase === 'ready' ? state.catalog : null;
+
+  useEffect(() => {
+    if (keyboardMove.current) {
+      document.getElementById(optId(safeActive))?.scrollIntoView({ block: 'nearest' });
+      keyboardMove.current = false;
+    }
+  }, [safeActive, limit]); // Keyboard navigation only; filtering and touch never move the page.
+
+  const update = useCallback((patch: Partial<BrowserFilters>) => {
+    setF((cur) => ({ ...cur, ...patch }));
+    setActiveIx(0); setLimit(PAGE); setKeyboardActive(false);
+  }, []);
+  const listToggle = (key: 'creators' | 'providers' | 'categories' | 'inputModalities' | 'outputModalities') =>
+    (value: string) => update({ [key]: toggleInList(f[key], value) });
+  const pick = useCallback((model: ModelDescriptor) => {
+    if (model.id === selected && onClose) onClose();
+    else onSelect(model.id, model);
+  }, [selected, onClose, onSelect]);
+  const toggleFavorite = useCallback((id: string) => {
+    const next = new Set(favorites);
+    if (!next.delete(id)) next.add(id);
+    try { localStorage.setItem(FAVORITES_KEY, JSON.stringify([...next].slice(0, 500))); setFavoriteWarning(''); }
+    catch { setFavoriteWarning('Favorites could not be saved on this device. They will last only for this session.'); }
+    setFavorites(next);
+  }, [favorites]);
+  const onKey = (event: KeyboardEvent) => {
+    const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : event.key === 'PageDown' ? 6 : event.key === 'PageUp' ? -6 : 0;
+    if (step) {
+      event.preventDefault();
+      const target = Math.max(0, Math.min(safeActive + step, shown.length - 1));
+      keyboardMove.current = true; setKeyboardActive(true);
+      if (target >= limit) setLimit(Math.min(shown.length, target + PAGE));
+      setActiveIx(target);
+    } else if (event.altKey && event.key.toLowerCase() === 'f' && visible[safeActive]) {
+      event.preventDefault(); toggleFavorite(visible[safeActive]!.id);
+    } else if (event.key === 'Enter' && visible[safeActive]) {
+      event.preventDefault(); pick(visible[safeActive]!);
+    }
+  };
+  const reset = () => { setF(EMPTY_FILTERS); setActiveIx(0); setLimit(PAGE); setKeyboardActive(false); };
+  const manualId = manual.trim();
+
+  return (
+    <section className="mp" aria-label="Model browser" onKeyDown={(event) => {
+      if (event.key === 'Escape') { event.stopPropagation(); onClose?.(); }
+    }}>
+      <div className="mp-discovery">
+        <div className="mp-tabs" role="group" aria-label="Model collections">
+          <button type="button" aria-pressed={!f.favoritesOnly && !f.subscriptionOnly} onClick={() => update({ favoritesOnly: false, subscriptionOnly: false })}>All models</button>
+          <button type="button" aria-pressed={f.favoritesOnly} onClick={() => update({ favoritesOnly: true, subscriptionOnly: false })}>Favorites</button>
+          <button type="button" aria-pressed={f.subscriptionOnly} onClick={() => update({ subscriptionOnly: true, favoritesOnly: false })}>Subscription</button>
+        </div>
+        <div className="mp-search-row">
+          <input className="mp-search" type="search" aria-label="Search models" aria-controls={listId}
+            aria-describedby={`${uid}-keys`} placeholder="Search models…" value={f.query}
+            onChange={(event) => update({ query: event.target.value })} onKeyDown={onKey} />
+          <span className="sr" id={`${uid}-keys`}>Arrow keys highlight a model. Enter selects it. Alt+F toggles its favorite.</span>
+          <button type="button" className="mp-filter-toggle" aria-expanded={showFilters} aria-controls={`${uid}-filters`} onClick={() => setShowFilters((value) => !value)}>
+            <Icon kind="filter" />Filters{filterCount ? <span className="mp-filter-count">{filterCount}</span> : null}
+          </button>
+        </div>
+        {facets.creators.length > 0 && <div className="mp-creators" role="group" aria-label="Filter by creator">
+          <button type="button" className="mp-chip" aria-pressed={!f.creators.length} onClick={() => update({ creators: [] })}>All creators</button>
+          {facets.creators.map((creator) => <button key={creator.value} type="button" className="mp-chip" aria-pressed={f.creators.includes(creator.value)}
+            onClick={() => update({ creators: f.creators.length === 1 && f.creators[0] === creator.value ? [] : [creator.value] })}>
+            {resolveBrand({ ownedBy: creator.value, id: '' }).label}
+          </button>)}
+        </div>}
+        <div className="mp-results-bar">
+          <span role="status" aria-live="polite">{state.phase === 'loading' ? 'Loading models…' : cat ? `${shown.length} models` : 'Catalogue unavailable'}</span>
+          <div>
+            {dirty && <button type="button" className="mp-text-button" onClick={reset}>Reset filters</button>}
+            <button type="button" className="mp-text-button" aria-expanded={showManual} aria-controls={`${uid}-manual`} onClick={() => setShowManual((value) => !value)}>Custom ID</button>
+          </div>
+        </div>
+        {showManual && <form id={`${uid}-manual`} className="mp-manual" onSubmit={(event) => { event.preventDefault(); if (manualId) onSelect(manualId); }}>
+          <label><span>Model ID</span><input value={manual} maxLength={200} spellCheck={false} autoComplete="off" placeholder="provider/model-name" onChange={(event) => setManual(event.target.value)} /></label>
+          <button type="submit" disabled={!manualId}>Use ID</button>
+        </form>}
+        {favoriteWarning && <p className="mp-error" role="alert">{favoriteWarning}</p>}
+        {state.phase === 'error' && <div className="mp-error" role="alert"><p>{state.message}</p><button type="button" onClick={() => setAttempt((n) => n + 1)}>Retry</button></div>}
+      </div>
+
+      <div className={`mp-body${showFilters ? ' with-filters' : ''}`}>
+        {showFilters && <aside id={`${uid}-filters`} className="mp-filter-panel" aria-label="Model filters">
+          <div className="mp-filter-heading"><h3>Refine models</h3><button type="button" className="mp-text-button" onClick={() => setShowFilters(false)}>Done</button></div>
+          <label className="mp-sort"><span>Sort</span><select value={sortIx} onChange={(event) => { setSortIx(Number(event.target.value)); setActiveIx(0); setKeyboardActive(false); }}>
+            {SORTS.map((item, i) => <option key={i} value={i}>{item.label}</option>)}
+          </select></label>
+          <div className="mp-quick" role="group" aria-label="Require capability (reported by the provider)">
+            {CAPABILITY_KEYS.map((key) => <button key={key} type="button" className="mp-chip" aria-pressed={f.require.includes(key)} onClick={() => update({ require: toggleInList(f.require, key) })}>{CAPABILITY_LABELS[key]}</button>)}
+          </div>
+          <div className="mp-num">
+            <label><span>Minimum context</span><select value={f.minContext} onChange={(event) => update({ minContext: event.target.value })}>{CONTEXT_STEPS.map((item) => <option key={item.v} value={item.v}>{item.l}</option>)}</select></label>
+            <label><span>Max input SA/M</span><input type="number" inputMode="decimal" min={0} step="any" placeholder="Any price" value={f.maxInput} onChange={(event) => update({ maxInput: event.target.value })} /></label>
+            <label><span>Max output SA/M</span><input type="number" inputMode="decimal" min={0} step="any" placeholder="Any price" value={f.maxOutput} onChange={(event) => update({ maxOutput: event.target.value })} /></label>
+          </div>
+          <label className="mp-check"><input type="checkbox" checked={f.cacheOnly} onChange={(event) => update({ cacheOnly: event.target.checked })} /><span>Cache price reported</span></label>
+          <label className="mp-check"><input type="checkbox" checked={f.openWeightsOnly} onChange={(event) => update({ openWeightsOnly: event.target.checked })} /><span>Open weights</span></label>
+          <CheckList title="Creators" items={facets.creators} picked={f.creators} onToggle={listToggle('creators')} />
+          <CheckList title="Providers" items={facets.providers} picked={f.providers} onToggle={listToggle('providers')} />
+          <CheckList title="Categories" items={facets.categories} picked={f.categories} onToggle={listToggle('categories')} />
+          <CheckList title="Input modalities" items={facets.inputModalities} picked={f.inputModalities} onToggle={listToggle('inputModalities')} />
+          <CheckList title="Output modalities" items={facets.outputModalities} picked={f.outputModalities} onToggle={listToggle('outputModalities')} />
+          <p className="mp-note">Filters use reported metadata. Choosing a provider here never changes routing or billing.</p>
+          <button type="button" className="mp-done" onClick={() => setShowFilters(false)}>Show {shown.length} models</button>
+        </aside>}
+        <div className="mp-results">
+          {cat && <>
+            <ul className="mp-list" id={listId} aria-label="Models">
+              {visible.map((model, i) => <ModelCard key={model.id} m={model} id={optId(i)} active={keyboardActive && i === safeActive}
+                selected={model.id === selected} favorite={favorites.has(model.id)} onPick={pick} onFavorite={toggleFavorite} />)}
+            </ul>
+            {!shown.length && <div className="mp-empty"><h3>No matching models</h3><p>Try a different search or relax your filters.</p><button type="button" onClick={reset}>Reset search and filters</button></div>}
+            {shown.length > visible.length && <button type="button" className="mp-more" onClick={() => setLimit((n) => n + PAGE)}>Show more ({shown.length - visible.length} left)</button>}
+            <details className="mp-source"><summary>About these prices and capabilities</summary>
+              <p>{cat.basic ? 'This endpoint returned only model IDs. ' : ''}Prices are shown in SillyArcane per 1M tokens (1 SA = 1 US cent); the catalogue reports {cat.priceUnit}, via {cat.source} at {new Date(cat.fetchedAt).toLocaleString()}. Missing values are not estimates. The catalogue does not provide our own health scores, cache-hit rates or ratings.</p>
+              <p>Logos identify creators, not serving providers. Self-hosted marks: LobeHub lobe-icons (MIT).</p>
+              {selected && !models.some((model) => model.id === selected) && <p>Your current ID is not in this catalogue; it is kept until you choose another model.</p>}
+            </details>
+          </>}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export default ModelPicker;

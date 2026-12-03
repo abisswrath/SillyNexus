@@ -1,0 +1,871 @@
+export type SceneTime = 'dusk' | 'night' | 'dawn' | 'storm';
+export type Scenery = 'harbor' | 'woods' | 'rooftops' | 'hall';
+export type Engine = 'api';
+/** Media id of a blob stored locally in IndexedDB. An empty string means "label only, no image". */
+export type MediaRef = string;
+
+/** Visual state only; nothing here is sent to the narrator. `time` and `scenery` drive the painted fallback. */
+export interface Scene {
+  time: SceneTime;
+  scenery: Scenery;
+  /** Label of one of `Story.backgrounds`; falls back to the procedural scenery. */
+  background?: string;
+  /** Label of one of `Story.foregrounds`, "@figure" for a simple unnamed figure, or "" for none. */
+  foreground?: string;
+  foregroundLabel?: string;
+}
+
+export interface SheetStat {
+  name: string;
+  base: number | string;
+  modifier: number;
+}
+export interface InventoryItem {
+  name: string;
+  qty: number;
+  description: string;
+  equipped: boolean;
+}
+export interface Skill {
+  name: string;
+  description: string;
+}
+export interface Sheet {
+  stats: SheetStat[];
+  inventory: InventoryItem[];
+  skills: Skill[];
+  custom: string;
+  /** Incremented once by every function call that changes this sheet. Absent means 0. */
+  rev?: number;
+}
+
+// ---- Mechanics (SN-034): optional per-story sheets, dice and DM functions. Absent `Story.mechanics` means off. ----
+
+export const SHEET_KINDS = ['protagonist', 'companion', 'npc', 'monster', 'creature'] as const;
+/** `creature` is a temporary combatant/extra; only those may be deleted by the DM. */
+export type SheetKind = (typeof SHEET_KINDS)[number];
+/** active: in the current scene and shown in context. absent: known, out of scene (roster only). archived: retired (roster only). */
+export const SHEET_STATUSES = ['active', 'absent', 'archived'] as const;
+export type SheetStatus = (typeof SHEET_STATUSES)[number];
+
+/** A number stat with `max` is a gauge (e.g. HP 7/12, clamped to 0..max); without `max` it is a counter (e.g. Gold). */
+export interface MechStat {
+  name: string;
+  value: number | string;
+  max?: number;
+}
+export interface MechItem {
+  name: string;
+  qty: number;
+  equipped?: boolean;
+  notes?: string;
+}
+/** Skills, spells, attacks, feats: anything the character can do. */
+export interface MechAbility {
+  name: string;
+  text: string;
+}
+export interface MechCondition {
+  name: string;
+  note?: string;
+}
+
+export interface MechSheet {
+  /** Stable id (`sh_…`), never reused; aliases and names resolve to it. */
+  id: string;
+  name: string;
+  aliases: string[];
+  kind: SheetKind;
+  /** Explicit link to the narrative/visual cast member this sheet belongs to; at most one sheet per cast id. */
+  castId: string | null;
+  status: SheetStatus;
+  stats: MechStat[];
+  items: MechItem[];
+  abilities: MechAbility[];
+  conditions: MechCondition[];
+  notes: string;
+  /** Incremented by every confirmed change. */
+  rev: number;
+  createdBy: 'player' | 'dm' | 'import';
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** Who decides that a roll happens. off: no dice. dm: DM discretion. rules: the campaign rules text. player: only when the player asks. */
+export const DICE_MODES = ['off', 'dm', 'rules', 'player'] as const;
+export type DiceMode = (typeof DICE_MODES)[number];
+
+export interface MechanicsSettings {
+  /** Sheets exist, are editable and travel in the narration context. */
+  enabled: boolean;
+  /** The DM may call functions (tools) during narration. Requires `enabled`. */
+  functions: boolean;
+  dice: DiceMode;
+  /** How a roll with a target succeeds: total >= target (default) or total <= target. */
+  target: 'atLeast' | 'atMost';
+  /** Campaign rules the DM must follow (dice triggers, formulas, progression). Empty: no automatic rules. */
+  rules: string;
+  /** Characters of rendered sheets in the volatile context before the rest are listed as omitted. */
+  contextBudget: number;
+  /** Counter stat that `buy` debits when the call names no currency (default "Gold"). */
+  currency: string;
+  /** Optional campaign journal (situation, objectives, quests). */
+  journal: boolean;
+  /**
+   * User overrides of the function descriptions sent in the catalogue, keyed by tool name ("roll_dice") or parameter
+   * path ("roll_dice.notation", "edit_sheets.ops.op"). Missing keys use the built-in text. Visible in the inspector.
+   */
+  descriptions: Record<string, string>;
+}
+
+export interface Mechanics {
+  settings: MechanicsSettings;
+  sheets: MechSheet[];
+  /** Present once the journal has been enabled; kept (inert) when it is turned off again. */
+  journal?: Journal;
+}
+
+export const QUEST_STATUSES = ['active', 'done', 'failed', 'dropped'] as const;
+export type QuestStatus = (typeof QUEST_STATUSES)[number];
+export interface JournalQuest {
+  id: string;
+  title: string;
+  status: QuestStatus;
+  progress: string;
+}
+/** Bounded current campaign state, not a transcript. */
+export interface Journal {
+  situation: string;
+  objectives: string[];
+  quests: JournalQuest[];
+  rev: number;
+}
+
+/** One confirmed dice roll. The app compares total with target; the DM interprets degrees, criticals and consequences. */
+export interface DiceResult {
+  check: string;
+  notation: string;
+  /** Every die face rolled, in order. */
+  faces: number[];
+  /** Faces counted after keep-highest/lowest, when used. */
+  kept?: number[];
+  modifier: number;
+  total: number;
+  target: number | null;
+  /** Null when there is no target. */
+  success: boolean | null;
+  margin: number | null;
+  sheetId?: string | null;
+}
+
+export interface SheetFieldChange {
+  /** e.g. "HP", "item:Rope", "ability:Fireball", "condition:Poisoned", "status", "notes". */
+  field: string;
+  before: string | null;
+  after: string | null;
+  clamped?: boolean;
+}
+export interface SheetChangeSet {
+  sheetId: string;
+  name: string;
+  created?: boolean;
+  deleted?: boolean;
+  changes: SheetFieldChange[];
+}
+
+export const MECH_TOOLS = ['roll_dice', 'create_sheet', 'edit_sheets', 'read_sheet', 'update_journal'] as const;
+export type MechToolName = (typeof MECH_TOOLS)[number];
+
+/** Durable, lossless record of one DM function call in one version of a turn. Player rolls live in `Turn.playerRolls`. */
+export interface MechReceipt {
+  /** Sequence within the version: "1", "2", … Stable across Extend and reload. A new turn starts at "1". */
+  id: string;
+  /** A `MechToolName` when offered; any other provider-supplied name is kept verbatim with code `unknown_function`. */
+  tool: string;
+  /** Provider call id (diagnostic only; never used for identity). */
+  callId: string | null;
+  /** Request round within its loop (1-based). */
+  round: number;
+  /** Raw arguments exactly as received. */
+  args: string;
+  ok: boolean;
+  /** Error code when !ok; 'duplicate' when an identical call was already applied in this version. */
+  code?: string;
+  /** Absent on legacy receipts. A malformed request is not an event or a refusal in the fiction. */
+  failureKind?: 'request' | 'constraint';
+  /** Exact tool message content the model received. */
+  result: string;
+  /** Human-readable confirmed lines for the reader, chapters and the inspector. */
+  lines: string[];
+  rolls?: DiceResult[];
+  changes?: SheetChangeSet[];
+  duplicateOf?: string;
+  /** Canonical identity within a version. An explicitly numbered second identical action can be replayed safely. */
+  key: string;
+}
+
+export interface Character {
+  id: string;
+  name: string;
+  role: string;
+  appearance: string;
+  personality: string;
+  notes: string;
+  present: boolean;
+  hue: number;
+  /** The protagonist ("you"). Never drawn as a stand-in. */
+  isPlayer: boolean;
+  sheet: Sheet;
+  portrait?: MediaRef;
+}
+
+/** How a stat capped by another stat reacts when that maximum changes. */
+export const MAX_POLICIES = ['keepValue', 'keepDeficit', 'refill'] as const;
+export type MaxPolicy = (typeof MAX_POLICIES)[number];
+
+/** A derived value: `base` plus each coefficient times the base of the named stat, rounded down. */
+export interface StatFormula {
+  base: number;
+  per: Record<string, number>;
+}
+
+/** The price of raising a stat by one point with `buy`: `amount` of `stat`. */
+export interface StatCost {
+  stat: string;
+  amount: number;
+}
+
+export interface StatDef {
+  name: string;
+  kind: 'number' | 'text';
+  /** A number, or the name of another stat that caps this one. */
+  max?: string;
+  default: string;
+  /** Lower bound for number stats. Absent: 0 when `max` names a stat, otherwise none. */
+  min?: number;
+  /** Only meaningful when `max` names another stat. Absent means keepValue. */
+  onMaxChange?: MaxPolicy;
+  /** The app computes this stat; functions may change only its modifier. */
+  formula?: StatFormula;
+  cost?: StatCost;
+}
+
+/** Automatic levelling from experience. */
+export interface Progression {
+  /** Number stat holding the level. Functions cannot change it directly. */
+  level: string;
+  /** Number stat holding experience. */
+  xp: string;
+  /** XP needed to advance from level L: xpBase + xpPerLevel × L (ignored when xpTable is set). */
+  xpBase: number;
+  xpPerLevel: number;
+  /** XP needed to advance from level 1, 2, 3…; the last value repeats. */
+  xpTable?: number[];
+  /** spend: each level uses up its XP and the rest carries over. total: XP accumulates and thresholds add up. */
+  xpMode: 'spend' | 'total';
+  maxLevel?: number;
+  /** Added to these stats for every level gained. */
+  gains: Record<string, number>;
+}
+
+export interface RpgSchema {
+  enabled: boolean;
+  stats: StatDef[];
+  progression?: Progression;
+}
+
+export const CODEX_CATEGORIES = [
+  'lore', 'character', 'location', 'faction', 'item', 'event', 'rule', 'record', 'quest', 'creature', 'ability',
+] as const;
+export type CodexCategory = (typeof CODEX_CATEGORIES)[number];
+export interface CodexEntry {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  content: string;
+  category: CodexCategory;
+  writable: boolean;
+  origin: 'author' | 'ai';
+  pinned: boolean;
+  revealed: boolean;
+}
+
+export interface Chapter {
+  id: string;
+  title: string;
+  summary: string;
+  /** Turn indexes (inclusive from, exclusive to) the chapter replaces. */
+  fromTurn: number;
+  toTurn: number;
+  frozenAt: number;
+  /** Set on chapters the app packaged itself. */
+  level?: CompressionLevel;
+  model?: string;
+  usage?: Usage | null;
+  /** SN-034: the turn versions and receipts this summary was written from. */
+  provenance?: ChapterSource[];
+  /** Bounded factual record from the selected versions, independent of the model-written summary. */
+  mechanicsEvidence?: string;
+}
+
+export const MAX_CHAPTER_EVIDENCE = 3000;
+
+export interface ChapterSource {
+  turnId: string;
+  /** Active alternative index when frozen (0 when the turn has no alternatives). */
+  version: number;
+  /** Count of applied and rejected receipts the summary saw. */
+  applied: number;
+  rejected: number;
+}
+
+export type CompressionLevel = 'high' | 'medium' | 'detailed';
+export const COMPRESSION_LEVELS: readonly CompressionLevel[] = ['high', 'medium', 'detailed'];
+
+export interface MemorySettings {
+  /** Turns per chapter, 5–100. The last RESERVED_TURNS turns are never packaged. */
+  chapterTurns: number;
+  compression: CompressionLevel;
+  model: string;
+  reasoning?: ReasoningPreference;
+  maxTokens: string;
+  /** Upstream provider for manual summaries; never inherited from the narrator. Absent means Auto. */
+  provider?: ProviderChoice;
+}
+
+export interface Prompts {
+  /** Universal storytelling principles and instruction priority; first in the system message. */
+  system: string;
+  /** The Storyteller prompt: style, pacing and presentation. */
+  narrator: string;
+  context: string;
+  turn: string;
+  opening: string;
+  /** Pinned reference entries the user chose to keep in context. Variable: {{pinned}}. */
+  codex: string;
+  memory: string;
+  state: string;
+  summary: string;
+  summaryHigh: string;
+  summaryDetailed: string;
+  control: string;
+  reminder: string;
+  /** Cached system section listing every character's profile. Variable: {{profiles}}. */
+  characters: string;
+  /** Director's one-turn instruction for the composer Continue action. */
+  advance: string;
+  /** Older stories use this key for the inline Extend action. */
+  continue: string;
+  retry: string;
+  /** SN-034 system section when sheets are enabled. Variables: {{rules}}. */
+  mechanics: string;
+  /** SN-034 system section when DM functions are enabled. Variable: {{dice}}. */
+  mechanicsTools: string;
+  /** SN-034 dice-mode instructions inserted as {{dice}}. */
+  diceDm: string;
+  diceRules: string;
+  dicePlayer: string;
+  /** SN-034 volatile tail block. Variables: {{sheets}}, {{others}}, {{journal}}. */
+  mechanicsState: string;
+  /** SN-034 instruction appended when the function-round limit is reached. */
+  mechanicsFinal: string;
+  /** SN-034 player rolls made in the app, appended after the newest input. Variable: {{rolls}}. */
+  mechanicsRolls: string;
+  /** SN-034 per-turn mechanics given to the chapter summary. Variables: {{applied}}, {{rejected}}. */
+  mechanicsRecord: string;
+}
+
+export interface MediaPickerSettings {
+  enabled: boolean;
+  /** Empty means use the narration model. */
+  model: string;
+  prompt: string;
+  turnTemplate: string;
+  /** Output-token cap for the picker request only. Absent means 4096. */
+  maxOutputTokens?: number;
+  /** Fixed NanoGPT provider for the picker model. Absent means Auto. */
+  provider?: ProviderChoice;
+}
+
+/** A fixed upstream provider, bound to the model and normalized endpoint it was chosen for. */
+export interface ProviderChoice {
+  id: string;
+  name: string;
+  model: string;
+  endpoint: string;
+}
+
+export interface PlaySettings {
+  model: string;
+  temperature: string;
+  maxTokens: string;
+  perspective: 'first' | 'second' | 'third';
+  protagonistControl: 'directed' | 'free' | 'player';
+  responseLength: 'short' | 'medium' | 'long';
+  media: MediaPickerSettings;
+  streaming?: boolean;
+  reasoning?: ReasoningPreference;
+  /**
+   * Fixed NanoGPT provider for narration. Undefined: a story that inherits the model uses the Settings provider.
+   * Null: Auto for this story. An object: this story's own choice.
+   */
+  provider?: ProviderChoice | null;
+}
+
+export const REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+export interface ReasoningPreference {
+  mode: 'default' | 'off' | 'on';
+  effort: Exclude<ReasoningEffort, 'none'> | '';
+  /** Bind this capability snapshot to the model and endpoint where it was selected. */
+  model: string;
+  endpoint: string;
+  supported: boolean | null;
+  efforts: ReasoningEffort[] | null;
+}
+
+export interface PresentationSettings {
+  reveal: boolean;
+  wordsPerMinute: number;
+  autoScroll: boolean;
+  sendOnEnter: boolean;
+  expandReasoning: boolean;
+  fontSize: number;
+  backgroundOpacity: number;
+  /** Opacity (0-100) of the dark layer behind the narration on phones, where the scene shows through it. */
+  phoneTextBackdrop: number;
+  /** Size (60-100, percent of the narration font) of replies or parts marked compact with `<t>`. */
+  compactTextScale: number;
+  /** Shrink oversized uploads (long side 1600px) before they are stored. Per device. */
+  optimizeImages: boolean;
+}
+
+export interface Usage {
+  promptTokens: number | null;
+  completionTokens: number | null;
+  /** Part of completionTokens spent on reasoning, when the provider reports it. */
+  reasoningTokens?: number | null;
+  totalTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+  /** Raw provider-reported `usage.cost`; its currency is in the diagnostics. */
+  cost: number | null;
+  /** Cost in US dollars, only when the provider reported USD (see usdOf). Null means unknown, never 0. */
+  costUsd: number | null;
+  diagnostics: unknown;
+}
+
+/** Passive record of a message exchanged by the retired function mechanism. Stored for lossless round-trips, never sent. */
+export interface LegacyMessage {
+  role: string;
+  content: string | null;
+  tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>;
+  tool_call_id?: string;
+}
+
+/** Inert saved data of the retired function mechanism, kept so old stories export without loss. */
+export interface LegacyData {
+  tools?: unknown;
+  prompts?: Record<string, string>;
+}
+
+/** Passive record of a function call made by a retired version. Displayed nowhere and never replayed. */
+export interface ToolEvent {
+  name: string;
+  args: string;
+  /** Exactly what the model received. */
+  result: string;
+  ok: boolean;
+  /** UI-only description of what happened; never sent to the model. Absent on events saved before SN-027. */
+  view?: ToolView;
+  /** An identical successful call earlier in the same turn; nothing was applied again. */
+  duplicate?: boolean;
+}
+
+export type StatValue = number | string;
+export interface StatChange {
+  name: string;
+  before: StatValue | null;
+  after: StatValue | null;
+  /** The stat's maximum after the change, when it has one. */
+  max?: number | null;
+  /** Changed by a story rule (formula, level-up, maximum policy, cost), not requested directly. */
+  auto?: boolean;
+}
+export interface ItemChange {
+  name: string;
+  before: number;
+  after: number;
+  /** Present when the call changed whether it is equipped. */
+  equipped?: boolean;
+}
+export interface SkillChange {
+  name: string;
+  change: 'added' | 'changed' | 'removed';
+  description: string;
+}
+export interface SheetChange {
+  characterId: string;
+  name: string;
+  isPlayer: boolean;
+  rev: number;
+  reason: string;
+  stats: StatChange[];
+  items: ItemChange[];
+  skills: SkillChange[];
+  /** The free-text notes changed. */
+  notes: boolean;
+  level?: { from: number; to: number; xpToNext: number | null; /** The progression's level stat (absent in older events). */ stat?: string };
+}
+export interface CodexViewEntry {
+  slug: string;
+  title: string;
+  category: CodexCategory;
+  /** The entry was hidden from the index before this call; its title can be a spoiler. */
+  wasHidden: boolean;
+  writable: boolean;
+  edits?: number;
+  /** Characters added at the end by `append`. */
+  appended?: number;
+  charsBefore?: number;
+  charsAfter?: number;
+}
+export interface DiceRollView {
+  notation: string;
+  reason: string;
+  rolls: number[];
+  sides: number;
+  modifier: number;
+  total: number;
+}
+/** Structured description of a function call for the reader's cards. */
+export type ToolView =
+  | { kind: 'sheets'; action: 'update'; status: 'applied' | 'unchanged'; changes: SheetChange[] }
+  | { kind: 'sheets'; action: 'read'; names: string[]; unknown: string[] }
+  | { kind: 'codex'; action: 'read' | 'update' | 'create' | 'delete'; entries: CodexViewEntry[] }
+  | { kind: 'dice'; notation: string; reason: string; rolls: number[]; sides: number; modifier: number; total: number }
+  | { kind: 'dice_batch'; rolls: DiceRollView[] }
+  | { kind: 'cast'; action: 'create'; characterId: string; name: string; role: string };
+
+export interface RoundInfo {
+  usage: Usage | null;
+  toolCalls?: number;
+  finishReason: string | null;
+  toolChoice?: string | null;
+  /** Reasoning text the provider returned for this round, if any. Only passed back within the same turn's function rounds. */
+  reasoning?: string | null;
+  purpose?: 'narration' | 'media';
+  model?: string | null;
+  /** SN-034: this round returned prose together with function calls; the prose was replayed to the model, never committed. */
+  narratedWithCalls?: boolean;
+  /** SN-034 size accounting of this request, in characters (tokens come from `usage`). */
+  mechanics?: RoundMechanics;
+}
+
+export interface RoundMechanics {
+  /** JSON length of the `tools` array sent (0 when none). */
+  catalogueChars: number;
+  /** Rendered sheets/roster/journal block in the newest user message. */
+  sheetsChars: number;
+  /** Tool result messages sent in this request (results of earlier rounds of the same loop). */
+  resultsChars: number;
+  /** Active sheets listed as omitted for the context budget. */
+  omittedSheets: number;
+  /** Function calls the model returned in this round. */
+  calls: number;
+}
+
+export interface MediaOutcome {
+  status: 'selected' | 'error';
+  message: string;
+}
+
+/** Aggregated, provider-reported numbers for one turn across all its rounds. Null = unknown. */
+export interface TurnStats {
+  rounds: number;
+  toolCalls: number;
+  /** Prompt tokens of the last round (the context size actually sent). */
+  contextTokens: number | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  /** Reasoning part of the narration rounds' completion tokens, when every round reported it. */
+  reasoningTokens?: number | null;
+  cachedTokens: number | null;
+  /** cachedTokens / promptTokens across all rounds, 0..1. */
+  cacheRatio: number | null;
+  cost: number | null;
+  costUsd: number | null;
+}
+
+/** An alternative narration for the same turn (retry / retry+). */
+export interface Swipe {
+  narration: string;
+  reasoning: string | null;
+  toolEvents: ToolEvent[];
+  exchange: LegacyMessage[];
+  rounds: RoundInfo[];
+  usage: Usage | null;
+  model: string | null;
+  createdAt: number;
+  /** Extra guidance used for a retry+ (empty for a plain retry). */
+  guidance: string;
+  /** State after this swipe's tool calls, so switching swipes restores the right world. */
+  after: Snapshot | null;
+  media?: MediaOutcome;
+  /** SN-034 mechanics receipts of this alternative, applied and rejected, in order. */
+  receipts?: MechReceipt[];
+  /** SN-035: 'author' for an authored opening (mirrored into Turn.source); absent means generated. */
+  source?: 'author';
+  /** SN-035: the `Story.openings` entry this authored alternative shows. */
+  openingId?: string;
+}
+
+export interface Snapshot {
+  cast: Character[];
+  codex: CodexEntry[];
+  scene: Scene;
+  /** Sheets and journal; absent on snapshots saved before SN-034 or when mechanics were never enabled. */
+  mechanics?: Mechanics | null;
+}
+
+export interface Turn {
+  id: string;
+  kind: 'action' | 'opening' | 'continue';
+  /** On a Continue turn this is the captured director instruction, not player dialogue. */
+  input: string;
+  narration: string;
+  createdAt: number;
+  source: 'api' | 'author';
+  model: string | null;
+  usage: Usage | null;
+  toolEvents: ToolEvent[];
+  /** Assistant tool_calls and tool messages exchanged before the narration, compacted for later history (no reasoning or interim text). */
+  exchange: LegacyMessage[];
+  snapshot: Snapshot | null;
+  rounds: RoundInfo[];
+  prefixHash: string | null;
+  /** Where this turn's first request first differed from the previous request (human readable). */
+  firstDiff: string | null;
+  /** Concatenated reasoning of all rounds, if the provider returned any. */
+  reasoning?: string | null;
+  stats?: TurnStats | null;
+  /** All generated alternatives; the active one is mirrored into the fields above. */
+  swipes?: Swipe[];
+  swipeIndex?: number;
+  media?: MediaOutcome;
+  /** SN-034 receipts of the active alternative (mirrored like narration). */
+  receipts?: MechReceipt[];
+  /** SN-034 rolls the player made in the app before sending; part of the input, shared by every alternative. */
+  playerRolls?: DiceResult[];
+}
+
+export interface Background {
+  label: string;
+  media: MediaRef;
+}
+
+/** A foreground keeps its native canvas and transparency. character optionally links it to a non-player cast member by exact name. */
+export interface Foreground {
+  label: string;
+  media: MediaRef;
+  character?: string;
+}
+
+export type GalleryKind = 'cover' | 'background' | 'portrait' | 'foreground';
+
+export interface SpendBucket { usd: number; requests: number; unknown: number }
+export interface SpendLedger {
+  since: number;
+  backfilled: boolean;
+  narration: SpendBucket;
+  media: SpendBucket;
+  summary: SpendBucket;
+}
+
+export interface Story {
+  id: string;
+  title: string;
+  engine: Engine;
+  premise: string;
+  prompts: Prompts;
+  scene: Scene;
+  cast: Character[];
+  turns: Turn[];
+  codex: CodexEntry[];
+  rpg: RpgSchema;
+  chapters: Chapter[];
+  /** Chapter packaging settings; filled with defaults on load. */
+  memory?: MemorySettings;
+  /** Inert data of the retired function mechanism (tool settings and customized removed prompts), kept so old stories export losslessly. Never sent to a provider. */
+  legacy?: LegacyData;
+  backgrounds: Background[];
+  /** One flat story-wide gallery of portrait foregrounds. A foreground may be linked to a cast member. */
+  foregrounds: Foreground[];
+  /** Story cover shown on library cards. */
+  cover?: MediaRef;
+  play?: PlaySettings;
+  /** Everything spent on this story, recorded as requests finish. Missing on stories saved before SN-018. */
+  spend?: SpendLedger;
+  /** Legacy cached profile list. Never used to build requests. */
+  profileBase?: ProfileBase[];
+  /**
+   * The codex as rendered in the cached system message, refreshed at chapter freeze. Entries created,
+   * revealed, re-described, re-pinned or deleted after it travel in the current state instead.
+   */
+  codexBase?: CodexBaseEntry[];
+  /** SN-034 optional sheets, dice and DM functions. Absent: off. Legacy rpg, legacy.tools and Character.sheet never enable it. */
+  mechanics?: Mechanics;
+  /**
+   * SN-035 creator-written starting points (at most MAX_OPENINGS), offered while the story has no turns. Choosing one
+   * creates the opening turn with every opening as an alternative, without a model call. Kept after the choice, so the
+   * chooser returns if the opening turn is removed.
+   */
+  openings?: AuthoredOpening[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export const MAX_OPENINGS = 20;
+export const OPENING_TITLE_MAX = 80;
+
+/** SN-035: one authored first scenario and its first message. */
+export interface AuthoredOpening {
+  /** `op_…`; alternatives name it in `Swipe.openingId`. */
+  id: string;
+  /** Shown in the chooser, never sent to the model. */
+  title: string;
+  /** The first narration, 1..100000 chars. */
+  narration: string;
+  /** Scene applied when this opening is active; absent keeps the story's scene. */
+  scene?: Scene;
+  /** Cast ids present when this opening is active (everyone else absent); absent keeps presence unchanged. */
+  present?: string[];
+}
+
+export interface CodexBaseEntry {
+  id: string;
+  slug: string;
+  title: string;
+  /** The index line, when the entry was revealed. */
+  line: string | null;
+  /** The full pinned block, when the entry was pinned. */
+  pinned: string | null;
+}
+
+export interface ProfileBase {
+  id: string;
+  name: string;
+  role: string;
+  appearance: string;
+  personality: string;
+  notes: string;
+  isPlayer: boolean;
+}
+
+export interface Settings {
+  preset: 'nanogpt' | 'openrouter' | 'custom';
+  baseUrl: string;
+  model: string;
+  temperature: string;
+  maxTokens: string;
+  historyLimit: number;
+  motion: 'system' | 'reduced' | 'full';
+  includeUsage: boolean;
+  presentation?: PresentationSettings;
+  /** Default narration provider for stories that inherit `model`. */
+  provider?: ProviderChoice;
+  /** Default narration reasoning, with the same scope as `provider`. */
+  reasoning?: ReasoningPreference;
+  /** Which built-in defaults this settings object has adopted. */
+  defaultsVersion?: number;
+}
+
+export interface ToolCall {
+  id: string;
+  type: 'function';
+  function: { name: string; arguments: string };
+}
+export interface ToolSchema {
+  type: 'function';
+  function: { name: string; description: string; parameters: Record<string, unknown> };
+}
+
+/**
+ * Messages sent to a provider. Plain text unless SN-034 DM functions are on: then, within the current turn only, an
+ * assistant message may carry `tool_calls` (content exactly as received, possibly "") plus that round's reasoning,
+ * followed by one `tool` message per call. Earlier turns are always plain narration; reasoning never crosses turns.
+ */
+export type ChatMessage =
+  | { role: 'system' | 'user'; content: string }
+  | { role: 'assistant'; content: string; tool_calls?: ToolCall[]; reasoning?: string; reasoning_details?: unknown[] }
+  | { role: 'tool'; tool_call_id: string; content: string };
+
+/** OpenRouter routing object; `require_parameters` is set whenever tools are sent. */
+export interface OpenRouterProvider {
+  only?: [string];
+  allow_fallbacks?: false;
+  require_parameters?: true;
+}
+
+export interface ChatBody {
+  model: string;
+  messages: ChatMessage[];
+  temperature?: number;
+  max_tokens?: number;
+  include_usage?: boolean;
+  stream?: boolean;
+  stream_options?: { include_usage: boolean };
+  reasoning?: { enabled?: boolean; effort?: ReasoningEffort };
+  reasoning_effort?: ReasoningEffort;
+  /** NanoGPT provider id, or OpenRouter's strict routing object. Present only when the user fixed a provider. */
+  provider?: string | OpenRouterProvider;
+  /** SN-034 function catalogue; identical bytes on every request of a story while its settings are unchanged. */
+  tools?: ToolSchema[];
+  /** Sent as "auto" with `tools`, except for routes that reject it (see providers.ts tool quirks). Never "none". */
+  tool_choice?: 'auto';
+}
+
+export interface GenerateOk {
+  ok: true;
+  content: string;
+  usage: unknown;
+  providerExtras: Record<string, unknown>;
+  requestId: string | null;
+  model: string | null;
+  finishReason: string | null;
+  /** Readable reasoning for display and history on this device. May be bounded. */
+  reasoning?: string | null;
+  /** Exact plain reasoning when needed to resume the same tool turn but longer than the display copy. */
+  replayReasoning?: string;
+  /** SN-034: complete tool calls assembled from the response (stream indexes or message), in order. */
+  toolCalls?: ToolCall[];
+  /** SN-034: OpenRouter reasoning_details exactly as received, for same-turn replay only. */
+  reasoningDetails?: unknown[] | null;
+  request: { url: string; body: string };
+}
+
+/** Spend evidence seen before a request failed or was aborted (usage frame, SSE price), so it is never lost. */
+export type GenerationAccounting = Pick<GenerateOk, 'usage' | 'providerExtras'>;
+
+export interface GenerateErr {
+  ok: false;
+  error: { code: string; message: string; upstreamStatus?: number; detail?: string; requestId?: string };
+  /** Usage/price already received before the failure, when any. */
+  accounting?: GenerationAccounting;
+}
+
+export type GenerateResponse = GenerateOk | GenerateErr;
+
+export interface GenerationDelta {
+  content?: string;
+  reasoning?: string;
+  /** A named function call has begun streaming. Carries only the name: no arguments, ids or provider metadata. */
+  tool?: { index: number; name: string };
+}
+export type GenerateFrame =
+  | { type: 'start'; requestId: string | null }
+  | { type: 'delta'; delta: GenerationDelta }
+  /** Sent as soon as usage/price arrives, so a client abort before `result` still keeps the spend. */
+  | { type: 'accounting'; accounting: GenerationAccounting }
+  | { type: 'result'; response: GenerateResponse };

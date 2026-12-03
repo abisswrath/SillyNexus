@@ -1,0 +1,319 @@
+import { useId, useState } from 'react';
+import type { ReactNode } from 'react';
+import type { Catalog, CatalogResult } from '../core/models.ts';
+import type { MechanicsSettings, PlaySettings, PresentationSettings, Settings, Story } from '../core/types.ts';
+import { DEFAULT_MEDIA_MODEL, DEFAULT_PICKER_OUTPUT_LIMIT, DEFAULT_PRESENTATION, PICKER_OUTPUT_LIMITS, paragraphRange, defaultPlay, pickerOutputLimit } from '../core/defaults.ts';
+import { isOpenRouter } from '../core/endpoint.ts';
+import { DEFAULT_MECHANICS_SETTINGS, defaultMechanics, toolCatalogue } from '../core/mechanics/index.ts';
+import { buildRequest, estimateTokens } from '../core/prompts.ts';
+import { TIMES } from '../core/scene.ts';
+import { Field, Thumb } from './common.tsx';
+import { newCampaignJournal } from './SheetsPanel.tsx';
+import { ReasoningControls } from './ReasoningControls.tsx';
+import { ProviderPicker } from './ProviderPicker.tsx';
+import type { ProviderResult } from '../core/providers.ts';
+
+type Tab = 'overview' | 'visuals' | 'gallery' | 'interface' | 'history' | 'connection';
+type Section = 'prompts' | 'memory' | 'cast' | 'codex';
+const TABS: Array<[Tab, string]> = [
+  ['overview', 'Overview'], ['visuals', 'Visuals'], ['gallery', 'Gallery'],
+  ['interface', 'UI / UX'], ['history', 'History'], ['connection', 'Connection'],
+];
+
+export const FUNCTION_PROVIDER_NOTE = 'A live sheet purchase succeeded on the official OpenRouter routes for DeepSeek Flash and Pro, MiMo 2.6 Pro and GLM 5.3 (19 Nov 2026). Other routes and NanoGPT are unverified.';
+
+const descriptionCatalogue = toolCatalogue({ ...DEFAULT_MECHANICS_SETTINGS, enabled: true, functions: true, dice: 'dm', journal: true });
+
+function descriptionFields(path: string, schema: Record<string, unknown>): Array<[string, string]> {
+  const fields: Array<[string, string]> = [];
+  const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const properties = (isObject(schema.items) ? schema.items : schema).properties;
+  if (isObject(properties)) for (const [name, node] of Object.entries(properties)) {
+    if (!isObject(node)) continue;
+    const key = `${path}.${name}`;
+    fields.push([key, typeof node.description === 'string' ? node.description : ''], ...descriptionFields(key, node));
+  }
+  return fields;
+}
+
+function FunctionDescriptions({ settings, change }: { settings: MechanicsSettings; change: (key: string, text?: string) => void }) {
+  const [name, setName] = useState('roll_dice');
+  const [path, setPath] = useState(name);
+  const tool = descriptionCatalogue.find((t) => t.function.name === name)!.function;
+  const fields: Array<[string, string]> = [[name, tool.description], ...descriptionFields(name, tool.parameters)];
+  return <details className="prompt-block">
+    <summary>Function descriptions</summary>
+    <div className="stack">
+      <p className="hint">Edit the instructions sent with each function. The request inspector shows the descriptions used on each request.</p>
+      <div className="row">
+        <Field label="Function"><select value={name} onChange={(e) => { setName(e.target.value); setPath(e.target.value); }}>
+          {descriptionCatalogue.map(({ function: f }) => <option key={f.name}>{f.name}</option>)}
+        </select></Field>
+        <Field label="Description for"><select value={path} onChange={(e) => setPath(e.target.value)}>
+          {fields.map(([key]) => <option key={key} value={key}>{key === name ? 'Function itself' : key.slice(name.length + 1)}</option>)}
+        </select></Field>
+      </div>
+      <Field label={`Description: ${path}`}><textarea className="mono" rows={3} maxLength={2000}
+        value={settings.descriptions[path] ?? fields.find(([key]) => key === path)?.[1] ?? ''} onChange={(e) => change(path, e.target.value)} /></Field>
+      <button type="button" className="ghost small-btn" disabled={!Object.hasOwn(settings.descriptions, path)} onClick={() => change(path)}>Reset description</button>
+    </div>
+  </details>;
+}
+
+function MechanicsSection({ story, update, openSheets }: { story: Story; update: (f: (s: Story) => Story) => void; openSheets?: () => void }) {
+  const cfg = story.mechanics?.settings ?? DEFAULT_MECHANICS_SETTINGS;
+  const mode = !cfg.enabled ? 'off' : cfg.functions ? 'functions' : 'sheets';
+  const set = (patch: Partial<MechanicsSettings> | ((s: MechanicsSettings) => Partial<MechanicsSettings>)) => update((s) => {
+    const m = s.mechanics ?? defaultMechanics();
+    const settings = { ...m.settings, ...(typeof patch === 'function' ? patch(m.settings) : patch) };
+    return { ...s, mechanics: { ...m, settings, ...(settings.journal && !m.journal ? { journal: newCampaignJournal() } : {}) } };
+  });
+  return <details className="settings-section">
+    <summary><span>Sheets &amp; dice</span><span className="section-detail">{mode === 'off' ? 'Off' : mode === 'sheets' ? 'Sheets only' : 'DM functions on'}</span></summary>
+    <div className="settings-section-body stack">
+      <Choice label="Story mechanics" value={mode} options={[['off', 'Off'], ['sheets', 'Sheets only'], ['functions', 'Sheets + DM functions']]}
+        onChange={(v) => set({ enabled: v !== 'off', functions: v === 'functions' })} />
+      <p className="hint">{mode === 'off' ? 'Play with narration alone. Your sheets stay saved and are not sent.' : mode === 'sheets' ? 'You edit the sheets. The narrator sees them but cannot call functions.' : 'The narrator can request local sheet changes and rolls before writing the outcome. It can also create a sheet for your designated protagonist if it has none; a duplicate is refused and the existing sheet is never replaced.'}</p>
+      {cfg.enabled && <>
+        {openSheets && <button type="button" className="ghost" onClick={openSheets}>Open sheets</button>}
+        <Field label="Dice mode"><select value={cfg.dice} onChange={(e) => set({ dice: e.target.value as MechanicsSettings['dice'] })}>
+          <option value="off">Off</option><option value="dm">DM discretion</option><option value="rules">Campaign rules</option><option value="player">Player request</option>
+        </select></Field>
+        {cfg.dice !== 'off' && <Choice label="A roll succeeds when the total is" value={cfg.target} options={[['atLeast', 'At least the target'], ['atMost', 'At most the target']]} onChange={(target) => set({ target })} />}
+        <Field label="Campaign rules" hint="Use your own triggers, checks and modifiers. Leave blank for no campaign rules."><textarea rows={3} maxLength={20000} value={cfg.rules} onChange={(e) => set({ rules: e.target.value })} /></Field>
+        <div className="row">
+          <Field label="Sheet context budget" hint="Characters per request. The protagonist is always included."><input type="number" min={1} max={100000} step={1} defaultValue={cfg.contextBudget}
+            onChange={(e) => { if (e.currentTarget.value && e.currentTarget.validity.valid) set({ contextBudget: e.currentTarget.valueAsNumber }); }}
+            onBlur={(e) => { e.currentTarget.value = String(cfg.contextBudget); }} /></Field>
+          <Field label="Currency stat" hint="The default counter used for purchases."><input maxLength={60} value={cfg.currency} onChange={(e) => set({ currency: e.target.value })}
+            onBlur={() => { const currency = cfg.currency.trim() || DEFAULT_MECHANICS_SETTINGS.currency; if (currency !== cfg.currency) set({ currency }); }} /></Field>
+        </div>
+        <Toggle label="Campaign journal" checked={cfg.journal} onChange={(journal) => set({ journal })} hint="Keep the current situation, objectives and quests with your sheets." />
+        {cfg.functions && <>
+          <p className="note">{FUNCTION_PROVIDER_NOTE}</p>
+          <FunctionDescriptions settings={cfg} change={(key, text) => set((s) => {
+            const descriptions = { ...s.descriptions };
+            if (text === undefined) delete descriptions[key]; else descriptions[key] = text;
+            return { descriptions };
+          })} />
+        </>}
+      </>}
+    </div>
+  </details>;
+}
+
+function Choice<T extends string>({ label, value, options, onChange }: {
+  label: string; value: T; options: Array<[T, string]>; onChange: (value: T) => void;
+}) {
+  const id = useId();
+  return (
+    <fieldset className="choice-field">
+      <legend>{label}</legend>
+      <div className="choice-options">
+        {options.map(([key, text]) => (
+          <label key={key} className={value === key ? 'selected' : ''}>
+            <input type="radio" name={id} value={key} checked={value === key} onChange={() => onChange(key)} />
+            {text}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+function Toggle({ label, checked, onChange, hint }: { label: string; checked: boolean; onChange: (on: boolean) => void; hint?: string }) {
+  return (
+    <div className="preference">
+      <label className="switch"><span>{label}</span><input type="checkbox" role="switch" checked={checked} onChange={(e) => onChange(e.target.checked)} /></label>
+      {hint && <p className="hint">{hint}</p>}
+    </div>
+  );
+}
+
+export function StorySettings({ story, update, settings, setSettings, initial, panels, loadModels, onInspect, onUndo, onEditLast, onOpenSheets, undoable, catalog, onBrowseModels, loadProviders }: {
+  loadProviders: (model: string, signal: AbortSignal) => Promise<ProviderResult>;
+  story: Story;
+  update: (f: (s: Story) => Story) => void;
+  settings: Settings;
+  setSettings: (s: Settings) => void;
+  initial?: string;
+  panels: Record<Section | 'gallery' | 'connection' | 'history', ReactNode>;
+  loadModels: (signal: AbortSignal) => Promise<CatalogResult>;
+  onInspect: () => void;
+  onUndo: () => void;
+  onEditLast: () => void;
+  onOpenSheets?: () => void;
+  undoable: boolean;
+  catalog?: Catalog;
+  onBrowseModels: (target: 'narration' | 'media') => void;
+}) {
+  const [tab, setTab] = useState<Tab>(initial === 'gallery' ? 'gallery' : initial === 'visuals' ? 'visuals' : initial === 'settings' ? 'connection' : 'overview');
+  const uid = useId();
+  const play = story.play ?? defaultPlay();
+  const inheritsModel = !play.model.trim();
+  const view = { ...DEFAULT_PRESENTATION, ...settings.presentation };
+  const setPlay = (patch: Partial<PlaySettings>) => update((s) => ({ ...s, play: { ...(s.play ?? defaultPlay()), ...patch } }));
+  const setView = (patch: Partial<PresentationSettings>) => setSettings({ ...settings, presentation: { ...view, ...patch } });
+  const request = buildRequest(story, settings, '');
+  const context = request.ok ? estimateTokens(JSON.stringify(request.body)) : null;
+  const accordion = (id: Section, title: string, detail?: string) => (
+    <details className="settings-section" open={initial === id || undefined}>
+      <summary><span>{title}</span>{detail && <span className="section-detail">{detail}</span>}</summary>
+      <div className="settings-section-body">{panels[id]}</div>
+    </details>
+  );
+
+  return (
+    <div className="story-settings">
+      <div className={`settings-cover${story.cover ? ' has-cover' : ''}`}>
+        {story.cover && <Thumb id={story.cover} alt="" className="settings-cover-image" />}
+        <div className="settings-cover-text">
+          <h3>{story.title || 'Untitled story'}</h3>
+          <p>{story.premise || 'Your story, your direction.'}</p>
+          <span>Narrator · {story.turns.length} turns</span>
+        </div>
+      </div>
+      <div className="settings-tabs" role="tablist" aria-label="Story settings sections" onKeyDown={(e) => {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+        e.preventDefault();
+        const index = TABS.findIndex(([id]) => id === tab);
+        const next = e.key === 'Home' ? 0 : e.key === 'End' ? TABS.length - 1 : (index + (e.key === 'ArrowRight' ? 1 : -1) + TABS.length) % TABS.length;
+        const id = TABS[next]![0];
+        setTab(id);
+        document.getElementById(`${uid}-${id}`)?.focus();
+      }}>
+        {TABS.map(([id, name]) => <button key={id} id={`${uid}-${id}`} role="tab" type="button" tabIndex={tab === id ? 0 : -1} aria-selected={tab === id} aria-controls={`${uid}-content`} onClick={() => setTab(id)}>{name}</button>)}
+      </div>
+      <div className="settings-content" id={`${uid}-content`} role="tabpanel" aria-labelledby={`${uid}-${tab}`}>
+        {tab === 'overview' && (
+          <div className="stack settings-overview">
+            <button type="button" className="model-card" onClick={() => onBrowseModels('narration')}>
+              <span className="model-orb" aria-hidden="true">N</span>
+              <span><strong>{play.model || settings.model || 'Choose a narration model'}</strong><span>Browse models, prices &amp; capabilities</span></span>
+              <span className="model-chevron" aria-hidden="true">›</span>
+            </button>
+            <ProviderPicker label="Narration" model={play.model || settings.model} endpoint={settings.baseUrl} choice={play.provider} inherits={inheritsModel ? { choice: settings.provider } : undefined}
+              onChange={(provider) => setPlay({ provider })} load={loadProviders}
+              limits={{ maxTokens: play.maxTokens ? Number(play.maxTokens) : null, effort: (play.reasoning ?? (inheritsModel ? settings.reasoning : undefined))?.effort ?? '' }} />
+            <button type="button" className="context-preview ghost" onClick={onInspect}>
+              <span>Next context <strong>{context === null ? 'unavailable' : `~${context.toLocaleString()} tokens`}</strong></span><span>Inspect request ›</span>
+            </button>
+            <p className="hint">Context is a characters-based estimate, not the provider's token count. Exact usage appears with each reply.</p>
+            {accordion('prompts', 'Custom prompts', 'Storyteller & reminders')}
+            <details className="settings-section">
+              <summary>Chat settings</summary>
+              <div className="settings-section-body stack">
+                <Choice label="Protagonist control" value={play.protagonistControl} options={[['directed', 'Your direction'], ['free', 'AI may act'], ['player', 'Explicit actions']]} onChange={(protagonistControl) => setPlay({ protagonistControl })} />
+                <p className="hint">The storyteller always writes the actions you request. "Your direction" adds natural dialogue and detail; "AI may act" also allows new decisions and active continuation.</p>
+                <Choice label="Perspective" value={play.perspective} options={[['first', '1st person'], ['second', '2nd person'], ['third', '3rd person']]} onChange={(perspective) => setPlay({ perspective })} />
+                <Choice label="Narration length (paragraphs)" value={play.responseLength} options={[['short', paragraphRange('short')], ['medium', paragraphRange('medium')], ['long', paragraphRange('long')]]} onChange={(responseLength) => setPlay({ responseLength })} />
+                <Toggle label="Stream responses" checked={play.streaming !== false} onChange={(streaming) => setPlay({ streaming })} hint="Read while the provider generates. If an endpoint rejects streaming, turn this off; failed requests are never silently retried." />
+                <ReasoningControls modelId={play.model || settings.model} endpoint={settings.baseUrl} model={catalog?.models.find((m) => m.id === (play.model || settings.model))} preference={play.reasoning} inherits={inheritsModel ? { preference: settings.reasoning } : undefined} onChange={(reasoning) => setPlay({ reasoning })} loadModels={loadModels} />
+                <div className="row">
+                  <Field label="Temperature" hint="Blank inherits the connection default."><input inputMode="decimal" value={play.temperature} placeholder="Provider default" onChange={(e) => setPlay({ temperature: e.target.value })} /></Field>
+                  <Field label="Output token limit" hint="Providers may count reasoning and narration together. Blank inherits the connection limit; if both are blank, the model uses its own limit."><input inputMode="numeric" value={play.maxTokens} placeholder="Use connection default" onChange={(e) => setPlay({ maxTokens: e.target.value.replace(/\D/g, '') })} /></Field>
+                </div>
+              </div>
+            </details>
+            <MechanicsSection story={story} update={update} openSheets={onOpenSheets} />
+            {accordion('memory', 'Memory', `${story.chapters.length} chapter${story.chapters.length === 1 ? '' : 's'}`)}
+            {accordion('cast', 'Protagonist & cast', `${story.cast.length} characters`)}
+            {accordion('codex', 'Codex & lore', `${story.codex.length} entries`)}
+          </div>
+        )}
+        {tab === 'visuals' && (
+          <div className="stack visuals-settings">
+            <h3>One background. One foreground.</h3>
+            <p className="note">The background fills a vertical 2:3 scene. Foreground sprites of any shape sit at its bottom centre, without cropping. Simple illustrations fill in when there is no image.</p>
+            <Toggle label="AI media picker" checked={play.media.enabled} onChange={(enabled) => setPlay({ media: { ...play.media, enabled } })} hint="One separate model request after each completed reply, including retries and continuations." />
+            <button type="button" className="model-card" onClick={() => onBrowseModels('media')}>
+              <span><strong>{play.media.model || play.model || settings.model}</strong><span>Choose the media picker model</span></span><span aria-hidden="true">›</span>
+            </button>
+            {play.media.model.trim() && (
+              <button type="button" className="ghost small-btn" onClick={() => setPlay({ media: { ...play.media, model: '', provider: undefined } })}>Use narration model for the picker</button>
+            )}
+            {isOpenRouter(settings.baseUrl) && play.media.model === DEFAULT_MEDIA_MODEL && <p className="hint">This story has the NanoGPT picker model selected. Choose an OpenRouter model above, or use the narration model.</p>}
+            <ProviderPicker label="Media picker" model={play.media.model || play.model || settings.model} endpoint={settings.baseUrl} choice={play.media.provider} onChange={(provider) => setPlay({ media: { ...play.media, provider: provider ?? undefined } })} load={loadProviders}
+              limits={{ maxTokens: pickerOutputLimit(play.media.maxOutputTokens), effort: '' }} />
+            <Field label="Picker output limit" hint="A maximum, not a billed minimum. Reasoning tokens may count toward it, and raising it can allow a higher cost. It does not affect the narrator.">
+              <select value={pickerOutputLimit(play.media.maxOutputTokens)} onChange={(e) => setPlay({ media: { ...play.media, maxOutputTokens: Number(e.target.value) } })}>
+                {PICKER_OUTPUT_LIMITS.map((n) => <option key={n} value={n}>{n}{n === DEFAULT_PICKER_OUTPUT_LIMIT ? ' (default)' : ''}</option>)}
+              </select>
+            </Field>
+            <p className="hint">Only the latest complete reply and your catalogue labels are sent. No images or full history. Usage and cost are included in the turn and separated in the Inspector. No automatic image generation.</p>
+            <Field label="Background now">
+              <select value={story.scene.background ?? `simple:${story.scene.scenery}`} onChange={(e) => {
+                const v = e.target.value;
+                update((s) => {
+                  if (v === 'simple:harbor' || v === 'simple:woods' || v === 'simple:hall' || v === 'simple:rooftops') {
+                    const scenery = v.slice(7) as Story['scene']['scenery'];
+                    return { ...s, scene: { ...s.scene, scenery, background: undefined } };
+                  }
+                  return { ...s, scene: { ...s.scene, background: v } };
+                });
+              }}>
+                <option value="simple:harbor">Simple · waterfront</option><option value="simple:woods">Simple · woods</option><option value="simple:rooftops">Simple · rooftops</option><option value="simple:hall">Simple · indoors</option>
+                {story.backgrounds.map((b) => <option key={b.label} value={b.label}>{b.label}</option>)}
+              </select>
+            </Field>
+            {!story.scene.background && (
+              <Field label="Painted sky" hint="Light of the simple illustration used when no background image is chosen.">
+                <select value={story.scene.time} onChange={(e) => update((s) => ({ ...s, scene: { ...s.scene, time: e.target.value as Story['scene']['time'] } }))}>
+                  {TIMES.map((t) => <option key={t} value={t}>{t}</option>)}
+                </select>
+              </Field>
+            )}
+            <Field label="Foreground now">
+              <select value={story.scene.foreground ?? ''} onChange={(e) => update((s) => ({ ...s, scene: { ...s.scene, foreground: e.target.value } }))}>
+                <option value="">None · scenery only</option><option value="@figure">Simple figure{story.scene.foregroundLabel ? ` · ${story.scene.foregroundLabel}` : ''}</option>
+                {story.foregrounds.map((f) => <option key={f.label} value={f.label}>{f.label}</option>)}
+              </select>
+            </Field>
+            <p className="hint">With the picker on, the next reply may change these choices. It keeps the background unless the story moves.</p>
+            <details className="settings-section">
+              <summary>Media picker prompts</summary>
+              <div className="settings-section-body stack">
+                {(() => {
+                  const authored = `${play.media.prompt}\n${play.media.turnTemplate}`;
+                  const missing = ['foregroundOptions', 'backgroundOptions', 'currentForeground', 'currentBackground', 'narration'].filter((v) => !authored.includes(`{{${v}}}`));
+                  return missing.length > 0 && (
+                    <div className="warn" role="status">
+                      <p>Your prompts do not use {missing.map((v) => `{{${v}}}`).join(', ')}. Your text is left untouched; the app appends that data once, as plain data, to the end of the matching message, and a reply-format line when the instructions have none. Check the Inspector to see the exact request.</p>
+                      <button type="button" className="ghost small-btn" onClick={() => setPlay({ media: { ...play.media, prompt: defaultPlay().media.prompt, turnTemplate: defaultPlay().media.turnTemplate } })}>Use the new default</button>
+                    </div>
+                  );
+                })()}
+                <Field label="Visual selection instructions" hint="System message. Variables: {{foregroundOptions}} and {{backgroundOptions}} (optional; appended as data when absent)."><textarea className="mono" rows={12} value={play.media.prompt} onChange={(e) => setPlay({ media: { ...play.media, prompt: e.target.value } })} /></Field>
+                <Field label="Visual selection input" hint="User message. Variables: {{currentForeground}}, {{currentBackground}} and {{narration}}."><textarea className="mono" rows={4} value={play.media.turnTemplate} onChange={(e) => setPlay({ media: { ...play.media, turnTemplate: e.target.value } })} /></Field>
+                <button type="button" className="ghost" onClick={() => setPlay({ media: { ...play.media, prompt: defaultPlay().media.prompt, turnTemplate: defaultPlay().media.turnTemplate } })}>Reset visual prompts</button>
+              </div>
+            </details>
+          </div>
+        )}
+        {tab === 'gallery' && panels.gallery}
+        {tab === 'interface' && (
+          <div className="stack interface-settings">
+            <Toggle label="Reveal new replies gradually" checked={view.reveal} onChange={(reveal) => setView({ reveal })} hint="Animate received words at your reading speed. This works with live streaming and buffered replies, without extra model calls. Skip to show all text received so far." />
+            <Field label={`Reading speed · ${view.wordsPerMinute} words/minute`}><input type="range" min={100} max={3000} step={100} value={view.wordsPerMinute} onChange={(e) => setView({ wordsPerMinute: Number(e.target.value) })} /></Field>
+            <Toggle label="Auto-scroll while reading" checked={view.autoScroll} onChange={(autoScroll) => setView({ autoScroll })} hint="Scrolling upward pauses auto-scroll so you can read earlier text." />
+            <Toggle label="Send on Enter" checked={view.sendOnEnter} onChange={(sendOnEnter) => setView({ sendOnEnter })} hint="Shift+Enter always inserts a line break. Ctrl+Enter also sends." />
+            <Toggle label="Expand returned reasoning" checked={view.expandReasoning} onChange={(expandReasoning) => setView({ expandReasoning })} />
+            <Field label={`Narration font size · ${view.fontSize}px`}><input type="range" min={14} max={28} step={1} value={view.fontSize} onChange={(e) => setView({ fontSize: Number(e.target.value) })} /></Field>
+            <Field label={`Compact replies (<t>) · ${view.compactTextScale}%`} hint="Replies, or parts of them, that begin with <t> use this size of the narration font, until </t> or the end of the reply. System menus written in > lines show as one panel."><input type="range" min={60} max={100} step={5} value={view.compactTextScale} onChange={(e) => setView({ compactTextScale: Number(e.target.value) })} /></Field>
+            <Field label={`Background visibility · ${view.backgroundOpacity}%`}><input type="range" min={0} max={100} step={5} value={view.backgroundOpacity} onChange={(e) => setView({ backgroundOpacity: Number(e.target.value) })} /></Field>
+            <Field label={`Text backdrop on phones · ${view.phoneTextBackdrop}%`}><input type="range" min={0} max={100} step={5} value={view.phoneTextBackdrop} onChange={(e) => setView({ phoneTextBackdrop: Number(e.target.value) })} /></Field>
+            <Toggle label="Optimise uploaded images" checked={view.optimizeImages} onChange={(optimizeImages) => setView({ optimizeImages })} hint="Shrinks very large uploads (longest side 1600 px) and re-encodes as WebP only when it saves space; transparency is kept. Saved on this device." />
+            <Choice label="Motion" value={settings.motion} options={[['system', 'System'], ['reduced', 'Reduced'], ['full', 'Full']]} onChange={(motion) => setSettings({ ...settings, motion })} />
+            <p className="hint">Reduced motion also reveals the full reply immediately. Reading preferences are saved on this device.</p>
+            <button type="button" className="ghost" onClick={() => setSettings({ ...settings, motion: 'system', presentation: { ...DEFAULT_PRESENTATION } })}>Reset reading preferences</button>
+          </div>
+        )}
+        {tab === 'history' && <div className="stack">
+          <div className="row"><button type="button" className="ghost" disabled={!undoable} onClick={onUndo}>Undo last turn</button><button type="button" className="ghost" disabled={!undoable || story.turns.at(-1)?.kind !== 'action'} onClick={onEditLast}>Edit last input</button></div>
+          {panels.history}
+        </div>}
+        {tab === 'connection' && panels.connection}
+      </div>
+    </div>
+  );
+}

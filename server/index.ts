@@ -1,0 +1,93 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { writeEnvKey } from './envfile.ts';
+import { createApp } from './app.ts';
+import type { AppOptions } from './app.ts';
+import { resolveConfig } from './auth.ts';
+import type { ServerConfig } from './auth.ts';
+
+const dev = process.argv.includes('--dev');
+
+/** Reads a setting from the environment first, then from the git-ignored .env.local. */
+function loadLocal(name: string): string | undefined {
+  const fromEnv = process.env[name]?.trim();
+  if (fromEnv) return fromEnv;
+  if (!existsSync('.env.local')) return undefined;
+  const re = new RegExp(`^\\s*${name}\\s*=\\s*(.*?)\\s*$`);
+  for (const line of readFileSync('.env.local', 'utf8').split(/\r?\n/)) {
+    const m = re.exec(line);
+    if (m?.[1]) return m[1].replace(/^(['"])(.*)\1$/, '$2') || undefined;
+  }
+  return undefined;
+}
+
+async function main(): Promise<void> {
+  if (!dev && !existsSync('dist/index.html')) {
+    console.error('No build found. Run "npm run build" first, or use "npm run dev".');
+    process.exit(1);
+  }
+  let cfg: ServerConfig;
+  try {
+    cfg = resolveConfig(loadLocal);
+  } catch (e) {
+    console.error(`Refusing to start: ${(e as Error).message}`);
+    process.exit(1);
+  }
+  const { host, port } = cfg;
+  const serverApiKey = loadLocal('NANOGPT_API_KEY');
+  if (serverApiKey && !/^[\x21-\x7e]{1,4096}$/.test(serverApiKey)) {
+    console.error('NANOGPT_API_KEY contains invalid characters.');
+    process.exit(1);
+  }
+  const openRouterApiKey = loadLocal('OPENROUTER_API_KEY');
+  if (openRouterApiKey && !/^[\x21-\x7e]{1,4096}$/.test(openRouterApiKey)) {
+    console.error('OPENROUTER_API_KEY contains invalid characters.');
+    process.exit(1);
+  }
+  const openRouterManagementKey = loadLocal('OPENROUTER_MANAGEMENT_KEY');
+  if (openRouterManagementKey && !/^[\x21-\x7e]{1,4096}$/.test(openRouterManagementKey)) {
+    console.error('OPENROUTER_MANAGEMENT_KEY contains invalid characters.');
+    process.exit(1);
+  }
+  const opts: AppOptions = {
+    serverApiKey,
+    openRouterApiKey,
+    openRouterManagementKey,
+    persistOpenRouterManagementKey: (k) => writeEnvKey('.env.local', 'OPENROUTER_MANAGEMENT_KEY', k),
+    allowedHosts: cfg.allowedHosts,
+    passphrase: cfg.passphrase,
+    dataDir: cfg.dataDir,
+    persistServerKey: (k) => writeEnvKey('.env.local', 'NANOGPT_API_KEY', k),
+    persistOpenRouterKey: (k) => writeEnvKey('.env.local', 'OPENROUTER_API_KEY', k),
+  };
+  if (process.env.NANOGPT_API_KEY?.trim()) console.log('Note: NANOGPT_API_KEY is set in the environment; it overrides a key saved from the app after a restart.');
+  if (process.env.OPENROUTER_API_KEY?.trim()) console.log('Note: OPENROUTER_API_KEY is set in the environment; it overrides a key saved from the app after a restart.');
+  if (process.env.OPENROUTER_MANAGEMENT_KEY?.trim()) console.log('Note: OPENROUTER_MANAGEMENT_KEY is set in the environment; it overrides a key saved from the app after a restart.');
+  if (openRouterManagementKey) console.log('OpenRouter management key loaded from the local environment (used only for balance; never sent to the browser).');
+  if (serverApiKey) console.log('NanoGPT key loaded from the local environment (never sent to the browser).');
+  if (openRouterApiKey) console.log('OpenRouter key loaded from the local environment (never sent to the browser).');
+  console.log(`Library sync folder: ${cfg.dataDir}`);
+  if (cfg.allowedHosts.length) console.log(`Extra allowed hosts: ${cfg.allowedHosts.join(', ')}`);
+  console.log(cfg.passphrase ? 'Passphrase login is required.' : 'No login (local-only mode).');
+  const app = createApp(opts);
+  let vite: { close(): Promise<void> } | null = null;
+  if (dev) {
+    const { createServer } = await import('vite');
+    const v = await createServer({ server: { middlewareMode: true, hmr: { server: app } }, appType: 'spa' });
+    vite = v;
+    opts.devHandler = (req, res, next) => v.middlewares(req, res, next);
+  }
+  app.on('error', (e: NodeJS.ErrnoException) => {
+    console.error(e.code === 'EADDRINUSE' ? `Port ${port} is already in use. Set PORT to another value.` : String(e));
+    process.exit(1);
+  });
+  app.listen(port, host, () => {
+    console.log(`SillyNexus ${dev ? '(dev) ' : ''}listening on http://${host}:${port}`);
+  });
+  const stop = (): void => {
+    void (vite?.close() ?? Promise.resolve()).finally(() => app.close(() => process.exit(0)));
+  };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+}
+
+void main();

@@ -1,0 +1,103 @@
+import { putImage, sniffImage } from './media.ts';
+
+export const MAX_IMAGE_SIDE = 1600;
+export const MIN_SAVING = 0.15;
+/** Images at or below this size that already fit are never touched. */
+export const SMALL_IMAGE_BYTES = 150 * 1024;
+export const WEBP_QUALITY = 0.9;
+
+export interface ImageCodec {
+  /** Pixel size of the image, or null when it cannot be decoded. */
+  size(blob: Blob): Promise<{ width: number; height: number } | null>;
+  /** Re-encodes to WebP at the given size, keeping any transparency; null on failure. */
+  encodeWebp(blob: Blob, width: number, height: number, quality: number): Promise<Uint8Array | null>;
+}
+
+export interface OptimizeOptions {
+  enabled?: boolean;
+  maxSide?: number;
+  minSaving?: number;
+  quality?: number;
+  codec?: ImageCodec;
+}
+
+export interface OptimizedImage {
+  bytes: Uint8Array;
+  type: string;
+  width: number;
+  height: number;
+  optimized: boolean;
+}
+
+/** Browser codec: decodes with createImageBitmap and encodes with OffscreenCanvas; null where those are missing. */
+export const browserCodec: ImageCodec = {
+  async size(blob) {
+    if (typeof createImageBitmap !== 'function') return null;
+    try {
+      const bmp = await createImageBitmap(blob);
+      const out = { width: bmp.width, height: bmp.height };
+      bmp.close();
+      return out;
+    } catch {
+      return null;
+    }
+  },
+  async encodeWebp(blob, width, height, quality) {
+    if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined') return null;
+    try {
+      const bmp = await createImageBitmap(blob);
+      const canvas = new OffscreenCanvas(width, height);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        bmp.close();
+        return null;
+      }
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(bmp, 0, 0, width, height);
+      bmp.close();
+      const out = await canvas.convertToBlob({ type: 'image/webp', quality });
+      if (out.type !== 'image/webp') return null;
+      return new Uint8Array(await out.arrayBuffer());
+    } catch {
+      return null;
+    }
+  },
+};
+
+/** Shrinks an upload before it is stored: long side at most `maxSide` (never upscaled), re-encoded to WebP only
+ * when that saves at least `minSaving`. GIFs, small images and every failure return the original bytes untouched.
+ */
+export async function optimizeImage(blob: Blob, opts: OptimizeOptions = {}): Promise<OptimizedImage> {
+  const { enabled = true, maxSide = MAX_IMAGE_SIDE, minSaving = MIN_SAVING, quality = WEBP_QUALITY, codec = browserCodec } = opts;
+  const original = new Uint8Array(await blob.arrayBuffer());
+  const kind = sniffImage(original);
+  const keep = (width = 0, height = 0): OptimizedImage => ({ bytes: original, type: kind.ok ? kind.type : blob.type, width, height, optimized: false });
+  if (!enabled || !kind.ok || kind.type === 'image/gif') return keep();
+  const dims = await codec.size(blob);
+  if (!dims || dims.width < 1 || dims.height < 1) return keep();
+  const scale = Math.min(1, maxSide / Math.max(dims.width, dims.height));
+  if (scale === 1 && original.length <= SMALL_IMAGE_BYTES) return keep(dims.width, dims.height);
+  const width = Math.max(1, Math.round(dims.width * scale));
+  const height = Math.max(1, Math.round(dims.height * scale));
+  const encoded = await codec.encodeWebp(blob, width, height, quality);
+  if (!encoded || encoded.length === 0 || encoded.length > original.length * (1 - minSaving)) return keep(dims.width, dims.height);
+  return { bytes: encoded, type: 'image/webp', width, height, optimized: true };
+}
+
+let optimizeUploads = true;
+
+/** The "Optimise uploaded images" device preference; App keeps it in sync with the presentation settings. */
+export function setOptimizeUploads(on: boolean): void {
+  optimizeUploads = on;
+}
+
+/** Whether this device optimises uploaded images (package imports follow the same preference). */
+export function optimizeUploadsEnabled(): boolean {
+  return optimizeUploads;
+}
+
+/** Stores an uploaded image through the active media store, optimised when the device preference is on. */
+export async function putUploadedImage(file: Blob): Promise<{ ok: true; id: string } | { ok: false; reason: string }> {
+  const out = await optimizeImage(file, { enabled: optimizeUploads });
+  return putImage(out.optimized ? new Blob([out.bytes as BlobPart], { type: out.type }) : file);
+}

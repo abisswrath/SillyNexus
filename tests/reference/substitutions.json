@@ -1,0 +1,27 @@
+{
+  "storyteller": [
+    { "id": "S1", "count": 1, "from": "responding according to the mode specified.", "to": "responding according to the mode the user's latest message implies." },
+    { "id": "S2", "count": 1, "from": "Each message from the user contains structured instructions you must follow.", "to": "Each user message contains the action to narrate; the latest one also carries the current state and the output reminder." },
+    { "id": "S3", "count": 1, "from": "If a Prompt Guideline is provided in the context", "to": "If story guidance is provided in the context (the premise, the story's own instructions or the narrative preferences)" },
+    { "id": "S4", "count": 1, "from": "Always follow the Prompt Guideline when available.", "to": "Always follow that guidance when available." },
+    { "id": "S5", "count": 1, "from": "What does the `<instruction>` tag require?", "to": "What do the narrative preferences require?" },
+    { "id": "S6", "count": 1, "from": "Based on the plot, Prompt Guideline, and Prompt Reminder", "to": "Based on the plot, the story guidance, and the output reminder" },
+    { "id": "S7", "count": 1, "from": "4. **Tools**: Are there any tools available? Should any be used in this response?\n", "to": "" },
+    { "id": "S8", "count": 1, "from": "5. **Output Format**", "to": "4. **Output Format**" }
+  ],
+  "core": [
+    { "id": "C1", "count": 1, "from": "1. WRITING MODES EXPLAINED\n\n", "to": "1. WRITING MODES EXPLAINED\n\nIn this app the mode is not sent as a tag. The user's latest message tells you which mode applies: a regular message is NORMAL MODE, or IMPROVISE MODE when it is a short idea or seed the user wants grown into prose; a message that asks you to continue is CONTINUE MODE; a message wrapped as [OOC: ...] is OOC MODE. Any other text in [square brackets] is the user's direction to you, never dialogue. The protagonist is the character the user directs; the narrative preferences decide whether you also control them.\n\n" },
+    { "id": "C2", "count": 1, "from": "prompt plot, and prompt reminder provided in the context", "to": "the story premise and guidance, and the output reminder provided in the context" },
+    { "id": "C3", "count": 2, "from": "The `<instruction>` tag will tell you whether", "to": "The narrative preferences will tell you whether" },
+    { "id": "C4", "count": 2, "from": "\"ALL characters INCLUDING\"", "to": "Narrative preferences say you also play the protagonist" },
+    { "id": "C5", "count": 2, "from": "\"ALL characters EXCEPT\"", "to": "Narrative preferences say the user plays the protagonist" },
+    { "id": "C6", "count": 1, "from": "- You control ALL characters INCLUDING the user's character (specified in `characterName`)", "to": "- You control ALL other characters and portray the user's character (the protagonist) to the extent the narrative preferences allow" },
+    { "id": "C7", "count": 1, "from": "- When `<mode>ooc</mode>` is set, or an `<ooc>` tag is present, the user is speaking out of character", "to": "- When the user's message is wrapped as `[OOC: ...]`, the user is speaking out of character" },
+    { "id": "C8", "count": 1, "from": "If a Prompt Guideline is provided in the context", "to": "If story guidance is provided in the context (the premise, the story's own instructions or the narrative preferences)" },
+    { "id": "C9", "count": 1, "from": "Always follow the Prompt Guideline when available.", "to": "Always follow that guidance when available." },
+    { "id": "C10", "count": 1, "from": "What does the `<instruction>` tag require?", "to": "What do the narrative preferences require?" },
+    { "id": "C11", "count": 1, "from": "Based on the plot, Prompt Guideline, and Prompt Reminder", "to": "Based on the plot, the story guidance, and the output reminder" },
+    { "id": "C12", "count": 1, "from": "4. **Tools**: Are there any tools available? Should any be used in this response?\n", "to": "" },
+    { "id": "C13", "count": 1, "from": "5. **Output Format**", "to": "4. **Output Format**" }
+  ]
+}

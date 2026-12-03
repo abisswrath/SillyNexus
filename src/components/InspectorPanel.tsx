@@ -1,0 +1,245 @@
+import { useState } from 'react';
+import type { ChatBody, ChatMessage, DiceResult, MechReceipt, RoundMechanics, Settings, SpendBucket, Story, ToolCall, Turn, Usage } from '../core/types.ts';
+import { MechanicalOutcomes } from './MechanicalOutcomes.tsx';
+import { SA_NOTE, fmtSA, fmtTotal, ledgerTotal } from '../core/spend.ts';
+import type { SessionSpend } from '../core/spend.ts';
+import { buildRequest, estimateTokens, firstDiff, prefixHash } from '../core/prompts.ts';
+import { validateEndpoint } from '../core/endpoint.ts';
+import { normalizeUsage } from '../core/usage.ts';
+import type { RunRequest } from '../core/runTurn.ts';
+import { hasModelRequests } from './stats.ts';
+import { Field } from './common.tsx';
+
+export interface LastSent {
+  label: string;
+  requests: RunRequest[];
+}
+
+const show = (n: number | null) => (n === null ? 'unknown' : n.toLocaleString());
+const msgChars = (m: ChatMessage) => (m.content ?? '').length;
+const pretty = (s: unknown): string => {
+  if (typeof s !== 'string') return JSON.stringify(s ?? null, null, 2);
+  try {
+    return JSON.stringify(JSON.parse(s), null, 2);
+  } catch {
+    return s;
+  }
+};
+
+function UsageTable({ u }: { u: Usage | null }) {
+  if (!u) return <p className="hint">The provider reported no usage for this request.</p>;
+  const ratio = u.cacheReadTokens !== null && u.promptTokens ? `${Math.round((u.cacheReadTokens / u.promptTokens) * 100)}% of prompt tokens read from cache` : 'unknown';
+  return (
+    <>
+      <table className="usage">
+        <tbody>
+          <tr><th>Prompt tokens</th><td>{show(u.promptTokens)}</td></tr>
+          <tr><th>Completion tokens</th><td>{show(u.completionTokens)}</td></tr>
+          <tr><th>of which reasoning</th><td>{show(u.reasoningTokens ?? null)}</td></tr>
+          <tr><th>Cache read</th><td>{show(u.cacheReadTokens)}</td></tr>
+          <tr><th>Cache write</th><td>{show(u.cacheWriteTokens)}</td></tr>
+          <tr><th>Cache share</th><td>{ratio}</td></tr>
+          <tr><th>Cost</th><td>{fmtSA(u.costUsd)}{u.cost !== null ? <span className="hint"> (provider: {u.cost}{u.costUsd !== null ? ' USD' : ', currency not USD or not stated'})</span> : null}</td></tr>
+        </tbody>
+      </table>
+      <details><summary>Raw usage</summary><pre>{JSON.stringify(u.diagnostics, null, 2)}</pre></details>
+    </>
+  );
+}
+
+function sumKnown(list: (number | null)[]) {
+  const known = list.filter((n): n is number => n !== null);
+  return { total: known.reduce((a, b) => a + b, 0), missing: list.length - known.length };
+}
+
+function Totals({ story }: { story: Story }) {
+  const used = story.turns.filter(hasModelRequests);
+  if (!used.length) return <p className="hint">No model turns in this story yet.</p>;
+  const rows: Array<[string, (u: Usage) => number | null, boolean]> = [
+    ['Prompt tokens', (u) => u.promptTokens, false],
+    ['Completion tokens', (u) => u.completionTokens, false],
+    ['of which reasoning', (u) => u.reasoningTokens ?? null, false],
+    ['Cache read', (u) => u.cacheReadTokens, false],
+    ['Cache write', (u) => u.cacheWriteTokens, false],
+    ['Cost (SA)', (u) => u.costUsd, true],
+  ];
+  return (
+    <table className="usage">
+      <tbody>
+        {rows.map(([label, pick, isCost]) => {
+          const s = sumKnown(used.map((t) => (t.usage ? pick(t.usage) : null)));
+          const val = s.missing === used.length ? 'unknown' : isCost ? fmtSA(s.total) : s.total.toLocaleString();
+          return (
+            <tr key={label}>
+              <th>{label}</th>
+              <td>{val}{s.missing > 0 && s.missing < used.length ? <span className="hint"> (+ {s.missing} turn{s.missing === 1 ? '' : 's'} unknown)</span> : null}</td>
+            </tr>
+          );
+        })}
+        <tr><th>Model turns</th><td>{used.length}</td></tr>
+      </tbody>
+    </table>
+  );
+}
+
+function Spending({ story, session }: { story: Story; session: SessionSpend }) {
+  const l = story.spend;
+  const total = ledgerTotal(l);
+  const rows: Array<[string, SpendBucket | undefined]> = [['Narration', l?.narration], ['Image picker', l?.media], ['Chapter summaries', l?.summary]];
+  return (
+    <section className="stack" aria-label="Spending">
+      <h3>Spending</h3>
+      <table className="usage spend-table">
+        <tbody>
+          <tr><th>Story total</th><td>{fmtTotal(total)}</td></tr>
+          {rows.map(([label, b]) => (
+            <tr key={label}><th>{label}</th><td>{fmtSA(b?.usd ?? 0)}<span className="hint"> · {b?.requests ?? 0} request{b?.requests === 1 ? '' : 's'}{b?.unknown ? `, ${b.unknown} without cost` : ''}</span></td></tr>
+          ))}
+          <tr><th>Requests</th><td>{total.requests}{total.unknown ? ` (${total.unknown} without a reported cost)` : ''}</td></tr>
+          <tr><th>This session</th><td>{fmtTotal(session)}</td></tr>
+        </tbody>
+      </table>
+      <p className="hint">
+        {SA_NOTE}. The story total counts what this story spent since {new Date(l?.since ?? story.createdAt).toLocaleDateString('en-US')}; deleting or rewinding replies never lowers it.
+        {l?.backfilled ? ' Earlier chapter summaries, failed requests and deleted replies were not recorded.' : ''} The session is this tab since the story was opened. A request with no reported USD cost is counted as unknown, so the total is a lower bound (≥).
+      </p>
+    </section>
+  );
+}
+
+function Messages({ body, calls }: { body: ChatBody; calls?: ToolCall[] }) {
+  return (
+    <>
+    <p className="hint mech-round-data">Tools: {body.tools === undefined ? 'absent' : `${body.tools.length} · ${JSON.stringify(body.tools).length.toLocaleString()} characters`} · Tool messages: {body.messages.filter((m) => m.role === 'tool').length}</p>
+    <ol className="msg-list small">
+      {body.messages.map((m, i) => (
+        <li key={i} className={`msg-${m.role}`}>
+          <span className="mono">{m.role}</span>
+          {' · '}{msgChars(m).toLocaleString()} chars
+          {m.role === 'tool' && <details><summary>Tool result · {m.tool_call_id}</summary><pre>{m.content}</pre></details>}
+          {m.role === 'assistant' && !!m.tool_calls?.length && <details><summary>Replayed calls · {m.tool_calls.length}</summary><pre>{pretty(m.tool_calls)}</pre></details>}
+        </li>
+      ))}
+    </ol>
+    {calls && <details><summary>Returned calls · {calls.length}</summary><pre>{pretty(calls)}</pre></details>}
+    </>
+  );
+}
+
+function Sizes({ data: d }: { data: RoundMechanics }) {
+  return <dl className="mech-sizes">
+    <dt>Catalogue</dt><dd>{d.catalogueChars} characters</dd>
+    <dt>Sheet context</dt><dd>{d.sheetsChars} characters</dd>
+    <dt>Tool results</dt><dd>{d.resultsChars} characters</dd>
+    <dt>Sheets omitted</dt><dd>{d.omittedSheets}</dd><dt>Returned calls</dt><dd>{d.calls}</dd>
+  </dl>;
+}
+
+function ReceiptDetails({ receipts, label }: { receipts?: readonly MechReceipt[]; label: string }) {
+  if (!receipts?.length) return null;
+  return <details><summary>{label} · {receipts.length}</summary>
+    <MechanicalOutcomes receipts={receipts} />
+    {receipts.map((r) => <details key={r.id} className="mech-saved-receipt">
+      <summary>Raw receipt #{r.id} · {r.tool}</summary>
+      <pre>{pretty(r)}</pre>
+    </details>)}
+  </details>;
+}
+
+function SavedRounds({ turn }: { turn: Turn }) {
+  const version = turn.swipes?.[turn.swipeIndex ?? 0];
+  const receipts = version ? version.receipts : turn.receipts;
+  return <>
+    {(turn.swipes?.length ?? 0) > 1 && <p className="hint">Shown alternative: {(turn.swipeIndex ?? 0) + 1} of {turn.swipes!.length}</p>}
+    {turn.rounds.map((r, i) => r.mechanics && <details className="mech-round-data" key={i}>
+      <summary>Round {i + 1} mechanics · {r.mechanics.calls} calls</summary>
+      <Sizes data={r.mechanics} />
+      {r.narratedWithCalls && <p className="hint">Prose returned with calls was replayed, not saved as narration.</p>}
+    </details>)}
+    <ReceiptDetails receipts={receipts} label="Saved receipts" />
+    {!!turn.playerRolls?.length && <details><summary>Saved player rolls · {turn.playerRolls.length}</summary>
+      <MechanicalOutcomes rolls={turn.playerRolls} /><details><summary>Raw player rolls</summary><pre>{pretty(turn.playerRolls)}</pre></details>
+    </details>}
+  </>;
+}
+
+export function InspectorPanel({ story, settings, hasKey, draft, playerRolls, lastSent, prevBody, session }: { story: Story; settings: Settings; hasKey: boolean; draft: string; playerRolls?: readonly DiceResult[]; lastSent: LastSent | null; prevBody: ChatBody | null; session: SessionSpend }) {
+  const ep = validateEndpoint(settings.baseUrl);
+  const built = buildRequest(story, settings, draft.trim() || '(your next director input)', { playerRolls });
+  const [picked, setPicked] = useState('');
+  const latest = story.turns.at(-1);
+  const saved = story.turns.find((t) => t.id === picked) ?? latest;
+  return (
+    <div className="stack">
+      <Spending story={story} session={session} />
+      <section className="stack">
+        <h3>Next request (preview)</h3>
+        {!built.ok && <p className="warn">Cannot build a request yet: {built.reason}</p>}
+        <p className="mono small">POST {ep.ok ? `${ep.url}/chat/completions` : '(invalid endpoint)'}</p>
+        <p className="mono small">Authorization: {hasKey ? '****** (key set, hidden)' : '(none, no key set)'}</p>
+        {built.ok && (
+          <>
+            <div className="kv small">
+              <span>Prefix hash</span><code>{prefixHash(built.body)}</code>
+              <span>Size</span><span>≈ {estimateTokens(JSON.stringify(built.body)).toLocaleString()} tokens (estimate)</span>
+              <span>Changed vs last sent</span><span>{prevBody ? firstDiff(prevBody, built.body) : 'nothing sent yet in this session'}</span>
+            </div>
+            <Messages body={built.body} />
+            <details><summary>Full JSON body</summary><pre>{JSON.stringify(built.body, null, 2)}</pre></details>
+          </>
+        )}
+      </section>
+      <section className="stack">
+        <h3>Last exchange{lastSent ? ` · ${lastSent.label}` : ''}</h3>
+        {lastSent && lastSent.requests.length ? (
+          lastSent.requests.map((r, i) => r.response.ok ? (
+            <details key={i} className="card round" open={i === lastSent.requests.length - 1}>
+              <summary>
+                Round {i + 1}
+                {r.purpose === 'media' ? ' · media selection' : ' · narration'}
+                {r.response.finishReason ? ` · ${r.response.finishReason}` : ''}
+              </summary>
+              <p className="mono small">POST {r.response.request.url}{r.response.requestId ? ` · request ${r.response.requestId}` : ''}{r.response.model ? ` · ${r.response.model}` : ''}</p>
+              <Messages body={r.body} calls={r.response.toolCalls ?? []} />
+              {r.mechanics && <details><summary>Round mechanics</summary><Sizes data={r.mechanics} /></details>}
+              <ReceiptDetails receipts={r.receipts} label="Local results" />
+              {<UsageTable u={normalizeUsage(r.response.usage, r.response.providerExtras)} />}
+              <details><summary>Body as sent</summary><pre>{pretty(r.response.request.body)}</pre></details>
+            </details>
+          ) : (
+            <details key={i} className="card round" open>
+              <summary>Request {i + 1} · {r.purpose === 'media' ? 'media selection' : 'narration'} · failed</summary>
+              <p className="warn">{r.response.error.message}</p>
+              <p className="hint">Usage is unknown. A failed or stopped request may still be billed.</p>
+              <Messages body={r.body} />
+              {r.mechanics && <details><summary>Attempted round mechanics</summary><Sizes data={r.mechanics} /></details>}
+              <details><summary>Attempted request body</summary><pre>{JSON.stringify(r.body, null, 2)}</pre></details>
+            </details>
+          ))
+        ) : (
+          <p className="note">Nothing has been sent in this session yet.</p>
+        )}
+      </section>
+      {saved && (
+        <section className="stack">
+          <h3>{saved === latest ? 'Last turn' : 'Saved turn'}</h3>
+          {story.turns.length > 1 && <Field label="Inspect saved turn"><select value={saved.id} onChange={(e) => setPicked(e.target.value)}>
+            {story.turns.map((t, i) => <option key={t.id} value={t.id}>Turn {i + 1} · {(t.kind === 'action' && t.input ? t.input : t.narration).slice(0, 60)}</option>)}
+          </select></Field>}
+          <div className="kv small">
+            <span>Requests</span><span>{saved.rounds.length}</span>
+            <span>Prefix hash</span><code>{saved.prefixHash ?? 'unknown'}</code>
+            <span>First change</span><span>{saved.firstDiff ?? 'unknown'}</span>
+          </div>
+          {hasModelRequests(saved) && <UsageTable u={saved.usage} />}
+          <SavedRounds turn={saved} />
+        </section>
+      )}
+      <section className="stack">
+        <h3>Story totals</h3>
+        <Totals story={story} />
+        <p className="hint">Totals add only values the provider reported. Cache share is a ratio of reported numbers, not a saving: cached tokens may still be billed. Cost currency is whatever the provider uses.</p>
+      </section>
+    </div>
+  );
+}

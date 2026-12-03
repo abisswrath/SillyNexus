@@ -1,0 +1,368 @@
+import type { Settings } from '../core/types.ts';
+import { NANOGPT_BASE_URL, OPENROUTER_BASE_URL, isOpenRouter, localKeyApplies, validateEndpoint } from '../core/endpoint.ts';
+import { Field } from './common.tsx';
+import { ProviderPicker } from './ProviderPicker.tsx';
+import { ReasoningControls } from './ReasoningControls.tsx';
+import type { Catalog, CatalogResult } from '../core/models.ts';
+import type { ProviderResult } from '../core/providers.ts';
+import { useState } from 'react';
+import { saveServerKey, saveManagementKey, type ServerKeyProvider } from '../api.ts';
+import { OPENROUTER_DELAY_NOTE, fmtUsd } from '../core/balance.ts';
+import type { BalanceState, OpenRouterBalanceState } from '../core/balance.ts';
+import { SA_NOTE, fmtSA, fmtSABalance } from '../core/spend.ts';
+
+const money = fmtSABalance;
+
+const orMoney = fmtUsd;
+
+function OpenRouterBalanceCard({ state, saved, setSaved, onRefresh, onKeyChanged }: { state: OpenRouterBalanceState; saved: boolean; setSaved: (v: boolean) => void; onRefresh: () => void; onKeyChanged: () => void }) {
+  const [draft, setDraft] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const data = state.data;
+  return (
+    <section className="card stack" aria-labelledby="or-balance-heading">
+      <h3 id="or-balance-heading">OpenRouter account balance</h3>
+      <Field label="Management key (optional)" hint="Separate from the API key above. It cannot call models; SillyNexus uses it only to read your account credits. Use an organization-scoped, read-only management key; the credits endpoint rejects workspace-scoped keys. Held in memory until saved.">
+        <input type="password" name="sillynexus-openrouter-management-key" autoComplete="new-password" spellCheck={false} value={draft} placeholder={saved ? 'A management key is saved on the server' : ''} onChange={(e) => setDraft(e.target.value)} />
+      </Field>
+      <div className="row">
+        <button
+          type="button"
+          disabled={busy || draft.trim().length < 8}
+          onClick={async () => {
+            setBusy(true);
+            const replaced = saved;
+            const r = await saveManagementKey(draft.trim());
+            setBusy(false);
+            if (r.ok) {
+              setDraft('');
+              setSaved(true);
+              onKeyChanged();
+              setMsg(`${replaced ? 'The previous management key was replaced. ' : ''}Saved on this computer. It is used only to read the account balance.`);
+            } else setMsg(r.message);
+          }}
+        >
+          {saved ? 'Replace saved management key' : 'Save management key on server'}
+        </button>
+        {saved && (
+          <button
+            type="button"
+            className="ghost"
+            disabled={busy}
+            onClick={async () => {
+              if (!window.confirm('Remove the management key saved on the server?')) return;
+              setBusy(true);
+              const r = await saveManagementKey(null);
+              setBusy(false);
+              if (r.ok) {
+                setSaved(false);
+                onKeyChanged();
+                setMsg('The saved management key was removed from the server.');
+              } else setMsg(r.message);
+            }}
+          >
+            Remove saved management key
+          </button>
+        )}
+      </div>
+      <p className="hint">Saving writes it to <code>.env.local</code> (OPENROUTER_MANAGEMENT_KEY) on the computer running SillyNexus. It is never sent back to any browser or to a model. If the server was started with this variable set in its environment, that value wins after a restart.</p>
+      {msg && <p className="muted" role="status">{msg}</p>}
+      {data && (
+        <dl className="kv">
+          <dt>Remaining</dt><dd>{orMoney(data.remaining)} USD</dd>
+          <dt>Total credits</dt><dd>{orMoney(data.totalCredits)} USD</dd>
+          <dt>Total usage</dt><dd>{orMoney(data.totalUsage)} USD</dd>
+          {state.at !== null && (<><dt>Last checked</dt><dd>{new Date(state.at).toLocaleTimeString()}</dd></>)}
+        </dl>
+      )}
+      {state.error && <p className="warn" role="alert">{state.error}{data ? ' Showing the last known value.' : ''}</p>}
+      {state.enabled ? (
+        <div className="row">
+          <button type="button" disabled={state.loading} onClick={onRefresh}>
+            {state.loading ? 'Checking…' : data ? 'Refresh balance' : 'Check balance'}
+          </button>
+        </div>
+      ) : (
+        <p className="hint">Save a management key to see the account balance.</p>
+      )}
+      <p className="hint">{OPENROUTER_DELAY_NOTE} It is also shown at the top of the screen. The server asks OpenRouter a moment after each reply, when you come back after a minute away, when you open this view and when you press the button. It never calls a model.</p>
+    </section>
+  );
+}
+
+function BalanceCard({ state, onRefresh }: { state: BalanceState; onRefresh: () => void }) {
+  const data = state.data;
+  return (
+    <section className="card stack" aria-labelledby="balance-heading">
+      <h3 id="balance-heading">NanoGPT balance</h3>
+      {data && (
+        <dl className="kv">
+          <dt>Balance</dt><dd>{money(data.usd)}</dd>
+          <dt>Spendable</dt><dd>{money(data.usdSpendable)}</dd>
+          <dt>Pending usage</dt><dd>{fmtSA(data.usdPending)}</dd>
+          <dt>Nano</dt><dd>{data.nano === null ? 'unknown' : `${data.nano} XNO`}</dd>
+          <dt>Unit</dt><dd>{SA_NOTE}</dd>
+          <dt>Subscription</dt>
+          <dd>{data.subscription ? (data.subscription.active ? `active${data.subscription.weeklyRemaining !== null ? `, ${data.subscription.weeklyRemaining.toLocaleString()} weekly input tokens left` : ''}` : 'not active (pay as you go)') : 'unknown'}</dd>
+        </dl>
+      )}
+      {state.error && <p className="warn" role="alert">{state.error}</p>}
+      {state.enabled ? (
+        <div className="row">
+          <button type="button" disabled={state.loading} onClick={onRefresh}>
+            {state.loading ? 'Checking…' : data ? 'Refresh balance' : 'Check balance'}
+          </button>
+        </div>
+      ) : (
+        <p className="hint">Enter a NanoGPT key above, or save one on the server, to see the balance.</p>
+      )}
+      <p className="hint">Also shown at the top of the screen. The SillyNexus server asks NanoGPT for it when the app opens, a moment after each reply, when you come back after a minute away, and when you press the button. It never calls a model.</p>
+    </section>
+  );
+}
+
+interface Props {
+  settings: Settings;
+  setSettings: (s: Settings) => void;
+  apiKey: string;
+  setApiKey: (k: string) => void;
+  serverKey: boolean;
+  setServerKey: (v: boolean) => void;
+  openRouterKey: boolean;
+  setOpenRouterKey: (v: boolean) => void;
+  balance: BalanceState;
+  onRefreshBalance: () => void;
+  openRouterManagementKey: boolean;
+  setOpenRouterManagementKey: (v: boolean) => void;
+  orBalance: OpenRouterBalanceState;
+  onRefreshOrBalance: () => void;
+  onManagementKeyChanged: () => void;
+  clearData: () => void | Promise<void>;
+  sync: SyncView;
+  onSyncNow: () => void;
+  onLogout: () => void;
+  loadModels?: (signal: AbortSignal) => Promise<CatalogResult>;
+  loadProviders?: (model: string, signal: AbortSignal) => Promise<ProviderResult>;
+  catalog?: Catalog;
+}
+
+const CLEAR_SCOPE = 'Deletes from this browser: every encrypted story copy and its images, library cover previews, unprotected stories and images left by older versions, sync records and settings. Stories already uploaded to the server are not deleted there and come back, still locked, on the next sync. Stories that exist only in this browser are lost unless you exported them.';
+
+export interface SyncView {
+  available: boolean;
+  busy: boolean;
+  status: string;
+  lastAt: number | null;
+  /** Actionable vault states: conflicts to review, failed or pending uploads, unprotected stories. */
+  notices: string[];
+  authRequired: boolean;
+}
+
+const presetOf = (url: string): Settings['preset'] => {
+  const v = url.trim();
+  if (v === NANOGPT_BASE_URL) return 'nanogpt';
+  return isOpenRouter(v) ? 'openrouter' : 'custom';
+};
+
+export function SettingsPanel({ settings, setSettings, apiKey, setApiKey, serverKey, setServerKey, openRouterKey, setOpenRouterKey, balance, onRefreshBalance, openRouterManagementKey, setOpenRouterManagementKey, orBalance, onRefreshOrBalance, onManagementKeyChanged, clearData, sync, onSyncNow, onLogout, loadModels, loadProviders, catalog }: Props) {
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [keyMsg, setKeyMsg] = useState('');
+  const ep = validateEndpoint(settings.baseUrl);
+  const onOpenRouter = ep.ok && isOpenRouter(ep.url);
+  const onNanoKeyHost = ep.ok && localKeyApplies(ep.url);
+  // Custom endpoints keep the original behaviour: the button saves the NanoGPT key.
+  const target: ServerKeyProvider = onOpenRouter ? 'openrouter' : 'nanogpt';
+  const targetName = target === 'openrouter' ? 'OpenRouter' : 'NanoGPT';
+  const targetSaved = target === 'openrouter' ? openRouterKey : serverKey;
+  const setTargetSaved = target === 'openrouter' ? setOpenRouterKey : setServerKey;
+  const usingSaved = (onOpenRouter && openRouterKey) || (onNanoKeyHost && serverKey);
+  const change = (p: Partial<Settings>, endpointChanged = false) => {
+    if (endpointChanged) setApiKey('');
+    setSettings({ ...settings, ...(endpointChanged ? { provider: undefined, reasoning: undefined } : {}), ...p });
+  };
+  return (
+    <div className="stack">
+      <section className="card stack">
+        <h3>Model connection</h3>
+        <Field label="Provider">
+          <select
+            value={settings.preset}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === 'nanogpt') change({ preset: v, baseUrl: NANOGPT_BASE_URL }, true);
+              else if (v === 'openrouter') change({ preset: v, baseUrl: OPENROUTER_BASE_URL }, true);
+              else change({ preset: 'custom' }, true);
+            }}
+          >
+            <option value="nanogpt">NanoGPT</option>
+            <option value="openrouter">OpenRouter</option>
+            <option value="custom">Custom OpenAI-compatible</option>
+          </select>
+        </Field>
+        <Field label="Endpoint URL" hint="HTTPS, or http:// on localhost only. Changing it clears the API key. If NanoGPT is unreachable on an IPv6-only network, try https://nano-gpt.com/api/v1.">
+          <input value={settings.baseUrl} spellCheck={false} aria-invalid={!ep.ok} onChange={(e) => change({ baseUrl: e.target.value, preset: presetOf(e.target.value) }, true)} />
+        </Field>
+        {!ep.ok && <p className="warn" role="alert">{ep.reason}</p>}
+        <Field label="Model ID" hint="The exact model ID from your provider. Default: z-ai/glm-5.3-flash-uncensored (NanoGPT). OpenRouter IDs look like vendor/model; browse them from a story's model card.">
+          <input value={settings.model} spellCheck={false} onChange={(e) => {
+            const v = e.target.value;
+            change({
+              model: v,
+              provider: settings.provider?.model === v ? settings.provider : undefined,
+              reasoning: settings.reasoning?.model === v ? settings.reasoning : undefined,
+            });
+          }} />
+        </Field>
+        {settings.preset === 'nanogpt' && loadProviders && loadModels && (
+          <div className="stack" data-testid="settings-defaults">
+            <h4>Narration defaults</h4>
+            <ProviderPicker label="Default" model={settings.model} endpoint={settings.baseUrl} choice={settings.provider}
+              onChange={(provider) => change({ provider: provider ?? undefined })} load={loadProviders}
+              limits={{ maxTokens: null, effort: settings.reasoning?.effort ?? '' }} />
+            <ReasoningControls modelId={settings.model} endpoint={settings.baseUrl} model={catalog?.models.find((m) => m.id === settings.model)}
+              preference={settings.reasoning} onChange={(reasoning) => change({ reasoning })} loadModels={loadModels} />
+            <p className="hint">Used by stories that use this model by default and have not chosen their own.</p>
+          </div>
+        )}
+        {settings.preset === 'openrouter' && loadModels && (
+          <div className="stack" data-testid="settings-defaults">
+            <h4>Narration defaults</h4>
+            {loadProviders && (
+              <ProviderPicker label="Default" model={settings.model} endpoint={settings.baseUrl} choice={settings.provider}
+                onChange={(provider) => change({ provider: provider ?? undefined })} load={loadProviders}
+                limits={{ maxTokens: null, effort: settings.reasoning?.effort ?? '' }} />
+            )}
+            <ReasoningControls modelId={settings.model} endpoint={settings.baseUrl} model={catalog?.models.find((m) => m.id === settings.model)}
+              preference={settings.reasoning} onChange={(reasoning) => change({ reasoning })} loadModels={loadModels} />
+            <p className="hint">Used by stories that use this model by default and have not chosen their own. Auto lets OpenRouter choose the upstream provider.</p>
+          </div>
+        )}
+        <Field label="API key" hint="Held in memory only. It is lost on reload and cleared when the endpoint changes or a save is imported.">
+          <input type="password" name="sillynexus-provider-api-key" autoComplete="new-password" spellCheck={false} value={apiKey} placeholder={usingSaved ? 'Using the saved server key' : ''} onChange={(e) => setApiKey(e.target.value)} />
+        </Field>
+        {apiKey && (
+          <div className="row">
+            <p className="muted" role="status">A temporary key typed here is used instead of the saved one.</p>
+            <button type="button" className="ghost" onClick={() => setApiKey('')}>{usingSaved ? 'Clear temporary key and use the saved one' : 'Clear temporary key'}</button>
+          </div>
+        )}
+        {serverKey && (
+          <p className="muted" role="status">
+            {onNanoKeyHost
+              ? 'A NanoGPT key saved on the server (.env.local) will be used when this is blank; a key typed here overrides it. It has not been checked with NanoGPT.'
+              : 'A NanoGPT key is saved on the server, but it is only used for NanoGPT endpoints.'}
+          </p>
+        )}
+        {openRouterKey && (
+          <p className="muted" role="status">
+            {onOpenRouter
+              ? 'An OpenRouter key saved on the server (.env.local) will be used when this is blank; a key typed here overrides it. It has not been checked with OpenRouter.'
+              : 'An OpenRouter key is saved on the server, but it is only used for https://openrouter.ai endpoints.'}
+          </p>
+        )}
+        <div className="row">
+          <button
+            type="button"
+            disabled={keyBusy || apiKey.trim().length < 8}
+            onClick={async () => {
+              setKeyBusy(true);
+              const replaced = targetSaved;
+              const r = await saveServerKey(apiKey.trim(), target);
+              setKeyBusy(false);
+              if (r.ok) {
+                setApiKey('');
+                setTargetSaved(true);
+                setKeyMsg(`${replaced ? `The previous ${targetName} key was replaced. ` : ''}Saved on this computer. Every device you sign in from will use it; you never need to type it again.`);
+              } else setKeyMsg(r.message);
+            }}
+          >
+            {targetSaved ? `Replace saved ${targetName} key on server` : `Save ${targetName} key on server (permanent)`}
+          </button>
+          {targetSaved && (
+            <button
+              type="button"
+              className="ghost"
+              disabled={keyBusy}
+              onClick={async () => {
+                if (!window.confirm(`Remove the ${targetName} key saved on the server?`)) return;
+                setKeyBusy(true);
+                const r = await saveServerKey(null, target);
+                setKeyBusy(false);
+                if (r.ok) {
+                  setTargetSaved(false);
+                  setKeyMsg(`The saved ${targetName} key was removed from the server.`);
+                } else setKeyMsg(r.message);
+              }}
+            >
+              Remove saved {targetName} key
+            </button>
+          )}
+        </div>
+        <p className="hint">Saving writes the key to <code>.env.local</code> ({target === 'openrouter' ? 'OPENROUTER_API_KEY' : 'NANOGPT_API_KEY'}) on the computer running SillyNexus, replacing any key saved there before. It is never sent back to any browser.</p>
+        {keyMsg && <p className="muted" role="status">{keyMsg}</p>}
+        <div className="row">
+          <Field label="Temperature (optional)"><input inputMode="decimal" value={settings.temperature} onChange={(e) => change({ temperature: e.target.value })} /></Field>
+          <Field label="Max output tokens (optional)"><input inputMode="numeric" value={settings.maxTokens} onChange={(e) => change({ maxTokens: e.target.value.replace(/\D/g, '') })} /></Field>
+        </div>
+        <Field label="History sent per request" hint="Only the last N turns are included. 0 sends the whole story.">
+          <input inputMode="numeric" value={settings.historyLimit} onChange={(e) => change({ historyLimit: Math.min(1000, Number(e.target.value.replace(/\D/g, '')) || 0) })} />
+        </Field>
+                  <label className="switch">
+                    <input type="checkbox" checked={settings.includeUsage} onChange={(e) => change({ includeUsage: e.target.checked })} />
+                    <span>Ask for usage in the response (adds <code>include_usage: true</code>)</span>
+                  </label>
+                  <p className="hint">On by default for NanoGPT and OpenRouter; off by default for custom endpoints because not every endpoint accepts it. Usage the provider reports anyway is always shown.</p>
+                </section>
+      {settings.preset === 'nanogpt' && <BalanceCard state={balance} onRefresh={onRefreshBalance} />}
+      {settings.preset === 'openrouter' && <OpenRouterBalanceCard state={orBalance} saved={openRouterManagementKey} setSaved={setOpenRouterManagementKey} onRefresh={onRefreshOrBalance} onKeyChanged={onManagementKeyChanged} />}
+      <section className="card stack" aria-labelledby="sync-heading">
+        <h3 id="sync-heading">Sync and access</h3>
+        <p className="muted">
+          Protected stories are uploaded to this SillyNexus server's data folder only as encrypted copies, so any signed-in device sees the same library and still needs each story's password. This browser keeps its own encrypted copy. See docs/REMOTE_ACCESS.md to reach it from your phone.
+        </p>
+        <p role="status" aria-live="polite" className={sync.available ? '' : 'warn'}>
+          {sync.busy ? 'Syncing…' : sync.status}
+          {!sync.busy && sync.lastAt !== null && <span className="muted"> · last synced {new Date(sync.lastAt).toLocaleTimeString()}</span>}
+        </p>
+        {sync.notices.length > 0 && (
+          <ul className="plain sync-notices">
+            {sync.notices.map((n, i) => <li key={i} className="warn-text">{n}</li>)}
+          </ul>
+        )}
+        <div className="row">
+          <button type="button" onClick={onSyncNow} disabled={sync.busy || !sync.available}>Sync now</button>
+          {sync.authRequired && <button type="button" className="ghost" onClick={onLogout}>Sign out</button>}
+        </div>
+      </section>
+      <section className="card stack">
+        <h3>Privacy and cost</h3>        <ul className="plain">
+          <li>Calls go from this app's local server straight to the endpoint above. Your prompt is visible to that provider and, for NanoGPT and OpenRouter, to the upstream provider that serves the model. Auto lets the provider choose; fixed choices are separate for default/story narration, media selection and manual summaries. This app does not use NanoGPT Private Mode.</li>
+          <li>OpenRouter fixed choices restrict routing to the selected endpoint and disable provider fallback. Its cost is the <code>usage.cost</code> (USD) that OpenRouter reports; prompt caching, data policies and available routes also depend on that upstream provider and your OpenRouter account settings.</li>
+          <li>Stopping a request does not guarantee you are not billed for it.</li>
+          <li>This app sends no cache-control options. With NanoGPT, fixing a provider uses pay-as-you-go pricing and bypasses subscription coverage. Prompt order keeps a stable prefix (rules, premise, frozen chapters, codex) before a short volatile tail, so automatic provider caching can apply. Using NanoGPT with a subscription-only key setting is configured in your NanoGPT account, not by the URL.</li>
+          <li>Token counts and costs are shown only when the provider reports them. Cost is never estimated.</li>
+        </ul>
+      </section>
+      <section className="card stack">
+        <h3>Motion</h3>
+        <Field label="Animation">
+          <select value={settings.motion} onChange={(e) => change({ motion: e.target.value as Settings['motion'] })}>
+            <option value="system">Follow system setting</option>
+            <option value="reduced">Reduced motion</option>
+            <option value="full">Full motion</option>
+          </select>
+        </Field>
+      </section>
+      <section className="card stack">
+        <h3>What this is, and is not</h3>
+        <p className="note">The narrator writes the story. With Sheets + DM functions enabled for a story, it can also create and update character sheets. The optional media picker chooses backgrounds and foregrounds separately. Chapters are summarized only when you choose to compress them.</p>
+      </section>
+      <section className="card stack" aria-labelledby="clear-heading">
+        <h3 id="clear-heading">Clear this browser</h3>
+        <p className="hint">{CLEAR_SCOPE}</p>
+        <button type="button" className="danger" onClick={() => { if (window.confirm(`Clear this browser?\n\n${CLEAR_SCOPE}`)) void clearData(); }}>Clear this browser…</button>
+      </section>
+    </div>
+  );
+}
