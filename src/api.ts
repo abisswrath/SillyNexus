@@ -142,6 +142,12 @@ export interface Health {
   reachable: boolean;
   serverKey: boolean;
   openRouterKey: boolean;
+  /** Endpoint that has a key saved on the server for a custom provider, or null. */
+  customKeyUrl: string | null;
+  /** The server's app version; null on servers older than 0.2.0. */
+  version: string | null;
+  /** The server checks GitHub for new releases. */
+  updates: boolean;
   openRouterManagementKey: boolean;
   authRequired: boolean;
   session: boolean;
@@ -149,11 +155,11 @@ export interface Health {
 
 export async function fetchHealth(): Promise<Health> {
   try {
-    const json = (await (await call('/api/health')).json()) as { serverKey?: unknown; openRouterKey?: unknown; openRouterManagementKey?: unknown; auth?: unknown; session?: unknown };
+    const json = (await (await call('/api/health')).json()) as { serverKey?: unknown; openRouterKey?: unknown; customKeyUrl?: unknown; version?: unknown; updates?: unknown; openRouterManagementKey?: unknown; auth?: unknown; session?: unknown };
     const authRequired = json.auth === 'required';
-    return { reachable: true, serverKey: json.serverKey === true, openRouterKey: json.openRouterKey === true, openRouterManagementKey: json.openRouterManagementKey === true, authRequired, session: authRequired ? json.session === true : true };
+    return { reachable: true, serverKey: json.serverKey === true, openRouterKey: json.openRouterKey === true, customKeyUrl: typeof json.customKeyUrl === 'string' ? json.customKeyUrl : null, version: typeof json.version === 'string' ? json.version : null, updates: json.updates === true, openRouterManagementKey: json.openRouterManagementKey === true, authRequired, session: authRequired ? json.session === true : true };
   } catch {
-    return { reachable: false, serverKey: false, openRouterKey: false, openRouterManagementKey: false, authRequired: false, session: true };
+    return { reachable: false, serverKey: false, openRouterKey: false, customKeyUrl: null, version: null, updates: false, openRouterManagementKey: false, authRequired: false, session: true };
   }
 }
 
@@ -175,13 +181,14 @@ export async function login(passphrase: string): Promise<{ ok: true } | { ok: fa
   }
 }
 
-export type ServerKeyProvider = 'nanogpt' | 'openrouter';
+export type ServerKeyProvider = 'nanogpt' | 'openrouter' | 'custom';
 
 /** Saves, replaces or removes (with null) a provider key in the server's .env.local. The key is never read back. */
-export async function saveServerKey(apiKey: string | null, provider: ServerKeyProvider = 'nanogpt'): Promise<{ ok: true; saved: boolean } | { ok: false; message: string }> {
+export async function saveServerKey(apiKey: string | null, provider: ServerKeyProvider = 'nanogpt', baseUrl?: string): Promise<{ ok: true; saved: boolean } | { ok: false; message: string }> {
   try {
-    const path = provider === 'openrouter' ? '/api/server-key?provider=openrouter' : '/api/server-key';
-    const res = await call(path, apiKey === null ? { method: 'DELETE' } : { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ apiKey }) });
+    const path = provider === 'nanogpt' ? '/api/server-key' : `/api/server-key?provider=${provider}`;
+    const body = provider === 'custom' ? { apiKey, baseUrl } : { apiKey };
+    const res = await call(path, apiKey === null ? { method: 'DELETE' } : { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     if (!res.ok) return { ok: false, message: await errorOf(res, 'Could not save the key.') };
     return { ok: true, saved: apiKey !== null };
   } catch {
@@ -476,5 +483,40 @@ export async function deleteStory(id: string, base: number | undefined): Promise
     return res.ok ? { ok: true } : { ok: false, status: res.status, message: await errorOf(res, 'Could not delete a synced story.') };
   } catch {
     return { ok: false, status: 0, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+/** What the server found on the project's GitHub releases page. */
+export interface UpdateStatus {
+  current: string;
+  latest: string | null;
+  newer: boolean;
+  notes: string;
+  url: string | null;
+  publishedAt: string | null;
+  canInstall: boolean;
+  installNote: string | null;
+  checkedAt: string;
+}
+
+/** Asks the server for the latest release. `force` skips the server's six-hour cache. */
+export async function fetchUpdateStatus(force = false): Promise<({ ok: true } & UpdateStatus) | { ok: false; message: string }> {
+  try {
+    const res = await call(force ? '/api/update?force=1' : '/api/update');
+    if (!res.ok) return { ok: false, message: await errorOf(res, 'Could not check for updates.') };
+    return { ok: true, ...((await res.json()) as UpdateStatus) };
+  } catch {
+    return { ok: false, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+/** Downloads and installs the latest release; the server then restarts itself. */
+export async function installUpdate(): Promise<{ ok: true; version: string } | { ok: false; message: string }> {
+  try {
+    const res = await call('/api/update', { method: 'POST' });
+    if (!res.ok) return { ok: false, message: await errorOf(res, 'Could not install the update.') };
+    const j = (await res.json()) as { version?: unknown };
+    return { ok: true, version: typeof j.version === 'string' ? j.version : '' };
+  } catch {
+    return { ok: false, message: 'Could not reach the SillyNexus server.' };
   }
 }

@@ -5,7 +5,7 @@ import { initialPickerModel } from './defaults.ts';
 import type { ArtworkRole } from './artwork.ts';
 import { MAX_IMPORT_BYTES, parseSave, parseStory } from './storage.ts';
 import type { MediaExport } from './storage.ts';
-import type { Story } from './types.ts';
+import type { PlayStyle, Story } from './types.ts';
 import { SCENERIES, TIMES } from './scene.ts';
 
 export const STORY_FORMAT = 'sillynexus.story';
@@ -343,7 +343,7 @@ function normalizeReferences(story: Record<string, unknown>, raw: Record<string,
  * Parses an authored story. `images` maps each package path to its vault media id and is supplied only by the
  * package importer; without it a story that references images is refused.
  */
-export function parseStoryImport(text: string, images?: ReadonlyMap<string, string>, endpoint?: string): StoryImportResult {
+export function parseStoryImport(text: string, images?: ReadonlyMap<string, string>, endpoint?: string, style?: PlayStyle): StoryImportResult {
   if (typeof text !== 'string' || text.length > MAX_IMPORT_BYTES) {
     return { ok: false, reason: 'File is larger than 64 MB.', errors: ['file: exceeds 64 MB'] };
   }
@@ -404,6 +404,8 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
   const play = isRecord(story.play) ? story.play : {};
   const media = isRecord(play.media) ? play.media : {};
   if (endpoint && media.model === undefined) raw.play = { ...play, media: { ...media, model: initialPickerModel(endpoint) } };
+  // Play-style fields the package leaves out follow the player's own default style.
+  if (style) raw.play = { ...Object.fromEntries(Object.entries(style).filter(([k]) => play[k] === undefined)), ...(raw.play as Record<string, unknown> | undefined ?? play) };
   delete raw.opening;
   const ref = (v: unknown): string => (typeof v === 'string' && v !== '' ? (images?.get(v) ?? '') : '');
   delete raw.coverPrompt;

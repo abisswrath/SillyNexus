@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { DEFAULT_PROMPTS } from '../../src/core/defaults.ts';
+import { DEFAULT_PROMPTS, DEFAULT_SETTINGS } from '../../src/core/defaults.ts';
 import type { ChatBody } from '../../src/core/types.ts';
 import { setup, reloadAndUnlock, connect, finishReply, requests, PROVIDER } from './support.ts';
 
@@ -92,7 +92,8 @@ for (const [name, viewport] of [
       await expect(page.getByLabel('Turns per chapter')).toHaveValue('20');
       await expect(page.getByRole('radio', { name: /Balanced/ })).toBeChecked();
       await expect(page.getByRole('checkbox', { name: /automatically/i })).toHaveCount(0);
-      await expect(page.getByText('z-ai/glm-5.3-uncensored').first()).toBeVisible();
+      // The mock provider is not NanoGPT, so the NanoGPT summary default falls back to the narrator model.
+      await expect(page.getByText(DEFAULT_SETTINGS.model).first()).toBeVisible();
       await expect(page.getByText('Nothing to package yet.')).toBeVisible();
       expect(await noOverflow(page)).toBe(true);
       if (viewport.width < 600) {
@@ -131,7 +132,7 @@ for (const [name, viewport] of [
       await page.getByRole('button', { name: /Package .*now/ }).first().click();
       await expect(page.locator('details.chapter').first()).toBeVisible();
       const last = (await summaryCalls(page)).at(-1)!;
-      expect(last.model).toBe('z-ai/glm-5.3-uncensored');
+      expect(last.model).toBe(DEFAULT_SETTINGS.model);
       expect('tools' in last).toBe(false);
       expect((await summaryCalls(page)).length).toBe(1);
     });

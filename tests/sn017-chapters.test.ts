@@ -97,7 +97,7 @@ describe('SN-017 request', () => {
   it('renders each level, the word budget and the previous chapter', () => {
     for (const compression of ['high', 'medium', 'detailed'] as const) {
       const s = mk(40, { compression });
-      const r = buildChapterRequest(s, { from: 0, to: 20 }, 'PREVIOUS TEXT', 'https://x/v1', true);
+      const r = buildChapterRequest(s, { from: 0, to: 20 }, 'PREVIOUS TEXT', 'https://nano-gpt.com/api/v1', true);
       if (!r.ok) throw new Error(r.reason);
       const text = String(r.body.messages[0]!.content);
       expect(text).toContain('PREVIOUS TEXT');
@@ -105,7 +105,7 @@ describe('SN-017 request', () => {
       expect(text).toMatch(/\d+/);
     }
     const words = (c: 'high' | 'medium' | 'detailed') => {
-      const r = buildChapterRequest(mk(40, { compression: c }), { from: 0, to: 20 }, '', 'https://x/v1', true);
+      const r = buildChapterRequest(mk(40, { compression: c }), { from: 0, to: 20 }, '', 'https://nano-gpt.com/api/v1', true);
       return r.ok ? String(r.body.messages[0]!.content) : '';
     };
     expect(words('high')).not.toBe(words('detailed'));
@@ -116,17 +116,29 @@ describe('SN-017 request', () => {
       expect(DEFAULT_PROMPTS[k]).toMatch(/never assume a gender/i);
     }
   });
+  it('off NanoGPT, the untouched NanoGPT summary default falls back to the narration model', () => {
+    const local = 'http://localhost:11434/v1';
+    const viaConnection = buildChapterRequest(mk(40), { from: 0, to: 20 }, '', local, false, 'llama3.1:8b');
+    expect(viaConnection.ok && viaConnection.body.model).toBe('llama3.1:8b');
+    const s = mk(40);
+    s.play = { ...s.play!, model: 'story/model' };
+    const viaStory = buildChapterRequest(s, { from: 0, to: 20 }, '', local, false, 'llama3.1:8b');
+    expect(viaStory.ok && viaStory.body.model).toBe('story/model');
+    const chosen = buildChapterRequest(mk(40, { model: 'my/summarizer' }), { from: 0, to: 20 }, '', local, false, 'llama3.1:8b');
+    expect(chosen.ok && chosen.body.model).toBe('my/summarizer');
+    expect(buildChapterRequest(mk(40), { from: 0, to: 20 }, '', local, false).ok).toBe(false);
+  });
   it('reports a missing model instead of building', () => {
     expect(buildChapterRequest(mk(40, { model: '' }), { from: 0, to: 20 }, '', 'https://x/v1', true).ok).toBe(false);
   });
   it('asks for usage only when the connection setting is on (D4)', async () => {
-    const on = buildChapterRequest(mk(40), { from: 0, to: 20 }, '', 'https://x/v1', true);
-    const off = buildChapterRequest(mk(40), { from: 0, to: 20 }, '', 'https://x/v1', false);
+    const on = buildChapterRequest(mk(40), { from: 0, to: 20 }, '', 'https://nano-gpt.com/api/v1', true);
+    const off = buildChapterRequest(mk(40), { from: 0, to: 20 }, '', 'https://nano-gpt.com/api/v1', false);
     expect(on.ok && on.body.include_usage).toBe(true);
     expect(off.ok && 'include_usage' in off.body).toBe(false);
     const bodies: Array<{ include_usage?: boolean }> = [];
     const s = mk(40);
-    await packageBlocks(s, planBlocks(s, 20).blocks, 'https://x/v1', { ...deps([ok('A')], bodies), includeUsage: false });
+    await packageBlocks(s, planBlocks(s, 20).blocks, 'https://nano-gpt.com/api/v1', { ...deps([ok('A')], bodies), includeUsage: false });
     expect(bodies).toHaveLength(1);
     expect('include_usage' in bodies[0]!).toBe(false);
   });

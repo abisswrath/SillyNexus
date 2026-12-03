@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
-import type { Character, ChatBody, DiceResult, MemorySettings, Settings, Story, Turn } from './core/types.ts';
+import type { Character, ChatBody, DiceResult, MemorySettings, PlayStyle, Settings, Story, Turn } from './core/types.ts';
 import type { Catalog, ModelDescriptor } from './core/models.ts';
 import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, defaultPlay } from './core/defaults.ts';
 import { liveFrom } from './core/prompts.ts';
@@ -8,9 +8,11 @@ import { freezeChapters, memoryOf, packageBlocks, planBlocks } from './core/chap
 import type { Block, RunResult as PackageResult } from './core/chapters.ts';
 import { isOpenRouter, localKeyApplies, validateEndpoint } from './core/endpoint.ts';
 import { newId } from './core/ids.ts';
-import { authoredOpening, defaultRpg } from './core/factory.ts';
+import { authoredOpening, defaultRpg, newCharacter } from './core/factory.ts';
+import { DEFAULT_PLAY_STYLE, composerPlaceholder, emptyStoryHint } from './core/playStyle.ts';
 import { hasOpeningChoice, openingTurn } from './core/openings.ts';
 import { SETTINGS_KEY, loadSettings, saveSettings } from './core/storage.ts';
+const SETUP_KEY = 'sillynexus.setup.v1';
 import { canUndo, runTurn, undoLast } from './core/runTurn.ts';
 import type { LiveFunctionActivity, RunOptions, RunRequest, RunResult, Transport } from './core/runTurn.ts';
 import { applySpend, emptySession, fmtSA, ledgerTotal, sessionAdd, usdOf } from './core/spend.ts';
@@ -44,6 +46,8 @@ import { SheetsPanel } from './components/SheetsPanel.tsx';
 import type { SheetDestination } from './components/SheetsPanel.tsx';
 import { DiceRoller } from './components/DiceRoller.tsx';
 import { StoriesPanel } from './components/StoriesPanel.tsx';
+import { ConnectWizard } from './components/ConnectWizard.tsx';
+import { UpdateNotice, UpdatesCard, useReleaseCheck } from './components/Updates.tsx';
 import { UpdateBanner, useAppUpdate } from './components/UpdateBanner.tsx';
 import { PromptsPanel } from './components/PromptsPanel.tsx';
 import { InspectorPanel } from './components/InspectorPanel.tsx';
@@ -60,7 +64,7 @@ import { Icon } from './components/icons.tsx';
 type Panel = 'menu' | 'models' | 'visuals' | 'cast' | 'gallery' | 'prompts' | 'codex' | 'memory' | 'inspector' | 'settings' | 'stories' | 'sheets';
 interface PendingReply { index: number; turn: Turn; storyId: string; key: string; streaming: boolean; round?: number; activity?: LiveFunctionActivity }
 
-function blankStory(title: string, premise: string, opening: string, media: boolean, endpoint?: string): Story {
+function blankStory(title: string, premise: string, opening: string, media: boolean, endpoint?: string, style: PlayStyle = DEFAULT_PLAY_STYLE, protagonist = ''): Story {
   const now = Date.now();
   return {
     id: newId('s'),
@@ -69,12 +73,12 @@ function blankStory(title: string, premise: string, opening: string, media: bool
     premise,
     prompts: { ...DEFAULT_PROMPTS },
     scene: { time: 'dusk', scenery: 'harbor' },
-    cast: [],
+    cast: protagonist.trim() ? [newCharacter({ name: protagonist.trim().slice(0, 120), isPlayer: true, present: true })] : [],
     turns: opening.trim() ? [authoredOpening(opening.trim(), now)] : [],
     codex: [],
     rpg: defaultRpg(false),
     chapters: [],
-    play: defaultPlay(media, endpoint),
+    play: { ...defaultPlay(media, endpoint), ...style },
     backgrounds: [],
     foregrounds: [],
     createdAt: now,
@@ -148,14 +152,27 @@ export default function App() {
   const [apiKey, setApiKey] = useState('');
   const [serverKey, setServerKey] = useState(false);
   const [openRouterKey, setOpenRouterKey] = useState(false);
+  const [customKeyUrl, setCustomKeyUrl] = useState<string | null>(null);
+  // First run: a browser that has never stored settings is offered the provider choice, once.
+  const [setup, setSetup] = useState<string>(() => {
+    const saved = localStorage.getItem(SETUP_KEY);
+    if (saved) return saved;
+    const next = localStorage.getItem(SETTINGS_KEY) === null ? 'pending' : 'done';
+    try { localStorage.setItem(SETUP_KEY, next); } catch { /* not critical */ }
+    return next;
+  });
+  const finishSetup = () => { setSetup('done'); try { localStorage.setItem(SETUP_KEY, 'done'); } catch { /* not critical */ } };
   const [openRouterManagementKey, setOpenRouterManagementKey] = useState(false);
   const [mgmtRevision, setMgmtRevision] = useState(0);
   const [auth, setAuth] = useState<'checking' | 'login' | 'ready'>('checking');
   const [authRequired, setAuthRequired] = useState(false);
   const [reachable, setReachable] = useState(false);
+  const [appVersion, setAppVersion] = useState<string | null>(null);
+  const [serverUpdates, setServerUpdates] = useState(false);
   const [recoveryShown, setRecoveryShown] = useState<{ key: string; label: string } | null>(null);
   const [vaultNotice, setVaultNotice] = useState<string | null>(null);
   const updateReady = useAppUpdate();
+  const releases = useReleaseCheck(reachable && auth === 'ready' && serverUpdates);
   // Unsaved changes that cannot be stored because another device or tab saved first (or saving keeps failing).
   const [stale, setStale] = useState<string | null>(null);
   const [keepMine, setKeepMine] = useState(false);
@@ -166,9 +183,12 @@ export default function App() {
     const h = await fetchHealth();
     setServerKey(h.serverKey);
     setOpenRouterKey(h.openRouterKey);
+    setCustomKeyUrl(h.customKeyUrl);
     setAuthRequired(h.authRequired);
     setOpenRouterManagementKey(h.openRouterManagementKey);
     setReachable(h.reachable);
+    setAppVersion(h.version);
+    setServerUpdates(h.updates);
     const signedIn = h.reachable && (!h.authRequired || h.session);
     controller.setRemote(!!signedIn);
     setAuth(h.reachable && h.authRequired && !h.session ? 'login' : 'ready');
@@ -227,7 +247,9 @@ export default function App() {
     setAuth('login');
     await dropOpenStory('You signed out');
   };
-  const keyReady = (url: string): boolean => apiKey.length > 0 || (serverKey && localKeyApplies(url)) || (openRouterKey && isOpenRouter(url));
+  // NanoGPT and OpenRouter always need a key. Other OpenAI-compatible endpoints may not (local model servers usually
+  // don't); they get the typed key, the key saved for exactly that endpoint, or none.
+  const keyReady = (url: string): boolean => apiKey.length > 0 || (localKeyApplies(url) ? serverKey : isOpenRouter(url) ? openRouterKey : true);
   // The NanoGPT balance is shown at the top whenever a key is available; checking it never calls a model.
   const balanceOn = auth === 'ready' && reachable && settings.preset === 'nanogpt' && (apiKey.trim() !== '' || serverKey);
   const { state: balance, refresh: refreshBalance, afterSpend: balanceAfterSpend } = useBalance(balanceOn, apiKey);
@@ -456,7 +478,7 @@ export default function App() {
   const transportFor = (): { transport: Transport; settings: Settings } | { error: string } => {
     const ep = validateEndpoint(settings.baseUrl);
     if (!ep.ok) return { error: ep.reason };
-    if (!keyReady(ep.url)) return { error: 'Add your API key in Settings, or save a NanoGPT or OpenRouter key on the server (Settings → Save key on server).' };
+    if (!keyReady(ep.url)) return { error: 'Add your API key in Settings → Connection, or save it on the server there.' };
     return { transport: (body, signal, onDelta) => requestGenerate(ep.url, apiKey, body, signal ?? new AbortController().signal, onDelta, labRef.current.open ? { storyId: labRef.current.open.id, turnId: labTurnRef.current } : undefined), settings };
   };
   const reportPhase: NonNullable<RunOptions['onRequest']> = (_body, _round, purpose) => setStatus(purpose === 'media'
@@ -732,7 +754,7 @@ export default function App() {
       toast.push(message, 'error');
     };
     if (!ep.ok) return fail(ep.reason);
-    if (!keyReady(ep.url)) return fail('Add your API key in Settings, or save a NanoGPT or OpenRouter key on the server (Settings → Save key on server).');
+    if (!keyReady(ep.url)) return fail('Add your API key in Settings → Connection, or save it on the server there.');
     const ac = new AbortController();
     packagingRef.current = ac;
     const originLab = labRef.current.open ? { storyId: labRef.current.open.id, purpose: 'summary' as const } : undefined;
@@ -742,6 +764,7 @@ export default function App() {
     let res: PackageResult;
     try {
       res = await packageBlocks(base, blocks, ep.url, {
+        fallbackModel: settings.model,
         includeUsage: settings.includeUsage,
         generate: (body, signal) => requestGenerate(ep.url, apiKey, body, signal, undefined, originLab),
         onProgress: (index, total, block) => { if (live()) setPackaging({ storyId: base.id, index, total, block }); },
@@ -910,9 +933,14 @@ export default function App() {
     setPanel('gallery');
   };
   const panelTitle = panel === 'sheets' ? 'Sheets' : panel === 'stories' ? 'Stories' : panel === 'models' ? 'Models' : panel === 'inspector' ? 'Request inspector' : open ? 'Story settings' : 'Connection';
-  const connection = <SettingsPanel settings={settings} setSettings={setSettings} apiKey={apiKey} setApiKey={setApiKey} serverKey={serverKey} setServerKey={setServerKey} openRouterKey={openRouterKey} setOpenRouterKey={setOpenRouterKey} balance={balance} onRefreshBalance={() => refreshBalance(true)} openRouterManagementKey={openRouterManagementKey} setOpenRouterManagementKey={setOpenRouterManagementKey} orBalance={orBalance} onRefreshOrBalance={() => refreshOrBalance(true)} onManagementKeyChanged={() => setMgmtRevision((n) => n + 1)} clearData={clearData} sync={syncView} onSyncNow={() => void controller.sync()} onLogout={() => void signOut()} loadModels={loadModels} loadProviders={loadProviders} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} />;
+  const connection = <SettingsPanel updatesCard={<UpdatesCard rc={releases} version={appVersion} />} settings={settings} setSettings={setSettings} apiKey={apiKey} setApiKey={setApiKey} serverKey={serverKey} setServerKey={setServerKey} openRouterKey={openRouterKey} customKeyUrl={customKeyUrl} setCustomKeyUrl={setCustomKeyUrl} setOpenRouterKey={setOpenRouterKey} balance={balance} onRefreshBalance={() => refreshBalance(true)} openRouterManagementKey={openRouterManagementKey} setOpenRouterManagementKey={setOpenRouterManagementKey} orBalance={orBalance} onRefreshOrBalance={() => refreshOrBalance(true)} onManagementKeyChanged={() => setMgmtRevision((n) => n + 1)} clearData={clearData} sync={syncView} onSyncNow={() => void controller.sync()} onLogout={() => void signOut()} loadModels={loadModels} loadProviders={loadProviders} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} />;
   const storiesProps = { snap, controller: vault, endpoint: settings.baseUrl,
-    buildStory: (title: string, premise: string, opening: string, media: boolean) => blankStory(title, premise, opening, media, settings.baseUrl),
+    buildStory: (title: string, premise: string, opening: string, media: boolean, style?: PlayStyle, protagonist?: string) => blankStory(title, premise, opening, media, settings.baseUrl, style ?? settings.playStyle ?? DEFAULT_PLAY_STYLE, protagonist),
+    playStyle: settings.playStyle ?? DEFAULT_PLAY_STYLE,
+    intro: <>
+      <UpdateNotice rc={releases} />
+      {setup === 'pending' && reachable && !serverKey && !openRouterKey && !customKeyUrl && <ConnectWizard settings={settings} setSettings={setSettings} setApiKey={setApiKey} onSavedKey={() => void refreshHealth()} onDone={finishSetup} />}
+    </>,
     onOpened: () => { if (labRef.current.open) void labCtl.close(); setPanel(null); }, onOpenLab: async (id: string) => {
     if (snap.open) {
       abortRef.current?.abort();
@@ -1039,11 +1067,11 @@ export default function App() {
                 <h2>{story.title}</h2>
                 <p>{story.premise || 'A new story, waiting for your first move.'}</p>
                 <button type="button" disabled={busy || blockedTurn} onClick={() => void run(null, story, 'Opening')}>Begin the story</button>
-                <p className="hint">Or write what you do below. The narrator brings your actions to life.</p>
+                <p className="hint">{emptyStoryHint(story.play?.protagonistControl ?? 'directed')}</p>
               </div>
             ))}
             {displayedTurns.map((t, i) => (
-              <TurnView key={t.id} turn={t} openings={story.openings} index={i} latest={i === displayedTurns.length - 1} busy={busy} retryable={retryableAt(i)} actions={actionsFor(i)} presentation={presentation}
+              <TurnView key={t.id} turn={t} openings={story.openings} authoredInput={story.play?.protagonistControl === 'own'} index={i} latest={i === displayedTurns.length - 1} busy={busy} retryable={retryableAt(i)} actions={actionsFor(i)} presentation={presentation}
                 pending={activePreview?.turn.id === t.id} streaming={activePreview?.turn.id === t.id && activePreview.streaming}
                 round={activePreview?.turn.id === t.id ? activePreview.round : undefined}
                 activity={activePreview?.turn.id === t.id ? activePreview.activity : undefined}
@@ -1092,7 +1120,7 @@ export default function App() {
               ref={draftRef}
               rows={1}
               value={composerText}
-              placeholder={composerMode === 'retry' ? 'How should this version differ?' : 'What do you do? [Direct the scene…]'}
+              placeholder={composerMode === 'retry' ? 'How should this version differ?' : composerPlaceholder(story.play?.protagonistControl ?? 'directed')}
               onChange={(e) => setComposerText(e.target.value)}
               onKeyDown={(e) => { if (!e.nativeEvent.isComposing && e.key === 'Enter' && (e.ctrlKey || e.metaKey || (presentation.sendOnEnter && !e.shiftKey))) { e.preventDefault(); send(); } }}
             />

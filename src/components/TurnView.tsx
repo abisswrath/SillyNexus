@@ -26,6 +26,8 @@ interface Props {
   retryable: boolean;
   actions: TurnActions;
   presentation?: PresentationSettings;
+  /** The player writes their character's part of the story: show their input as story prose. */
+  authoredInput?: boolean;
   revealFrom?: number;
   onRevealDone?: () => void;
   onRevealProgress?: () => void;
@@ -73,7 +75,7 @@ function StatsFooter({ t }: { t: Turn }) {
 
 const noop = () => {};
 
-export function TurnView({ turn: t, openings, index, latest, busy, retryable, actions, presentation = DEFAULT_PRESENTATION, revealFrom, onRevealDone = noop, onRevealProgress = noop, revealKey, streaming, round, activity, pending = false, editable = true, rewindable = true, reducedMotion = false }: Props) {
+export function TurnView({ turn: t, openings, index, latest, busy, retryable, actions, authoredInput = false, presentation = DEFAULT_PRESENTATION, revealFrom, onRevealDone = noop, onRevealProgress = noop, revealKey, streaming, round, activity, pending = false, editable = true, rewindable = true, reducedMotion = false }: Props) {
   const [editing, setEditing] = useState(false);
   const playerInput = t.kind === 'action' ? t.input : '';
   const [input, setInput] = useState(playerInput);
@@ -209,7 +211,7 @@ export function TurnView({ turn: t, openings, index, latest, busy, retryable, ac
         </div>
       ) : (
         <>
-          {playerInput && <p className="you">{playerInput}</p>}
+          {playerInput && <p className={authoredInput ? "you authored" : "you"}>{playerInput}</p>}
           {pending && activity && <p className="hint" role="status">{streaming && round !== undefined
             ? `Round ${round + 1} · live preview` : 'Turn preview · not saved yet'}</p>}
           {reasoning && (

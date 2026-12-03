@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useId, useState } from 'react';
 import { applyExtraPrompt, readExtraPrompt } from '../core/extraPrompt.ts';
-import type { Story } from '../core/types.ts';
+import type { PlayStyle, Story } from '../core/types.ts';
 import type { MediaExport } from '../core/storage.ts';
 import type { PackageProgress, PackageResult } from '../core/storyPackage.ts';
 import type { ImportedVaults, ImportInput, ImportOptions, VaultResult } from '../core/vaultTypes.ts';
@@ -25,6 +25,8 @@ export interface PreparedImport { stories: Story[]; media: MediaExport[]; warnin
 
 interface Props {
   endpoint: string;
+  /** The player's default play style, for package fields that leave it out. */
+  playStyle?: PlayStyle;
   /** A .zip package to check first; omit when `prepared` stories (from a JSON file) are given. */
   file?: File;
   prepared?: PreparedImport;
@@ -36,7 +38,7 @@ interface Props {
 }
 
 /** Checks a story package (nothing is created), then imports it in one operation after the user chooses a password. */
-export function ImportPackageDialog({ file, prepared, endpoint, onClose, importStories, onImported, lab = false }: Props) {
+export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClose, importStories, onImported, lab = false }: Props) {
   const [run, setRun] = useState<RunState>(() => newRun(!prepared, lab));
   const [stage, setStage] = useState<'form' | 'import' | 'done'>('form');
   const [outcomes, setOutcomes] = useState<ImportedVaults | null>(null);
@@ -57,7 +59,7 @@ export function ImportPackageDialog({ file, prepared, endpoint, onClose, importS
     void (async () => {
       try {
         const { readStoryPackage } = await import('../core/storyPackage.ts');
-        const r = await readStoryPackage(file, { endpoint, onProgress: (p: PackageProgress) => { if (live) setRun((s) => applyPackage(s, p)); } });
+        const r = await readStoryPackage(file, { endpoint, playStyle, onProgress: (p: PackageProgress) => { if (live) setRun((s) => applyPackage(s, p)); } });
         if (live) {
           setRun((s) => endPackage(s, r.ok, r.ok ? undefined : r.reason));
           setResult(r);

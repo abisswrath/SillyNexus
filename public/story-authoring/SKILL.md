@@ -67,7 +67,7 @@ The outer object requires `format`, `version` and `story`; its optional `$schema
 | `cast` | ≤40 characters (sections 7 and 8) |
 | `turns` | 1..2000 history items `{kind?: "opening"\|"action", input?: ≤20000, narration: 1..100000}`; omit rather than sending `[]`. No runtime `continue` kind in a package (section 9). |
 | `codex` | ≤500 `{slug ≤60, title ≤200, description ≤300, content ≤20000, category, writable, origin author/ai, pinned, revealed}`; categories: lore, character, location, faction, item, event, rule, record, quest, creature, ability (section 8) |
-| `play` | model ≤200, temperature ≤10 chars, maxTokens ≤10 chars, perspective first/second/third, protagonistControl directed/free/player, responseLength short/medium/long, streaming, media {enabled, model ≤200, prompt ≤20000, turnTemplate ≤10000} (section 11) |
+| `play` | model ≤200, temperature ≤10 chars, maxTokens ≤10 chars, perspective first/second/third, tense present/past, protagonistControl directed/own/free/player, responseLength short/medium/long, streaming, media {enabled, model ≤200, prompt ≤20000, turnTemplate ≤10000} (section 11) |
 | `cover`, `coverPrompt` | Optional story cover file path (1..240); optional art prompt (≤2000) documents how it was made but is not saved. |
 | `backgrounds` | ≤200 `{label ≤80, image path, prompt? ≤2000}` (section 10) |
 | `foregrounds` | ≤200 `{label ≤80, image path, character? ≤120, prompt? ≤2000}` (section 10) |
@@ -316,11 +316,13 @@ Images are files inside the package, referenced by a relative path (1..240 chara
 `play` sets how this story is played; omit any key for its default:
 
 - `model`: a model id for this story, as listed in the app's model browser; empty uses the user's Settings. `temperature` and `maxTokens` are strings ("0.8", "900"); empty uses Settings.
-- `perspective`: `second` (default), `first` or `third`.
+- `perspective`: `second`, `first` or `third`. `tense`: `present` or `past`.
 - `protagonistControl`:
-  - `directed` (default): the narrator fully writes the actions, dialogue and thoughts the user directs, without major choices beyond them.
+  - `directed`: the narrator fully writes the actions, dialogue and thoughts the user directs, without major choices beyond them.
+  - `own`: the user writes their character's part of the story; the narrator continues from it with the world and other characters and never retells or writes the protagonist.
   - `free`: the narrator plays the protagonist actively, including plausible decisions.
   - `player`: the narrator writes only what the user requested for the protagonist.
+- Set `perspective`, `tense` and `protagonistControl` only when the story needs them (for example, openings written in second person). Leave them out to let each player use the play style they chose in the app (by default second person, present tense, `directed`).
 - `responseLength`: `short` (1–2 paragraphs), `medium` (default, 3–5) or `long` (6–8). The default asks for short prose paragraphs within that range; dialogue separated into paragraphs counts too. Extend counts only the new passage. A direct OOC answer, reasoning, a System panel or a fixed authored opening is not subject to the prose budget. The app does not cut a paid reply or make another call to shorten it.
 - `streaming` (default true): replies appear as the provider sends them, including when DM functions are on. The reader can show function activity and provider-returned reasoning during a turn. Text from intermediate rounds is a preview, not part of the saved narration.
 - `media`: the image picker (section 10).

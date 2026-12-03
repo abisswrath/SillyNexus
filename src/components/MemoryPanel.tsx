@@ -3,7 +3,7 @@ import type { Catalog, CatalogResult } from '../core/models.ts';
 import type { CompressionLevel, MemorySettings, Story } from '../core/types.ts';
 import { COMPRESSION_LEVELS } from '../core/types.ts';
 import { COMPRESSION_LABELS, RESERVED_TURNS } from '../core/defaults.ts';
-import { blockLabel, clampChapterTurns, historyLimitWarning, maxWordsFor, memoryOf, planBlocks, summaryModelCost } from '../core/chapters.ts';
+import { blockLabel, clampChapterTurns, historyLimitWarning, maxWordsFor, memoryOf, planBlocks, summaryModel, summaryModelCost } from '../core/chapters.ts';
 import type { Block } from '../core/chapters.ts';
 import { fmtSA, usdOf } from '../core/spend.ts';
 import { Field } from './common.tsx';
@@ -111,7 +111,7 @@ export function MemoryPanel({ story, update, setMemory, packaging, problem, hist
       <section className="card stack">
         <h3>Summary model</h3>
         <button type="button" className="model-card" onClick={onBrowseModels}>
-          <b>{m.model || 'Choose a model'}</b>
+          <b>{summaryModel(story, endpoint) || (m.model && m.model !== summaryModel(story, endpoint) ? 'Same as the narration model' : 'Choose a model')}</b>
           {cost.map((line) => <small key={line} className="mem-cost">{line}</small>)}
           <small>Each chapter is one extra request, listed in the Inspector.</small>
         </button>

@@ -162,7 +162,8 @@ test('locked jackets: visible after import and reload, a new browser must open o
     await upload('Night Letters', null); await upload('The longest crossing '.repeat(7).trim(), null);
     const search = p.getByRole('searchbox', { name: 'Search stories' });
     await search.fill('no such edition'); await expect(p.getByText('No story title matches', { exact: false })).toBeVisible();
-    await search.fill('observatory'); await expect(p.getByTestId('story-list').getByRole('listitem')).toHaveCount(1);
+    // Other suites create "Rain at the observatory …" stories on the shared test server, so search for this title only.
+    await search.fill('observatory at dusk'); await expect(p.getByTestId('story-list').getByRole('listitem')).toHaveCount(1);
     await search.fill(''); await expect(card).toBeVisible();
 
     await unlockStory(p, title); await openGallery(p);

@@ -14,6 +14,9 @@ export interface CatalogLoadOptions {
   openRouterApiKey?: string;
   /** Mirrors AppOptions.openRouterKeyHosts (test seam that also relaxes https). */
   openRouterKeyHosts?: readonly string[];
+  /** Key saved for one custom endpoint (CUSTOM_API_KEY). Used only when no typed key is given and the endpoint is exactly customBaseUrl. */
+  customApiKey?: string;
+  customBaseUrl?: string;
   timeoutMs?: number;
   maxBytes?: number;
 }
@@ -32,7 +35,9 @@ export async function loadModelCatalog(baseUrl: string, apiKey: string, options:
   const useLocal = !apiKey && !!options.serverApiKey && localKeyApplies(ep.url, options.serverKeyHosts, !options.serverKeyHosts);
   const openRouter = isOpenRouter(ep.url, options.openRouterKeyHosts, !options.openRouterKeyHosts);
   const useOpenRouter = !apiKey && !useLocal && !!options.openRouterApiKey && openRouter;
-  const key = useLocal ? options.serverApiKey! : useOpenRouter ? options.openRouterApiKey! : apiKey;
+  const savedCustom = options.customBaseUrl ? validateEndpoint(options.customBaseUrl) : null;
+  const useCustom = !apiKey && !useLocal && !useOpenRouter && !!options.customApiKey && !!savedCustom?.ok && savedCustom.url === ep.url;
+  const key = useLocal ? options.serverApiKey! : useOpenRouter ? options.openRouterApiKey! : useCustom ? options.customApiKey! : apiKey;
 
   const url = `${ep.url}/models?detailed=true`;
   const ac = new AbortController();

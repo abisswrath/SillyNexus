@@ -101,3 +101,12 @@ html[data-motion="reduced"] .library-book:hover .library-jacket { transform: non
   .library-primary { min-height: 44px; border-radius: 12px; }
   .library-more summary { font-size: .8rem; }
 }
+
+/* First-run "Connect your AI" card */
+.connect-wizard { border-color: #8a6cc0; }
+.connect-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+.connect-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left; padding: 12px 14px; border: 1px solid #675079; border-radius: 10px; background: #21172e; color: inherit; font: inherit; cursor: pointer; }
+.connect-choice span { font-size: .82rem; line-height: 1.45; opacity: .82; }
+.connect-choice.selected { background: #4a355e; border-color: #d1abe9; }
+.connect-examples { display: flex; flex-wrap: wrap; gap: 6px; }
+.connect-examples .selected { border-color: #d1abe9; background: #4a355e; }

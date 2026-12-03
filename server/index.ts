@@ -4,6 +4,8 @@ import { createApp } from './app.ts';
 import type { AppOptions } from './app.ts';
 import { resolveConfig } from './auth.ts';
 import type { ServerConfig } from './auth.ts';
+import { validateEndpoint } from '../src/core/endpoint.ts';
+import { createUpdater } from './update.ts';
 
 const dev = process.argv.includes('--dev');
 
@@ -43,6 +45,18 @@ async function main(): Promise<void> {
     console.error('OPENROUTER_API_KEY contains invalid characters.');
     process.exit(1);
   }
+  const customApiKey = loadLocal('CUSTOM_API_KEY');
+  if (customApiKey && !/^[!-~]{1,4096}$/.test(customApiKey)) {
+    console.error('CUSTOM_API_KEY contains invalid characters.');
+    process.exit(1);
+  }
+  const customUrl = loadLocal('CUSTOM_BASE_URL');
+  const customEp = customUrl ? validateEndpoint(customUrl) : null;
+  if (customEp && !customEp.ok) {
+    console.error(`CUSTOM_BASE_URL is not usable: ${customEp.reason}`);
+    process.exit(1);
+  }
+  const customBaseUrl = customEp?.ok ? customEp.url : undefined;
   const openRouterManagementKey = loadLocal('OPENROUTER_MANAGEMENT_KEY');
   if (openRouterManagementKey && !/^[\x21-\x7e]{1,4096}$/.test(openRouterManagementKey)) {
     console.error('OPENROUTER_MANAGEMENT_KEY contains invalid characters.');
@@ -51,6 +65,9 @@ async function main(): Promise<void> {
   const opts: AppOptions = {
     serverApiKey,
     openRouterApiKey,
+    customApiKey,
+    customBaseUrl,
+    persistCustomKey: async (k, url) => { await writeEnvKey('.env.local', 'CUSTOM_BASE_URL', url); await writeEnvKey('.env.local', 'CUSTOM_API_KEY', k); },
     openRouterManagementKey,
     persistOpenRouterManagementKey: (k) => writeEnvKey('.env.local', 'OPENROUTER_MANAGEMENT_KEY', k),
     allowedHosts: cfg.allowedHosts,
@@ -59,12 +76,25 @@ async function main(): Promise<void> {
     persistServerKey: (k) => writeEnvKey('.env.local', 'NANOGPT_API_KEY', k),
     persistOpenRouterKey: (k) => writeEnvKey('.env.local', 'OPENROUTER_API_KEY', k),
   };
+  const version = (JSON.parse(readFileSync('package.json', 'utf8')) as { version?: string }).version ?? '0.0.0';
+  opts.version = version;
+  // SILLYNEXUS_UPDATES=off turns the GitHub release check off entirely.
+  if (!/^(off|0|false|no)$/i.test(loadLocal('SILLYNEXUS_UPDATES') ?? '')) {
+    const repo = loadLocal('SILLYNEXUS_UPDATE_REPO');
+    if (repo && !/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+      console.error('SILLYNEXUS_UPDATE_REPO must look like owner/name.');
+      process.exit(1);
+    }
+    opts.updater = createUpdater({ appDir: process.cwd(), currentVersion: version, repo: repo || undefined, launcher: process.env.SILLYNEXUS_LAUNCHER === '1' });
+  }
+  console.log(`SillyNexus ${version}${opts.updater ? '' : ' (update check off)'}`);
   if (process.env.NANOGPT_API_KEY?.trim()) console.log('Note: NANOGPT_API_KEY is set in the environment; it overrides a key saved from the app after a restart.');
   if (process.env.OPENROUTER_API_KEY?.trim()) console.log('Note: OPENROUTER_API_KEY is set in the environment; it overrides a key saved from the app after a restart.');
   if (process.env.OPENROUTER_MANAGEMENT_KEY?.trim()) console.log('Note: OPENROUTER_MANAGEMENT_KEY is set in the environment; it overrides a key saved from the app after a restart.');
   if (openRouterManagementKey) console.log('OpenRouter management key loaded from the local environment (used only for balance; never sent to the browser).');
   if (serverApiKey) console.log('NanoGPT key loaded from the local environment (never sent to the browser).');
   if (openRouterApiKey) console.log('OpenRouter key loaded from the local environment (never sent to the browser).');
+  if (customApiKey && customBaseUrl) console.log(`Key for ${customBaseUrl} loaded from the local environment (never sent to the browser).`);
   console.log(`Library sync folder: ${cfg.dataDir}`);
   if (cfg.allowedHosts.length) console.log(`Extra allowed hosts: ${cfg.allowedHosts.join(', ')}`);
   console.log(cfg.passphrase ? 'Passphrase login is required.' : 'No login (local-only mode).');

@@ -1,4 +1,4 @@
-import type { ChatBody, ChatMessage, Character, CodexBaseEntry, CodexEntry, DiceResult, ProfileBase, Settings, Story, Turn } from './types.ts';
+import type { ChatBody, ChatMessage, Character, PlaySettings, CodexBaseEntry, CodexEntry, DiceResult, ProfileBase, Settings, Story, Turn } from './types.ts';
 import { PARAGRAPH_BOUNDS, paragraphRange, defaultPlay } from './defaults.ts';
 import { parseNarration } from './markdown.ts';
 import { reasoningParameters } from './reasoning.ts';
@@ -13,11 +13,17 @@ export function render(template: string, vars: Record<string, string>): string {
 type Profile = Pick<ProfileBase, 'name' | 'role' | 'appearance' | 'personality' | 'notes' | 'isPlayer'>;
 
 /** Render the effective profile once, without an edit log. */
-export function describeProfiles(list: readonly Profile[]): string {
+const PLAYER_LABEL: Record<PlaySettings['perspective'], (name: string) => string> = {
+  first: (name) => `${name || 'The protagonist'} — the protagonist, played by the user ("I")`,
+  second: (name) => `${name || 'You'} — the protagonist ("you")`,
+  third: (name) => `${name || 'The protagonist'} — the protagonist, played by the user`,
+};
+
+export function describeProfiles(list: readonly Profile[], perspective: PlaySettings['perspective'] = 'second'): string {
   if (list.length === 0) return '(No characters defined.)';
   return list
     .map((c) => {
-      const label = c.isPlayer ? `${c.name || 'You'} — the protagonist ("you")` : `${c.name || 'Unnamed'}${c.role ? ` (${c.role})` : ''}`;
+      const label = c.isPlayer ? PLAYER_LABEL[perspective](c.name) : `${c.name || 'Unnamed'}${c.role ? ` (${c.role})` : ''}`;
       const parts = [`- ${label}`];
       if (c.isPlayer && c.role) parts.push(`  Role: ${c.role}`);
       if (c.appearance.trim()) parts.push(`  Appearance: ${c.appearance.trim()}`);
@@ -29,7 +35,7 @@ export function describeProfiles(list: readonly Profile[]): string {
 }
 
 export function describeCast(story: Story): string {
-  return describeProfiles(story.cast);
+  return describeProfiles(story.cast, story.play?.perspective);
 }
 
 export function profilesOf(cast: readonly Character[]): ProfileBase[] {
@@ -99,14 +105,16 @@ const CAST_POINTER = '(see the character profiles in this message)';
 
 export function narrativePreferences(story: Story, autonomous = false): string {
   const p = story.play ?? defaultPlay(false);
+  const tense = p.tense ?? 'present';
   const perspectives = {
-    first: 'Narrate in first person, present tense, from the protagonist\'s viewpoint ("I").',
-    second: 'Narrate in second person, present tense, addressing the protagonist as "you".',
-    third: 'Narrate in third person, present tense, using the protagonist\'s name.',
+    first: `Narrate in first person, ${tense} tense, from the protagonist's viewpoint ("I").`,
+    second: `Narrate in second person, ${tense} tense, addressing the protagonist as "you".`,
+    third: `Narrate in third person, ${tense} tense. Refer to the protagonist by name, or by the pronouns the story establishes; never as "you".`,
   };
   const controls = {
     directed: 'The user plays the protagonist and directs them: control of the protagonist excludes you. Fully narrate their intended actions, dialogue and thoughts with natural connective detail. Do not add significant decisions or commitments beyond the user\'s direction.',
     free: 'You also play the protagonist (control includes the protagonist) as an active character: write their actions, dialogue, thoughts, emotions and decisions, consistent with their personality, the user\'s directions and the story\'s rules, also when continuing.',
+    own: 'The user plays the protagonist and writes their part of the story: control of the protagonist excludes you. The user\'s message is already part of the story exactly as written. Do not retell, quote, paraphrase or summarize it, even where other instructions ask you to bring the user\'s action onto the page. Continue from where it ends with how the world and the other characters respond. Never write the protagonist\'s actions, dialogue, thoughts or feelings.',
     player: 'The user plays the protagonist: control of the protagonist excludes you. Write only the protagonist actions and dialogue the user explicitly gives. Leave every other choice, thought and reaction of the protagonist to the user, without prompting for them; describe how the world and other characters respond.',
   };
   return render(story.prompts.control, {

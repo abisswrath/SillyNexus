@@ -24,11 +24,12 @@ for (const [name, viewport] of [
       await expect(page.getByRole('textbox', { name: /^Storyteller prompt/ })).toHaveValue(/^## Writing modes/);
       await prompts.click();
       const range = name === 'mobile' ? '1–2' : '6–8';
-      await page.getByText('Chat settings', { exact: true }).click();
+      // Narration length lives in the story's Play style section (Fine-tune is open there).
+      await page.getByText('Play style', { exact: true }).click();
       const length = page.getByRole('group', { name: 'Narration length (paragraphs)' });
-      await expect(length.getByRole('radio', { name: '3–5' })).toBeChecked();
-      await length.getByText(range, { exact: true }).click();
-      await page.getByText('Chat settings', { exact: true }).click();
+      await expect(length.getByRole('radio', { name: /3–5/ })).toBeChecked();
+      await length.getByRole('radio', { name: new RegExp(range) }).check();
+      await page.getByText('Play style', { exact: true }).click();
       await page.getByRole('button', { name: /Browse models, prices/ }).click();
       const list = page.getByRole('list', { name: 'Models', exact: true });
       await expect(list.getByRole('article')).toHaveCount(4);
@@ -159,8 +160,8 @@ for (const [name, viewport] of [
       await expect(page.locator('.reader')).toBeVisible();
       await expect(page.getByRole('button', { name: 'Show full reply', exact: true })).toHaveCount(0);
       await openSettings(page);
-      await page.getByText('Chat settings', { exact: true }).click();
-      await expect(length.getByRole('radio', { name: range })).toBeChecked();
+      await page.getByText('Play style', { exact: true }).click();
+      await expect(length.getByRole('radio', { name: new RegExp(range) })).toBeChecked();
       await page.getByRole('tab', { name: 'UI / UX', exact: true }).click();
       await expect(page.getByRole('switch', { name: 'Auto-scroll while reading', exact: true })).not.toBeChecked();
       await expect(page.getByRole('slider', { name: /^Narration font size/ })).toHaveValue('28');

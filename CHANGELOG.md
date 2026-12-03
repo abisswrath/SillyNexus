@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.2.0 — play your way, any AI, automatic updates
+
+### Play styles
+
+- Five presets for different ways of roleplaying: **Director**, **Classic roleplay**, **Text adventure**, **Co-written novel** and **First person**, each fully adjustable.
+- New **Tense** setting (present or past) and a new way to play, **You write your character**: your text stays as written and is shown as part of the story, and the narrator continues with the world and the other characters without retelling or controlling your character.
+- Third-person play refers to your character by name, and the cast labels your character to match the perspective.
+- Default play style in **Settings → How you like to play**, a style picker and optional character name in **New story**, and a **Play style** section in each story's settings.
+- The composer hint and the empty-story hint follow the play style.
+- Story packages can set `tense` and the `own` protagonist control; packages that leave the style out use your default.
+
+### Any AI provider
+
+- First start shows **Connect your AI**: NanoGPT, OpenRouter, a model on this PC (Ollama, LM Studio, KoboldCpp, llama.cpp, text-generation-webui) or any OpenAI-compatible service, with a connection test and the provider's model list.
+- Keys for custom endpoints can be saved on the server (`CUSTOM_BASE_URL` / `CUSTOM_API_KEY`) and are sent only to that exact address. Local model servers work without a key.
+- Chapter summaries no longer use a NanoGPT-only model on other providers; they use the story's model unless you choose one.
+- The model browser hides NanoGPT's subscription filter for providers that have no subscription.
+- The Windows launcher no longer asks for a NanoGPT key.
+
+### Updates
+
+- The app checks this project's GitHub releases and shows a notice in the library when a new version is out. **Settings → Updates** shows your version, **Check now** and the release notes.
+- With the Windows launcher, **Install and restart** downloads the release, keeps your data, keys and stories, reinstalls components, rebuilds and reloads the page. Git checkouts are told to `git pull` instead.
+- `SILLYNEXUS_UPDATES=off` in `.env.local` turns the check off.
+
 ## 0.1.0 — first shared release
 
 The first version of SillyNexus prepared for other people to install and play.

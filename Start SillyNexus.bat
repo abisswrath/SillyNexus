@@ -26,6 +26,17 @@ if %NODE_MAJOR% LSS 24 (
   exit /b 1
 )
 
+rem Started from here, the app can install updates: it exits with code 75 and this loop restarts it.
+set "SILLYNEXUS_LAUNCHER=1"
+set "SN_OPENED="
+
+:run
+if exist ".update-pending" (
+  echo  Installing the update, this takes a minute...
+  call npm.cmd install --no-audit --no-fund
+  if errorlevel 1 ( echo  Install failed. & pause & exit /b 1 )
+  del ".update-pending"
+)
 if not exist "node_modules\" (
   echo  First run: installing components, this takes a minute...
   call npm.cmd install --no-audit --no-fund
@@ -36,7 +47,6 @@ echo  Preparing the app...
 call npx.cmd vite build --logLevel error
 if errorlevel 1 ( echo  Build failed. & pause & exit /b 1 )
 
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$f='.env.local'; if((Test-Path $f) -and (Select-String -Path $f -Pattern '^NANOGPT_API_KEY=.+' -Quiet)){exit}; Write-Host ''; $k=(Read-Host ' Paste your NanoGPT API key and press Enter (leave empty to skip)').Trim(); if($k){Add-Content -Path $f -Value ('NANOGPT_API_KEY='+$k); Write-Host ' Key saved on this PC.'}"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$d=[Environment]::GetFolderPath('Desktop'); $l=Join-Path $d 'SillyNexus.lnk'; if(-not (Test-Path $l)){$s=(New-Object -ComObject WScript.Shell).CreateShortcut($l); $s.TargetPath='%~f0'; $s.WorkingDirectory='%~dp0'; $s.Save(); Write-Host ' Desktop shortcut created.'}"
 set "SN_PORT=5173"
 if defined PORT set "SN_PORT=%PORT%"
@@ -50,8 +60,15 @@ echo.
 echo  SillyNexus is starting. Keep this window open while you play.
 echo  Close it to stop the app.
 echo.
-start "" cmd /c "timeout /t 2 >nul & start "" http://127.0.0.1:%SN_PORT%"
-call npm.cmd start
+if not defined SN_OPENED start "" cmd /c "timeout /t 2 >nul & start "" http://127.0.0.1:%SN_PORT%"
+set "SN_OPENED=1"
+node server/index.ts
+if errorlevel 75 if not errorlevel 76 (
+  echo.
+  echo  Update downloaded. Restarting SillyNexus...
+  echo.
+  goto run
+)
 echo.
 echo  SillyNexus stopped.
 pause

@@ -1,11 +1,13 @@
 ﻿# SillyNexus
 
-A local AI roleplay app for one player. You are both director and protagonist: write what your character does, or what should happen next, and an AI narrator continues the story in the second person.
+A local AI roleplay app for one player. Write what your character does, or what should happen next, and an AI narrator continues the story. Play the way you like: direct the scene, write your own character's posts while the AI plays the world, issue text-adventure commands or co-write a novel, in first, second or third person.
 
 ![The reader: narration on the left, the scene on the right, the composer at the bottom](docs/images/reader.jpg)
 
 - **Runs on your own PC.** The app is a small local server plus a web page. Your stories never leave your computer except as the text sent to the AI provider you choose.
-- **Bring your own AI.** Works with [NanoGPT](https://nano-gpt.com), [OpenRouter](https://openrouter.ai) or any OpenAI-compatible endpoint. You pay the provider directly; the app shows the cost of every reply when the provider reports it.
+- **Bring your own AI.** Works with [NanoGPT](https://nano-gpt.com), [OpenRouter](https://openrouter.ai), a model on your own PC (Ollama, LM Studio, KoboldCpp, llama.cpp…) or any OpenAI-compatible API. The first start walks you through connecting it. You pay the provider directly; the app shows the cost of every reply when the provider reports it.
+- **Your play style.** Presets for director play, classic roleplay, text adventures, co-written novels and first person, or fine-tune perspective, tense, who writes your character and reply length, per story.
+- **Updates itself.** The app tells you when a new release is out and installs it with one click.
 - **Stories are encrypted.** Each story has its own password and is encrypted in the browser before it is saved.
 - **Scenes with art.** One background and one character sprite per scene, picked automatically by an optional, cheap second model.
 - **Everything is editable.** Narrator prompts, reminders, cast, lore (codex), character sheets and dice. **Inspect request** shows exactly what is sent.
@@ -19,8 +21,8 @@ The interface is in English.
 1. Download the latest **SillyNexus ZIP** from the [Releases page](https://github.com/abisswrath/SillyNexus/releases) and unzip it into a folder of your own, such as `Documents\SillyNexus`.
 2. Double-click **`Start SillyNexus.bat`**.
    - The first run installs Node.js (if missing) and the app's components. It takes a few minutes.
-   - It asks for your NanoGPT API key. Paste it, or press Enter to skip it and add one later in **Settings**.
    - It creates a **SillyNexus** shortcut on your desktop and opens the app in your browser.
+   - **Connect your AI** appears in the library: pick your provider, paste a key if it needs one, test the connection and choose a model.
 3. Keep the black window open while you play. Close it to stop the app.
 
 The full walkthrough, including macOS/Linux, API keys and updating, is in **[docs/SETUP.md](docs/SETUP.md)**.
@@ -36,7 +38,8 @@ The full walkthrough, including macOS/Linux, API keys and updating, is in **[doc
 
 - Story text, images and exports are encrypted with the story's password (Argon2id + AES-256-GCM). The password lives only in the open tab. **A forgotten password cannot be recovered** unless you created a recovery key.
 - While you play, the open story's context is sent to your AI provider. That is how the narrator works. Read your provider's privacy policy.
-- API keys typed in **Settings** stay in memory. A key saved with **Save key on server** goes to the `.env.local` file on your PC and is never sent to the browser.
+- API keys typed in **Settings** stay in memory. A key you choose to remember is saved in the `.env.local` file on your PC and is never sent back to the browser.
+- Update checks ask GitHub for the latest release through the app's own server. Nothing about you or your stories is sent.
 - The **Test lab** is the exception: lab stories have no password and are stored readable on your PC, with full logs. Use it only for content you don't mind being readable.
 
 ## For developers
@@ -48,7 +51,7 @@ npm install
 npm run dev           # development server at http://127.0.0.1:5173
 npm run serve         # build + production server
 npm run check         # typecheck + unit tests + build
-npm run test:browser  # build + desktop/mobile browser tests (uses Microsoft Edge)
+npm run test:browser  # build + desktop/mobile browser tests (Microsoft Edge; SN_BROWSER_CHANNEL=chrome for Chrome)
 ```
 
 `PORT` changes the port. By default the server listens on `127.0.0.1` only. Configuration goes in `.env.local`; see `.env.example`. Never commit `.env.local`.

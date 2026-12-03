@@ -507,6 +507,7 @@ html[data-motion="reduced"] .fn-card, html[data-motion="reduced"] .toast, html[d
 /* Only a turn being written right now arrives with motion; saved history never animates on reload. */
 .reader .turn.pending-turn { animation: turn-in .42s var(--ease-out) both; }
 .reader .turn.pending-turn > .you { animation: bubble-in .36s var(--ease-out) both; transform-origin: 100% 100%; }
+.reader .turn > .you.authored { width: auto; max-width: 72ch; margin: 0 0 1.15em; padding: 2px 0 2px 14px; border: 0; border-left: 2px solid #8a6cc099; border-radius: 0; background: transparent; color: #e8dcf6; font: 400 var(--reading-font, 18px)/1.78 var(--sans); white-space: pre-wrap; animation: none; }
 @keyframes turn-in { from { opacity: 0; transform: translateY(14px); } }
 @keyframes bubble-in { from { opacity: 0; transform: translateX(18px) scale(.96); } }
 .reader .turn:not(.latest) .turn-foot { border-top-color: transparent; justify-content: flex-end; margin-top: 4px; }
@@ -628,6 +629,11 @@ html[data-motion="reduced"] .fn-card, html[data-motion="reduced"] .toast, html[d
 .choice-options { display: flex; gap: 7px; }
 .choice-options label { position: relative; flex: 1; text-align: center; padding: 11px 5px; font-size: 11px; line-height: 1.5; border: 1px solid #675079; border-radius: 7px; background: #21172e; cursor: pointer; }
 .choice-options label.selected { background: #4a355e; border-color: #d1abe9; color: var(--paper); }
+.play-presets { flex-wrap: wrap; }
+.play-presets label { flex: 1 1 calc(33% - 7px); min-width: 96px; font-size: 12px; }
+.play-style-summary { margin: 0; }
+.play-style-details > summary { cursor: pointer; color: var(--amber2); font-size: .85rem; padding: 4px 0; }
+.play-style-details[open] > summary { margin-bottom: 8px; }
 .choice-options input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .choice-options label:has(input:focus-visible) { outline: 2px solid var(--amber2); outline-offset: 3px; }
 .preference { padding: 6px 0 12px; border-bottom: 1px solid #51406477; }

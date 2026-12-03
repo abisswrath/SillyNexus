@@ -4,13 +4,34 @@ This guide assumes the app is running and connected to a provider ([setup guide]
 
 ## The idea
 
-You are the **director** and the **protagonist**. Write what your character does or says, or what should happen in the world ("the storm breaks"). The narrator turns it into prose in the second person ("you…") and plays everyone else. You can steer, rewind and edit at any moment.
+You play the protagonist; the AI narrator plays the world and everyone else. How you share the writing is up to you (see [Play styles](#play-styles)). You can steer, rewind and edit at any moment.
+
+## Play styles
+
+People roleplay in different ways, so each story has a **play style**. Pick one of the presets, then fine-tune it if you like:
+
+| Preset | How it plays | Viewpoint |
+| --- | --- | --- |
+| **Director** (default) | Say what your character does or what happens; the AI writes it as a full scene, without adding major choices for your character. | 2nd person ("you"), present tense |
+| **Classic roleplay** | You write your character's part as a post; the AI continues with the world and the other characters and never retells, controls or speaks for your character. | 3rd person, past tense |
+| **Text adventure** | Short commands ("open the door"); the AI writes only what you state and what happens next. Short replies. | 2nd person, present tense |
+| **Co-written novel** | The AI also plays your character and makes their choices; you steer the plot. Long replies. | 3rd person, past tense |
+| **First person** | The story is told through your character's eyes ("I"). You direct; the AI writes the scene. | 1st person, past tense |
+
+**Fine-tune** lets you set each part on its own:
+
+- **Perspective:** 1st person ("I"), 2nd person ("you") or 3rd person (your character's name).
+- **Tense:** present or past.
+- **Who writes your character:** *You direct, the AI writes it*; *You write your character* (your text stays as you wrote it and is shown as part of the story); *Only what you state*; or *The AI plays your character too*.
+- **Narration length:** short, medium or long.
+
+Set your usual style in **Settings → How you like to play**. New stories start with it, and so do imported story packages that do not choose a style themselves. Each story can change its own style at any time in **Story settings → Overview → Play style**; the change applies from the next reply.
 
 ## The library
 
 The library is the home screen. Each story is a book cover.
 
-- **New story** creates a story from a title, a premise and an optional opening.
+- **New story** creates a story from a title, a premise, a play style and an optional opening.
 - **Import a story…** (or drag a `.zip` or `.json` onto the page) adds a story package.
 - Click a cover, or **Unlock**, to open a story. **More** holds **Export**, **Duplicate**, password options and **Delete…**.
 - **Writing resources** hold optional tools: **Extra storyteller prompt**, **Saved protagonist** and **Write a story with another AI**.
@@ -19,12 +40,14 @@ The library is the home screen. Each story is a book cover.
 ## Your first story
 
 1. Click **New story**.
-2. **Title** and **Premise**: who you are, where the story starts and what is at stake. The premise is sent to the model with every reply, so keep the essentials there.
-3. **Opening text** (optional): your own first passage. Leave it empty and the narrator writes the opening.
-4. **AI background & foreground picker**: leave it on if you plan to add art (see [Art](#art-backgrounds-and-sprites)).
-5. **Password**: at least 12 characters. The story is encrypted with it.
+2. **Title** and **Premise**: who your character is, where the story starts and what is at stake. The premise is sent to the model with every reply, so keep the essentials there.
+3. **How do you want to play?**: pick a [play style](#play-styles). It starts on your default from **Settings**.
+4. **Your character's name** (optional): creates your character in the cast, which matters most in 3rd person.
+5. **Opening text** (optional): your own first passage. Leave it empty and the narrator writes the opening.
+6. **AI background & foreground picker**: leave it on if you plan to add art (see [Art](#art-backgrounds-and-sprites)).
+7. **Password**: at least 12 characters. The story is encrypted with it.
    - Tick **Also create a recovery key** if you might forget it, and store that key safely. Without it, **a forgotten password means the story is lost**.
-6. Click **Create story**.
+8. Click **Create story**.
 
 The password stays only in the open tab. Reloading the page, signing out or clicking **Lock** locks the story again.
 
@@ -42,13 +65,13 @@ Then **Lock**, **Models** (the model browser) and **Settings** (this story's set
 
 ### Writing a turn
 
-Type in **What do you do?** and press Enter (Shift+Enter adds a new line; you can turn Enter-to-send off in **UI / UX**).
+Type in the box at the bottom (its hint changes with your play style) and press Enter (Shift+Enter adds a new line; you can turn Enter-to-send off in **UI / UX**).
 
 - Write actions and intentions: *I search the captain's cabin.*
 - Write dialogue with quotes: *"Who saw her last?"* The **"** button inserts quotes, and the **✳** button inserts *emphasis*.
 - Direct the world: *A second ferry appears out of the fog.*
 
-The narrator writes your character's chosen actions, not new ones you didn't ask for. You can change that in **Story settings → Overview → Chat settings → Protagonist control**.
+What the narrator does with your text depends on **Who writes your character** in the story's [play style](#play-styles). By default it writes your character's chosen actions, not new ones you didn't ask for. With **You write your character**, write your character's part as you want it to read; the narrator continues from it.
 
 ### Composer buttons
 
@@ -82,7 +105,8 @@ Open **Settings** inside a story. The tabs:
 
 - **Connection:** this story's narrator model (**Browse models, prices & capabilities**) and provider route. **Next context** estimates the size of the next request; **Inspect request** shows the exact request and every past request with its usage.
 - **Custom prompts:** the **Storyteller** prompt (the narrator's rules and style), the per-turn **Reminder**. Everything the app sends to the model is here and editable.
-- **Chat settings:** **Protagonist control** (*Your direction*, *AI may act* or *Explicit actions*), **Perspective** (1st, 2nd or 3rd person), **Narration length** (1–2, 3–5 or 6–8 paragraphs), streaming and reasoning.
+- **Play style:** this story's [play style](#play-styles): preset, perspective, tense, who writes your character and narration length.
+- **Chat settings:** streaming, reasoning and temperature.
 - **Sheets & dice:** see [Sheets and dice](#sheets-and-dice).
 - **Memory:** chapters and summaries for long stories. See [Long stories](#long-stories).
 - **Protagonist & cast:** characters with name, role, appearance, personality and notes. Mark your character as **Protagonist (you)**. Characters marked present are in the scene.

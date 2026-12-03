@@ -2,7 +2,7 @@ import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { Catalog, CatalogResult } from '../core/models.ts';
 import type { MechanicsSettings, PlaySettings, PresentationSettings, Settings, Story } from '../core/types.ts';
-import { DEFAULT_MEDIA_MODEL, DEFAULT_PICKER_OUTPUT_LIMIT, DEFAULT_PRESENTATION, PICKER_OUTPUT_LIMITS, paragraphRange, defaultPlay, pickerOutputLimit } from '../core/defaults.ts';
+import { DEFAULT_MEDIA_MODEL, DEFAULT_PICKER_OUTPUT_LIMIT, DEFAULT_PRESENTATION, PICKER_OUTPUT_LIMITS, defaultPlay, pickerOutputLimit } from '../core/defaults.ts';
 import { isOpenRouter } from '../core/endpoint.ts';
 import { DEFAULT_MECHANICS_SETTINGS, defaultMechanics, toolCatalogue } from '../core/mechanics/index.ts';
 import { buildRequest, estimateTokens } from '../core/prompts.ts';
@@ -12,6 +12,8 @@ import { newCampaignJournal } from './SheetsPanel.tsx';
 import { ReasoningControls } from './ReasoningControls.tsx';
 import { ProviderPicker } from './ProviderPicker.tsx';
 import type { ProviderResult } from '../core/providers.ts';
+import { PlayStyleEditor } from './PlayStyleEditor.tsx';
+import { presetOf, styleOf } from '../core/playStyle.ts';
 
 type Tab = 'overview' | 'visuals' | 'gallery' | 'interface' | 'history' | 'connection';
 type Section = 'prompts' | 'memory' | 'cast' | 'codex';
@@ -199,14 +201,17 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
               <span>Next context <strong>{context === null ? 'unavailable' : `~${context.toLocaleString()} tokens`}</strong></span><span>Inspect request ›</span>
             </button>
             <p className="hint">Context is a characters-based estimate, not the provider's token count. Exact usage appears with each reply.</p>
+            <details className="settings-section">
+              <summary><span>Play style</span><span className="section-detail">{presetOf(styleOf(play))?.label ?? 'Custom'}</span></summary>
+              <div className="settings-section-body stack">
+                <PlayStyleEditor label="Start from a style" value={styleOf(play)} onChange={(style) => setPlay(style)} detailsOpen />
+                <p className="hint">Applies from the next reply. Earlier replies keep the style they were written in.</p>
+              </div>
+            </details>
             {accordion('prompts', 'Custom prompts', 'Storyteller & reminders')}
             <details className="settings-section">
               <summary>Chat settings</summary>
               <div className="settings-section-body stack">
-                <Choice label="Protagonist control" value={play.protagonistControl} options={[['directed', 'Your direction'], ['free', 'AI may act'], ['player', 'Explicit actions']]} onChange={(protagonistControl) => setPlay({ protagonistControl })} />
-                <p className="hint">The storyteller always writes the actions you request. "Your direction" adds natural dialogue and detail; "AI may act" also allows new decisions and active continuation.</p>
-                <Choice label="Perspective" value={play.perspective} options={[['first', '1st person'], ['second', '2nd person'], ['third', '3rd person']]} onChange={(perspective) => setPlay({ perspective })} />
-                <Choice label="Narration length (paragraphs)" value={play.responseLength} options={[['short', paragraphRange('short')], ['medium', paragraphRange('medium')], ['long', paragraphRange('long')]]} onChange={(responseLength) => setPlay({ responseLength })} />
                 <Toggle label="Stream responses" checked={play.streaming !== false} onChange={(streaming) => setPlay({ streaming })} hint="Read while the provider generates. If an endpoint rejects streaming, turn this off; failed requests are never silently retried." />
                 <ReasoningControls modelId={play.model || settings.model} endpoint={settings.baseUrl} model={catalog?.models.find((m) => m.id === (play.model || settings.model))} preference={play.reasoning} inherits={inheritsModel ? { preference: settings.reasoning } : undefined} onChange={(reasoning) => setPlay({ reasoning })} loadModels={loadModels} />
                 <div className="row">

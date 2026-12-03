@@ -15,6 +15,7 @@ import { statsFromRounds } from './stats.ts';
 import { backfillLedger, pricingOf, usdFromRaw } from './spend.ts';
 import { isReasoningEffort } from './reasoning.ts';
 import { providerIdValid } from './providers.ts';
+import { parsePlayStyle } from './playStyle.ts';
 import { parseMechanics, remapIds } from './mechanics/parse.ts';
 import { MechanicsHistoryError } from './mechanics/ledger.ts';
 import { parseReceipts, parseRolls, remapReceipt, remapRoll } from './mechanics/records.ts';
@@ -795,7 +796,8 @@ export function parsePlay(v: unknown): PlaySettings {
     temperature: str(r.temperature, 10),
     maxTokens: str(r.maxTokens, 10),
     perspective: r.perspective === 'first' || r.perspective === 'third' ? r.perspective : 'second',
-    protagonistControl: r.protagonistControl === 'free' || r.protagonistControl === 'player' ? r.protagonistControl : 'directed',
+    protagonistControl: r.protagonistControl === 'free' || r.protagonistControl === 'player' || r.protagonistControl === 'own' ? r.protagonistControl : 'directed',
+    ...(r.tense === 'past' || r.tense === 'present' ? { tense: r.tense } : {}),
     responseLength: r.responseLength === 'short' || r.responseLength === 'long' ? r.responseLength : 'medium',
     streaming: r.streaming !== false,
     ...(parseReasoning(r.reasoning) ? { reasoning: parseReasoning(r.reasoning) } : {}),
@@ -1149,6 +1151,7 @@ export function loadSettings(storage: StorageLike): Settings {
       motion: r.motion === 'reduced' || r.motion === 'full' ? r.motion : 'system',
       includeUsage: typeof r.includeUsage === 'boolean' ? r.includeUsage : preset !== 'custom',
       presentation: parsePresentation(r.presentation),
+      ...(r.playStyle ? { playStyle: parsePlayStyle(r.playStyle) } : {}),
     };
   } catch {
     return { ...DEFAULT_SETTINGS };

@@ -5,7 +5,7 @@ import { artworkAspectWarning, type ArtworkRole } from './artwork.ts';
 import { sniffImage, toBase64 } from './media.ts';
 import type { MediaExport } from './storage.ts';
 import { collectImagePaths, parseStoryImport, type ImagePath } from './storyImport.ts';
-import type { Story } from './types.ts';
+import type { PlayStyle, Story } from './types.ts';
 import { MAX_MEDIA_COUNT_V2, MAX_MEDIA_ITEM_BYTES, MAX_MEDIA_TOTAL_BYTES_V2 } from './vaultEnvelope.ts';
 import { openZip, ZipError, ZIP_MAX_ENTRY_BYTES, type ZipArchive, type ZipEntry } from './zipReader.ts';
 
@@ -45,6 +45,7 @@ export interface PackageStats {
 
 export interface PackageOptions {
   endpoint?: string;
+  playStyle?: PlayStyle;
   onProgress?: (p: PackageProgress) => void;
   codec?: ImageCodec;
   /** Defaults to the device's "Optimise uploaded images" preference. */
@@ -266,7 +267,7 @@ export async function readStoryPackage(file: Blob, opts: PackageOptions = {}): P
 
   // Path lookups in the document use the NFC spelling, so resolve through a normalising view of the map.
   const lookup: ReadonlyMap<string, string> = { get: (k: string) => ids.get(nfc(k)) } as unknown as ReadonlyMap<string, string>;
-  const parsed = parseStoryImport(text, lookup, opts.endpoint);
+  const parsed = parseStoryImport(text, lookup, opts.endpoint, opts.playStyle);
   if (!parsed.ok) errors.push(...parsed.errors);
   if (!parsed.ok && parsed.errors.length === 0) errors.push(parsed.reason);
   if (errors.length) return failL(PACKAGE_PROBLEMS, errors);

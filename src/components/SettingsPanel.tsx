@@ -6,10 +6,13 @@ import { ReasoningControls } from './ReasoningControls.tsx';
 import type { Catalog, CatalogResult } from '../core/models.ts';
 import type { ProviderResult } from '../core/providers.ts';
 import { useState } from 'react';
+import type { ReactNode } from 'react';
 import { saveServerKey, saveManagementKey, type ServerKeyProvider } from '../api.ts';
 import { OPENROUTER_DELAY_NOTE, fmtUsd } from '../core/balance.ts';
 import type { BalanceState, OpenRouterBalanceState } from '../core/balance.ts';
 import { SA_NOTE, fmtSA, fmtSABalance } from '../core/spend.ts';
+import { PlayStyleEditor } from './PlayStyleEditor.tsx';
+import { DEFAULT_PLAY_STYLE } from '../core/playStyle.ts';
 
 const money = fmtSABalance;
 
@@ -123,6 +126,8 @@ function BalanceCard({ state, onRefresh }: { state: BalanceState; onRefresh: () 
 }
 
 interface Props {
+  /** The Updates card, owned by the app because the library notice shares its state. */
+  updatesCard?: ReactNode;
   settings: Settings;
   setSettings: (s: Settings) => void;
   apiKey: string;
@@ -131,6 +136,9 @@ interface Props {
   setServerKey: (v: boolean) => void;
   openRouterKey: boolean;
   setOpenRouterKey: (v: boolean) => void;
+  /** Endpoint with a key saved on the server for a custom provider. */
+  customKeyUrl?: string | null;
+  setCustomKeyUrl?: (v: string | null) => void;
   balance: BalanceState;
   onRefreshBalance: () => void;
   openRouterManagementKey: boolean;
@@ -165,18 +173,19 @@ const presetOf = (url: string): Settings['preset'] => {
   return isOpenRouter(v) ? 'openrouter' : 'custom';
 };
 
-export function SettingsPanel({ settings, setSettings, apiKey, setApiKey, serverKey, setServerKey, openRouterKey, setOpenRouterKey, balance, onRefreshBalance, openRouterManagementKey, setOpenRouterManagementKey, orBalance, onRefreshOrBalance, onManagementKeyChanged, clearData, sync, onSyncNow, onLogout, loadModels, loadProviders, catalog }: Props) {
+export function SettingsPanel({ updatesCard, settings, setSettings, apiKey, setApiKey, serverKey, setServerKey, openRouterKey, setOpenRouterKey, customKeyUrl = null, setCustomKeyUrl = () => {}, balance, onRefreshBalance, openRouterManagementKey, setOpenRouterManagementKey, orBalance, onRefreshOrBalance, onManagementKeyChanged, clearData, sync, onSyncNow, onLogout, loadModels, loadProviders, catalog }: Props) {
   const [keyBusy, setKeyBusy] = useState(false);
   const [keyMsg, setKeyMsg] = useState('');
   const ep = validateEndpoint(settings.baseUrl);
   const onOpenRouter = ep.ok && isOpenRouter(ep.url);
   const onNanoKeyHost = ep.ok && localKeyApplies(ep.url);
-  // Custom endpoints keep the original behaviour: the button saves the NanoGPT key.
-  const target: ServerKeyProvider = onOpenRouter ? 'openrouter' : 'nanogpt';
-  const targetName = target === 'openrouter' ? 'OpenRouter' : 'NanoGPT';
-  const targetSaved = target === 'openrouter' ? openRouterKey : serverKey;
-  const setTargetSaved = target === 'openrouter' ? setOpenRouterKey : setServerKey;
-  const usingSaved = (onOpenRouter && openRouterKey) || (onNanoKeyHost && serverKey);
+  // Each provider has its own saved key; a custom key belongs to exactly one endpoint URL.
+  const target: ServerKeyProvider = onOpenRouter ? 'openrouter' : onNanoKeyHost ? 'nanogpt' : 'custom';
+  const targetName = target === 'openrouter' ? 'OpenRouter' : target === 'nanogpt' ? 'NanoGPT' : 'endpoint';
+  const customHere = ep.ok && customKeyUrl === ep.url;
+  const targetSaved = target === 'openrouter' ? openRouterKey : target === 'nanogpt' ? serverKey : customHere;
+  const setTargetSaved = (v: boolean) => (target === 'openrouter' ? setOpenRouterKey(v) : target === 'nanogpt' ? setServerKey(v) : setCustomKeyUrl(v && ep.ok ? ep.url : null));
+  const usingSaved = (onOpenRouter && openRouterKey) || (onNanoKeyHost && serverKey) || customHere;
   const change = (p: Partial<Settings>, endpointChanged = false) => {
     if (endpointChanged) setApiKey('');
     setSettings({ ...settings, ...(endpointChanged ? { provider: undefined, reasoning: undefined } : {}), ...p });
@@ -247,14 +256,23 @@ export function SettingsPanel({ settings, setSettings, apiKey, setApiKey, server
             <button type="button" className="ghost" onClick={() => setApiKey('')}>{usingSaved ? 'Clear temporary key and use the saved one' : 'Clear temporary key'}</button>
           </div>
         )}
-        {serverKey && (
+        {target === 'custom' && (
+          <p className="muted" role="status">
+            {customHere
+              ? 'A key saved on the server for this endpoint will be used when this is blank; a key typed here overrides it.'
+              : customKeyUrl
+                ? `A key is saved on the server for ${customKeyUrl}. It is only used for that exact endpoint.`
+                : 'Many local model servers (Ollama, LM Studio, KoboldCpp, llama.cpp) need no key: leave it blank. For a hosted service, paste its key here and save it on the server.'}
+          </p>
+        )}
+        {serverKey && target !== 'custom' && (
           <p className="muted" role="status">
             {onNanoKeyHost
               ? 'A NanoGPT key saved on the server (.env.local) will be used when this is blank; a key typed here overrides it. It has not been checked with NanoGPT.'
               : 'A NanoGPT key is saved on the server, but it is only used for NanoGPT endpoints.'}
           </p>
         )}
-        {openRouterKey && (
+        {openRouterKey && target !== 'custom' && (
           <p className="muted" role="status">
             {onOpenRouter
               ? 'An OpenRouter key saved on the server (.env.local) will be used when this is blank; a key typed here overrides it. It has not been checked with OpenRouter.'
@@ -264,11 +282,11 @@ export function SettingsPanel({ settings, setSettings, apiKey, setApiKey, server
         <div className="row">
           <button
             type="button"
-            disabled={keyBusy || apiKey.trim().length < 8}
+            disabled={keyBusy || apiKey.trim().length < 8 || !ep.ok}
             onClick={async () => {
               setKeyBusy(true);
               const replaced = targetSaved;
-              const r = await saveServerKey(apiKey.trim(), target);
+              const r = await saveServerKey(apiKey.trim(), target, ep.ok ? ep.url : undefined);
               setKeyBusy(false);
               if (r.ok) {
                 setApiKey('');
@@ -316,6 +334,12 @@ export function SettingsPanel({ settings, setSettings, apiKey, setApiKey, server
                 </section>
       {settings.preset === 'nanogpt' && <BalanceCard state={balance} onRefresh={onRefreshBalance} />}
       {settings.preset === 'openrouter' && <OpenRouterBalanceCard state={orBalance} saved={openRouterManagementKey} setSaved={setOpenRouterManagementKey} onRefresh={onRefreshOrBalance} onKeyChanged={onManagementKeyChanged} />}
+      <section className="card stack" aria-labelledby="play-style-heading">
+        <h3 id="play-style-heading">How you like to play</h3>
+        <p className="hint">The play style for new stories, and for story packages that leave it out. Each story can change it later in Story settings → Overview → Play style.</p>
+        <PlayStyleEditor label="Default play style" value={settings.playStyle ?? DEFAULT_PLAY_STYLE} onChange={(playStyle) => change({ playStyle })} />
+      </section>
+      {updatesCard}
       <section className="card stack" aria-labelledby="sync-heading">
         <h3 id="sync-heading">Sync and access</h3>
         <p className="muted">

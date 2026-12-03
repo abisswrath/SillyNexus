@@ -401,7 +401,9 @@ export interface PlaySettings {
   temperature: string;
   maxTokens: string;
   perspective: 'first' | 'second' | 'third';
-  protagonistControl: 'directed' | 'free' | 'player';
+  protagonistControl: 'directed' | 'free' | 'player' | 'own';
+  /** Narration tense; absent means present (stories saved before play styles). */
+  tense?: 'present' | 'past';
   responseLength: 'short' | 'medium' | 'long';
   media: MediaPickerSettings;
   streaming?: boolean;
@@ -779,7 +781,12 @@ export interface Settings {
   reasoning?: ReasoningPreference;
   /** Which built-in defaults this settings object has adopted. */
   defaultsVersion?: number;
+  /** How new stories are played, and the default for package fields a story package leaves out. */
+  playStyle?: PlayStyle;
 }
+
+/** The part of PlaySettings that describes how the user likes to roleplay. */
+export type PlayStyle = Pick<PlaySettings, 'perspective' | 'protagonistControl' | 'responseLength'> & { tense: 'present' | 'past' };
 
 export interface ToolCall {
   id: string;

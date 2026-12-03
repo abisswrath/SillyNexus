@@ -31,6 +31,8 @@ import { bufferedToolCalls, CompletionProtocolError, isWireToolCall } from '../s
 import { DEGENERATE_MESSAGE, DegenerateOutputError, checkComplete } from '../src/core/runaway.ts';
 import type { GenerateErr, GenerateFrame, GenerationAccounting } from '../src/core/types.ts';
 import { isReasoningEffort } from '../src/core/reasoning.ts';
+import type { createUpdater } from './update.ts';
+export type Updater = ReturnType<typeof createUpdater>;
 
 export interface AppOptions {
   distDir?: string;
@@ -63,6 +65,16 @@ export interface AppOptions {
   loginLimiter?: RateLimiter;
   /** Persists a NanoGPT key saved from the app (undefined removes it). Enables /api/server-key when set. */
   persistServerKey?: (key: string | undefined) => Promise<void>;
+  /** Key from CUSTOM_API_KEY / .env.local for one other OpenAI-compatible endpoint. Sent only to exactly customBaseUrl, and only when the client sends no key. */
+  customApiKey?: string;
+  /** The normalized endpoint (CUSTOM_BASE_URL) the custom key belongs to. */
+  customBaseUrl?: string;
+  /** Self-update from GitHub releases; the update routes are disabled when unset. */
+  updater?: Updater;
+  /** The running app version, reported by /api/health. */
+  version?: string;
+  /** Persists a custom endpoint and its key (undefined removes both). Enables /api/server-key?provider=custom. */
+  persistCustomKey?: (key: string | undefined, baseUrl: string | undefined) => Promise<void>;
   /** Key from OPENROUTER_API_KEY / .env.local (user-directed). Only sent to https://openrouter.ai, and only when the client sends no key. */
   openRouterApiKey?: string;
   /** Test-only override of the hosts the OpenRouter key may go to (also lifts the https requirement). */
@@ -149,8 +161,66 @@ async function balanceRoute(req: IncomingMessage, res: ServerResponse, opts: App
   });
 }
 
+/** The saved custom key applies only to the exact endpoint it was saved with. */
+export function customKeyApplies(url: string, opts: Pick<AppOptions, 'customApiKey' | 'customBaseUrl'>): boolean {
+  if (!opts.customApiKey || !opts.customBaseUrl) return false;
+  const saved = validateEndpoint(opts.customBaseUrl);
+  return saved.ok && saved.url === url;
+}
+
+async function customKeyRoute(req: IncomingMessage, res: ServerResponse, opts: AppOptions, store: LibraryStore | null): Promise<void> {
+  const persist = opts.persistCustomKey;
+  if (!persist) return fail(res, 404, 'bad_request', 'Saving a key is not enabled on this server.');
+  if (req.method !== 'PUT' && req.method !== 'DELETE') return fail(res, 405, 'bad_request', 'Use PUT or DELETE.');
+  if (!originAllowed(req, opts)) return fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+  if (!opts.passphrase && !isLoopback(clientIp(req))) return fail(res, 403, 'forbidden', 'Set a passphrase to manage the key from another device.');
+  if (req.method === 'DELETE') {
+    await persist(undefined, undefined);
+    opts.customApiKey = undefined;
+    opts.customBaseUrl = undefined;
+    return send(res, 200, { ok: true, customKeyUrl: null });
+  }
+  const ct = (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
+  if (ct !== 'application/json') return fail(res, 415, 'unsupported_media_type', 'Content-Type must be application/json.');
+  const text = await readBody(req, 16 * 1024);
+  let body: { apiKey?: unknown; baseUrl?: unknown } = {};
+  try { body = text === null ? {} : (JSON.parse(text) as typeof body); } catch { body = {}; }
+  const ep = typeof body.baseUrl === 'string' ? validateEndpoint(body.baseUrl) : { ok: false as const, reason: 'An endpoint URL is required.' };
+  if (!ep.ok) return fail(res, 400, 'invalid_endpoint', ep.reason);
+  if (localKeyApplies(ep.url, opts.serverKeyHosts, !opts.serverKeyHosts) || isOpenRouter(ep.url, opts.openRouterKeyHosts, !opts.openRouterKeyHosts)) {
+    return fail(res, 400, 'invalid_endpoint', 'Choose the NanoGPT or OpenRouter provider to save a key for that service.');
+  }
+  const key = body.apiKey;
+  if (typeof key !== 'string' || !SERVER_KEY.test(key.trim())) return fail(res, 400, 'invalid_key', 'That does not look like an API key.');
+  const k = key.trim();
+  if (isPassphrase(opts, k)) return fail(res, 400, 'invalid_key', PASSPHRASE_AS_KEY);
+  await persist(k, ep.url);
+  opts.customApiKey = k;
+  opts.customBaseUrl = ep.url;
+  store?.addSecret(k);
+  send(res, 200, { ok: true, customKeyUrl: ep.url });
+}
+
+async function updateRoute(req: IncomingMessage, res: ServerResponse, opts: AppOptions): Promise<void> {
+  const updater = opts.updater;
+  if (!updater) return fail(res, 404, 'bad_request', 'Updates are turned off on this server.');
+  if (req.method === 'GET') {
+    if (!readAllowed(req, opts)) return fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+    const force = new URL(req.url ?? '/', 'http://x').searchParams.get('force') === '1';
+    const r = await updater.check(force);
+    return r.ok ? send(res, 200, r) : fail(res, 502, r.code, r.message);
+  }
+  if (req.method !== 'POST') return fail(res, 405, 'bad_request', 'Use GET or POST.');
+  if (!originAllowed(req, opts)) return fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+  // Without a passphrase only this machine may install an update.
+  if (!opts.passphrase && !isLoopback(clientIp(req))) return fail(res, 403, 'forbidden', 'Set a passphrase to install updates from another device.');
+  const r = await updater.install();
+  return r.ok ? send(res, 200, r) : fail(res, r.code === 'update_unavailable' ? 409 : 500, r.code, r.message);
+}
+
 async function serverKeyRoute(req: IncomingMessage, res: ServerResponse, opts: AppOptions, store: LibraryStore | null): Promise<void> {
   const provider = new URL(req.url ?? '/', 'http://x').searchParams.get('provider');
+  if (provider === 'custom') return customKeyRoute(req, res, opts, store);
   const management = provider === 'openrouter-management';
   const openRouter = provider === 'openrouter';
   const persist = management ? opts.persistOpenRouterManagementKey : openRouter ? opts.persistOpenRouterKey : opts.persistServerKey;
@@ -377,6 +447,8 @@ async function modelsRoute(req: IncomingMessage, res: ServerResponse, opts: AppO
     serverKeyHosts: opts.serverKeyHosts,
     openRouterApiKey: isPassphrase(opts, opts.openRouterApiKey) ? undefined : opts.openRouterApiKey,
     openRouterKeyHosts: opts.openRouterKeyHosts,
+    customApiKey: isPassphrase(opts, opts.customApiKey) ? undefined : opts.customApiKey,
+    customBaseUrl: opts.customBaseUrl,
     timeoutMs: opts.upstreamTimeoutMs,
   }, ac.signal);
   if (!res.destroyed) send(res, result.ok ? 200 : result.code === 'invalid_endpoint' ? 400 : 502, result);
@@ -439,7 +511,8 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
   const useLocal = !typed && !!opts.serverApiKey && localKeyApplies(ep.url, opts.serverKeyHosts, !opts.serverKeyHosts);
   const openRouter = isOpenRouter(ep.url, opts.openRouterKeyHosts, !opts.openRouterKeyHosts);
   const useOpenRouter = !typed && !useLocal && !!opts.openRouterApiKey && openRouter;
-  const key = useLocal ? opts.serverApiKey! : useOpenRouter ? opts.openRouterApiKey! : typed;
+  const useCustom = !typed && !useLocal && !useOpenRouter && customKeyApplies(ep.url, opts);
+  const key = useLocal ? opts.serverApiKey! : useOpenRouter ? opts.openRouterApiKey! : useCustom ? opts.customApiKey! : typed;
   if (isPassphrase(opts, key)) return fail(res, 400, 'invalid_key', PASSPHRASE_AS_KEY);
   // OpenRouter rejects a request without a key; say so before anything is sent. Management and NanoGPT keys never stand in.
   if (openRouter && !key) return fail(res, 400, 'no_key', 'No OpenRouter API key is available. Enter or save your regular OpenRouter API key in Connection; a management key cannot send requests.');
@@ -627,7 +700,7 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
   } finally {
     clearTimeout(timer);
     clearTimeout(capTimer);
-    if (cap && tag && opts.dataDir) await finishCapture(opts.dataDir, tag, cap, { url, body: bodyText }, requestId, [key, opts.passphrase ?? '', opts.serverApiKey ?? '', opts.openRouterApiKey ?? '', opts.openRouterManagementKey ?? '']);
+    if (cap && tag && opts.dataDir) await finishCapture(opts.dataDir, tag, cap, { url, body: bodyText }, requestId, [key, opts.passphrase ?? '', opts.serverApiKey ?? '', opts.openRouterApiKey ?? '', opts.openRouterManagementKey ?? '', opts.customApiKey ?? '']);
   }
 }
 
@@ -859,7 +932,7 @@ export function createApp(opts: AppOptions = {}): Server {
   const sessions = new SessionStore();
   const limiter = opts.loginLimiter ?? new RateLimiter();
   const store = opts.dataDir
-    ? new LibraryStore(opts.dataDir, opts.maxStoryBytes ?? DEFAULT_MAX_STORY_BYTES, [opts.serverApiKey, opts.openRouterApiKey, opts.openRouterManagementKey], { maxMediaBytes: opts.maxMediaBytes, mediaGraceMs: opts.mediaGraceMs })
+    ? new LibraryStore(opts.dataDir, opts.maxStoryBytes ?? DEFAULT_MAX_STORY_BYTES, [opts.serverApiKey, opts.openRouterApiKey, opts.openRouterManagementKey, opts.customApiKey], { maxMediaBytes: opts.maxMediaBytes, mediaGraceMs: opts.mediaGraceMs })
     : null;
   const auth = opts.passphrase ? 'required' : 'none';
   const credits = createCreditsClient(() => opts.openRouterCreditsOrigin ?? OPENROUTER_CREDITS_ORIGIN, opts.upstreamTimeoutMs ?? 15_000);
@@ -870,7 +943,7 @@ export function createApp(opts: AppOptions = {}): Server {
         const path = (req.url ?? '/').split('?')[0] ?? '/';
         if (path === '/api/health' && req.method === 'GET') {
           const authed = !opts.passphrase || sessions.verify(readCookie(req, SESSION_COOKIE));
-          return send(res, 200, { ok: true, serverKey: !!opts.serverApiKey, openRouterKey: !!opts.openRouterApiKey, openRouterManagementKey: !!opts.openRouterManagementKey, auth, ...(opts.passphrase ? { session: authed } : {}) });
+          return send(res, 200, { ok: true, version: opts.version ?? null, updates: !!opts.updater, serverKey: !!opts.serverApiKey, openRouterKey: !!opts.openRouterApiKey, customKeyUrl: opts.customApiKey && opts.customBaseUrl ? opts.customBaseUrl : null, openRouterManagementKey: !!opts.openRouterManagementKey, auth, ...(opts.passphrase ? { session: authed } : {}) });
         }
         if (path === '/api/login') {
           if (req.method !== 'POST') return fail(res, 405, 'bad_request', 'Use POST.');
@@ -894,6 +967,7 @@ export function createApp(opts: AppOptions = {}): Server {
         if (path === '/api/balance') return await balanceRoute(req, res, opts);
         if (path === '/api/openrouter-balance') return await creditsRoute(req, res, opts, credits);
         if (path === '/api/server-key') return await serverKeyRoute(req, res, opts, store);
+        if (path === '/api/update') return await updateRoute(req, res, opts);
         if ((path === '/api/extra-prompt' || path === '/api/saved-protagonist') && opts.dataDir) {
           const dataDir = opts.dataDir;
           return await protectedPresetRoute(req, res, { dataDir, send, fail, readBody, readAllowed: (r) => readAllowed(r, opts), originAllowed: (r) => originAllowed(r, opts) },

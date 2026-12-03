@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Story } from '../core/types.ts';
+import type { ReactNode } from 'react';
+import type { PlayStyle, Story } from '../core/types.ts';
+import { PlayStyleEditor } from './PlayStyleEditor.tsx';
+import { DEFAULT_PLAY_STYLE } from '../core/playStyle.ts';
 import { MAX_IMPORT_BYTES } from '../core/storage.ts';
 import { isEnvelopeText, MAX_BUNDLE_BYTES } from '../core/vaultEnvelope.ts';
 import type { ConflictCopy, ConflictPreview, VaultController, VaultEntry, VaultResult, VaultSnapshot } from '../core/vaultTypes.ts';
@@ -24,7 +27,11 @@ export interface StoriesProps {
   snap: VaultSnapshot;
   endpoint: string;
   controller: VaultController;
-  buildStory: (title: string, premise: string, opening: string, media: boolean) => Story;
+  buildStory: (title: string, premise: string, opening: string, media: boolean, style?: PlayStyle, protagonist?: string) => Story;
+  /** The user's default play style, preselected for a new story. */
+  playStyle?: PlayStyle;
+  /** Shown above the shelf, e.g. the first-run connection card. */
+  intro?: ReactNode;
   /** A protected story was opened or created; the host may close the panel. */
   onOpened: () => void;
   showRecoveryKey: (key: string, label: string) => void;
@@ -62,6 +69,8 @@ export function StoriesPanel(p: StoriesProps) {
   const [premise, setPremise] = useState('');
   const [opening, setOpening] = useState('');
   const [media, setMedia] = useState(true);
+  const [style, setStyle] = useState<PlayStyle>(p.playStyle ?? DEFAULT_PLAY_STYLE);
+  const [hero, setHero] = useState('');
   const [secret, setSecret] = useState({ ...emptySecret });
   const [creating, setCreating] = useState(false);
   const [extra, setExtra] = useState<ExtraChoice>(noExtra);
@@ -123,7 +132,7 @@ export function StoriesPanel(p: StoriesProps) {
     }
     try {
       const { parseStoryImport } = await import('../core/storyImport.ts');
-      const r = parseStoryImport(text, undefined, p.endpoint);
+      const r = parseStoryImport(text, undefined, p.endpoint, p.playStyle);
       if (!r.ok) { setMsg(r.reason); return setNotes(r.errors); }
       setMsg(null);
       setDialog({ kind: 'package', prepared: { stories: r.stories, media: r.media, warnings: r.warnings } });
@@ -135,7 +144,7 @@ export function StoriesPanel(p: StoriesProps) {
   const create = async () => {
     setCreating(true);
     setCreateError(null);
-    const built = p.buildStory(title.trim() || 'Untitled story', premise, opening, media);
+    const built = p.buildStory(title.trim() || 'Untitled story', premise, opening, media, style, protagonist.on ? '' : hero);
     let story = built;
     if (extra.on) {
       try {
@@ -156,7 +165,7 @@ export function StoriesPanel(p: StoriesProps) {
     const r = await c.create({ story, password: secret.password, recovery: secret.recovery, open: true });
     setCreating(false);
     if (!r.ok) return setCreateError(r.message);
-    setTitle(''); setPremise(''); setOpening(''); setSecret({ ...emptySecret }); setExtra(noExtra); setProtagonist(noProtagonist); setNewOpen(false);
+    setTitle(''); setPremise(''); setOpening(''); setHero(''); setStyle(p.playStyle ?? DEFAULT_PLAY_STYLE); setSecret({ ...emptySecret }); setExtra(noExtra); setProtagonist(noProtagonist); setNewOpen(false);
     if (r.value.recoveryKey) p.showRecoveryKey(r.value.recoveryKey, `It unlocks “${story.title}”.`);
     p.onOpened();
   };
@@ -186,8 +195,10 @@ export function StoriesPanel(p: StoriesProps) {
     <form className="stack card" onSubmit={(e) => { e.preventDefault(); void create(); }}>
       <h3>New story</h3>
       <Field label="Title"><input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} /></Field>
-      <Field label="Premise" hint="Who you are, where the story starts, and what is at stake. This is sent to the model."><textarea rows={4} value={premise} onChange={(e) => setPremise(e.target.value)} /></Field>
+      <Field label="Premise" hint="Who your character is, where the story starts, and what is at stake. This is sent to the model."><textarea rows={4} value={premise} onChange={(e) => setPremise(e.target.value)} /></Field>
       <Field label="Opening text (optional)" hint="Your own first passage. Leave empty to ask the narrator to open the scene."><textarea rows={3} value={opening} onChange={(e) => setOpening(e.target.value)} /></Field>
+      <PlayStyleEditor label="How do you want to play?" value={style} onChange={setStyle} />
+      {!protagonist.on && <Field label="Your character’s name (optional)" hint="Adds your character to the cast so the narrator knows who you play. Useful in first or third person. Add details later in Protagonist & cast."><input value={hero} maxLength={120} onChange={(e) => setHero(e.target.value)} /></Field>}
       <label className="switch">
         <input type="checkbox" checked={media} onChange={(e) => setMedia(e.target.checked)} />
         <span>AI background &amp; foreground picker</span>
@@ -227,6 +238,7 @@ export function StoriesPanel(p: StoriesProps) {
           Protected stories need a secure connection: HTTPS, or this computer's localhost. This page was opened over an insecure address, so creating, unlocking and importing are disabled.
         </p>
       )}
+      {p.intro}
       <header className="library-head">
         <div className="library-heading">
           <h2 className="library-title">Library</h2>
@@ -471,6 +483,7 @@ export function StoriesPanel(p: StoriesProps) {
       {dialog?.kind === 'package' && (
         <ImportPackageDialog
           endpoint={p.endpoint}
+          playStyle={p.playStyle}
           file={dialog.file}
           prepared={dialog.prepared}
           onClose={close}

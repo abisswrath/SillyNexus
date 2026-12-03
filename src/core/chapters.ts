@@ -1,5 +1,6 @@
 import type { Chapter, ChatBody, GenerateResponse, MemorySettings, Story, Turn } from './types.ts';
-import { COMPRESSION_LABELS, PROMPT_FOR_LEVEL, RESERVED_TURNS, defaultMemory } from './defaults.ts';
+import { COMPRESSION_LABELS, DEFAULT_SUMMARY_MODEL, PROMPT_FOR_LEVEL, RESERVED_TURNS, defaultMemory } from './defaults.ts';
+import { localKeyApplies } from './endpoint.ts';
 import { codexOf, fnv1a, liveFrom, render, stableCodex, summaryTurnsText } from './prompts.ts';
 import { mechanicsOn } from './mechanics/index.ts';
 import { captureEvidence } from './mechanics/chapterEvidence.ts';
@@ -19,6 +20,16 @@ export const SUMMARY_TIMEOUT_MS = 120_000;
 export interface Block { from: number; to: number }
 
 export const memoryOf = (story: Story): MemorySettings => story.memory ?? defaultMemory();
+
+/**
+ * The built-in summary model is a NanoGPT model. On any other endpoint an untouched default falls back to the
+ * story's own narration model, so chapters work with every provider without a NanoGPT-only ID.
+ */
+export function summaryModel(story: Story, endpoint: string, fallbackModel = ''): string {
+  const own = memoryOf(story).model.trim();
+  if (own === DEFAULT_SUMMARY_MODEL && !localKeyApplies(endpoint)) return story.play?.model.trim() || fallbackModel.trim();
+  return own;
+}
 
 export interface Plan {
   frozen: number;
@@ -78,9 +89,9 @@ export const blockLabel = (b: Block): string => `turns ${b.from + 1}–${b.to}`;
 
 export type SummaryBuild = { ok: true; body: ChatBody; evidence?: ReturnType<typeof captureEvidence> } | { ok: false; reason: string };
 
-export function buildChapterRequest(story: Story, block: Block, previousChapter: string | Pick<Chapter, 'summary' | 'mechanicsEvidence'>, endpoint: string, includeUsage: boolean): SummaryBuild {
+export function buildChapterRequest(story: Story, block: Block, previousChapter: string | Pick<Chapter, 'summary' | 'mechanicsEvidence'>, endpoint: string, includeUsage: boolean, fallbackModel = ''): SummaryBuild {
   const m = memoryOf(story);
-  const model = m.model.trim();
+  const model = summaryModel(story, endpoint, fallbackModel);
   if (!model) return { ok: false, reason: 'Choose a summary model in the Memory panel first.' };
   const reasoning = reasoningParameters(m.reasoning, model, endpoint);
   if (!reasoning.ok) return { ok: false, reason: reasoning.reason };
@@ -126,6 +137,8 @@ export interface RunDeps {
   onProgress?: (index: number, total: number, block: Block) => void;
   onSent?: (label: string, body: ChatBody, response: GenerateResponse) => void;
   timeoutMs?: number;
+  /** The connection's default narration model, used when the summary default does not apply to this endpoint. */
+  fallbackModel?: string;
 }
 
 export interface RunResult {
@@ -151,7 +164,7 @@ export async function packageBlocks(story: Story, blocks: Block[], endpoint: str
       const applied = t.receipts?.filter((r) => r.ok).length ?? 0;
       return { turnId: t.id, version: t.swipeIndex ?? 0, applied, rejected: (t.receipts?.length ?? 0) - applied };
     }) : undefined;
-    const built = buildChapterRequest(story, block, previous ?? '', endpoint, deps.includeUsage);
+    const built = buildChapterRequest(story, block, previous ?? '', endpoint, deps.includeUsage, deps.fallbackModel);
     if (!built.ok) return { done, requests, error: built.reason };
     deps.onProgress?.(i, blocks.length, block);
     const ac = new AbortController();

@@ -211,6 +211,8 @@ export function ModelPicker({ selected, onSelect, load, onClose, onCatalog }: Mo
   const filterCount = activeFilterCount(f);
   const dirty = filterCount > 0 || f.query.trim() !== '';
   const cat = state.phase === 'ready' ? state.catalog : null;
+  // Only providers that report subscription coverage (NanoGPT) get the Subscription collection.
+  const hasSubscription = !!cat?.models.some((m) => m.subscriptionIncluded !== null);
 
   useEffect(() => {
     if (keyboardMove.current) {
@@ -261,7 +263,7 @@ export function ModelPicker({ selected, onSelect, load, onClose, onCatalog }: Mo
         <div className="mp-tabs" role="group" aria-label="Model collections">
           <button type="button" aria-pressed={!f.favoritesOnly && !f.subscriptionOnly} onClick={() => update({ favoritesOnly: false, subscriptionOnly: false })}>All models</button>
           <button type="button" aria-pressed={f.favoritesOnly} onClick={() => update({ favoritesOnly: true, subscriptionOnly: false })}>Favorites</button>
-          <button type="button" aria-pressed={f.subscriptionOnly} onClick={() => update({ subscriptionOnly: true, favoritesOnly: false })}>Subscription</button>
+          {(hasSubscription || f.subscriptionOnly) && <button type="button" aria-pressed={f.subscriptionOnly} onClick={() => update({ subscriptionOnly: true, favoritesOnly: false })}>Subscription</button>}
         </div>
         <div className="mp-search-row">
           <input className="mp-search" type="search" aria-label="Search models" aria-controls={listId}

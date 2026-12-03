@@ -6,20 +6,21 @@ This guide takes you from download to your first reply. It takes about ten minut
 
 - A Windows, macOS or Linux computer. The one-click launcher is for Windows; the other systems use two terminal commands.
 - [Node.js](https://nodejs.org) 24 or newer. The Windows launcher installs it for you.
-- An account and API key with an AI provider. SillyNexus does not include or resell any model.
+- An AI model to talk to: an account with an AI provider, or a model running on your own PC. SillyNexus does not include or resell any model.
 - A modern browser: Edge, Chrome, Firefox or Safari.
 
-## 1. Get an API key
+## 1. Choose where your AI runs
 
-You pay the provider for what you use. Pick one:
+SillyNexus works with any OpenAI-compatible chat API. Pick one:
 
 | Provider | Why | Where to get a key |
 | --- | --- | --- |
 | **NanoGPT** (default) | Many models, including uncensored roleplay models, with optional subscription and pay-as-you-go pricing. | Create an account at [nano-gpt.com](https://nano-gpt.com), add credit or a subscription, then create an API key in your account settings. |
 | **OpenRouter** | Large catalogue, prices in USD. | Create an account at [openrouter.ai](https://openrouter.ai), add credit, then create a key at [openrouter.ai/keys](https://openrouter.ai/keys). |
-| **Custom** | Any OpenAI-compatible endpoint, including a local model server. | Whatever your server uses. Remote endpoints must use HTTPS; `http://` works only for `localhost`. |
+| **A model on your PC** | Free and private, if your computer can run the model. | No key needed. Install [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai), KoboldCpp, llama.cpp or text-generation-webui, download a model and start its server. |
+| **Another service** | OpenAI, DeepSeek, Mistral, Groq, Together, xAI or any other OpenAI-compatible API. | Create a key in your account on that service. Remote endpoints must use HTTPS; `http://` works only on this PC. |
 
-Treat the key like a password. Anyone with it can spend your credit.
+Treat a key like a password. Anyone with it can spend your credit.
 
 ## 2. Install and start
 
@@ -31,7 +32,6 @@ Treat the key like a password. Anyone with it can spend your credit.
    - If Windows shows **"Windows protected your PC"**, click **More info → Run anyway**. Windows shows that for every downloaded script.
    - If Node.js is missing, it is installed with `winget`. Accept the prompt if Windows asks.
    - The first run downloads the app's components (`npm install`). This takes one to three minutes.
-   - It asks: *Paste your NanoGPT API key and press Enter*. Paste the key (right-click pastes in that window) or press Enter to skip. The key is saved in `.env.local` in the app folder, on this PC only.
    - It creates a **SillyNexus** shortcut on the desktop.
 4. Your browser opens at `http://127.0.0.1:5173`.
 
@@ -48,17 +48,22 @@ npm run serve
 
 Open `http://127.0.0.1:5173`. Next time, `npm start` is enough unless you updated the app (then use `npm run serve` again, which rebuilds it).
 
-To save an API key permanently, copy `.env.example` to `.env.local` and fill in `NANOGPT_API_KEY=` or `OPENROUTER_API_KEY=`. You can also do it from the app (next step).
+To save an API key permanently, copy `.env.example` to `.env.local` and fill in `NANOGPT_API_KEY=`, `OPENROUTER_API_KEY=`, or `CUSTOM_BASE_URL=` with `CUSTOM_API_KEY=`. You can also do it from the app (next step).
 
-## 3. Connect the app to your provider
+## 3. Connect the app to your AI
 
-Open **Settings** (top right of the library).
+The first time you open the app, the library shows **Connect your AI**:
 
-1. **Provider:** choose **NanoGPT**, **OpenRouter** or **Custom OpenAI-compatible**. The endpoint URL is filled in for you.
-2. **API key:** paste your key.
-   - Typed here, the key lives only in this tab and is gone when you reload.
-   - Click **Save NanoGPT key on server (permanent)** (or the OpenRouter equivalent) to store it in `.env.local` on your PC. The browser never receives it back.
-3. **Model ID:** the default narrator is a NanoGPT model. You can type any model ID here, but it is easier to browse: open a story and use **Models** in the header. The model browser shows prices, context size and capabilities, with filters.
+1. Pick **NanoGPT**, **OpenRouter**, **A model on this PC** or **Another service**. For the last two, buttons fill in the usual address (Ollama, LM Studio, KoboldCpp, llama.cpp, text-generation-webui; OpenAI, DeepSeek, Mistral, Groq, Together, xAI), or type your own.
+2. Paste your API key, if the provider needs one. Leave **Remember the key on this computer** on to save it in `.env.local` on your PC (the browser never receives it back), or turn it off to keep it only in this tab until you reload.
+3. Click **Test connection & list models**, then choose a model from the list (start typing to filter it) or type any model ID.
+4. Click **Use this connection**.
+
+**Set up later** hides the card. You can change everything at any time in **Settings** (top right of the library):
+
+1. **Provider:** **NanoGPT**, **OpenRouter** or **Custom OpenAI-compatible** (any other endpoint, including a local model server). The endpoint URL is filled in for the first two.
+2. **API key:** typed here, the key lives only in this tab. **Save key on server (permanent)** stores it in `.env.local` for the provider or endpoint shown. A key saved for a custom endpoint is sent only to that exact address.
+3. **Model ID:** type any model ID, or browse: open a story and use **Models** in the header. The model browser lists whatever the provider offers, with prices, context size and capabilities when the provider reports them.
 4. **NanoGPT balance** / **OpenRouter account balance** shows your remaining credit once a key is set.
 
 Every story can override the model in **Story settings → Overview → Connection**. The **AI media picker** (which chooses scene art) has its own, usually cheaper, model in **Story settings → Visuals**.
@@ -82,11 +87,19 @@ Always open the app at the same address. `http://127.0.0.1:5173` and `http://loc
 
 ## Updating
 
+SillyNexus checks this project's GitHub releases and shows **SillyNexus x.y.z is available** in the library when there is a new version. **Settings → Updates** shows your version and has **Check now**.
+
+**From the app (Windows launcher):** click **Install x.y.z and restart**. The app downloads the release from GitHub, replaces its own files (your `data` folder, `.env.local` and stories are kept), and restarts: the black window installs components and rebuilds, which can take a few minutes, then the page reloads by itself. If it does not come back, look at the black window for an error. Installing from another device needs a passphrase (see [remote access](REMOTE_ACCESS.md)).
+
+**By hand** (macOS, Linux, or if the app cannot install it):
+
 1. Close the SillyNexus window.
 2. Download the new release ZIP and unzip it **over your existing folder**, replacing files. Do not delete `data` or `.env.local`.
-3. Start the app again. The launcher rebuilds it automatically.
+3. Start the app again: the Windows launcher rebuilds it automatically; elsewhere run `npm install` and `npm run serve`.
 
-If you cloned the repository instead: `git pull`, then `npm install`, then start as usual.
+If you cloned the repository: `git pull`, then `npm install`, then start as usual. The app tells you about new releases but never overwrites a Git checkout.
+
+To stop the app from contacting GitHub at all, add `SILLYNEXUS_UPDATES=off` to `.env.local`. To keep checking but hide the library notice, turn off **Check automatically** in **Settings → Updates**.
 
 ## Uninstalling
 
@@ -104,6 +117,8 @@ If you cloned the repository instead: `git pull`, then `npm install`, then start
 | Port 5173 is already in use | Add `PORT=5180` (or another free port) to `.env.local`, then open that port instead. |
 | *401* / *invalid API key* | Check the key in **Settings**, or save it again. Keys typed in Settings are cleared on reload. |
 | *Model not found* or an empty reply | The model ID may be wrong or retired. Pick a model from the **Models** browser. |
+| A model on this PC does not answer | Start Ollama, LM Studio or your model server first, check the address and port in **Settings**, and load a model in it. |
+| An update does not install | The black window shows what failed. You can always update by hand (see **Updating**). |
 | A reply is very slow | Some models "reason" before writing. Turn reasoning off or lower its effort in **Settings → Narration defaults** or in the story's connection settings. |
 | I forgot a story password | It cannot be recovered. Only a recovery key created with the story can open it. |
 

@@ -16,7 +16,8 @@ export default defineConfig({
   outputDir: process.env.SILLYNEXUS_TEST_OUTPUT ?? join(tmpdir(), `sillynexus-browser-results-${process.pid}`),
   use: {
     baseURL: `http://127.0.0.1:${port}`,
-    channel: 'msedge',
+    // SN_BROWSER_CHANNEL=chrome runs the suite where Microsoft Edge is not installed.
+    channel: process.env.SN_BROWSER_CHANNEL ?? 'msedge',
     screenshot: 'only-on-failure',
     trace: 'retain-on-failure',
   },
