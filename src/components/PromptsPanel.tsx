@@ -4,8 +4,8 @@ import { estimateTokens } from '../core/prompts.ts';
 import { Field } from './common.tsx';
 
 type Update = (f: (s: Story) => Story) => void;
-const ORDER: Array<keyof Prompts> = ['system', 'narrator', 'control', 'reminder', 'context', 'characters', 'codex', 'mechanics', 'mechanicsTools', 'diceDm', 'diceRules', 'dicePlayer', 'memory', 'turn', 'state', 'mechanicsState', 'mechanicsRolls', 'opening', 'advance', 'continue', 'retry', 'mechanicsFinal', 'summary', 'summaryHigh', 'summaryDetailed', 'mechanicsRecord'];
-const ROWS: Partial<Record<keyof Prompts, number>> = { system: 12, narrator: 10, context: 6, state: 4, mechanics: 4, mechanicsTools: 8, mechanicsState: 3, summary: 5, summaryHigh: 5, summaryDetailed: 5 };
+const ORDER: Array<keyof Prompts> = ['system', 'narrator', 'avoid', 'control', 'reminder', 'context', 'characters', 'codex', 'mechanics', 'mechanicsTools', 'diceDm', 'diceRules', 'dicePlayer', 'memory', 'turn', 'state', 'mechanicsState', 'mechanicsRolls', 'opening', 'advance', 'continue', 'retry', 'mechanicsFinal', 'summary', 'summaryHigh', 'summaryDetailed', 'mechanicsRecord'];
+const ROWS: Partial<Record<keyof Prompts, number>> = { system: 12, narrator: 10, avoid: 8, context: 6, state: 4, mechanics: 4, mechanicsTools: 8, mechanicsState: 3, summary: 5, summaryHigh: 5, summaryDetailed: 5 };
 
 export function PromptsPanel({ story, update }: { story: Story; update: Update }) {
   return (

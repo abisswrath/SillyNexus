@@ -4,6 +4,7 @@ import { CODEX_CATEGORIES } from '../core/types.ts';
 import { newId } from '../core/ids.ts';
 import { uniqueSlug } from '../core/factory.ts';
 import { Field } from './common.tsx';
+import { cleanKeys, MAX_KEYS } from '../core/lore.ts';
 
 type Update = (f: (s: Story) => Story) => void;
 
@@ -17,7 +18,7 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
   return (
     <div className="stack">
       <p className="note">
-        Pinned entries always travel in the cached system prompt. Unpinned entries with keywords are injected automatically only when those words appear in recent turns (zero extra API calls).
+        Entries are reference text you write and edit. Pinned entries are sent to the narrator in full with every request. An unpinned entry with trigger words is sent once, with the message that mentions one of them (yours or the latest reply), and stays in the story history from then on; it is sent again only after that part of the story leaves the context. Other entries stay here for you.
       </p>
       <div className="row tight">
         <input type="search" aria-label="Search the codex" placeholder="Search titles and text" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -46,8 +47,7 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
             <details key={e.id} className="codex-entry" open={open === e.id} onToggle={(ev) => (ev.currentTarget.open ? setOpen(e.id) : open === e.id && setOpen(null))}>
               <summary>
                 <span className="codex-title">{e.title || 'Untitled'}</span>
-                {e.pinned && <span className="tag">pinned</span>}
-                {!e.pinned && !!e.keywords?.length && <span className="tag ai">lorebook · {e.keywords.length}</span>}
+                {e.pinned ? <span className="tag">pinned</span> : e.keywords?.length ? <span className="tag">keywords</span> : null}
                 <span className="desc">{e.description}</span>
               </summary>
               <div className="stack">
@@ -63,17 +63,8 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
                   <input className="mono" value={e.slug} maxLength={60} onChange={(ev) => set(e.id, { slug: ev.target.value.toLowerCase().replace(/[^\w-]/g, '-') })} />
                 </Field>
                 <Field label="Note" hint="A short label for this list. It is not sent to the narrator."><input value={e.description} maxLength={240} onChange={(ev) => set(e.id, { description: ev.target.value })} /></Field>
-                <Field label="Keywords (optional, comma-separated)" hint="When unpinned, this entry activates automatically whenever any keyword appears in the last 3 turns or your input.">
-                  <input
-                    value={(e.keywords ?? []).join(', ')}
-                    placeholder="e.g. iron guild, archivist, ember gate"
-                    onChange={(ev) => {
-                      const kws = ev.target.value.split(',').map((k) => k.trim()).filter(Boolean).slice(0, 20);
-                      set(e.id, { keywords: kws.length ? kws : undefined });
-                    }}
-                  />
-                </Field>
                 <Field label="Content"><textarea rows={6} value={e.content} onChange={(ev) => set(e.id, { content: ev.target.value })} /></Field>
+                {!e.pinned && <KeysField keys={e.keywords ?? []} onChange={(keywords) => set(e.id, { keywords })} />}
                 <div className="row tight wrap">
                   <label className="check"><input type="checkbox" checked={e.pinned} onChange={(ev) => set(e.id, { pinned: ev.target.checked })} /> Pinned (sent in full)</label>
                 </div>
@@ -84,5 +75,20 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
         </section>
       ))}
     </div>
+  );
+}
+
+/** Comma-separated trigger words. The typed text stays as is while editing; the cleaned list is saved. */
+function KeysField({ keys, onChange }: { keys: string[]; onChange: (keys: string[]) => void }) {
+  const [draft, setDraft] = useState(keys.join(', '));
+  return (
+    <Field label="Trigger words" hint={`Comma-separated, up to ${MAX_KEYS}. Whole words, any capitalisation. Without any, the entry is only sent when pinned.`}>
+      <input
+        value={draft}
+        placeholder="e.g. Marrow Quay, the Lantern Guild"
+        onChange={(ev) => { setDraft(ev.target.value); onChange(cleanKeys(ev.target.value)); }}
+        onBlur={() => setDraft(cleanKeys(draft).join(', '))}
+      />
+    </Field>
   );
 }

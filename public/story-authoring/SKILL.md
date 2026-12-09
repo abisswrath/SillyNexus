@@ -47,7 +47,7 @@ Preserve the source: characters, personalities, setting, narrative tone, plot an
 - Important relationships are written naturally, in the profiles (`personality`, `notes`), in the premise, or in a codex entry. There is no relationship tracker.
 - Do not turn every narrative event into a persistent record. Narration already holds what happened; history goes in `opening` or `turns`, and long earlier history goes in the premise or a codex entry.
 - Do not add dice, stats, levels, quests or clocks that the original lacks.
-- If the source relies on something SillyNexus cannot do (scripts, lorebook triggers, macros), convert its *intent* into plain text (prompts, codex, profiles) and tell the user what was not carried over.
+- If the source relies on something SillyNexus cannot do (scripts, macros, regex or recursive lorebook rules), convert its *intent* into plain text (prompts, codex, profiles) and tell the user what was not carried over.
 
 ## 4. Document shape and limits
 
@@ -66,8 +66,8 @@ The outer object requires `format`, `version` and `story`; its optional `$schema
 | `scene` | `time`: `dusk`/`night`/`dawn`/`storm`; `scenery`: `harbor`/`woods`/`rooftops`/`hall`. Unknown sky words (≤40) warn and fall back. `background` (≤80) and `foreground` (≤120) must resolve to labels in their own galleries (labels themselves ≤80), not paths or cast names; omit for no selected image. This is visual setup, not narration context: put plot-relevant details in the prose. |
 | `cast` | ≤40 characters (sections 7 and 8) |
 | `turns` | 1..2000 history items `{kind?: "opening"\|"action", input?: ≤20000, narration: 1..100000}`; omit rather than sending `[]`. No runtime `continue` kind in a package (section 9). |
-| `codex` | ≤500 `{slug ≤60, title ≤200, description ≤300, content ≤20000, category, writable, origin author/ai, pinned, revealed}`; categories: lore, character, location, faction, item, event, rule, record, quest, creature, ability (section 8) |
-| `play` | model ≤200, temperature ≤10 chars, maxTokens ≤10 chars, perspective first/second/third, tense present/past, protagonistControl directed/own/free/player, responseLength short/medium/long, streaming, media {enabled, model ≤200, prompt ≤20000, turnTemplate ≤10000} (section 11) |
+| `codex` | ≤500 `{slug ≤60, title ≤200, description ≤300, content ≤20000, category, writable, origin author/ai, pinned, revealed, keywords ≤20×60}`; categories: lore, character, location, faction, item, event, rule, record, quest, creature, ability (section 8) |
+| `play` | model ≤200, temperature ≤10 chars, maxTokens ≤10 chars, perspective first/second/third, tense present/past, language ≤60 chars, protagonistControl directed/own/free/player, responseLength short/medium/long, streaming, media {enabled, model ≤200, prompt ≤20000, turnTemplate ≤10000} (section 11) |
 | `cover`, `coverPrompt` | Optional story cover file path (1..240); optional art prompt (≤2000) documents how it was made but is not saved. |
 | `backgrounds` | ≤200 `{label ≤80, image path, prompt? ≤2000}` (section 10) |
 | `foregrounds` | ≤200 `{label ≤80, image path, character? ≤120, prompt? ≤2000}` (section 10) |
@@ -115,6 +115,7 @@ Omit `prompts`, or individual keys, to keep the app defaults. An authored overri
 |---|---|---|
 | `system` | Start of the system message: universal principles. | — |
 | `narrator` | System, after `system`: this story's voice, style and rules. | — |
+| `avoid` | System, after `narrator`: phrases, words and habits the narrator avoids. Leave it out to keep the app's list; an empty string sends nothing. | — |
 | `control` | System: viewpoint, protagonist control, prose length, tone, System notices and the pace of player-led scenes. | `{{perspective}}` `{{protagonistControl}}` `{{responseLength}}` (text chosen by `play`) |
 | `context` | System: story context. | `{{title}}` `{{premise}}` |
 | `characters` | System: each current character profile, without an edit history. | `{{profiles}}` |
@@ -133,7 +134,7 @@ Omit `prompts`, or individual keys, to keep the app defaults. An authored overri
 
 The image picker has its own prompts (section 10).
 
-**Pace, tone and endings.** Give the player the action they chose and its immediate consequence. Arriving at the guild can put an offer on the table; accepting it, buying supplies and leaving are separate decisions unless the player asked for that sequence. Leave an answerable moment in the fiction, not an options menu. More paragraphs mean more detail, not more plot. In a romantic or intimate exchange, let a gesture or line carry into another turn instead of summarizing the encounter. Respect a pause, a boundary or a natural change of subject without requiring the player to type an end command. The default tone is anime/light-novel and follows events. To change the tone without losing these pacing rules, use `prompts.narrator` or retain them in a custom `control`.
+**Pace, tone and endings.** Give the player the action they chose and its immediate consequence. Arriving at the guild can put an offer on the table; accepting it, buying supplies and leaving are separate decisions unless the player asked for that sequence. Leave an answerable moment in the fiction, not an options menu. More paragraphs mean more detail, not more plot. In a romantic or intimate exchange, let a gesture or line carry into another turn instead of summarizing the encounter. Respect a pause, a boundary or a natural change of subject without requiring the player to type an end command. The default tone follows the premise and the moment: plain in everyday scenes, epic when the stakes earn it, never edgy by default. To give a story a set tone (for example anime or noir), write it in `prompts.narrator` or the premise; keep a custom `control` only if you also keep its pacing rules.
 
 **How replies display.** The reader renders a small Markdown subset in every reply, so the storyteller prompt may ask for it:
 
@@ -192,7 +193,7 @@ To ship game rules with a package, write them in a codex entry or in `prompts.na
 
 Older packages may carry `rpg`, `tools`, `cast[].sheet`, `prompts.rpg`, `prompts.functionsFirst` or `prompts.finalRound`. These are **ignored with a warning** and retained only as inert legacy data. They do not initialize live sheets. New unrecognized fields such as `story.mechanics` are **rejected**, not quietly imported. Neither mechanism is an authoring shortcut.
 
-Packages cannot install custom functions, scripts, plugins, lorebook triggers, regex scripts, macros, vector memory, group-chat engines, image-generation backends or connection profiles.
+Packages cannot install custom functions, scripts, plugins, regex scripts, macros, vector memory, group-chat engines, image-generation backends or connection profiles.
 
 ## 8. Cast and codex
 
@@ -202,11 +203,12 @@ Packages cannot install custom functions, scripts, plugins, lorebook triggers, r
 
 **Codex:** lore and rules you want kept as reference. Each entry has a `title` (required), an optional `slug` (derived from the title, unique), a short `description`, `content` and a `category`, plus these flags:
 
-- `pinned` (default false): the narrator receives pinned content as reference. Only pinned entries reach it through the codex; reserve pinning for what it needs to know throughout play.
-- `revealed` (default true): `false` marks a secret entry. It reaches the model only while pinned.
+- `pinned` (default false): the narrator receives pinned content with every request. Reserve pinning for what it needs to know throughout play.
+- `keywords` (optional, up to 20 trigger words of at most 60 characters): an unpinned entry with keywords is sent once, with the message whose text (the player's input or the latest reply) mentions one of them as a whole word, any capitalisation. It then stays in that turn's history and is sent again only after that turn leaves the context. Use keywords for places, factions, people and items that matter only when they come up.
+- `revealed` (default true): `false` marks a secret entry. It reaches the model only while pinned; keywords never send it.
 - `writable` and `origin` are kept as legacy data; the narrator never edits the codex.
 
-Only pinned entries reach the model, so a large codex stays cheap.
+Only pinned entries and entries whose keywords were mentioned reach the model, so a large codex stays cheap. A SillyTavern lorebook or a card's `character_book` maps to unpinned entries with `keywords`; constant entries map to pinned ones.
 
 ## 9. First messages and prior history: choose one start
 
@@ -317,6 +319,7 @@ Images are files inside the package, referenced by a relative path (1..240 chara
 
 - `model`: a model id for this story, as listed in the app's model browser; empty uses the user's Settings. `temperature` and `maxTokens` are strings ("0.8", "900"); empty uses Settings.
 - `perspective`: `second`, `first` or `third`. `tense`: `present` or `past`.
+- `language`: the language the narrator writes in, as a name (`"Spanish (Spain)"`, `"Japanese"`). Set it when the openings and prompts are written in that language; leave it out for English stories, so each player can choose.
 - `protagonistControl`:
   - `directed`: the narrator fully writes the actions, dialogue and thoughts the user directs, without major choices beyond them.
   - `own`: the user writes their character's part of the story; the narrator continues from it with the world and other characters and never retells or writes the protagonist.

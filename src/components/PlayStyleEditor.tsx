@@ -1,7 +1,8 @@
 import { useId } from 'react';
 import type { PlayStyle } from '../core/types.ts';
-import { CONTROL_OPTIONS, LENGTH_OPTIONS, PERSPECTIVE_OPTIONS, PLAY_PRESETS, TENSE_OPTIONS, presetOf } from '../core/playStyle.ts';
+import { CONTROL_OPTIONS, LANGUAGE_SUGGESTIONS, LENGTH_OPTIONS, PERSPECTIVE_OPTIONS, PLAY_PRESETS, TENSE_OPTIONS, cleanLanguage, presetOf } from '../core/playStyle.ts';
 import { paragraphRange } from '../core/defaults.ts';
+import { Field } from './common.tsx';
 
 function Radios<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: readonly (readonly [T, string])[]; onChange: (v: T) => void }) {
   const id = useId();
@@ -31,6 +32,7 @@ export function PlayStyleEditor({ value, onChange, detailsOpen = false, label = 
   label?: string;
 }) {
   const id = useId();
+  const languages = useId();
   const preset = presetOf(value);
   const control = CONTROL_OPTIONS.find((c) => c.value === value.protagonistControl) ?? CONTROL_OPTIONS[0]!;
   const set = (patch: Partial<PlayStyle>) => onChange({ ...value, ...patch });
@@ -41,7 +43,7 @@ export function PlayStyleEditor({ value, onChange, detailsOpen = false, label = 
         <div className="choice-options play-presets">
           {PLAY_PRESETS.map((p) => (
             <label key={p.id} className={preset?.id === p.id ? 'selected' : ''}>
-              <input type="radio" name={id} value={p.id} checked={preset?.id === p.id} onChange={() => onChange(p.style)} />
+              <input type="radio" name={id} value={p.id} checked={preset?.id === p.id} onChange={() => onChange({ ...p.style, ...(value.language ? { language: value.language } : {}) })} />
               {p.label}
             </label>
           ))}
@@ -49,6 +51,20 @@ export function PlayStyleEditor({ value, onChange, detailsOpen = false, label = 
         </div>
       </fieldset>
       <p className="hint play-style-summary">{preset ? preset.summary : `${control.label}. ${control.hint}`}</p>
+      <Field label="Story language" hint="The narrator writes in this language, whatever language you type in. Pick one or type any other.">
+        <input
+          list={languages}
+          value={value.language ?? ''}
+          maxLength={60}
+          spellCheck={false}
+          placeholder="Model’s choice (usually English)"
+          onChange={(e) => {
+            const { language: _previous, ...rest } = value;
+            onChange(cleanLanguage(e.target.value) ? { ...rest, language: e.target.value } : rest);
+          }}
+        />
+      </Field>
+      <datalist id={languages}>{LANGUAGE_SUGGESTIONS.map((l) => <option key={l} value={l} />)}</datalist>
       <details className="play-style-details" open={detailsOpen || undefined}>
         <summary>Fine-tune</summary>
         <div className="stack">

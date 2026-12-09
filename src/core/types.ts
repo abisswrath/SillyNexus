@@ -381,7 +381,10 @@ export interface CodexEntry {
   origin: 'author' | 'ai';
   pinned: boolean;
   revealed: boolean;
-  /** Optional case-insensitive keywords that auto-inject this entry when mentioned in recent turns (no extra LLM call). */
+  /**
+   * Trigger words. An unpinned entry with keywords joins the message that mentions one of them (the player's text or
+   * the latest reply) and stays in that turn's history; it is sent again only after that turn leaves the context.
+   */
   keywords?: string[];
 }
 
@@ -433,6 +436,8 @@ export interface Prompts {
   system: string;
   /** The Storyteller prompt: style, pacing and presentation. */
   narrator: string;
+  /** Phrases, words and patterns the narrator avoids; cached system section after the Storyteller prompt. */
+  avoid: string;
   context: string;
   turn: string;
   opening: string;
@@ -504,6 +509,8 @@ export interface PlaySettings {
   /** Narration tense; absent means present (stories saved before play styles). */
   tense?: 'present' | 'past';
   responseLength: 'short' | 'medium' | 'long';
+  /** Language the story is written in ("Spanish (Spain)"); absent or empty leaves it to the model. */
+  language?: string;
   media: MediaPickerSettings;
   streaming?: boolean;
   reasoning?: ReasoningPreference;
@@ -765,6 +772,8 @@ export interface Turn {
   receipts?: MechReceipt[];
   /** SN-034 rolls the player made in the app before sending; part of the input, shared by every alternative. */
   playerRolls?: DiceResult[];
+  /** Keyword-lore blocks sent with this turn's input, exactly as sent (see core/lore.ts). */
+  lore?: string[];
 }
 
 export interface Background {
@@ -891,7 +900,7 @@ export interface Settings {
 }
 
 /** The part of PlaySettings that describes how the user likes to roleplay. */
-export type PlayStyle = Pick<PlaySettings, 'perspective' | 'protagonistControl' | 'responseLength'> & { tense: 'present' | 'past' };
+export type PlayStyle = Pick<PlaySettings, 'perspective' | 'protagonistControl' | 'responseLength' | 'language'> & { tense: 'present' | 'past' };
 
 export interface ToolCall {
   id: string;

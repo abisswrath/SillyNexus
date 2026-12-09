@@ -301,6 +301,8 @@ export function StorylineCreator({
     const cleanedDraft: StudioDraft = {
       ...draft,
       openings: draft.openings.filter((o) => o.narration.trim().length > 0),
+      // "Leave blank for always-on": an entry without keywords is pinned, or it would never reach the narrator.
+      codex: draft.codex.map((e) => (e.keywords?.length ? e : { ...e, pinned: true })),
     };
     const story = buildStoryFromStudio(cleanedDraft, {
       endpoint: settings.baseUrl,
@@ -326,7 +328,7 @@ export function StorylineCreator({
   const tPremise = estTokens(draft.premise);
   const tSystem = estTokens(draft.narratorPrompt);
   const tCast = estTokens(draft.cast.map((c) => `${c.name} ${c.role} ${c.appearance} ${c.personality} ${c.notes}`).join('\n'));
-  const tCodexAlways = estTokens(draft.codex.filter((e) => !e.keywords?.length).map((e) => `${e.title} ${e.content}`).join('\n'));
+  const tCodexAlways = estTokens(draft.codex.filter((e) => e.pinned || !e.keywords?.length).map((e) => `${e.title} ${e.content}`).join('\n'));
   const tOpening = estTokens(curOpening.narration);
   const totalTokens = tPremise + tSystem + tCast + tCodexAlways + tOpening;
 
@@ -812,7 +814,7 @@ export function StorylineCreator({
             <div className="iz-row-head">
               <div>
                 <h3>Keyword Lorebook ({draft.codex.length})</h3>
-                <p className="hint">Entries with keywords are only injected into the prompt when those words appear in recent turns — saving tokens every turn.</p>
+                <p className="hint">Entries with keywords are sent once, with the message that mentions one of them, and then stay in the story history. Entries without keywords are always sent.</p>
               </div>
               <button
                 type="button"

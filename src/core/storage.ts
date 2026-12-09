@@ -7,7 +7,7 @@ import type {
 import { CODEX_CATEGORIES, COMPRESSION_LEVELS, MAX_CHAPTER_EVIDENCE, MAX_OPENINGS, MAX_POLICIES, OPENING_TITLE_MAX } from './types.ts';
 import type { DiceRollView, MemorySettings } from './types.ts';
 import { LEGACY_SUMMARY, SN029_CODEX, SN029_MEDIA_PROMPT, SN029_SYSTEM_PROMPT, SN030_PREV_STORYTELLER, SN030_PREV_SYSTEM, SN035_REMINDER, SN039_MECHANICS_RECORD, SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_CHARACTERS, SN051_MECHANICS, SN051_MECHANICS_TOOLS, defaultMemory } from './defaults.ts';
-import { DEFAULTS_VERSION, DEFAULT_MEDIA_MODEL, DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, LEGACY_CONTROL, LEGACY_MEDIA_PROMPT, LEGACY_MEDIA_TURN, LEGACY_NARRATOR, LEGACY_OPENING, LEGACY_REMINDER, SN006_NARRATOR, SN021_REMINDER, SN046_CONTROL, PRE_PACING_ADVANCE, PRE_PACING_CONTROL, PRE_PACING_EXTEND, PRE_PACING_REMINDER, PRE_PACING_STORYTELLER, defaultPlay, validPickerLimit } from './defaults.ts';
+import { DEFAULTS_VERSION, DEFAULT_MEDIA_MODEL, DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, LEGACY_CONTROL, LEGACY_MEDIA_PROMPT, LEGACY_MEDIA_TURN, LEGACY_NARRATOR, LEGACY_OPENING, LEGACY_REMINDER, SN006_NARRATOR, SN021_REMINDER, SN046_CONTROL, PRE_PACING_ADVANCE, PRE_PACING_CONTROL, PRE_PACING_EXTEND, PRE_PACING_REMINDER, PRE_PACING_STORYTELLER, SN060_CONTROL, SN060_REMINDER, SN060_STORYTELLER, defaultPlay, validPickerLimit } from './defaults.ts';
 import { SCENERIES, TIMES } from './scene.ts';
 import { newId } from './ids.ts';
 import { GALLERY_LABEL_MAX, MAX_BACKGROUNDS, MAX_CAST, MAX_FOREGROUNDS, defaultRpg, emptySheet, slugify } from './factory.ts';
@@ -15,7 +15,8 @@ import { statsFromRounds } from './stats.ts';
 import { backfillLedger, pricingOf, usdFromRaw } from './spend.ts';
 import { isReasoningEffort } from './reasoning.ts';
 import { allowedServiceTier, providerIdValid, providerKind } from './providers.ts';
-import { parsePlayStyle } from './playStyle.ts';
+import { cleanLanguage, parsePlayStyle } from './playStyle.ts';
+import { cleanKeys, MAX_LORE_PER_TURN } from './lore.ts';
 import { parseMechanics, remapIds } from './mechanics/parse.ts';
 import { MechanicsHistoryError } from './mechanics/ledger.ts';
 import { parseReceipts, parseRolls, remapReceipt, remapRoll } from './mechanics/records.ts';
@@ -112,11 +113,11 @@ function parsePrompts(v: unknown, version: number): Prompts {
   const out = {} as Prompts;
   for (const k of Object.keys(DEFAULT_PROMPTS) as (keyof Prompts)[]) out[k] = txt(r[k], DEFAULT_PROMPTS[k]);
   if (version < 2) out.context = migrateContext(out.context);
-  out.narrator = upgradeLegacy(out.narrator, [LEGACY_NARRATOR, SN006_NARRATOR, SN030_PREV_STORYTELLER, PRE_PACING_STORYTELLER], DEFAULT_PROMPTS.narrator);
+  out.narrator = upgradeLegacy(out.narrator, [LEGACY_NARRATOR, SN006_NARRATOR, SN030_PREV_STORYTELLER, PRE_PACING_STORYTELLER, SN060_STORYTELLER], DEFAULT_PROMPTS.narrator);
   out.summary = upgradeLegacy(out.summary, LEGACY_SUMMARY, DEFAULT_PROMPTS.summary);
-  out.reminder = upgradeLegacy(out.reminder, [LEGACY_REMINDER, SN021_REMINDER, SN035_REMINDER, PRE_PACING_REMINDER], DEFAULT_PROMPTS.reminder);
+  out.reminder = upgradeLegacy(out.reminder, [LEGACY_REMINDER, SN021_REMINDER, SN035_REMINDER, PRE_PACING_REMINDER, SN060_REMINDER], DEFAULT_PROMPTS.reminder);
   out.opening = upgradeLegacy(out.opening, LEGACY_OPENING, DEFAULT_PROMPTS.opening);
-  out.control = upgradeLegacy(out.control, [LEGACY_CONTROL, SN046_CONTROL, PRE_PACING_CONTROL], DEFAULT_PROMPTS.control);
+  out.control = upgradeLegacy(out.control, [LEGACY_CONTROL, SN046_CONTROL, PRE_PACING_CONTROL, SN060_CONTROL], DEFAULT_PROMPTS.control);
   out.advance = upgradeLegacy(out.advance, PRE_PACING_ADVANCE, DEFAULT_PROMPTS.advance);
   out.continue = upgradeLegacy(out.continue, PRE_PACING_EXTEND, DEFAULT_PROMPTS.continue);
   out.system = upgradeLegacy(out.system, [SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM], DEFAULT_PROMPTS.system);
@@ -327,9 +328,7 @@ function parseCodex(v: unknown): CodexEntry[] {
     let slug = slugify(str(r.slug, 60) || r.title);
     for (let i = 2; slugs.has(slug); i++) slug = `${slugify(r.title).slice(0, 55)}-${i}`;
     slugs.add(slug);
-    const keywords = Array.isArray(r.keywords)
-      ? [...new Set(r.keywords.filter((k): k is string => typeof k === 'string' && !!k.trim()).map((k) => k.trim().slice(0, 60)))].slice(0, 20)
-      : undefined;
+    const keywords = cleanKeys(r.keywords ?? r.keys);
     out.push({
       id: idOf(r, 'x'),
       slug,
@@ -341,7 +340,7 @@ function parseCodex(v: unknown): CodexEntry[] {
       origin: r.origin === 'ai' ? 'ai' : 'author',
       pinned: r.pinned === true,
       revealed: r.revealed !== false,
-      ...(keywords?.length ? { keywords } : {}),
+      ...(keywords.length ? { keywords } : {}),
     });
   }
   return out;
@@ -689,6 +688,11 @@ function parseSwipes(v: unknown, keepAfter: boolean): Swipe[] {
   return out;
 }
 
+/** Lore blocks exactly as sent; a malformed list is dropped whole rather than altered. */
+function parseLore(v: unknown): string[] | undefined {
+  return Array.isArray(v) && v.length && v.length <= MAX_LORE_PER_TURN && v.every((x) => typeof x === 'string' && x.length <= 30000) ? v.slice() : undefined;
+}
+
 function parseTurns(v: unknown): Turn[] {
   const out: Turn[] = [];
   // No cap: slicing would silently drop turns on the next save. The import size limit is the only bound.
@@ -724,6 +728,7 @@ function parseTurns(v: unknown): Turn[] {
       media: parseMediaOutcome(r.media),
       ...(swipes.length ? { swipes, swipeIndex: Math.min(swipes.length - 1, Math.floor(si ?? swipes.length - 1)) } : {}),
       ...(receipts ? { receipts } : {}), ...(playerRolls ? { playerRolls } : {}),
+      ...(parseLore(r.lore) ? { lore: parseLore(r.lore) } : {}),
     });
   });
   return out;
@@ -807,6 +812,7 @@ export function parsePlay(v: unknown): PlaySettings {
     protagonistControl: r.protagonistControl === 'free' || r.protagonistControl === 'player' || r.protagonistControl === 'own' ? r.protagonistControl : 'directed',
     ...(r.tense === 'past' || r.tense === 'present' ? { tense: r.tense } : {}),
     responseLength: r.responseLength === 'short' || r.responseLength === 'long' ? r.responseLength : 'medium',
+    ...(cleanLanguage(r.language) ? { language: cleanLanguage(r.language) } : {}),
     streaming: r.streaming !== false,
     ...(parseReasoning(r.reasoning) ? { reasoning: parseReasoning(r.reasoning) } : {}),
     ...(r.provider === null ? { provider: null } : parseProviderChoice(r.provider) ? { provider: parseProviderChoice(r.provider) } : {}),

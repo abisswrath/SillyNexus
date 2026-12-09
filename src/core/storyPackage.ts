@@ -5,6 +5,7 @@ import { artworkAspectWarning, type ArtworkRole } from './artwork.ts';
 import { sniffImage, toBase64 } from './media.ts';
 import type { MediaExport } from './storage.ts';
 import { collectImagePaths, parseStoryImport, type ImagePath } from './storyImport.ts';
+import { CARD_AVATAR, readCardPng } from './characterCard.ts';
 import type { PlayStyle, Story } from './types.ts';
 import { MAX_MEDIA_COUNT_V2, MAX_MEDIA_ITEM_BYTES, MAX_MEDIA_TOTAL_BYTES_V2 } from './vaultEnvelope.ts';
 import { openZip, ZipError, ZIP_MAX_ENTRY_BYTES, type ZipArchive, type ZipEntry } from './zipReader.ts';
@@ -278,4 +279,26 @@ export async function readStoryPackage(file: Blob, opts: PackageOptions = {}): P
 
 function base(prefix: string, path: string): string {
   return nfc(`${prefix}${path}`);
+}
+
+export const NOT_A_CARD = 'This picture holds no character card. Nothing was imported.';
+
+/**
+ * Reads a SillyTavern character card saved as a PNG: the card text becomes a story, and the picture becomes the
+ * story cover and the character's portrait. Plain JSON cards go through `parseStoryImport` directly.
+ */
+export async function readCardImage(file: Blob, opts: PackageOptions = {}): Promise<PackageResult> {
+  const { codec, optimize = optimizeUploadsEnabled() } = opts;
+  if (file.size > MAX_MEDIA_ITEM_BYTES * 4) return { ok: false, reason: NOT_A_CARD, errors: ['The picture is too large to be a character card.'] };
+  const json = readCardPng(new Uint8Array(await file.arrayBuffer()));
+  if (!json) return { ok: false, reason: NOT_A_CARD, errors: [] };
+  const img = await optimizeImage(file, { enabled: optimize, codec });
+  if (img.bytes.length > MAX_MEDIA_ITEM_BYTES) {
+    return { ok: false, reason: PACKAGE_PROBLEMS, errors: [`The card picture is ${(img.bytes.length / 1048576).toFixed(1)} MB after optimisation; the limit is ${MAX_MEDIA_ITEM_BYTES / 1048576} MB.`] };
+  }
+  const id = randomId();
+  const parsed = parseStoryImport(json, new Map([[CARD_AVATAR, id]]), opts.endpoint, opts.playStyle);
+  if (!parsed.ok) return { ok: false, reason: parsed.reason, errors: parsed.errors };
+  const stats: PackageStats = { images: 1, optimizedImages: img.optimized ? 1 : 0, originalBytes: file.size, storedBytes: img.bytes.length, limitBytes: MAX_MEDIA_TOTAL_BYTES_V2, limitImages: MAX_MEDIA_COUNT_V2 };
+  return { ok: true, stories: parsed.stories, media: [{ id, type: img.type, data: toBase64(img.bytes) }], warnings: parsed.warnings, stats, links: [] };
 }

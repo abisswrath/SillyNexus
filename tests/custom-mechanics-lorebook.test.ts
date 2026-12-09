@@ -125,7 +125,7 @@ describe('Custom Functions and Custom Data Stores', () => {
     expect(badRes.receipts[0]!.code).toBe('invalid_arguments');
   });
 
-  it('triggers unpinned Codex entries by keywords in the volatile tail without invalidating the cached prefix', () => {
+  it('sends a keyword entry with the message that mentions it, without touching the cached prefix', () => {
     const story = createSampleStory(false);
     story.codex = [
       {
@@ -143,10 +143,11 @@ describe('Custom Functions and Custom Data Stores', () => {
     expect(reqQuiet.ok && reqMatch.ok).toBe(true);
     if (!reqQuiet.ok || !reqMatch.ok) return;
 
-    // Prefix hash stays identical (cache-friendly!), while only the matching turn injects the lorebook entry in the tail.
+    // The system prefix is identical; only the message that mentions a keyword carries the entry.
     expect(prefixHash(reqQuiet.body)).toBe(prefixHash(reqMatch.body));
-    expect(buildStateBlock(story, 'I buy bread.')).not.toContain('The Ember Gate');
-    expect(buildStateBlock(story, 'Tell me about the ember gate.')).toContain('The Ember Gate');
-    expect(reqMatch.body.messages.at(-1)!.content).toContain('blood moon');
+    expect(reqQuiet.body.messages.at(-1)!.content).not.toContain('The Ember Gate');
+    expect(reqMatch.body.messages.at(-1)!.content).toContain('[Codex reference]\n### The Ember Gate\nThe Ember Gate opens only under a blood moon.');
+    // Lore no longer rides in the per-turn state block.
+    expect(buildStateBlock(story)).not.toContain('The Ember Gate');
   });
 });

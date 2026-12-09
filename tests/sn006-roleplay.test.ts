@@ -66,7 +66,7 @@ describe('ordinary roleplay', () => {
     if (!r.ok) throw new Error(r.reason);
     expect(r.body.model).toBe('my-story-model');
     expect(r.body.messages[0]!.content).toContain('first person');
-    expect(r.body.messages[0]!.content).toContain('You also play the protagonist (control includes the protagonist) as an active character');
+    expect(r.body.messages[0]!.content).toContain('Protagonist control: you also play the protagonist.');
     expect(r.body.messages.filter((m) => m.content?.includes('ONE-TURN-REMINDER'))).toHaveLength(1);
     const before = buildSystem(s);
     s.scene.background = 'A different picture';

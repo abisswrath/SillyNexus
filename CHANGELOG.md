@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **Better-paced narration.** The default storyteller prompt and narrative preferences were rewritten. The pace follows the story's own prompts; otherwise scenes linger on what matters, move briskly through routine, and stop where an important decision for the protagonist comes up. Replies don't reuse earlier lines, gestures or descriptions. Characters act from their own goals and limits. The tone follows the story: epic when the stakes call for it, never edgy by default. Content stays unfiltered. Stories that kept the previous default prompts get the new ones automatically; prompts you edited are left alone.
+- **Writing to avoid:** a new editable prompt lists the stock phrases, words, gestures and names language models overuse in fiction ("barely above a whisper", "a testament to", Elara…). Add your own or clear it.
+- **Clearer protagonist control.** Each mode now says plainly who decides and who writes the protagonist, and states that it takes priority over the general writing modes. Before, the Director mode said both that the narrator had no control of the protagonist and that it should write their actions. When the AI plays your character too, it makes everyday choices but leaves the important decisions to you.
+- **Story language:** choose the language the narrator writes in (Play style → Story language).
+- **Keyword codex entries are sent once.** An unpinned entry with keywords now goes with the message that mentions one of them and stays in the story history until that part leaves the context. In 0.4.0 it was re-sent with every turn while a keyword appeared in the last three turns, and could also send secret (unrevealed) entries. Story packages use the same `keywords` field.
+- **Create Storyline:** lorebook entries left without keywords are always sent, as the form says. Before, they were saved unpinned and never reached the narrator.
+- **SillyTavern character cards:** import a card as a story from a PNG or JSON file (V1, V2 and V3), including alternative greetings and the character book.
+- **Install on your phone:** SillyNexus can be added to the home screen and opens like an app.
+- **Faster start:** panels load on demand, and React stays cached between updates.
+- Built with Vite 8, Vitest 5 and TypeScript 7.
+
 ## 0.4.0 — encrypted character libraries, Story Studio and model routing
 
 ### Master Vault & Character Library

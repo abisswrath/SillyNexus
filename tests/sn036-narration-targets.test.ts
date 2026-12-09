@@ -23,7 +23,7 @@ describe('narration preferences on the wire', () => {
       const instruction = `${range} short prose paragraphs for this passage; stop by paragraph ${max}`;
       expect(rest.at(-1)?.content).toContain(instruction);
       expect(rest.slice(0, -1).every(m => !m.content?.includes(instruction))).toBe(true);
-      expect(system?.content).toContain('More paragraphs deepen the same moment, not the plot');
+      expect(system?.content).toContain('More paragraphs mean more detail, not more plot');
       expect(system?.content).toContain('stay in the exchange across turns');
       expect(system?.content).toContain('Follow an implicit exit');
       expect(JSON.stringify(r.body)).not.toMatch(/\{\{paragraph|\{\{previousOverrun/);

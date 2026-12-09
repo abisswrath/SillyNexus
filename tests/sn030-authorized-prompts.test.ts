@@ -61,8 +61,8 @@ describe('authorized full presets', () => {
   });
 
   it.each([
-    ['directed', /excludes you/],
-    ['free', /control includes the protagonist/],
+    ['directed', /the user decides, you write/],
+    ['free', /you also play the protagonist/],
   ] as const)('maps %s protagonist control into the request', (control, re) => {
     const sys = send('Go.', (s) => {
       s.play = { ...defaultPlay(false), protagonistControl: control };

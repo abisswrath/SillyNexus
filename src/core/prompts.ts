@@ -5,6 +5,8 @@ import { reasoningParameters } from './reasoning.ts';
 import { providerParameter } from './providers.ts';
 import { functionsOn, mechanicsOn, renderRecord, renderRules, renderSheetsBlock, toolCatalogue } from './mechanics/index.ts';
 import { chapterAccount } from './mechanics/render.ts';
+import { cleanLanguage } from './playStyle.ts';
+import { renderLore, triggeredLore } from './lore.ts';
 
 export function render(template: string, vars: Record<string, string>): string {
   return template.replace(/\{\{(\w+)\}\}/g, (m, k: string) => (Object.hasOwn(vars, k) ? (vars[k] as string) : m));
@@ -88,48 +90,12 @@ function tidy(s: string): string {
 /** Lines that are only a template heading or rule, with nothing under them, are dropped with the empty state. */
 const EMPTY_STATE = /^(?:-{3,}|#+[^\n]*|\s)*$/;
 
-const MAX_TRIGGERED_CODEX_ENTRIES = 6;
-const MAX_TRIGGERED_CODEX_CHARS = 4000;
-
-/** Unpinned codex entries whose keywords appear in the recent turns or current input (zero extra LLM calls). */
-export function triggeredCodexEntries(story: Story, currentInput: string | null = null): CodexEntry[] {
-  const candidates = story.codex.filter((e) => !e.pinned && e.keywords?.length && e.content.trim());
-  if (!candidates.length) return [];
-  const recent = [
-    ...story.turns.slice(-3).flatMap((t) => [t.input, t.narration]),
-    currentInput ?? '',
-  ].join('\n').toLowerCase();
-  if (!recent.trim()) return [];
-  const matched: CodexEntry[] = [];
-  let chars = 0;
-  for (const e of candidates) {
-    if (matched.length >= MAX_TRIGGERED_CODEX_ENTRIES) break;
-    const hit = e.keywords!.some((kw) => {
-      const k = kw.trim().toLowerCase();
-      if (!k) return false;
-      const escaped = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      return new RegExp(`(?:^|[^\\p{L}\\p{N}_])${escaped}(?:$|[^\\p{L}\\p{N}_])`, 'iu').test(recent);
-    });
-    if (!hit) continue;
-    const blockLen = e.title.length + e.content.length + 12;
-    if (matched.length > 0 && chars + blockLen > MAX_TRIGGERED_CODEX_CHARS) continue;
-    matched.push(e);
-    chars += blockLen;
-  }
-  return matched;
-}
-
 /**
  * Volatile per-turn state, only ever appended to the final user message. A custom template without {{codex}} gets
  * the codex changes after the block. Nothing is sent when there is nothing to report.
  */
-export function buildStateBlock(story: Story, currentInput: string | null = null): string {
-  const changes = codexChanges(story);
-  const triggered = triggeredCodexEntries(story, currentInput);
-  const triggeredText = triggered.length
-    ? `Triggered lorebook entries:\n${triggered.map((e) => pinnedBlock(e)).join('\n\n')}`
-    : '';
-  const codex = [changes, triggeredText].filter(Boolean).join('\n\n');
+export function buildStateBlock(story: Story): string {
+  const codex = codexChanges(story);
   if (!codex) return '';
   const template = story.prompts.state;
   const block = tidy(render(template, { cast: '', codex }));
@@ -148,16 +114,23 @@ export function narrativePreferences(story: Story, autonomous = false): string {
     third: `Narrate in third person, ${tense} tense. Refer to the protagonist by name, or by the pronouns the story establishes; never as "you".`,
   };
   const controls = {
-    directed: 'The user plays the protagonist and directs them: control of the protagonist excludes you. Fully narrate their intended actions, dialogue and thoughts with natural connective detail. Do not add significant decisions or commitments beyond the user\'s direction.',
-    free: 'You also play the protagonist (control includes the protagonist) as an active character: write their actions, dialogue, thoughts, emotions and decisions, consistent with their personality, the user\'s directions and the story\'s rules, also when continuing.',
-    own: 'The user plays the protagonist and writes their part of the story: control of the protagonist excludes you. The user\'s message is already part of the story exactly as written. Do not retell, quote, paraphrase or summarize it, even where other instructions ask you to bring the user\'s action onto the page. Continue from where it ends with how the world and the other characters respond. Never write the protagonist\'s actions, dialogue, thoughts or feelings.',
-    player: 'The user plays the protagonist: control of the protagonist excludes you. Write only the protagonist actions and dialogue the user explicitly gives. Leave every other choice, thought and reaction of the protagonist to the user, without prompting for them; describe how the world and other characters respond.',
+    directed: "Protagonist control: the user decides, you write. The user's message says what the protagonist does, says or means to do. Put it on the page in the chosen viewpoint, keeping their lines and intent, with the connective detail and passing feelings it naturally implies; then show how the world and the other characters respond. Add no choice, commitment or line of consequence the user did not give. Writing the directed actions and dialogue is your job here, so rules about never writing the user's character do not apply to them.",
+    free: "Protagonist control: you also play the protagonist. Put the user's directions and lines on the page, and fill in the rest in keeping with who they are: smaller actions, reactions, dialogue, thoughts and everyday choices. Important decisions stay with the user: accepting or refusing a commitment, choosing a side, trusting, fighting or falling for someone, and anything hard to undo. When the scene reaches one, bring it to that point and stop without choosing. End on another character or the world rather than on the protagonist's own reaction, so the user can step in.",
+    own: "Protagonist control: the user writes the protagonist. Their message is already part of the story exactly as written: do not retell, quote, paraphrase or summarize it. Continue from where it ends with how the world and the other characters respond, and never write the protagonist's actions, dialogue, thoughts or feelings. This replaces any instruction to bring the user's action onto the page.",
+    player: "Protagonist control: the user decides, and you write only what they state. Put the actions and lines the user gives on the page, briefly and without additions; add no other action, line, thought or feeling for the protagonist and do not prompt for one. Then show how the world and the other characters respond.",
   };
-  return render(story.prompts.control, {
+  const language = cleanLanguage(p.language);
+  const preferences = render(story.prompts.control, {
     perspective: perspectives[p.perspective],
     protagonistControl: controls[autonomous ? 'free' : p.protagonistControl],
     responseLength: `Narration length: write ${paragraphRange(p.responseLength)} paragraphs of new prose, separated by blank lines. On Continue count only the new passage. This budget is for narration, not reasoning, System notices or a direct OOC answer.`,
   }).trim();
+  // Part of the cached system message: it changes only when the player changes the language.
+  return language
+    ? `${preferences}
+
+Story language: write all narration, dialogue, System notices and OOC answers in ${language}, whatever language the user or these instructions use. Keep names as the story established them.`
+    : preferences;
 }
 
 /**
@@ -166,7 +139,7 @@ export function narrativePreferences(story: Story, autonomous = false): string {
  * deliberately changes this prefix: sending an old profile alongside a correction is worse than a cache miss.
  */
 export function buildSystem(story: Story, autonomous = false): string {
-  const parts: string[] = [story.prompts.system.trim(), story.prompts.narrator.trim()];
+  const parts: string[] = [story.prompts.system.trim(), story.prompts.narrator.trim(), story.prompts.avoid.trim()];
   parts.push(narrativePreferences(story, autonomous));
   parts.push(
     render(story.prompts.context, {
@@ -204,7 +177,8 @@ export function historyTurns(story: Story, limit: number): Turn[] {
 }
 
 export type SheetsTail = ReturnType<typeof renderSheetsBlock>;
-export type BuildResult = { ok: true; body: ChatBody; sheets?: SheetsTail } | { ok: false; reason: string };
+/** lore: keyword-lore blocks attached to the newest message; store them on the turn it creates. */
+export type BuildResult = { ok: true; body: ChatBody; sheets?: SheetsTail; lore?: string[] } | { ok: false; reason: string };
 
 function sheetsTail(story: Story): SheetsTail | undefined {
   return mechanicsOn(story) ? renderSheetsBlock(story.mechanics, story.prompts) : undefined;
@@ -229,8 +203,8 @@ export function outputReminder(story: Story): string {
   }).trim();
 }
 
-export function closingParts(story: Story, playerRolls?: readonly DiceResult[], sheets = sheetsTail(story), currentInput: string | null = null): string[] {
-  return [buildStateBlock(story, currentInput), sheets?.text ?? '', sheets ? renderRecord([], playerRolls, story.prompts) : '', outputReminder(story)].filter(Boolean);
+export function closingParts(story: Story, playerRolls?: readonly DiceResult[], sheets = sheetsTail(story)): string[] {
+  return [buildStateBlock(story), sheets?.text ?? '', sheets ? renderRecord([], playerRolls, story.prompts) : '', outputReminder(story)].filter(Boolean);
 }
 
 function turnRecord(story: Story, turn: Turn): string {
@@ -256,15 +230,18 @@ export function buildRequest(story: Story, settings: Settings, input: string | n
     if (previous?.role === 'user') previous.content += `\n\n${content}`;
     else messages.push({ role: 'user', content });
   };
-  for (const t of historyTurns(story, settings.historyLimit)) {
+  const history = historyTurns(story, settings.historyLimit);
+  for (const t of history) {
     const text = t.kind === 'continue' ? t.input : userText(story, t.kind === 'opening' ? null : t.input);
-    const record = turnRecord(story, t);
-    appendUser(record ? [text, record].filter(Boolean).join('\n\n') : text);
+    appendUser([renderLore(t.lore), text, turnRecord(story, t)].filter(Boolean).join('\n\n'));
     if (t.narration) messages.push({ role: 'assistant', content: t.narration });
   }
   const sheets = sheetsTail(story);
   const newest = options.advance ?? (options.continue ? story.prompts.continue : userText(story, input));
-  appendUser([newest, ...closingParts(story, options.playerRolls, sheets, input)].filter(Boolean).join('\n\n'));
+  // Extend adds to the latest reply instead of starting a turn, so it brings no lore of its own.
+  const scan = options.continue ? '' : [options.advance === undefined ? input ?? '' : '', story.turns.at(-1)?.narration ?? ''].join('\n');
+  const lore = triggeredLore(story.codex, history, scan);
+  appendUser([renderLore(lore), newest, ...closingParts(story, options.playerRolls, sheets)].filter(Boolean).join('\n\n'));
   const body: ChatBody = { model, messages };
   const inherits = !story.play?.model?.trim();
   const ownReasoning = story.play?.reasoning;
@@ -294,7 +271,7 @@ export function buildRequest(story: Story, settings: Settings, input: string | n
   const max = (story.play?.maxTokens || settings.maxTokens).trim();
   if (max !== '' && Number.isInteger(Number(max)) && Number(max) > 0) body.max_tokens = Number(max);
   if (settings.includeUsage) body.include_usage = true;
-  return { ok: true, body, ...(sheets ? { sheets } : {}) };
+  return { ok: true, body, ...(sheets ? { sheets } : {}), ...(lore.length ? { lore } : {}) };
 }
 
 export function fnv1a(s: string): string {

@@ -53,11 +53,23 @@ export const CONTROL_OPTIONS: readonly { value: PlayStyle['protagonistControl'];
   { value: 'directed', label: 'You direct, the AI writes it', hint: 'Give ideas, actions or lines; the AI turns them into prose with natural detail, without adding major choices for your character.' },
   { value: 'own', label: 'You write your character', hint: 'Your message is your character’s part of the story, kept as you wrote it. The AI continues from it with the world and other characters, and never retells, controls or speaks for your character.' },
   { value: 'player', label: 'Only what you state', hint: 'The AI writes only the actions and lines you give your character and leaves every other choice, thought and reaction to you.' },
-  { value: 'free', label: 'The AI plays your character too', hint: 'The AI acts, speaks and decides for your character in keeping with who they are. Your messages steer the story.' },
+  { value: 'free', label: 'The AI plays your character too', hint: 'The AI acts, speaks and makes everyday choices for your character in keeping with who they are; the important decisions stay yours. Your messages steer the story.' },
 ];
 
-export function styleOf(play: Pick<PlaySettings, 'perspective' | 'protagonistControl' | 'responseLength' | 'tense'>): PlayStyle {
-  return { perspective: play.perspective, tense: play.tense ?? 'present', protagonistControl: play.protagonistControl, responseLength: play.responseLength };
+/** Common story languages offered as suggestions; any other language can be typed. */
+export const LANGUAGE_SUGGESTIONS = [
+  'English', 'Spanish (Spain)', 'Spanish (Latin America)', 'Portuguese (Brazil)', 'Portuguese (Portugal)', 'French', 'German', 'Italian',
+  'Dutch', 'Polish', 'Russian', 'Ukrainian', 'Turkish', 'Japanese', 'Korean', 'Chinese (Simplified)', 'Chinese (Traditional)', 'Indonesian', 'Vietnamese',
+] as const;
+
+/** A language name as typed: one line, no control characters, at most 60 characters; empty means "the model decides". */
+export function cleanLanguage(v: unknown): string {
+  return typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+}
+
+export function styleOf(play: Pick<PlaySettings, 'perspective' | 'protagonistControl' | 'responseLength' | 'tense' | 'language'>): PlayStyle {
+  const language = cleanLanguage(play.language);
+  return { perspective: play.perspective, tense: play.tense ?? 'present', protagonistControl: play.protagonistControl, responseLength: play.responseLength, ...(language ? { language } : {}) };
 }
 
 const same = (a: PlayStyle, b: PlayStyle) =>
@@ -76,6 +88,7 @@ export function parsePlayStyle(v: unknown, fallback: PlayStyle = DEFAULT_PLAY_ST
     tense: pick(r.tense, ['present', 'past'], fallback.tense),
     protagonistControl: pick(r.protagonistControl, ['directed', 'free', 'player', 'own'], fallback.protagonistControl),
     responseLength: pick(r.responseLength, ['short', 'medium', 'long'], fallback.responseLength),
+    ...((r.language !== undefined ? cleanLanguage(r.language) : fallback.language) ? { language: r.language !== undefined ? cleanLanguage(r.language) : fallback.language } : {}),
   };
 }
 
