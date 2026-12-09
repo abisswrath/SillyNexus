@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — better-paced stories, story language and character cards
 
 - **Better-paced narration.** The default storyteller prompt and narrative preferences were rewritten. The pace follows the story's own prompts; otherwise scenes linger on what matters, move briskly through routine, and stop where an important decision for the protagonist comes up. Replies don't reuse earlier lines, gestures or descriptions. Characters act from their own goals and limits. The tone follows the story: epic when the stakes call for it, never edgy by default. Content stays unfiltered. Stories that kept the previous default prompts get the new ones automatically; prompts you edited are left alone.
 - **Writing to avoid:** a new editable prompt lists the stock phrases, words, gestures and names language models overuse in fiction ("barely above a whisper", "a testament to", Elara…). Add your own or clear it.
@@ -10,8 +10,11 @@
 - **Create Storyline:** lorebook entries left without keywords are always sent, as the form says. Before, they were saved unpinned and never reached the narrator.
 - **SillyTavern character cards:** import a card as a story from a PNG or JSON file (V1, V2 and V3), including alternative greetings and the character book.
 - **Install on your phone:** SillyNexus can be added to the home screen and opens like an app.
-- **Faster start:** panels load on demand, and React stays cached between updates.
+- **Faster start:** panels, Story Studio, Create Storyline and the character library load on demand, and React stays cached between updates.
+- **Phones:** going back from **View scene** to the text keeps your reading position instead of jumping to the start.
+- **Settings** no longer requests the other-device setup from servers that do not offer it, which left a failed request in the browser console.
 - Built with Vite 8, Vitest 5 and TypeScript 7.
+- Developers: `npm run test:browser:parallel` runs the browser suite in parallel shards, each with its own test server.
 
 ## 0.4.0 — encrypted character libraries, Story Studio and model routing
 

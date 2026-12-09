@@ -15,15 +15,16 @@ People roleplay in different ways, so each story has a **play style**. Pick one 
 | **Director** (default) | Say what your character does or what happens; the AI writes it as a full scene, without adding major choices for your character. | 2nd person ("you"), present tense |
 | **Classic roleplay** | You write your character's part as a post; the AI continues with the world and the other characters and never retells, controls or speaks for your character. | 3rd person, past tense |
 | **Text adventure** | Short commands ("open the door"); the AI writes only what you state and what happens next. Short replies. | 2nd person, present tense |
-| **Co-written novel** | The AI also plays your character and makes their choices; you steer the plot. Long replies. | 3rd person, past tense |
+| **Co-written novel** | The AI also plays your character and makes everyday choices for them; important decisions stay yours. Long replies. | 3rd person, past tense |
 | **First person** | The story is told through your character's eyes ("I"). You direct; the AI writes the scene. | 1st person, past tense |
 
 **Fine-tune** lets you set each part on its own:
 
 - **Perspective:** 1st person ("I"), 2nd person ("you") or 3rd person (your character's name).
 - **Tense:** present or past.
-- **Who writes your character:** *You direct, the AI writes it*; *You write your character* (your text stays as you wrote it and is shown as part of the story); *Only what you state*; or *The AI plays your character too*.
+- **Who writes your character:** *You direct, the AI writes it*; *You write your character* (your text stays as you wrote it and is shown as part of the story); *Only what you state*; or *The AI plays your character too* (it acts, speaks and makes everyday choices in keeping with who your character is, and stops where an important decision comes up: accepting a commitment, choosing a side, trusting or falling for someone, anything hard to undo).
 - **Narration length:** short, medium or long.
+- **Story language:** the language the narrator writes in, whatever language you type in. Pick one or type any other.
 
 Set your usual style in **Settings → How you like to play**. New stories start with it, and so do imported story packages that do not choose a style themselves. Each story can change its own style at any time in **Story settings → Overview → Play style**; the change applies from the next reply.
 
@@ -32,7 +33,7 @@ Set your usual style in **Settings → How you like to play**. New stories start
 The library is the home screen. Each story is a book cover.
 
 - **New story** creates a story from a title, a premise, a play style and an optional opening.
-- **Import a story…** (or drag a `.zip` or `.json` onto the page) adds a story package.
+- **Import a story…** (or drag a `.zip`, `.json` or character card `.png` onto the page) adds a story package or a SillyTavern character card.
 - Click a cover, or **Unlock**, to open a story. **More** holds **Export**, **Duplicate**, password options and **Delete…**.
 - **Writing resources** hold optional tools: **Extra storyteller prompt**, **Saved protagonist** and **Write a story with another AI**.
 - **Test lab** (at the bottom) is a separate shelf of password-less stories for experiments. See [Test lab](#test-lab).
@@ -110,13 +111,13 @@ Open **Settings** inside a story. The tabs:
 ### Overview
 
 - **Connection:** this story's narrator model (**Browse models, prices & capabilities**) and provider route. **Next context** estimates the size of the next request; **Inspect request** shows the exact request and every past request with its usage.
-- **Custom prompts:** the **Storyteller** prompt (the narrator's rules and style), the per-turn **Reminder**. Everything the app sends to the model is here and editable.
+- **Custom prompts:** the **Storyteller** prompt (the narrator's rules and style), **Writing to avoid** (stock phrases, words, gestures and names language models overuse in fiction; add your own or clear it) and the per-turn **Reminder**. Everything the app sends to the model is here and editable.
 - **Play style:** this story's [play style](#play-styles): preset, perspective, tense, who writes your character and narration length.
 - **Chat settings:** streaming, reasoning and temperature.
 - **Sheets & dice:** see [Sheets and dice](#sheets-and-dice).
 - **Memory:** chapters and summaries for long stories. See [Long stories](#long-stories).
 - **Protagonist & cast:** characters with name, role, appearance, personality and notes. Mark your character as **Protagonist (you)**. Characters marked present are in the scene.
-- **Codex & lore:** world facts, places, rules and secrets. **Pinned** entries are always sent to the narrator. Unpinned entries are reference for you.
+- **Codex & lore:** world facts, places, rules and secrets. **Pinned** entries are always sent to the narrator. An unpinned entry with **keywords** is sent once, with the message (yours or the latest reply) that mentions one of them, and stays in the story history until that part leaves the context. Other unpinned entries are reference for you. Secret entries are never sent by keywords.
 
 ### Visuals
 
@@ -167,6 +168,7 @@ Pinned codex entries and cast notes are the best place for facts the narrator mu
 - **Import a story…** accepts:
   - **Story packages** (`.zip` with `story.json` and images, or a bare `.json`) written for SillyNexus. A package can offer several openings to choose from; choosing one costs nothing.
   - **Encrypted exports** from SillyNexus. You need their password.
+  - **SillyTavern character cards** (`.png` or `.json`, V1 to V3). The character becomes the story's cast, alternative greetings become openings, and the character book becomes keyword codex entries.
 - An imported package becomes a new protected story, so you choose its password. You can also apply your **Saved protagonist** (below). An encrypted export opens with its original password.
 
 ### Write your own package with another AI
@@ -189,6 +191,10 @@ Lab stories have **no password**. They are stored readable in the app's `data/la
 - Reasoning models write hidden "thinking" that is also billed. Lower or turn off reasoning if replies are slow or expensive.
 - Prompt caching (shown as **CACHE**) makes repeated context cheaper on providers that support it. The app keeps the prompt order stable so caching can work.
 - With NanoGPT, choosing a fixed provider route is billed pay-as-you-go, even with a subscription. **Auto** lets NanoGPT choose.
+
+## Install as an app
+
+SillyNexus can be installed like an app. In Chrome or Edge on the computer, use **Install** in the address bar; on a phone, **Add to Home screen** in the browser menu. It opens in its own window and still needs the SillyNexus server running.
 
 ## Playing on other devices
 
