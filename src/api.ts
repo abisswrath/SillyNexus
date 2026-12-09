@@ -1,6 +1,7 @@
 import type { ChatBody, GenerateFrame, GenerateOk, GenerateResponse, GenerationAccounting, GenerationDelta } from './core/types.ts';
 import type { CatalogResult } from './core/models.ts';
 import type { ProviderResult } from './core/providers.ts';
+import { isOpenRouter } from './core/endpoint.ts';
 import type { Balance, OpenRouterCredits } from './core/balance.ts';
 import { isWireToolCall, streamLines } from './core/stream.ts';
 import type { LabEvent, LabSummary, LabTag } from './core/labTypes.ts';
@@ -107,12 +108,12 @@ export async function requestModels(baseUrl: string, apiKey: string, signal: Abo
   }
 }
 
-export async function requestModelProviders(baseUrl: string, model: string, signal: AbortSignal): Promise<ProviderResult> {
+export async function requestModelProviders(baseUrl: string, model: string, signal: AbortSignal, apiKey = ''): Promise<ProviderResult> {
   try {
     const res = await call('/api/model-providers', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ baseUrl, model }),
+      body: JSON.stringify({ baseUrl, model, ...(isOpenRouter(baseUrl) && apiKey ? { apiKey } : {}) }),
       signal,
     });
     const value = await res.json() as ProviderResult & { error?: { message?: string } };
@@ -556,5 +557,31 @@ export async function applyRemote(body: { lan?: boolean; tailscale?: boolean; la
     return { ok: true, restarting: j.restarting === true, tailscaleUrl: typeof j.tailscaleUrl === 'string' ? j.tailscaleUrl : null };
   } catch {
     return { ok: false, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+/** Optional on-demand BYOK image generation (OpenAI-compatible /images/generations). Never called automatically per turn. */
+export async function requestGenerateImage(
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+  prompt: string,
+  size: '512x512' | '512x768' | '768x1024' | '1024x1024' | '1024x1536' | '1536x1024' = '1024x1536',
+  signal?: AbortSignal,
+): Promise<{ ok: true; type: string; data: string } | { ok: false; message: string }> {
+  try {
+    const res = await call('/api/generate-image', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ baseUrl, apiKey, model, prompt, size }),
+      signal,
+    });
+    if (!res.ok) return { ok: false, message: await errorOf(res, 'Could not generate the image.') };
+    const j = (await res.json()) as { type?: unknown; data?: unknown };
+    if (typeof j.type !== 'string' || typeof j.data !== 'string') return { ok: false, message: 'Unexpected image response.' };
+    return { ok: true, type: j.type, data: j.data };
+  } catch (e) {
+    if (signal?.aborted) return { ok: false, message: 'Image generation stopped.' };
+    return { ok: false, message: e instanceof Error ? e.message : 'Could not reach the SillyNexus server.' };
   }
 }

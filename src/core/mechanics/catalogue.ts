@@ -1,6 +1,7 @@
-import type { MechanicsSettings, MechToolName, ToolSchema } from '../types.ts';
+import type { CustomFunctionDef, MechanicsSettings, MechToolName, ToolSchema } from '../types.ts';
 import { MECH_TOOLS, QUEST_STATUSES, SHEET_STATUSES } from '../types.ts';
 import { choice, fail, integer, isObj, obj, statValue, text } from './common.ts';
+import { customToolSchemas } from './custom.ts';
 
 type Schema = { type: 'string' | 'integer' | 'boolean' | 'array' | 'object'; description?: string; enum?: readonly string[];
   properties?: Record<string, Schema>; additionalProperties?: false; required?: readonly string[]; items?: Schema };
@@ -84,14 +85,16 @@ export function offered(settings: MechanicsSettings): MechToolName[] {
   if (!settings.enabled || !settings.functions) return [];
   return MECH_TOOLS.filter((n) => (n !== 'roll_dice' || settings.dice !== 'off') && (n !== 'update_journal' || settings.journal));
 }
-export function toolCatalogue(settings: MechanicsSettings): ToolSchema[] {
-  return offered(settings).map((name) => {
+export function toolCatalogue(settings: MechanicsSettings, customFunctions?: readonly CustomFunctionDef[]): ToolSchema[] {
+  const builtin = offered(settings).map((name) => {
     const tool = tools[name];
-    return { type: 'function', function: {
+    return { type: 'function' as const, function: {
       name, description: settings.descriptions[name] ?? tool.description,
       parameters: describe(tool.parameters, name, settings.descriptions, true),
     } };
   });
+  if (!settings.enabled || !settings.functions) return builtin;
+  return [...builtin, ...customToolSchemas(customFunctions)];
 }
 export function validDescriptionKey(path: string): boolean {
   const [name, ...parts] = path.split('.');

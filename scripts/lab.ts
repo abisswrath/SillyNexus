@@ -12,7 +12,7 @@ import { defaultMechanics, mechanicsOn, renderRecord, renderSheetsBlock, rollDic
 import { renderSheet } from '../src/core/mechanics/render.ts';
 import { parseRolls } from '../src/core/mechanics/records.ts';
 import { streamLines } from '../src/core/stream.ts';
-import { applySpend, fmtSA, fmtTotal, ledgerTotal } from '../src/core/spend.ts';
+import { applySpend, fmtTotal, ledgerTotal } from '../src/core/spend.ts';
 import { parseStoryImport } from '../src/core/storyImport.ts';
 import { hydrateStory } from '../src/core/storage.ts';
 import { commitEvent, errorEvent, roundEvents, turnStartEvent } from '../src/core/labTypes.ts';
@@ -201,7 +201,7 @@ async function playTurn(env: LabEnv, cookie: string, call: Call, id: string, inp
   await postLog(call, id, roundEvents(turnId, res.requests));
   await save(call, next, updatedAt, consumeRolls ? [] : undefined);
   await postLog(call, id, [commitEvent(res.turn, Date.now() - started, unknown ? null : spent)]);
-  env.out(`cost: ${unknown ? fmtTotal({ usd: spent, requests: res.requests.length, unknown }) : fmtSA(spent)} (${((Date.now() - started) / 1000).toFixed(1)}s)`);
+  env.out(`cost: ${fmtTotal({ usd: spent, requests: res.requests.length, unknown })} (${((Date.now() - started) / 1000).toFixed(1)}s)`);
   env.out('');
   env.out(res.turn.narration);
 }

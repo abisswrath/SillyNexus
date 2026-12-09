@@ -1,18 +1,25 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, KeyboardEvent } from 'react';
+import type { KeyboardEvent } from 'react';
 import { CAPABILITY_KEYS, CAPABILITY_LABELS, filterModels, formatPerM, sortModels } from '../core/models.ts';
-import { SA_PER_USD } from '../core/spend.ts';
 import type { Catalog, CatalogResult, ModelDescriptor, SortDir, SortKey } from '../core/models.ts';
 import {
-  EMPTY_FILTERS, FAVORITES_KEY, activeFilterCount, applyLocalFilters, brandIconUrl, buildFacets, creatorOf, initialsOf,
+  EMPTY_FILTERS, FAVORITES_KEY, activeFilterCount, applyLocalFilters, buildFacets, creatorOf,
   parseFavorites, resolveBrand, toModelFilter, toggleInList,
 } from './modelBrands.ts';
-import type { Brand, BrowserFilters, Facet } from './modelBrands.ts';
+import type { BrowserFilters, Facet } from './modelBrands.ts';
+import type { ProviderChoice } from '../core/types.ts';
+import type { ProviderResult, StoryLimits } from '../core/providers.ts';
+import { ModelBadge } from './ModelBadge.tsx';
+import { NO_ROUTE_LIMITS, ProviderPicker } from './ProviderPicker.tsx';
 import './ModelPicker.css';
 
 export interface ModelPickerProps {
   selected: string;
-  onSelect: (id: string, model?: ModelDescriptor) => void;
+  endpoint: string;
+  provider?: ProviderChoice | null;
+  limits?: StoryLimits;
+  loadProviders: (id: string, signal: AbortSignal) => Promise<ProviderResult>;
+  onSelect: (id: string, model?: ModelDescriptor, provider?: ProviderChoice) => void;
   load: (signal: AbortSignal) => Promise<CatalogResult>;
   onClose?: () => void;
   onCatalog?: (catalog: Catalog) => void;
@@ -38,7 +45,6 @@ const CONTEXT_STEPS = [
 type State = { phase: 'loading' } | { phase: 'error'; message: string } | { phase: 'ready'; catalog: Catalog };
 const tokens = (n: number | null) => n === null ? 'Not reported' : n.toLocaleString('en-US');
 const price = (n: number | null) => n === null ? 'Not reported' : formatPerM(n);
-const priceHead = (n: number | null) => price(n).replace(/ SA\/M$/, ' SA');
 
 function Icon({ kind }: { kind: 'filter' | 'star' | 'cache' | 'reasoning' }) {
   const paths = {
@@ -48,18 +54,6 @@ function Icon({ kind }: { kind: 'filter' | 'star' | 'cache' | 'reasoning' }) {
     reasoning: 'M9 4a3 3 0 0 0-5 3 4 4 0 0 0-1 7 4 4 0 0 0 6 6V4Zm6 0a3 3 0 0 1 5 3 4 4 0 0 1 1 7 4 4 0 0 1-6 6V4ZM6 10l3 2m9-2-3 2',
   };
   return <svg className="mp-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[kind]} /></svg>;
-}
-
-function BrandMark({ brand }: { brand: Brand }) {
-  const url = brandIconUrl(brand);
-  const style = {
-    '--brand': brand.color,
-    '--mark-color': brand.fg === '#100b1b' ? '#21152f' : brand.color,
-    ...(url ? { '--brand-icon': `url("${url}")` } : {}),
-  } as CSSProperties;
-  return <span className={`mp-mark${url ? '' : ' mp-mark-initials'}`} style={style} role="img" aria-label={url ? `${brand.label} logo` : `${brand.label} (no logo available)`}>
-    {url ? <span className="mp-mark-glyph" /> : initialsOf(brand.label)}
-  </span>;
 }
 
 interface CardProps {
@@ -80,7 +74,7 @@ const ModelCard = memo(function ModelCard({ m, id, active, selected, favorite, o
         }}>
         {selected && <span className="mp-tag">Current</span>}
         <div className="mp-card-head">
-          <BrandMark brand={brand} />
+          <ModelBadge id={m.id} owner={m.ownedBy} />
           <div className="mp-card-title">
             <h3 className="mp-name">{m.name}</h3>
             <span className="mp-creator">{creatorOf(m) ? brand.label : 'Creator not reported'}</span>
@@ -97,13 +91,16 @@ const ModelCard = memo(function ModelCard({ m, id, active, selected, favorite, o
         <dl className="mp-prices">
           <div className="mp-price-row">
             <dt>Input</dt>
-            <dd><strong className={m.inputPerM === null ? 'is-unknown' : ''}>{priceHead(m.inputPerM)}</strong>{m.inputPerM !== null && <span> per 1M tokens</span>}
+            <dd>
+              <strong className={m.inputPerM === null ? 'is-unknown' : ''}>{price(m.inputPerM)}</strong>
               {(m.cacheReadPerM !== null || m.cacheWritePerM != null) && <small>Cache read {price(m.cacheReadPerM)} · write {price(m.cacheWritePerM ?? null)}</small>}
             </dd>
           </div>
           <div className="mp-price-row">
             <dt>Output</dt>
-            <dd><strong className={m.outputPerM === null ? 'is-unknown' : ''}>{priceHead(m.outputPerM)}</strong>{m.outputPerM !== null && <span> per 1M tokens</span>}</dd>
+            <dd>
+              <strong className={m.outputPerM === null ? 'is-unknown' : ''}>{price(m.outputPerM)}</strong>
+            </dd>
           </div>
         </dl>
         <dl className="mp-limits">
@@ -126,7 +123,7 @@ const ModelCard = memo(function ModelCard({ m, id, active, selected, favorite, o
           </div>
         </details>
         <div className="mp-card-actions">
-          <button type="button" className="mp-choose" onClick={() => onPick(m)} aria-label={`Use ${m.name} (${m.id})`}>{selected ? 'Keep current model' : 'Use model'}<span aria-hidden="true">→</span></button>
+          <button type="button" className="mp-choose" onClick={() => onPick(m)} aria-label={`Use ${m.name} (${m.id}): compare providers`}>Compare providers<span aria-hidden="true">→</span></button>
           <button type="button" className="mp-favorite" aria-label={`Favorite ${m.name}`} aria-pressed={favorite} onClick={() => onFavorite(m.id)}><Icon kind="star" /></button>
         </div>
       </article>
@@ -159,7 +156,7 @@ function readFavorites(): Set<string> {
   catch { return new Set(); }
 }
 
-export function ModelPicker({ selected, onSelect, load, onClose, onCatalog }: ModelPickerProps) {
+export function ModelPicker({ selected, endpoint, provider, limits = NO_ROUTE_LIMITS, loadProviders, onSelect, load, onClose, onCatalog }: ModelPickerProps) {
   const uid = useId();
   const listId = `${uid}-list`;
   const [state, setState] = useState<State>({ phase: 'loading' });
@@ -171,6 +168,10 @@ export function ModelPicker({ selected, onSelect, load, onClose, onCatalog }: Mo
   const [manual, setManual] = useState('');
   const [showManual, setShowManual] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
+  const [route, setRoute] = useState<{ id: string; model?: ModelDescriptor } | null>(null);
+  const routeHeading = useRef<HTMLHeadingElement>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
+  const pickerRoot = useRef<HTMLElement>(null);
   const [favorites, setFavorites] = useState<Set<string>>(readFavorites);
   const [favoriteWarning, setFavoriteWarning] = useState('');
   const [keyboardActive, setKeyboardActive] = useState(false);
@@ -191,16 +192,14 @@ export function ModelPicker({ selected, onSelect, load, onClose, onCatalog }: Mo
       if (!ac.signal.aborted) setState({ phase: 'error', message: 'Could not load models. Retry or use a custom model ID.' });
     });
     return () => ac.abort();
-  }, [attempt]);
+  }, [attempt, endpoint]);
+  useEffect(() => { if (route) routeHeading.current?.focus(); }, [route]);
 
   const sort = SORTS[sortIx] ?? SORTS[0]!;
   const models = useMemo(() => state.phase === 'ready' ? state.catalog.models : [], [state]);
   const facets = useMemo(() => buildFacets(models), [models]);
   const shown = useMemo(() => {
     const mf = toModelFilter(f);
-    // The price boxes take SillyArcane per million tokens; the catalogue is in USD.
-    if (mf.maxInputPrice !== undefined) mf.maxInputPrice /= SA_PER_USD;
-    if (mf.maxOutputPrice !== undefined) mf.maxOutputPrice /= SA_PER_USD;
     const sorted = sortModels(applyLocalFilters(filterModels(models, mf), f, favorites), sort.key, sort.dir);
     const current = sort.current ? sorted.findIndex((model) => model.id === selected) : -1;
     return current > 0 ? [sorted[current]!, ...sorted.slice(0, current), ...sorted.slice(current + 1)] : sorted;
@@ -209,6 +208,7 @@ export function ModelPicker({ selected, onSelect, load, onClose, onCatalog }: Mo
   const safeActive = Math.min(activeIx, Math.max(visible.length - 1, 0));
   const optId = (i: number) => `${uid}-model-${i}`;
   const filterCount = activeFilterCount(f);
+  const budgetSelected = Number(f.maxInput) === 0.5;
   const dirty = filterCount > 0 || f.query.trim() !== '';
   const cat = state.phase === 'ready' ? state.catalog : null;
   // Only providers that report subscription coverage (NanoGPT) get the Subscription collection.
@@ -228,9 +228,9 @@ export function ModelPicker({ selected, onSelect, load, onClose, onCatalog }: Mo
   const listToggle = (key: 'creators' | 'providers' | 'categories' | 'inputModalities' | 'outputModalities') =>
     (value: string) => update({ [key]: toggleInList(f[key], value) });
   const pick = useCallback((model: ModelDescriptor) => {
-    if (model.id === selected && onClose) onClose();
-    else onSelect(model.id, model);
-  }, [selected, onClose, onSelect]);
+    previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setRoute({ id: model.id, model });
+  }, []);
   const toggleFavorite = useCallback((id: string) => {
     const next = new Set(favorites);
     if (!next.delete(id)) next.add(id);
@@ -254,9 +254,35 @@ export function ModelPicker({ selected, onSelect, load, onClose, onCatalog }: Mo
   };
   const reset = () => { setF(EMPTY_FILTERS); setActiveIx(0); setLimit(PAGE); setKeyboardActive(false); };
   const manualId = manual.trim();
+  const backToModels = () => {
+    setRoute(null);
+    requestAnimationFrame(() => {
+      const buttons = pickerRoot.current?.querySelectorAll<HTMLButtonElement>('[data-model-id] .mp-choose');
+      const button = Array.from(buttons ?? []).find(b => b.closest<HTMLElement>('[data-model-id]')?.dataset.modelId === route?.id);
+      (button ?? pickerRoot.current?.querySelector<HTMLInputElement>('.mp-search') ?? previousFocus.current)?.focus();
+    });
+  };
+  if (route) return <section className="mp mp-route-view" aria-label="Model provider selection" onKeyDown={e => {
+    if (e.key === 'Escape') { e.stopPropagation(); backToModels(); }
+  }}>
+    <button className="ghost mp-back" type="button" onClick={backToModels}>‹ Back to models</button>
+    <div className="mp-route-heading"><ModelBadge id={route.id} owner={route.model?.ownedBy} /><div>
+      <h3 ref={routeHeading} tabIndex={-1}>{route.model?.name ?? route.id}</h3>
+      <span className="mp-id">{route.id}</span></div></div>
+    <h4>Choose a provider</h4>
+    <p className="hint">Select Auto or a specific route to apply this model. Prices are USD per million tokens.</p>
+    {route.model && <p className="hint">{[
+      route.model.contextLength !== null ? `${tokens(route.model.contextLength)} context` : null,
+      route.model.quantization?.toUpperCase(), route.model.privacy,
+      `Input ${price(route.model.inputPerM)}`, `output ${price(route.model.outputPerM)}`,
+    ].filter(Boolean).join(' · ')}</p>}
+    <ProviderPicker expanded label="Model" model={route.id} endpoint={endpoint} limits={limits} descriptor={route.model} load={loadProviders}
+      choice={provider?.model === route.id && provider.endpoint === endpoint.replace(/\/+$/, '') ? provider : undefined}
+      onChange={choice => { onSelect(route.id, route.model, choice ?? undefined); setRoute(null); }} />
+  </section>;
 
   return (
-    <section className="mp" aria-label="Model browser" onKeyDown={(event) => {
+    <section className="mp" ref={pickerRoot} aria-label="Model browser" onKeyDown={(event) => {
       if (event.key === 'Escape') { event.stopPropagation(); onClose?.(); }
     }}>
       <div className="mp-discovery">
@@ -267,28 +293,36 @@ export function ModelPicker({ selected, onSelect, load, onClose, onCatalog }: Mo
         </div>
         <div className="mp-search-row">
           <input className="mp-search" type="search" aria-label="Search models" aria-controls={listId}
-            aria-describedby={`${uid}-keys`} placeholder="Search models…" value={f.query}
+            aria-describedby={`${uid}-keys`} placeholder="Search by model, creator, or ID…" value={f.query}
             onChange={(event) => update({ query: event.target.value })} onKeyDown={onKey} />
           <span className="sr" id={`${uid}-keys`}>Arrow keys highlight a model. Enter selects it. Alt+F toggles its favorite.</span>
+          <select className="mp-inline-sort" aria-label="Sort models" value={sortIx} onChange={(event) => { setSortIx(Number(event.target.value)); setActiveIx(0); setKeyboardActive(false); }}>
+            {SORTS.map((item, i) => <option key={i} value={i}>{item.label}</option>)}
+          </select>
           <button type="button" className="mp-filter-toggle" aria-expanded={showFilters} aria-controls={`${uid}-filters`} onClick={() => setShowFilters((value) => !value)}>
             <Icon kind="filter" />Filters{filterCount ? <span className="mp-filter-count">{filterCount}</span> : null}
           </button>
         </div>
         {facets.creators.length > 0 && <div className="mp-creators" role="group" aria-label="Filter by creator">
-          <button type="button" className="mp-chip" aria-pressed={!f.creators.length} onClick={() => update({ creators: [] })}>All creators</button>
+          <button type="button" className="mp-chip" aria-pressed={!f.creators.length && !f.require.length && !f.openWeightsOnly && !f.maxInput && !f.minContext} onClick={() => update({ creators: [], require: [], openWeightsOnly: false, maxInput: '', minContext: '' })}>All</button>
+          <button type="button" className="mp-chip mp-chip-smart" aria-pressed={budgetSelected} onClick={() => update({ maxInput: budgetSelected ? '' : '0.50' })}>Input ≤ $0.50/M</button>
+          <button type="button" className="mp-chip mp-chip-smart" aria-pressed={f.require.includes('reasoning')} onClick={() => update({ require: toggleInList(f.require, 'reasoning') })}>Reasoning</button>
+          <button type="button" className="mp-chip mp-chip-smart" aria-pressed={f.minContext === '128000'} onClick={() => update({ minContext: f.minContext === '128000' ? '' : '128000' })}>128k+ ctx</button>
+          <button type="button" className="mp-chip mp-chip-smart" aria-pressed={f.openWeightsOnly} onClick={() => update({ openWeightsOnly: !f.openWeightsOnly })}>Open weights</button>
+          <span className="mp-chip-sep" aria-hidden="true" />
           {facets.creators.map((creator) => <button key={creator.value} type="button" className="mp-chip" aria-pressed={f.creators.includes(creator.value)}
             onClick={() => update({ creators: f.creators.length === 1 && f.creators[0] === creator.value ? [] : [creator.value] })}>
-            {resolveBrand({ ownedBy: creator.value, id: '' }).label}
+            {resolveBrand({ ownedBy: creator.value, id: '' }).label} <span className="mp-chip-count">{creator.count}</span>
           </button>)}
         </div>}
         <div className="mp-results-bar">
-          <span role="status" aria-live="polite">{state.phase === 'loading' ? 'Loading models…' : cat ? `${shown.length} models` : 'Catalogue unavailable'}</span>
+          <span role="status" aria-live="polite">{state.phase === 'loading' ? 'Loading models…' : cat ? `${shown.length} models · USD per 1M tokens` : 'Catalogue unavailable'}</span>
           <div>
             {dirty && <button type="button" className="mp-text-button" onClick={reset}>Reset filters</button>}
             <button type="button" className="mp-text-button" aria-expanded={showManual} aria-controls={`${uid}-manual`} onClick={() => setShowManual((value) => !value)}>Custom ID</button>
           </div>
         </div>
-        {showManual && <form id={`${uid}-manual`} className="mp-manual" onSubmit={(event) => { event.preventDefault(); if (manualId) onSelect(manualId); }}>
+        {showManual && <form id={`${uid}-manual`} className="mp-manual" onSubmit={(event) => { event.preventDefault(); if (manualId) setRoute({ id: manualId, model: models.find(m => m.id === manualId) }); }}>
           <label><span>Model ID</span><input value={manual} maxLength={200} spellCheck={false} autoComplete="off" placeholder="provider/model-name" onChange={(event) => setManual(event.target.value)} /></label>
           <button type="submit" disabled={!manualId}>Use ID</button>
         </form>}
@@ -307,8 +341,8 @@ export function ModelPicker({ selected, onSelect, load, onClose, onCatalog }: Mo
           </div>
           <div className="mp-num">
             <label><span>Minimum context</span><select value={f.minContext} onChange={(event) => update({ minContext: event.target.value })}>{CONTEXT_STEPS.map((item) => <option key={item.v} value={item.v}>{item.l}</option>)}</select></label>
-            <label><span>Max input SA/M</span><input type="number" inputMode="decimal" min={0} step="any" placeholder="Any price" value={f.maxInput} onChange={(event) => update({ maxInput: event.target.value })} /></label>
-            <label><span>Max output SA/M</span><input type="number" inputMode="decimal" min={0} step="any" placeholder="Any price" value={f.maxOutput} onChange={(event) => update({ maxOutput: event.target.value })} /></label>
+            <label><span>Max input USD/M</span><input type="number" inputMode="decimal" min={0} step="any" placeholder="Any price" value={f.maxInput} onChange={(event) => update({ maxInput: event.target.value })} /></label>
+            <label><span>Max output USD/M</span><input type="number" inputMode="decimal" min={0} step="any" placeholder="Any price" value={f.maxOutput} onChange={(event) => update({ maxOutput: event.target.value })} /></label>
           </div>
           <label className="mp-check"><input type="checkbox" checked={f.cacheOnly} onChange={(event) => update({ cacheOnly: event.target.checked })} /><span>Cache price reported</span></label>
           <label className="mp-check"><input type="checkbox" checked={f.openWeightsOnly} onChange={(event) => update({ openWeightsOnly: event.target.checked })} /><span>Open weights</span></label>
@@ -329,8 +363,9 @@ export function ModelPicker({ selected, onSelect, load, onClose, onCatalog }: Mo
             {!shown.length && <div className="mp-empty"><h3>No matching models</h3><p>Try a different search or relax your filters.</p><button type="button" onClick={reset}>Reset search and filters</button></div>}
             {shown.length > visible.length && <button type="button" className="mp-more" onClick={() => setLimit((n) => n + PAGE)}>Show more ({shown.length - visible.length} left)</button>}
             <details className="mp-source"><summary>About these prices and capabilities</summary>
-              <p>{cat.basic ? 'This endpoint returned only model IDs. ' : ''}Prices are shown in SillyArcane per 1M tokens (1 SA = 1 US cent); the catalogue reports {cat.priceUnit}, via {cat.source} at {new Date(cat.fetchedAt).toLocaleString()}. Missing values are not estimates. The catalogue does not provide our own health scores, cache-hit rates or ratings.</p>
-              <p>Logos identify creators, not serving providers. Self-hosted marks: LobeHub lobe-icons (MIT).</p>
+              <p>Showing interactive text models. Dedicated vision, batch, image and other specialist models are hidden{cat.excluded ? ` (${cat.excluded})` : ''}. Chat models with optional vision or batch support remain available. A saved model ID is never changed by this filter.</p>
+              <p>{cat.basic ? 'This endpoint returned only model IDs. ' : ''}Prices are in US dollars per million tokens. Source: {cat.source} ({cat.priceUnit}), {new Date(cat.fetchedAt).toLocaleString()}. Missing prices are not estimated.</p>
+              <p>Model cards show creator logos; the next step shows serving providers. If a local logo is unavailable, a generated emblem identifies the entry. Marks: LobeHub lobe-icons (MIT).</p>
               {selected && !models.some((model) => model.id === selected) && <p>Your current ID is not in this catalogue; it is kept until you choose another model.</p>}
             </details>
           </>}

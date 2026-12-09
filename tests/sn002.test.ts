@@ -219,7 +219,7 @@ describe('proxy transport (mocked T1)', () => {
     let hits = 0;
     const tool = { type: 'function', function: { name: 'x', description: 'd', parameters: { type: 'object' } } };
     const bad = [
-      { ...okBody, tools: Array(9).fill(tool) },
+      { ...okBody, tools: Array(33).fill(tool) },
       { ...okBody, tool_choice: 'auto' },
       { ...okBody, parallel_tool_calls: true },
       { ...okBody, messages: [...okBody.messages, { role: 'tool', tool_call_id: 'c1', content: 'x' }] },

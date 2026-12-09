@@ -1,0 +1,238 @@
+/* Theater VN mode (keeps the 1 background + 1 foreground model, elevated to full-bleed immersion),
+   Focus Mode header, Protagonist HUD, and mechanical outcome chips. */
+
+.reader[data-layout="theater"] .play {
+  --art-share: 46%;
+}
+.reader[data-layout="theater"] .scene-canvas {
+  opacity: max(var(--scene-opacity, .7), .88);
+}
+.reader[data-layout="theater"] .scene-fill .bg-layer {
+  transform: scale(1.18);
+  filter: blur(36px) brightness(0.6) saturate(1.25);
+}
+.reader[data-layout="theater"] .scene-canvas .scene-window {
+  right: 20px;
+  border-radius: 16px;
+  border: 1px solid rgb(208 178 248 / .18);
+  box-shadow: 0 26px 70px -18px rgb(0 0 0 / .85), 0 0 40px rgb(196 160 244 / .1);
+}
+.reader[data-layout="theater"] .scene-canvas .scene-caption {
+  padding: 6px 28px 8px;
+}
+/* In Theater mode, keep the top bar airy and immersive by collapsing secondary telemetry cells into the Inspector pill. */
+.reader[data-layout="theater"] .meter .m-opt,
+.reader[data-layout="theater"] .meter .m-last,
+.reader[data-layout="theater"] .meter .m-session {
+  display: none;
+}
+.reader[data-layout="theater"] .meter {
+  border-color: rgb(196 160 244 / .2);
+  background: rgb(255 255 255 / .04);
+}
+.reader[data-layout="theater"] .reader-bar {
+  background: rgb(18 12 30 / .92);
+  backdrop-filter: blur(12px);
+  border-bottom-color: rgb(196 160 244 / .16);
+}
+.reader[data-layout="theater"] .scene-canvas .stage[data-time="dusk"]::after,
+.reader[data-layout="theater"] .scene-canvas .stage[data-time="night"]::after,
+.reader[data-layout="theater"] .scene-canvas .stage[data-time="dawn"]::after,
+.reader[data-layout="theater"] .scene-canvas .stage[data-time="storm"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  mix-blend-mode: soft-light;
+}
+.reader[data-layout="theater"] .scene-canvas .stage[data-time="dusk"]::after {
+  background: radial-gradient(85% 70% at 75% 22%, rgb(244 172 102 / .24), transparent 72%);
+}
+.reader[data-layout="theater"] .scene-canvas .stage[data-time="night"]::after {
+  background: radial-gradient(85% 75% at 70% 18%, rgb(138 158 255 / .2), transparent 74%);
+}
+.reader[data-layout="theater"] .scene-canvas .stage[data-time="dawn"]::after {
+  background: radial-gradient(90% 75% at 72% 20%, rgb(255 196 168 / .24), transparent 72%);
+}
+.reader[data-layout="theater"] .scene-canvas .stage[data-time="storm"]::after {
+  background: radial-gradient(90% 75% at 65% 20%, rgb(156 188 232 / .22), transparent 72%);
+}
+.reader[data-layout="theater"] .standin img {
+  filter: drop-shadow(0 16px 34px rgb(8 4 18 / .85)) drop-shadow(0 0 18px rgb(212 178 255 / .14));
+}
+.reader[data-layout="theater"] .reading-column {
+  background: rgb(16 11 28 / .76);
+  backdrop-filter: blur(20px) saturate(1.18);
+  -webkit-backdrop-filter: blur(20px) saturate(1.18);
+  border: 1px solid rgb(208 178 248 / .14);
+  box-shadow: 0 24px 64px -22px rgb(0 0 0 / .82), inset 0 1px 0 rgb(255 255 255 / .05);
+}
+@media (min-width: 900px) {
+  .reader[data-layout="theater"] .reader-bar .scene-open {
+    display: inline-flex;
+  }
+  .reader[data-layout="theater"] .narrative,
+  .reader[data-layout="theater"] .director {
+    transition: opacity 0.25s ease, visibility 0s linear 0s;
+  }
+  .reader[data-layout="theater"] .play[data-scene="on"] .narrative,
+  .reader[data-layout="theater"] .play[data-scene="on"] .director {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.25s ease, visibility 0s linear 0.25s;
+  }
+  .reader[data-layout="theater"] .play[data-scene="on"] .scene-canvas {
+    grid-row: 1 / -1;
+    opacity: 1;
+  }
+  .reader[data-layout="theater"] .play[data-scene="on"] .scene-viewport {
+    width: 100%;
+    justify-self: center;
+  }
+  .reader[data-layout="theater"] .play[data-scene="on"] .scene-window {
+    left: 0;
+    right: 0;
+    margin-inline: auto;
+    box-shadow: 0 0 80px rgb(0 0 0 / .8);
+  }
+  .reader[data-layout="theater"] .play[data-scene="on"] .scene-caption {
+    width: 100%;
+    justify-self: center;
+    justify-content: center;
+  }
+}
+
+/* Focus Mode header: collapses telemetry columns into one clean cost pill */
+.reader[data-focus-header="on"] .meter .m-opt,
+.reader[data-focus-header="on"] .meter .m-last,
+.reader[data-focus-header="on"] .meter .m-session {
+  display: none;
+}
+.reader[data-focus-header="on"] .meter {
+  border-color: transparent;
+  background: rgb(255 255 255 / .05);
+}
+.reader[data-focus-header="on"] .reader-bar {
+  background: rgb(20 13 33 / .88);
+  backdrop-filter: blur(12px);
+  border-bottom-color: rgb(196 160 244 / .16);
+}
+.reader .layout-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 6px 11px;
+  font-size: 12px;
+  flex: none;
+}
+.reader .layout-toggle[aria-pressed="true"] {
+  border-color: var(--amber);
+  background: var(--ink3);
+  color: var(--amber2);
+}
+@media (max-width: 820px) {
+  .reader .layout-toggle { width: 44px; min-width: 44px; height: 44px; padding: 0; border-radius: 12px; }
+  .reader .layout-toggle .btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+
+/* Compact Protagonist HUD strip above the composer when Sheets are enabled */
+.protag-hud {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  width: min(100%, 960px);
+  margin: 0 auto;
+  padding: 6px 14px 2px;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+.hud-name {
+  font-weight: 650;
+  color: var(--amber2);
+  white-space: nowrap;
+}
+.hud-gauges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.hud-gauge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-field);
+}
+.hud-gauge-label { color: var(--dim); font-weight: 500; }
+.hud-gauge-val { color: var(--paper); font-weight: 650; }
+.hud-bar {
+  width: 44px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / .1);
+  overflow: hidden;
+}
+.hud-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ok);
+  transition: width 0.35s var(--ease-out);
+}
+.hud-bar.warn > span { background: #f2c08d; }
+.hud-bar.low > span { background: var(--danger); }
+.hud-cond {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--danger) 55%, transparent);
+  background: rgb(255 164 156 / .12);
+  color: var(--danger);
+  font-size: 0.74rem;
+}
+.hud-quick {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+}
+.hud-quick button {
+  min-height: 28px;
+  padding: 2px 9px;
+  font-size: 0.75rem;
+  border-radius: 999px;
+}
+
+/* Compact inline outcome chips on turns with confirmed mechanical changes */
+.outcome-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 12px;
+  list-style: none;
+  padding: 0;
+}
+.outcome-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: rgb(42 29 64 / .75);
+  color: var(--paper);
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+}
+.outcome-chip.up { border-color: color-mix(in srgb, var(--ok) 55%, transparent); color: #b7f0c8; }
+.outcome-chip.down { border-color: color-mix(in srgb, var(--danger) 55%, transparent); color: #ffb9b2; }
+.outcome-chip.roll { border-color: color-mix(in srgb, var(--amber) 60%, transparent); color: var(--amber2); }
+.outcome-chip b { font-weight: 650; }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { Background, Foreground, Scenery, SceneTime } from '../core/types.ts';
 import { useMediaUrl } from './common.tsx';
 
@@ -136,6 +136,7 @@ interface SceneProps {
 }
 
 export function Scene({ scenery, time, backgrounds = [], foregrounds = [], background, foreground = '', foregroundLabel, variant = 'ambient' }: SceneProps) {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const p = PALETTES[time];
   const style = { '--sky1': p.sky1, '--sky2': p.sky2, '--glow': p.glow, '--water': p.water, '--far': p.far, '--near': p.near, '--rim': 'hsl(270 80% 66%)' } as React.CSSProperties;
   const key = (s: string) => s.trim().toLowerCase();
@@ -163,16 +164,16 @@ export function Scene({ scenery, time, backgrounds = [], foregrounds = [], backg
       <div className="scene-viewport"><div className="scene-window" data-testid="scene-window">
         <svg viewBox="560 0 480 600" preserveAspectRatio="xMidYMid slice" role="img" aria-label={label}>
           <defs>
-            <linearGradient id={`sky-${variant}`} x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={`sky-${variant}-${uid}`} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0" stopColor="var(--sky1)" />
               <stop offset="1" stopColor="var(--sky2)" />
             </linearGradient>
-            <radialGradient id={`halo-${variant}`}>
+            <radialGradient id={`halo-${variant}-${uid}`}>
               <stop offset="0" stopColor="var(--glow)" stopOpacity="0.9" />
               <stop offset="1" stopColor="var(--glow)" stopOpacity="0" />
             </radialGradient>
           </defs>
-          <rect x="0" width="1600" height="600" fill={`url(#sky-${variant})`} />
+          <rect x="0" width="1600" height="600" fill={`url(#sky-${variant}-${uid})`} />
           {time !== 'dawn' && (
             <g fill="#fff4d8">
               {stars.map((s, i) => (
@@ -188,7 +189,7 @@ export function Scene({ scenery, time, backgrounds = [], foregrounds = [], backg
             <Backdrop scenery={scenery} />
           </g>
           <g className="lantern" transform="translate(900 180)">
-            <circle r="120" fill={`url(#halo-${variant})`} opacity="0.8" className="flicker" />
+            <circle r="120" fill={`url(#halo-${variant}-${uid})`} opacity="0.8" className="flicker" />
             <path d="M-18 -30 h36 l-6 60 h-24z" fill="var(--glow)" opacity="0.95" />
             <path d="M-24 -34 h48 M0 -52 v18 M-14 30 h28" stroke="#c4733f" strokeWidth="5" strokeLinecap="round" />
             <path d="M0 34 V320" stroke="var(--near)" strokeWidth="12" />

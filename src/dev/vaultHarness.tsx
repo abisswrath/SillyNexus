@@ -59,7 +59,7 @@ const controller = new Proxy({} as VaultController, {
   get(_t, prop) {
     if (prop === 'subscribe') return (l: () => void) => { listeners.add(l); return () => listeners.delete(l); };
     if (prop === 'getSnapshot') return () => snapshot;
-    if (prop === 'unlock') return async () => ({ ok: false, code: 'wrong-secret', message: 'That password does not unlock this story.' });
+    if (prop === 'unlock') return async () => ({ ok: false, code: 'wrong-password', message: 'That password does not unlock this story.' });
     if (prop === 'migrate') return async () => { await new Promise((r) => setTimeout(r, 400)); return { ok: true, value: { outcomes } }; };
     if (prop === 'removeReadable') return async () => ({ ok: true, value: undefined });
     if (prop === 'previewConflict') return async () => ({ ok: true, value: { title: 'Glass orchard', updatedAt: now - 2 * day, turns: 31, readable: false } });

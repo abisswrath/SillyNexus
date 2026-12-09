@@ -1,12 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { appendFile, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { DEFAULT_MAX_STORY_BYTES, STORY_ID } from './library.ts';
 import { MAX_MEDIA_COUNT_V2, MAX_MEDIA_ITEM_BYTES, MAX_MEDIA_TOTAL_BYTES_V2, MEDIA_ID_RE } from '../src/core/vaultEnvelope.ts';
 import { sniffImage } from '../src/core/media.ts';
+import { fmtUsd } from '../src/core/spend.ts';
 import { LAB_FORMAT, LAB_FULL_NOTE } from '../src/core/labTypes.ts';
 import type { LabEvent, LabSource, LabSummary, LabTag } from '../src/core/labTypes.ts';
 import { parseRolls } from '../src/core/mechanics/records.ts';
@@ -28,6 +29,7 @@ export interface LabKit {
 }
 
 export const LAB_BUDGET_BYTES = 1024 * 1024 * 1024;
+export const MAX_LAB_LOG_BYTES = 64 * 1024 * 1024;
 const MAX_LOG_POST = 2 * 1024 * 1024;
 const STORY_FILE = 'story.json';
 const LOG_FILE = 'log.jsonl';
@@ -43,8 +45,18 @@ const serial = <T>(fn: () => Promise<T>): Promise<T> => {
 const labRoot = (dataDir: string) => join(dataDir, 'lab');
 const storyDir = (dataDir: string, id: string) => join(labRoot(dataDir), id);
 
-async function readText(path: string): Promise<string | null> {
-  try { return await readFile(path, 'utf8'); } catch { return null; }
+/** Reads a regular non-symlink file up to `maxBytes`. Returns null when missing, symlinked or oversized. */
+async function safeReadBuffer(path: string, maxBytes: number): Promise<Buffer | null> {
+  try {
+    const info = await lstat(path);
+    if (!info.isFile() || info.size > maxBytes) return null;
+    return await readFile(path);
+  } catch { return null; }
+}
+
+async function readText(path: string, maxBytes = MAX_LAB_LOG_BYTES): Promise<string | null> {
+  const buf = await safeReadBuffer(path, maxBytes);
+  return buf === null ? null : buf.toString('utf8');
 }
 
 async function atomicWrite(dir: string, name: string, data: string | Buffer): Promise<void> {
@@ -66,7 +78,8 @@ async function dirBytes(dir: string): Promise<number> {
   try { names = await readdir(dir); } catch { return 0; }
   for (const n of names) {
     try {
-      const s = await stat(join(dir, n));
+      const s = await lstat(join(dir, n));
+      if (s.isSymbolicLink()) continue;
       total += s.isDirectory() ? await dirBytes(join(dir, n)) : s.size;
     } catch { /* removed meanwhile */ }
   }
@@ -101,13 +114,16 @@ async function nextSeq(dir: string): Promise<number> {
 }
 
 /** Appends events as JSON lines with server time, a per-story sequence number and the source. Callers hold the serial lock. */
-async function appendEvents(dataDir: string, id: string, source: LabSource, events: LabEvent[]): Promise<void> {
-  if (!events.length) return;
+async function appendEvents(dataDir: string, id: string, source: LabSource, events: LabEvent[], maxBytes = MAX_LAB_LOG_BYTES): Promise<boolean> {
+  if (!events.length) return true;
   const dir = storyDir(dataDir, id);
   await mkdir(dir, { recursive: true });
+  const current = await logStats(dir);
   let text = '';
   for (const event of events) text += `${JSON.stringify({ t: Date.now(), seq: await nextSeq(dir), source, event })}\n`;
+  if (current.bytes + Buffer.byteLength(text, 'utf8') > maxBytes) return false;
   await appendFile(join(dir, LOG_FILE), text, 'utf8');
+  return true;
 }
 
 async function usedBytes(dir: string): Promise<number> {
@@ -299,6 +315,13 @@ const sec = (ms: number | null | undefined) => (typeof ms === 'number' ? `${(ms 
 const str = (v: unknown) => (typeof v === 'string' ? v : v === null || v === undefined ? '' : JSON.stringify(v));
 const num = (v: unknown) => (typeof v === 'number' ? v : null);
 
+function loggedCost(usd: unknown, legacy: unknown): string {
+  if (usd !== undefined) return fmtUsd(num(usd));
+  // Older append-only logs stored a formatted cent amount, sometimes only an upper bound.
+  const cents = typeof legacy === 'string' && /^(<)?(\d+(?:,\d{3})*(?:\.\d+)?) SA$/.exec(legacy);
+  return cents ? `${cents[1] ?? ''}${fmtUsd(Number(cents[2]!.replace(/,/g, '')) / 100)}` : 'unknown';
+}
+
 function usageLine(u: unknown): string {
   if (!isObj(u)) return 'usage unknown';
   const p = (k: string) => (typeof u[k] === 'number' ? String(u[k]) : '?');
@@ -361,7 +384,7 @@ export function renderTranscript(story: StoryFile, id: string, log: LogLine[], c
         const rolls = parseRolls(e.playerRolls);
         if (rolls?.length) lines.push('Player rolls:', ...rolls.map((r) => `- ${r.check}: ${diceLine(r)}`), '');
         const st = isObj(e.stats) ? e.stats : {};
-        lines.push(`Rounds: ${str(st.rounds) || '?'} · function calls: ${str(st.toolCalls) || '0'} · wall time ${sec(num(e.wallMs))} · turn cost ${str(e.turnCostSa)} · spend added ${str(e.spendSa) || 'unknown'}`, '');
+        lines.push(`Rounds: ${str(st.rounds) || '?'} · function calls: ${str(st.toolCalls) || '0'} · wall time ${sec(num(e.wallMs))} · turn cost ${loggedCost(e.turnCostUsd, e.turnCostSa)} · spend added ${loggedCost(e.spendUsd, e.spendSa)}`, '');
         break;
       }
       case 'error':
@@ -407,11 +430,13 @@ export async function labRoute(req: IncomingMessage, res: ServerResponse, path: 
 
   if (!sub) {
     if (method === 'GET') {
-      const f = await readStoryFile(kit.dataDir, id);
-      if (!f) return kit.fail(res, 404, 'not_found', 'That lab story does not exist.');
-      let media: string[] = [];
-      try { media = (await readdir(join(dir, 'media'))).filter((n) => MEDIA_ID_RE.test(n)); } catch { /* none */ }
-      return kit.send(res, 200, { ok: true, story: f.story, updatedAt: f.updatedAt, createdAt: f.createdAt, media, ...(f.pendingRolls ? { pendingRolls: f.pendingRolls } : {}) });
+      return void await serial(async () => {
+        const f = await readStoryFile(kit.dataDir, id);
+        if (!f) return kit.fail(res, 404, 'not_found', 'That lab story does not exist.');
+        let media: string[] = [];
+        try { media = (await readdir(join(dir, 'media'))).filter((n) => MEDIA_ID_RE.test(n)); } catch { /* none */ }
+        return kit.send(res, 200, { ok: true, story: f.story, updatedAt: f.updatedAt, createdAt: f.createdAt, media, ...(f.pendingRolls ? { pendingRolls: f.pendingRolls } : {}) });
+      });
     }
     if (method === 'DELETE') {
       await serial(async () => { await rm(dir, { recursive: true, force: true }); seqs.delete(dir); });
@@ -454,11 +479,13 @@ export async function labRoute(req: IncomingMessage, res: ServerResponse, path: 
     if (!MEDIA_ID_RE.test(mid)) return kit.fail(res, 400, 'invalid_id', 'Invalid image id.');
     const file = join(dir, 'media', mid);
     if (method === 'GET') {
-      let bytes: Buffer;
-      try { bytes = await readFile(file); } catch { return kit.fail(res, 404, 'not_found', 'That image does not exist.'); }
-      const sn = sniffImage(new Uint8Array(bytes));
-      res.writeHead(200, { 'content-type': sn.ok ? sn.type : 'application/octet-stream', 'content-length': bytes.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-      return void res.end(bytes);
+      return void await serial(async () => {
+        const bytes = await safeReadBuffer(file, MAX_MEDIA_ITEM_BYTES);
+        if (!bytes) return kit.fail(res, 404, 'not_found', 'That image does not exist.');
+        const sn = sniffImage(new Uint8Array(bytes));
+        res.writeHead(200, { 'content-type': sn.ok ? sn.type : 'application/octet-stream', 'content-length': bytes.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+        res.end(bytes);
+      });
     }
     if (method === 'DELETE') {
       await serial(async () => { await unlink(file).catch(() => undefined); });
@@ -498,24 +525,30 @@ export async function labRoute(req: IncomingMessage, res: ServerResponse, path: 
       const events = body.events as LabEvent[];
       return void await serial(async () => {
         if (!(await labStoryExists(kit.dataDir, id))) return kit.fail(res, 404, 'not_found', 'That lab story does not exist.');
-        await appendEvents(kit.dataDir, id, source, events);
+        const maxLog = Math.min(kit.budget ?? LAB_BUDGET_BYTES, MAX_LAB_LOG_BYTES);
+        const ok = await appendEvents(kit.dataDir, id, source, events, maxLog);
+        if (!ok) return kit.fail(res, 413, 'payload_too_large', 'The lab log reached its size limit.');
         return kit.send(res, 200, { ok: true, accepted: events.length });
       });
     }
     if (method !== 'GET') return kit.fail(res, 405, 'bad_request', 'Method not allowed.');
-    if (!(await labStoryExists(kit.dataDir, id))) return kit.fail(res, 404, 'not_found', 'That lab story does not exist.');
-    const t = (await readText(join(dir, LOG_FILE))) ?? '';
-    res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'content-disposition': `attachment; filename="lab-${id}-log.jsonl"`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-    return void res.end(t);
+    return void await serial(async () => {
+      if (!(await labStoryExists(kit.dataDir, id))) return kit.fail(res, 404, 'not_found', 'That lab story does not exist.');
+      const t = (await readText(join(dir, LOG_FILE), MAX_LAB_LOG_BYTES)) ?? '';
+      res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'content-disposition': `attachment; filename="lab-${id}-log.jsonl"`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+      res.end(t);
+    });
   }
 
   if (sub === 'transcript' && parts.length === 2) {
     if (method !== 'GET') return kit.fail(res, 405, 'bad_request', 'Method not allowed.');
-    const f = await readStoryFile(kit.dataDir, id);
-    if (!f) return kit.fail(res, 404, 'not_found', 'That lab story does not exist.');
-    const md = renderTranscript(f, id, await readLog(kit.dataDir, id), await readCaptures(kit.dataDir, id));
-    res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-    return void res.end(md);
+    return void await serial(async () => {
+      const f = await readStoryFile(kit.dataDir, id);
+      if (!f) return kit.fail(res, 404, 'not_found', 'That lab story does not exist.');
+      const md = renderTranscript(f, id, await readLog(kit.dataDir, id), await readCaptures(kit.dataDir, id));
+      res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+      res.end(md);
+    });
   }
 
   return kit.fail(res, 404, 'bad_request', 'Unknown lab route.');

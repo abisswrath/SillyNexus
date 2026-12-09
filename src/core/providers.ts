@@ -1,4 +1,4 @@
-import type { ChatBody, ProviderChoice, ReasoningEffort, ToolSchema } from './types.ts';
+import { isServiceTier, type ChatBody, type ProviderChoice, type ReasoningEffort, type ServiceTier, type ToolSchema } from './types.ts';
 import { isOpenRouter, localKeyApplies, validateEndpoint } from './endpoint.ts';
 
 /** The only provider ids the proxy forwards: short, URL- and log-safe. */
@@ -33,9 +33,13 @@ export function openRouterModelParts(model: string): [string, string] | null {
   return [author, slug];
 }
 
-export function providerChoice(id: string, name: string, model: string, endpoint: string): ProviderChoice {
+export function providerChoice(id: string | null, name: string, model: string, endpoint: string, serviceTier?: ServiceTier): ProviderChoice {
   const ep = validateEndpoint(endpoint);
-  return { id, name: name.trim().slice(0, 80) || id, model, endpoint: ep.ok ? ep.url : endpoint };
+  return { id, name: name.trim().slice(0, 80) || id || 'Auto', model, endpoint: ep.ok ? ep.url : endpoint, ...(serviceTier ? { serviceTier } : {}) };
+}
+
+export function allowedServiceTier(value: unknown, platform: ProviderKind | null): value is ServiceTier {
+  return isServiceTier(value) && (platform === 'openrouter' ? value !== 'fast' : platform === 'nanogpt' && value !== 'ultrafast');
 }
 
 /** Whether this connection is NanoGPT or OpenRouter, the only APIs that understand a provider choice. */
@@ -51,7 +55,7 @@ export function providerIdValid(id: string, endpoint: string): boolean {
 
 // K3/Modal advertises tools but no explicit tool_choice mode on OpenRouter.
 const OPENROUTER_OMIT_TOOL_CHOICE = new Set(['moonshotai/kimi-k3']);
-type ProviderParams = Pick<ChatBody, 'provider' | 'tools' | 'tool_choice'>;
+type ProviderParams = Pick<ChatBody, 'provider' | 'tools' | 'tool_choice' | 'service_tier'>;
 
 /** Build routing and tool parameters together so requiring tool support never discards a pin. */
 export function providerParameter(choice: ProviderChoice | undefined, model: string, endpoint: string, tools?: ToolSchema[]):
@@ -64,10 +68,14 @@ export function providerParameter(choice: ProviderChoice | undefined, model: str
     if (choice.model !== model || !ep.ok || choice.endpoint !== ep.url) {
       return { ok: false, reason: `The fixed provider "${choice.name}" belongs to another model or connection. Choose a provider again or switch to Auto.` };
     }
-    if (!kind || !providerIdValid(choice.id, ep.url)) {
+    if (!kind || (choice.id === null ? !choice.serviceTier : !providerIdValid(choice.id, ep.url))) {
       return { ok: false, reason: `Fixed providers are available only on NanoGPT and OpenRouter. Switch "${choice.name}" back to Auto for this connection.` };
     }
-    params.provider = kind === 'openrouter' ? openRouterRouting(choice.id) : choice.id;
+    if (choice.serviceTier) {
+      if (!allowedServiceTier(choice.serviceTier, kind)) return { ok: false, reason: 'Choose a service tier supported by this connection.' };
+      params.service_tier = choice.serviceTier;
+    }
+    if (choice.id !== null) params.provider = kind === 'openrouter' ? openRouterRouting(choice.id) : choice.id;
   }
   if (tools?.length) {
     params.tools = tools;
@@ -136,12 +144,17 @@ export interface ProviderOption {
   privacy: { classification: string | null; retainsPrompts: boolean | null; training: boolean | null };
   region: { code: string | null; label: string | null } | null;
   uptimePct: number | null;
+  uptimeHours?: number | null;
+  listPrices?: ProviderPrices;
+  discountPct?: number | null;
+  serviceTier?: string | null;
   tokenizer: 'passed' | 'failed' | 'rechecking' | 'unchecked' | null;
 }
 
 export interface ProviderDiscovery {
   supportsProviderSelection: boolean;
-  auto: { prices: ProviderPrices; tps: number | null; ttftMs: number | null; cacheReadRate: number | null };
+  auto: { prices: ProviderPrices; tps: number | null; ttftMs: number | null; cacheReadRate: number | null; uptimePct?: number | null };
+  measuredAt?: string;
   providers: ProviderOption[];
 }
 
@@ -166,6 +179,7 @@ const prices = (v: unknown): ProviderPrices => {
   return { input: perMillion(p.inputPer1kTokens), output: perMillion(p.outputPer1kTokens), cacheRead: perMillion(p.cacheReadInputPer1kTokens) };
 };
 const TOKENIZER = new Set(['passed', 'failed', 'rechecking', 'unchecked']);
+const percent = (v: unknown): number | null => { const n = num(v); return n !== null && n <= 100 ? n : null; };
 const ratio = (v: unknown): number | null => {
   const n = num(v);
   return n !== null && n <= 1 ? n : null;
@@ -181,17 +195,22 @@ export function parseProviderDiscovery(json: unknown): ProviderDiscovery | null 
   for (const raw of json.providers) {
     if (providers.length >= MAX_PROVIDERS) break;
     if (!isObj(raw) || typeof raw.provider !== 'string' || !PROVIDER_ID.test(raw.provider) || seen.has(raw.provider)) continue;
+    if (raw.serviceTier === 'batch' || raw.service_tier === 'batch') continue;
     seen.add(raw.provider);
     const privacy = isObj(raw.privacy) ? raw.privacy : {};
     const region = isObj(raw.region) ? raw.region : null;
     const features = isObj(raw.features) ? raw.features : {};
     const tokenizer = isObj(raw.verification) && isObj(raw.verification.tokenizer) ? raw.verification.tokenizer.status : null;
     const uptime = isObj(raw.uptime) ? num(raw.uptime.uptimePct) : null;
+    const e = isObj(raw.effectivePricing) && raw.effectivePricing.currency === 'USD' &&
+      raw.effectivePricing.unit === 'per_1k_tokens' ? raw.effectivePricing : null;
     providers.push({
       id: raw.provider,
       name: text(raw.displayName, 80) ?? raw.provider,
       available: bool(raw.available),
-      prices: prices(raw.pricing),
+      prices: prices(e && isObj(e.effective_price) ? e.effective_price : raw.pricing),
+      serviceTier: text(raw.serviceTier ?? raw.service_tier, 32),
+      ...(e && isObj(e.list_price) ? { listPrices: prices(e.list_price), discountPct: percent(e.discount_percentage) } : {}),
       quantization: text(raw.quantization, 24),
       tps: num(raw.tps),
       ttftMs: num(raw.ttftMs),
@@ -205,6 +224,7 @@ export function parseProviderDiscovery(json: unknown): ProviderDiscovery | null 
       privacy: { classification: text(privacy.classification, 40), retainsPrompts: bool(privacy.retainsPrompts), training: bool(privacy.training) },
       region: region ? { code: text(region.code, 8), label: text(region.label, 60) } : null,
       uptimePct: uptime !== null && uptime <= 100 ? uptime : null,
+      uptimeHours: isObj(raw.uptime) ? num(raw.uptime.windowHours) : null,
       tokenizer: typeof tokenizer === 'string' && TOKENIZER.has(tokenizer) ? tokenizer as ProviderOption['tokenizer'] : null,
     });
   }
@@ -229,6 +249,7 @@ export function parseOpenRouterEndpoints(json: unknown): ProviderDiscovery | nul
   for (const raw of json.data.endpoints) {
     if (providers.length >= MAX_PROVIDERS) break;
     if (!isObj(raw) || typeof raw.tag !== 'string' || !OPENROUTER_TAG.test(raw.tag) || seen.has(raw.tag)) continue;
+    if (raw.service_tier === 'batch' || /(?:^|[/-])batch$/i.test(raw.tag)) continue;
     seen.add(raw.tag);
     const pricing = isObj(raw.pricing) ? raw.pricing : {};
     const latency = isObj(raw.latency_last_30m) ? num(raw.latency_last_30m.p50) : num(raw.latency_last_30m);
@@ -242,7 +263,9 @@ export function parseOpenRouterEndpoints(json: unknown): ProviderDiscovery | nul
       available: null,
       prices: { input: perMillionFromToken(pricing.prompt), output: perMillionFromToken(pricing.completion), cacheRead: perMillionFromToken(pricing.input_cache_read) },
       quantization: text(raw.quantization, 24),
-      tps: null,
+      tps: isObj(raw.throughput_last_30m) ? num(raw.throughput_last_30m.p50) : num(raw.throughput_last_30m),
+      serviceTier: text(raw.service_tier, 32),
+      discountPct: ratio(pricing.discount) !== null ? Math.round(Number(pricing.discount) * 10000) / 100 : null,
       ttftMs: latency,
       cacheReadRate: null,
       supportsPromptCaching: bool(raw.supports_implicit_caching),
@@ -251,11 +274,23 @@ export function parseOpenRouterEndpoints(json: unknown): ProviderDiscovery | nul
       reasoningEfforts: params && params.includes('reasoning') ? [] : null,
       privacy: { classification: null, retainsPrompts: null, training: null },
       region: null,
-      uptimePct: uptime !== null && uptime >= 0 && uptime <= 100 ? uptime : null,
+      uptimePct: percent(uptime), uptimeHours: 0.5,
       tokenizer: null,
     });
   }
   return { supportsProviderSelection: true, auto: { prices: { input: null, output: null, cacheRead: null }, tps: null, ttftMs: null, cacheReadRate: null }, providers };
+}
+
+/** Venice publishes model-level (not selectable upstream) measurements. */
+export function parseVeniceMetrics(raw: unknown, id: string): ProviderDiscovery | null {
+  if (!isObj(raw) || !isObj(raw.model) || raw.model.id !== id || !isObj(raw.performance) || !isObj(raw.performance.windows)) return null;
+  const hour = raw.performance.windows['1h'];
+  return { supportsProviderSelection: false, providers: [],
+    ...(typeof raw.generated_at === 'string' && Number.isFinite(Date.parse(raw.generated_at)) ? { measuredAt: new Date(raw.generated_at).toISOString() } : {}),
+    auto: { prices: prices(null), tps: isObj(hour) ? num(hour.tokens_per_second) : null,
+      ttftMs: isObj(hour) && isObj(hour.ttft_ms) ? num(hour.ttft_ms.p50) : null, cacheReadRate: null,
+      uptimePct: isObj(raw.uptime) ? percent(raw.uptime.last_24h_percent) : null },
+  };
 }
 
 export type ProviderSort = 'precision' | 'price' | 'speed' | 'ttft';
@@ -315,7 +350,7 @@ export interface StoryLimits {
 /** Facts worth a second look before fixing this provider. Only what NanoGPT reports; nothing is guessed. */
 export function providerWarnings(p: ProviderOption, limits: StoryLimits): string[] {
   const out: string[] = [];
-  if (p.available === false) out.push('The provider list marks it unavailable; it may still work');
+  if (p.available === false) out.push('The provider reports this route is unavailable');
   if (p.tokenizer === 'failed') out.push('Tokenizer check failed: may not be the same model');
   if (p.supportsPromptCaching === false) out.push('No prompt caching');
   if (limits.maxTokens !== null && p.maxOutputTokens !== null && limits.maxTokens > p.maxOutputTokens) {

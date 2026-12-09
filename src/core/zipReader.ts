@@ -152,6 +152,7 @@ export async function openZip(blob: Blob): Promise<ZipArchive> {
     const directory = name.endsWith('/');
     if (seen.has(name)) throw new ZipError(`The archive lists “${label}” more than once.`);
     seen.add(name);
+    if (offset + 30 > cdOffset || offset + 30 + csize > cdOffset) throw new ZipError(`“${label}” has an invalid archive offset.`);
     if (!directory) {
       if (usize > ZIP_MAX_ENTRY_BYTES) throw new ZipError(`“${label}” is larger than ${ZIP_MAX_ENTRY_BYTES / 1048576} MB.`);
       if (usize > RATIO_FLOOR && csize > 0 && usize / csize > ZIP_MAX_RATIO) throw new ZipError(`“${label}” has a suspicious compression ratio.`);
@@ -161,6 +162,15 @@ export async function openZip(blob: Blob): Promise<ZipArchive> {
     }
     entries.push({ name, size: usize, compressedSize: csize, method: method as 0 | 8, crc, offset, directory });
     p = end;
+  }
+  // Guard against overlapping local entries (overlapping ZIP bomb / ambiguous archive).
+  const byOffset = [...entries].sort((a, b) => a.offset - b.offset);
+  for (let i = 1; i < byOffset.length; i++) {
+    const prev = byOffset[i - 1]!;
+    const cur = byOffset[i]!;
+    if (prev.offset + 30 + prev.compressedSize > cur.offset) {
+      throw new ZipError('The archive contains overlapping entries.');
+    }
   }
 
   async function inflate(raw: Blob, limit: number): Promise<Uint8Array> {
@@ -188,9 +198,19 @@ export async function openZip(blob: Blob): Promise<ZipArchive> {
       const head = await slice(blob, entry.offset, entry.offset + 30);
       const hv = view(head);
       if (hv.getUint32(0, true) !== SIG_LOCAL) throw new ZipError(`“${label}” is corrupt (bad local header).`);
-      const start = entry.offset + 30 + hv.getUint16(26, true) + hv.getUint16(28, true);
+      const localFlags = hv.getUint16(6, true);
+      const localMethod = hv.getUint16(8, true);
+      if (localFlags & 0x1 || localFlags & 0x40) throw new ZipError(`“${label}” is encrypted; encrypted archives are not supported.`);
+      if (localMethod !== entry.method) throw new ZipError(`“${label}” is corrupt (local header disagrees with directory).`);
+      const localNameLen = hv.getUint16(26, true);
+      const localExtraLen = hv.getUint16(28, true);
+      const localNameBytes = await slice(blob, entry.offset + 30, entry.offset + 30 + localNameLen);
+      let localName: string;
+      try { localName = decoder.decode(localNameBytes); } catch { throw new ZipError(`“${label}” has an invalid local file name.`); }
+      if (localName !== entry.name) throw new ZipError(`“${label}” is corrupt (local file name disagrees with directory).`);
+      const start = entry.offset + 30 + localNameLen + localExtraLen;
       const raw = blob.slice(start, start + entry.compressedSize);
-      if (start + entry.compressedSize > blob.size) throw new ZipError(`“${label}” is truncated.`);
+      if (start + entry.compressedSize > cdOffset) throw new ZipError(`“${label}” is truncated.`);
       let bytes: Uint8Array;
       try {
         bytes = entry.method === 0 ? new Uint8Array(await raw.arrayBuffer()) : await inflate(raw, entry.size);

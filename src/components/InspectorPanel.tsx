@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ChatBody, ChatMessage, DiceResult, MechReceipt, RoundMechanics, Settings, SpendBucket, Story, ToolCall, Turn, Usage } from '../core/types.ts';
 import { MechanicalOutcomes } from './MechanicalOutcomes.tsx';
-import { SA_NOTE, fmtSA, fmtTotal, ledgerTotal } from '../core/spend.ts';
+import { fmtTotal, fmtUsd, ledgerTotal, usdOf } from '../core/spend.ts';
 import type { SessionSpend } from '../core/spend.ts';
 import { buildRequest, estimateTokens, firstDiff, prefixHash } from '../core/prompts.ts';
 import { validateEndpoint } from '../core/endpoint.ts';
@@ -39,7 +39,7 @@ function UsageTable({ u }: { u: Usage | null }) {
           <tr><th>Cache read</th><td>{show(u.cacheReadTokens)}</td></tr>
           <tr><th>Cache write</th><td>{show(u.cacheWriteTokens)}</td></tr>
           <tr><th>Cache share</th><td>{ratio}</td></tr>
-          <tr><th>Cost</th><td>{fmtSA(u.costUsd)}{u.cost !== null ? <span className="hint"> (provider: {u.cost}{u.costUsd !== null ? ' USD' : ', currency not USD or not stated'})</span> : null}</td></tr>
+          <tr><th>Cost (USD)</th><td>{fmtUsd(usdOf(u))}</td></tr>
         </tbody>
       </table>
       <details><summary>Raw usage</summary><pre>{JSON.stringify(u.diagnostics, null, 2)}</pre></details>
@@ -61,14 +61,14 @@ function Totals({ story }: { story: Story }) {
     ['of which reasoning', (u) => u.reasoningTokens ?? null, false],
     ['Cache read', (u) => u.cacheReadTokens, false],
     ['Cache write', (u) => u.cacheWriteTokens, false],
-    ['Cost (SA)', (u) => u.costUsd, true],
+    ['Cost (USD)', usdOf, true],
   ];
   return (
     <table className="usage">
       <tbody>
         {rows.map(([label, pick, isCost]) => {
           const s = sumKnown(used.map((t) => (t.usage ? pick(t.usage) : null)));
-          const val = s.missing === used.length ? 'unknown' : isCost ? fmtSA(s.total) : s.total.toLocaleString();
+          const val = s.missing === used.length ? 'unknown' : isCost ? fmtUsd(s.total) : s.total.toLocaleString();
           return (
             <tr key={label}>
               <th>{label}</th>
@@ -93,14 +93,14 @@ function Spending({ story, session }: { story: Story; session: SessionSpend }) {
         <tbody>
           <tr><th>Story total</th><td>{fmtTotal(total)}</td></tr>
           {rows.map(([label, b]) => (
-            <tr key={label}><th>{label}</th><td>{fmtSA(b?.usd ?? 0)}<span className="hint"> · {b?.requests ?? 0} request{b?.requests === 1 ? '' : 's'}{b?.unknown ? `, ${b.unknown} without cost` : ''}</span></td></tr>
+            <tr key={label}><th>{label}</th><td>{b ? fmtTotal(b) : fmtUsd(0)}<span className="hint"> · {b?.requests ?? 0} request{b?.requests === 1 ? '' : 's'}{b?.unknown ? `, ${b.unknown} without cost` : ''}</span></td></tr>
           ))}
           <tr><th>Requests</th><td>{total.requests}{total.unknown ? ` (${total.unknown} without a reported cost)` : ''}</td></tr>
           <tr><th>This session</th><td>{fmtTotal(session)}</td></tr>
         </tbody>
       </table>
       <p className="hint">
-        {SA_NOTE}. The story total counts what this story spent since {new Date(l?.since ?? story.createdAt).toLocaleDateString('en-US')}; deleting or rewinding replies never lowers it.
+        Amounts are in US dollars. The story total counts what this story spent since {new Date(l?.since ?? story.createdAt).toLocaleDateString('en-US')}; deleting or rewinding replies never lowers it.
         {l?.backfilled ? ' Earlier chapter summaries, failed requests and deleted replies were not recorded.' : ''} The session is this tab since the story was opened. A request with no reported USD cost is counted as unknown, so the total is a lower bound (≥).
       </p>
     </section>
@@ -238,7 +238,7 @@ export function InspectorPanel({ story, settings, hasKey, draft, playerRolls, la
       <section className="stack">
         <h3>Story totals</h3>
         <Totals story={story} />
-        <p className="hint">Totals add only values the provider reported. Cache share is a ratio of reported numbers, not a saving: cached tokens may still be billed. Cost currency is whatever the provider uses.</p>
+        <p className="hint">Totals include only reported values. Costs are shown only when reported in USD. Cache share is not a discount: cached tokens may still be billed.</p>
       </section>
     </div>
   );

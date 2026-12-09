@@ -1,0 +1,34 @@
+.mv-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgb(55 34 86 / .62), rgb(24 16 40 / .92));
+}
+.mv-banner.unlocked {
+  border-color: color-mix(in srgb, var(--ok) 48%, var(--line-strong));
+  background: linear-gradient(135deg, rgb(28 60 52 / .42), rgb(22 15 36 / .92));
+}
+.mv-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 240px; }
+.mv-title { display: flex; align-items: center; gap: 8px; font-weight: 650; color: var(--paper); font-size: 0.95rem; }
+.mv-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--amber); flex: none; }
+.mv-banner.unlocked .mv-dot { background: var(--ok); box-shadow: 0 0 8px rgb(143 214 164 / .55); }
+.mv-sub { margin: 0; font-size: 0.82rem; color: var(--dim); line-height: 1.45; }
+.mv-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.mv-actions button { min-height: 40px; }
+.mv-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--ok);
+  border: 1px solid color-mix(in srgb, var(--ok) 45%, transparent);
+  background: rgb(143 214 164 / .1);
+}

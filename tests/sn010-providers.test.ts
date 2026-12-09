@@ -142,6 +142,18 @@ describe('storage', () => {
     expect(parsed.play!.provider).toBeUndefined();
     expect(parsed.play!.media!.provider).toBeUndefined();
   });
+  it('keeps a model-level Flex preference through storage without pinning a fictitious provider', async () => {
+    const s = createSampleStory();
+    s.play!.provider = providerChoice(null, 'Auto', MODEL, NANOGPT_BASE_URL, 'flex');
+    s.play!.media = { ...s.play!.media, enabled: true, model: 'visual', provider: providerChoice('deepinfra-flex', 'DeepInfra Flex', 'visual', NANOGPT_BASE_URL) };
+    const back = parseStory(JSON.parse(JSON.stringify(s)))!;
+    const bodies: ChatBody[] = [];
+    await runTurn(back, settings, 'Act', async b => { bodies.push(b); return reply(b.model === 'visual' ? '{"foreground":"none","background":"simple:hall"}' : 'Narration.'); }, { baseUrl: NANOGPT_BASE_URL });
+    expect(bodies[0]?.service_tier).toBe('flex');
+    expect(bodies[0]).not.toHaveProperty('provider');
+    expect(bodies.at(-1)).toMatchObject({ model: 'visual', provider: 'deepinfra-flex' });
+    expect(bodies.at(-1)).not.toHaveProperty('service_tier');
+  });
 });
 
 describe('discovery parsing', () => {

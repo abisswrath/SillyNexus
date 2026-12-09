@@ -1,0 +1,183 @@
+/* Modern SillyNexus App Shell — Desktop Top Nav + Mobile Bottom Tab Bar */
+
+.app-shell-home {
+  min-height: 100%;
+  background:
+    radial-gradient(900px 420px at 18% -8%, rgb(124 92 214 / .18), transparent 65%),
+    radial-gradient(760px 380px at 88% -10%, rgb(86 116 232 / .14), transparent 65%),
+    var(--ink);
+}
+
+.bar.home-bar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: rgb(15 19 37 / .88);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--line-strong);
+  padding: 10px 20px;
+  gap: 12px 18px;
+}
+
+.brand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--paper);
+  cursor: pointer;
+}
+.brand-btn:hover:not(:disabled) { background: transparent; color: var(--paper); }
+.brand-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, #8b68eb, #d69eff);
+  color: #0e091b;
+  font-size: 0.95rem;
+  font-weight: 800;
+  box-shadow: 0 4px 14px rgb(139 104 235 / .45);
+}
+.brand-btn h1 {
+  font-size: 1.18rem;
+  color: var(--paper);
+  letter-spacing: 0.01em;
+}
+
+.primary-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgb(255 255 255 / .04);
+  border: 1px solid var(--line);
+  margin-left: 8px !important;
+}
+.primary-nav button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 6px 13px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 0.88rem;
+  font-weight: 550;
+  transition: background var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);
+}
+.primary-nav button:hover:not(:disabled) {
+  color: var(--paper);
+  background: rgb(255 255 255 / .08);
+  border-color: rgb(184 152 255 / .22);
+}
+.primary-nav button[aria-current="page"],
+.primary-nav button[aria-current="page"]:hover:not(:disabled) {
+  background: linear-gradient(135deg, rgb(134 99 224 / .38), rgb(184 152 255 / .24));
+  border-color: rgb(184 152 255 / .55);
+  color: #fff;
+  font-weight: 650;
+}
+
+.bar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.home-main {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.home-models-wrap {
+  width: min(1160px, 100%);
+  margin: 0 auto;
+  padding: 20px 16px 64px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.home-models-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 0 8px;
+}
+.home-models-head h2 {
+  font: 600 clamp(1.5rem, 3vw, 2rem)/1.15 var(--serif);
+  color: var(--paper);
+}
+.home-models-current {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--ink2);
+  font-size: 0.84rem;
+  color: var(--dim);
+}
+.home-models-current strong { color: var(--amber2); }
+.home-models-frame {
+  border: 1px solid var(--line-strong);
+  border-radius: 18px;
+  overflow: hidden;
+  background: #0c0f1d;
+}
+
+/* Mobile bottom tab bar */
+.mobile-nav {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .bar.home-bar { padding: 8px 12px; }
+  .bar.home-bar .primary-nav { display: none; }
+  .home-main { padding-bottom: 72px; }
+  .mobile-nav {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    background: rgb(14 18 35 / .95);
+    backdrop-filter: blur(14px);
+    border-top: 1px solid var(--line-strong);
+    padding: 4px 6px max(6px, env(safe-area-inset-bottom));
+    gap: 2px;
+  }
+  .mobile-nav button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-height: 52px;
+    padding: 5px 4px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--dim);
+    font-size: 0.72rem;
+    font-weight: 600;
+  }
+  .mobile-nav button:hover:not(:disabled) {
+    color: var(--paper);
+    background: rgb(255 255 255 / .06);
+  }
+  .mobile-nav button[aria-current="page"],
+  .mobile-nav button[aria-current="page"]:hover:not(:disabled) {
+    color: var(--amber2);
+    background: rgb(184 152 255 / .18);
+  }
+}

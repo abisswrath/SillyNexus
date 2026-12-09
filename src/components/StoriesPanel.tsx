@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import type { PlayStyle, Story } from '../core/types.ts';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
@@ -6,9 +6,11 @@ import { DEFAULT_PLAY_STYLE } from '../core/playStyle.ts';
 import { MAX_IMPORT_BYTES } from '../core/storage.ts';
 import { isEnvelopeText, MAX_BUNDLE_BYTES } from '../core/vaultEnvelope.ts';
 import type { ConflictCopy, ConflictPreview, VaultController, VaultEntry, VaultResult, VaultSnapshot } from '../core/vaultTypes.ts';
+import { generateStorySecret, masterVault } from '../core/masterVault.ts';
 import { Field } from './common.tsx';
 import { ChangePasswordDialog, cleanupOrder, ConfirmDialog, ConflictDialog, copyLabel, legacySummary, MigrationDialog, SetPasswordDialog, UnlockDialog } from './VaultFlows.tsx';
 import { emptySecret, NewPasswordFields, secretValid } from './VaultDialog.tsx';
+import { MasterVaultBanner } from './MasterVaultPanel.tsx';
 import { ImportPackageDialog } from './ImportPackageDialog.tsx';
 import type { PreparedImport } from './ImportPackageDialog.tsx';
 import { ExtraPromptOption, ExtraPromptPanel, noExtra } from './ExtraPromptPanel.tsx';
@@ -37,6 +39,10 @@ export interface StoriesProps {
   showRecoveryKey: (key: string, label: string) => void;
   /** Opens a password-less lab story. */
   onOpenLab?: (id: string) => void;
+  /** Opens the integrated Story Studio. */
+  onOpenStudio?: () => void;
+  /** Locks any open story and wipes the Master Vault from RAM. */
+  onLockVault?: () => Promise<void>;
   /** A generation is in flight: protected actions that would switch stories are disabled. */
   busy: boolean;
 }
@@ -65,14 +71,17 @@ const LIST_WAIT_MS = 10_000;
 
 export function StoriesPanel(p: StoriesProps) {
   const { snap, controller: c } = p;
+  const master = useSyncExternalStore(masterVault.subscribe, masterVault.getSnapshot);
   const [title, setTitle] = useState('');
   const [premise, setPremise] = useState('');
   const [opening, setOpening] = useState('');
   const [media, setMedia] = useState(true);
   const [style, setStyle] = useState<PlayStyle>(p.playStyle ?? DEFAULT_PLAY_STYLE);
   const [hero, setHero] = useState('');
+  const [useMaster, setUseMaster] = useState(master.unlocked);
   const [secret, setSecret] = useState({ ...emptySecret });
   const [creating, setCreating] = useState(false);
+  const [openingId, setOpeningId] = useState<string | null>(null);
   const [extra, setExtra] = useState<ExtraChoice>(noExtra);
   const [protagonist, setProtagonist] = useState<ProtagonistChoice>(noProtagonist);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -84,6 +93,7 @@ export function StoriesPanel(p: StoriesProps) {
   const [dragging, setDragging] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const newPanel = useRef<HTMLDivElement>(null);
+  useEffect(() => { setUseMaster(master.unlocked); }, [master.unlocked]);
   const disabled = !snap.secure || p.busy;
   const emptyHere = snap.ready && snap.library.length === 0 && snap.legacy.length === 0;
   // A new device starts empty: wait for the server's list before calling it a first run, or the form
@@ -162,7 +172,13 @@ export function StoriesPanel(p: StoriesProps) {
         return setCreateError(x instanceof Error ? x.message : 'The saved protagonist could not be read.');
       }
     }
-    const r = await c.create({ story, password: secret.password, recovery: secret.recovery, open: true });
+    const autoMaster = master.unlocked && useMaster;
+    const password = autoMaster ? generateStorySecret() : secret.password;
+    const r = await c.create({ story, password, recovery: autoMaster ? false : secret.recovery, open: true });
+    if (r.ok && autoMaster) {
+      try { await masterVault.putStorySecret(r.value.id, password, 'password'); }
+      catch { setMsg('Story created, but its key could not be added to the Master Vault.'); }
+    }
     setCreating(false);
     if (!r.ok) return setCreateError(r.message);
     setTitle(''); setPremise(''); setOpening(''); setHero(''); setStyle(p.playStyle ?? DEFAULT_PLAY_STYLE); setSecret({ ...emptySecret }); setExtra(noExtra); setProtagonist(noProtagonist); setNewOpen(false);
@@ -206,9 +222,15 @@ export function StoriesPanel(p: StoriesProps) {
       <p className="hint">One separate text-only model request after each reply. Its model, prompt and cost are visible in Story settings. No images are generated.</p>
       <ExtraPromptOption value={extra} onChange={setExtra} disabled={disabled || creating} />
       <ProtagonistOption value={protagonist} onChange={setProtagonist} disabled={disabled || creating} />
-      <NewPasswordFields value={secret} onChange={setSecret} showRecovery />
+      {master.unlocked && (
+        <label className="switch">
+          <input type="checkbox" checked={useMaster} onChange={(e) => setUseMaster(e.target.checked)} />
+          <span>Protect automatically with Master Vault (unique 256-bit key)</span>
+        </label>
+      )}
+      {!(master.unlocked && useMaster) && <NewPasswordFields value={secret} onChange={setSecret} showRecovery />}
       {createError && <p className="warn" role="alert">{createError}</p>}
-      <button type="submit" disabled={disabled || creating || !secretValid(secret) || (extra.on && !extra.password) || (protagonist.on && !protagonist.password)}>{creating ? 'Creating…' : 'Create story'}</button>
+      <button type="submit" disabled={disabled || creating || (!(master.unlocked && useMaster) && !secretValid(secret)) || (extra.on && !extra.password) || (protagonist.on && !protagonist.password)}>{creating ? 'Creating…' : 'Create story'}</button>
     </form>
   );
 
@@ -219,7 +241,24 @@ export function StoriesPanel(p: StoriesProps) {
   const count = snap.library.length;
   // With a few stories on the shelf, the most recently updated one gets a "continue" shortcut at the top.
   const recent = count >= 2 && !needle ? snap.library.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a)) : undefined;
-  const openEntry = (s: VaultEntry) => (open?.id === s.id ? p.onOpened() : setDialog({ kind: 'unlock', entry: s }));
+  const openEntry = (s: VaultEntry) => {
+    if (open?.id === s.id) { p.onOpened(); return; }
+    const saved = master.unlocked ? masterVault.getStorySecret(s.id) : null;
+    if (saved) {
+      setOpeningId(s.id);
+      setMsg(null);
+      void c.unlock(s.id, saved.secret, saved.kind).then((r) => {
+        setOpeningId(null);
+        if (r.ok) p.onOpened();
+        else {
+          setMsg(`Master Vault key did not unlock “${s.title}” (${r.message}). Enter its password to re-link it.`);
+          setDialog({ kind: 'unlock', entry: s });
+        }
+      });
+      return;
+    }
+    setDialog({ kind: 'unlock', entry: s });
+  };
   const toggleNew = () => {
     const next = !newOpen;
     setNewOpen(next);
@@ -239,14 +278,27 @@ export function StoriesPanel(p: StoriesProps) {
         </p>
       )}
       {p.intro}
+      {snap.ready && !waiting && (
+        <MasterVaultBanner
+          secure={snap.secure}
+          busy={p.busy}
+          onLockAll={p.onLockVault ?? (async () => { masterVault.lock(); })}
+          showRecoveryKey={p.showRecoveryKey}
+        />
+      )}
       <header className="library-head">
         <div className="library-heading">
           <h2 className="library-title">Library</h2>
           {snap.ready && count > 0 && <p className="library-count" aria-live="polite">{needle ? `${shown.length} of ${count}` : count} {count === 1 ? 'story' : 'stories'}</p>}
         </div>
         <div className="library-bar">
+          {formReady && p.onOpenStudio && (
+            <button type="button" className="library-new-toggle" disabled={disabled} onClick={p.onOpenStudio}>
+              <Icon kind="studio" /><span className="btn-label">Story Studio</span>
+            </button>
+          )}
           {formReady && (!firstRun || newOpen) && (
-            <button type="button" className={`library-new-toggle${newOpen ? ' is-open' : ''}`} aria-expanded={newOpen} aria-controls="library-new" onClick={toggleNew}>
+            <button type="button" className={`ghost library-new-toggle${newOpen ? ' is-open' : ''}`} aria-expanded={newOpen} aria-controls="library-new" onClick={toggleNew}>
               <Icon kind={newOpen ? 'close' : 'plus'} /><span className="btn-label">{newOpen ? 'Close new story' : 'New story'}</span>
             </button>
           )}
@@ -345,15 +397,17 @@ export function StoriesPanel(p: StoriesProps) {
         <ul className="library-shelf" data-testid="story-list">
           {shown.map((s) => {
             const isOpen = open?.id === s.id;
+            const inMaster = master.unlocked && masterVault.hasStorySecret(s.id);
+            const busyHere = openingId === s.id;
             return (
               <li key={s.id} className={`library-book ${isOpen ? 'active' : 'locked'}`}>
                 <div className="library-jacket" aria-hidden="true" onClick={hitPrimary}>
                   <LibraryCover id={s.id} updatedAt={s.updatedAt} title={s.title} canPreview={remoteOn || snap.remote === 'offline'} />
-                  <span className="jacket-state">{isOpen ? '●' : <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" focusable="false"><path d="M7 11V8a5 5 0 0 1 10 0v3M6 11h12v9H6z" /></svg>}</span>
+                  <span className="jacket-state">{isOpen ? '●' : inMaster ? '✦' : <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" focusable="false"><path d="M7 11V8a5 5 0 0 1 10 0v3M6 11h12v9H6z" /></svg>}</span>
                 </div>
                 <div className="story-meta library-meta">
                   <strong className="library-book-title" title={s.title}>{s.title}</strong>
-                  <span className="library-state">{isOpen ? 'Unlocked' : 'Locked'}</span>
+                  <span className="library-state">{isOpen ? 'Unlocked' : inMaster ? 'Master Vault' : 'Locked'}</span>
                   <span className="library-sub">{storedLabel(s)}</span>
                   <span className="library-sub" title={`Created ${date(s.createdAt)}`}>Updated {date(s.updatedAt)}</span>
                   {s.readable.map((r, i) => <span key={i} className="warn-text">{copyLabel(r)}</span>)}
@@ -362,7 +416,7 @@ export function StoriesPanel(p: StoriesProps) {
                 <div className="library-actions">
                   {isOpen
                     ? <button type="button" className="library-primary" aria-label={`Return to “${s.title}”`} onClick={p.onOpened}>Return to story</button>
-                    : <button type="button" className="library-primary" disabled={disabled} onClick={() => setDialog({ kind: 'unlock', entry: s })}>Unlock</button>}
+                    : <button type="button" className="library-primary" disabled={disabled || busyHere} onClick={() => openEntry(s)}>{busyHere ? 'Opening…' : inMaster ? 'Open' : 'Unlock'}</button>}
                   <details className="library-more">
                     <summary aria-label={`More actions for “${s.title}”`}>More</summary>
                     <div className="library-secondary">
@@ -408,10 +462,16 @@ export function StoriesPanel(p: StoriesProps) {
       {dialog?.kind === 'unlock' && (
         <UnlockDialog
           title={dialog.entry.title}
+          rememberLabel={master.unlocked ? 'Save in Master Vault (encrypted) for 1-click open' : undefined}
           onClose={close}
-          onSubmit={async (secretText, kind) => {
+          onSubmit={async (secretText, kind, remember) => {
             const r = await c.unlock(dialog.entry.id, secretText, kind);
-            if (r.ok) { close(); p.onOpened(); }
+            if (r.ok) {
+              if (master.unlocked && remember) {
+                try { await masterVault.putStorySecret(dialog.entry.id, secretText, kind); } catch { /* non-fatal */ }
+              }
+              close(); p.onOpened();
+            }
             return fail(r);
           }}
         />
@@ -425,6 +485,9 @@ export function StoriesPanel(p: StoriesProps) {
           onSubmit={async (pw, rec) => {
             const r = await c.duplicate(open.epoch, `${open.story.title} (copy)`, pw, rec);
             if (!r.ok) return r.message;
+            if (master.unlocked) {
+              try { await masterVault.putStorySecret(r.value.id, pw, 'password'); } catch { /* non-fatal */ }
+            }
             close();
             if (r.value.recoveryKey) p.showRecoveryKey(r.value.recoveryKey, `It unlocks “${open.story.title} (copy)”.`);
             return null;
@@ -437,7 +500,12 @@ export function StoriesPanel(p: StoriesProps) {
           onClose={close}
           onSubmit={async (current, next, kind) => {
             const r = await c.changePassword(current, next, kind);
-            if (r.ok) { close(); setMsg('Password changed.'); }
+            if (r.ok) {
+              if (master.unlocked && masterVault.hasStorySecret(open.id)) {
+                try { await masterVault.putStorySecret(open.id, next, 'password'); } catch { /* non-fatal */ }
+              }
+              close(); setMsg('Password changed.');
+            }
             return fail(r);
           }}
         />
@@ -453,7 +521,10 @@ export function StoriesPanel(p: StoriesProps) {
             onClose={close}
             onConfirm={async () => {
               const r = await c.remove(dialog.entry.id);
-              if (r.ok) close();
+              if (r.ok) {
+                if (master.unlocked) await masterVault.removeStorySecret(dialog.entry.id).catch(() => undefined);
+                close();
+              }
               return fail(r);
             }}
           />
@@ -486,6 +557,7 @@ export function StoriesPanel(p: StoriesProps) {
           playStyle={p.playStyle}
           file={dialog.file}
           prepared={dialog.prepared}
+          masterUnlocked={master.unlocked}
           onClose={close}
           importStories={(input, opts) => c.importStories(input, opts)}
           onImported={(n, recoveryKey, res) => {

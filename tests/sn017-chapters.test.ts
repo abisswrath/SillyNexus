@@ -70,13 +70,13 @@ describe('SN-017 summary model cost', () => {
   const raw = { id: 'z-ai/glm-5.3-uncensored', pricing: { currency: 'USD', unit: 'per_million_tokens', prompt: 0.3, completion: 1.2 }, subscription: { included: false } };
   it('shows catalogue prices and the subscription exclusion', () => {
     const lines = summaryModelCost(parseModel(raw)!);
-    expect(lines).toEqual(['Input 30 SA/M · output 120 SA/M', 'Not included in the subscription — billed from your balance']);
+    expect(lines).toEqual(['Input $0.30/M · output $1.20/M', 'Not included in the subscription — billed from your balance']);
   });
   it('shows nothing it does not know', () => {
     expect(summaryModelCost(undefined)).toEqual([]);
     expect(summaryModelCost(parseModel({ id: 'x' })!)).toEqual([]);
-    expect(summaryModelCost(parseModel({ ...raw, subscription: { included: true } })!)).toEqual(['Input 30 SA/M · output 120 SA/M']);
-    expect(summaryModelCost(parseModel({ ...raw, pricing: { currency: 'USD', unit: 'per_million_tokens', prompt: 0.3 } })!)).toEqual(['Input 30 SA/M', 'Not included in the subscription — billed from your balance']);
+    expect(summaryModelCost(parseModel({ ...raw, subscription: { included: true } })!)).toEqual(['Input $0.30/M · output $1.20/M']);
+    expect(summaryModelCost(parseModel({ ...raw, pricing: { currency: 'USD', unit: 'per_million_tokens', prompt: 0.3 } })!)).toEqual(['Input $0.30/M', 'Not included in the subscription — billed from your balance']);
   });
 });
 

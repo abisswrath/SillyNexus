@@ -73,6 +73,27 @@ describe('parser', () => {
     expect(basic.basic).toBe(true);
     expect(cat.basic).toBe(false);
   });
+
+  it('omits dedicated non-chat variants without hiding chat models with optional vision, batch or unknown metadata', () => {
+    const c = parseModelList({ data: [
+      { id: 'm/chat', architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
+        capabilities: { vision: true, batch_api: true }, supported_service_tiers: ['default', 'flex'] },
+      { id: 'm/chat-vision-exp' }, { id: 'm/vl-27b' }, { id: 'm/chat:batch' }, { id: 'm/chat-only-offline', available: false },
+      { id: 'writer', supported_service_tiers: ['batch'] }, { id: 'vector', architecture: { output_modalities: ['embedding'] } },
+      { id: 'm/visionary-writer' }, { id: 'custom-bare' },
+    ] }, 'local', '')!;
+    expect(c.models.map(m => m.id)).toEqual(['m/chat', 'm/visionary-writer', 'custom-bare']);
+    expect(c.models[0]?.serviceTiers).toEqual(['flex']);
+    expect(c.excluded).toBe(6);
+  });
+
+  it('reads Venice model-spec USD rates, distinguishing missing data from a free price', () => {
+    const c = parseModelList({ data: [{ id: 'glm', type: 'text', owned_by: 'venice.ai', model_spec: {
+      name: 'GLM', availableContextTokens: 128000, pricing: { input: { usd: 0.165 }, cache_input: { usd: 0 } },
+      capabilities: { supportsVision: true, quantization: 'fp8' }, privacy: 'private',
+    } }] }, 'venice', '', 'venice')!;
+    expect(c.models[0]).toMatchObject({ inputPerM: 0.165, outputPerM: null, cacheReadPerM: 0, contextLength: 128000, quantization: 'fp8', privacy: 'private' });
+  });
 });
 
 describe('filter and sort', () => {
@@ -95,9 +116,10 @@ describe('filter and sort', () => {
   });
   it('formats without inventing values', () => {
     expect(formatPerM(null)).toBe('unknown');
-    expect(formatPerM(0)).toBe('0 SA/M (free)');
-    expect(formatPerM(10)).toBe('1,000 SA/M');
-    expect(formatPerM(0.22)).toBe('22 SA/M');
+    expect(formatPerM(0)).toBe('$0.00/M (free)');
+    expect(formatPerM(10)).toBe('$10.00/M');
+    expect(formatPerM(0.22)).toBe('$0.22/M');
+    expect(formatPerM(0.00825)).toBe('$0.00825/M');
     expect(formatTokens(null)).toBe('unknown');
     expect(formatTokens(1_050_000)).toBe('1.05M');
     expect(formatTokens(32000)).toBe('32k');

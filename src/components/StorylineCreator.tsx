@@ -1,0 +1,930 @@
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { CodexCategory, PlayStyle, Scenery, SceneTime, Settings, Story } from '../core/types.ts';
+import { CODEX_CATEGORIES } from '../core/types.ts';
+import { SCENERIES, TIMES } from '../core/scene.ts';
+import { DEFAULT_PLAY_STYLE } from '../core/playStyle.ts';
+import {
+  STUDIO_BLUEPRINTS,
+  buildStoryFromStudio,
+  buildStudioRequest,
+  parseStudioDraft,
+  type StudioConcept,
+  type StudioDraft,
+  type StudioMechanicsPack,
+  type StudioMediaBundle,
+} from '../core/storyStudio.ts';
+import { characterLibrary, type LibraryCharacter } from '../core/characterLibrary.ts';
+import { masterVault } from '../core/masterVault.ts';
+import { requestGenerate, requestGenerateImage } from '../api.ts';
+import { validateEndpoint } from '../core/endpoint.ts';
+import { fromBase64, sniffImage } from '../core/media.ts';
+import { optimizeImage, optimizeUploadsEnabled } from '../core/imageOptimize.ts';
+import { fmtUsd } from '../core/spend.ts';
+import { normalizeUsage } from '../core/usage.ts';
+import type { VaultMediaItem } from '../core/vaultEnvelope.ts';
+import { Field } from './common.tsx';
+import { PlayStyleEditor } from './PlayStyleEditor.tsx';
+import { emptySecret, NewPasswordFields, secretValid } from './VaultDialog.tsx';
+import { Icon } from './icons.tsx';
+import './StorylineCreator.css';
+
+type CreatorTab = 'story' | 'media' | 'casts' | 'advanced' | 'save';
+
+interface StagedAsset {
+  id: string;
+  label: string;
+  character?: string;
+  sourceCharId?: string;
+  type: string;
+  bytes: Uint8Array;
+  url: string;
+}
+
+export interface StorylineCreatorProps {
+  settings: Settings;
+  apiKey: string;
+  hasKey: boolean;
+  defaultPlayStyle: PlayStyle;
+  masterUnlocked: boolean;
+  remoteOn: boolean;
+  disabled: boolean;
+  onCreate: (story: Story, media: VaultMediaItem[], password: string | null, recovery: boolean) => Promise<string | null>;
+  onCancel?: () => void;
+}
+
+const LANGUAGES = ['English', 'Español', '日本語', 'Français', 'Deutsch', 'Português', '한국어', '中文'];
+
+function randomHex32(): string {
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  return [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+
+async function blobToAsset(file: Blob, label: string, character?: string, sourceCharId?: string): Promise<StagedAsset | string> {
+  const opt = await optimizeImage(file, { enabled: optimizeUploadsEnabled() });
+  const sniff = sniffImage(opt.bytes);
+  if (!sniff.ok) return sniff.reason;
+  return {
+    id: randomHex32(),
+    label: label.slice(0, 80) || 'Artwork',
+    ...(character ? { character } : {}),
+    ...(sourceCharId ? { sourceCharId } : {}),
+    type: sniff.type,
+    bytes: opt.bytes,
+    url: URL.createObjectURL(new Blob([opt.bytes as BlobPart], { type: sniff.type })),
+  };
+}
+
+function emptyDraft(playStyle: PlayStyle): StudioDraft {
+  return {
+    title: '',
+    premise: '',
+    narratorPrompt: '',
+    scenery: 'harbor',
+    time: 'dusk',
+    playStyle,
+    mechanicsPack: 'none',
+    cast: [],
+    codex: [],
+    openings: [{ title: 'Opening 1', narration: '' }],
+    artPrompts: { cover: '', backgrounds: [], foregrounds: [] },
+  };
+}
+
+const estTokens = (text: string) => (text.trim() ? Math.ceil(text.trim().length / 4) : 0);
+
+export function StorylineCreator({
+  settings,
+  apiKey,
+  hasKey,
+  defaultPlayStyle,
+  masterUnlocked,
+  remoteOn,
+  disabled,
+  onCreate,
+  onCancel,
+}: StorylineCreatorProps) {
+  const [tab, setTab] = useState<CreatorTab>('story');
+  const [draft, setDraft] = useState<StudioDraft>(() => emptyDraft(defaultPlayStyle ?? DEFAULT_PLAY_STYLE));
+  const [language, setLanguage] = useState('English');
+  const [advancedStoryMode, setAdvancedStoryMode] = useState(false);
+  const [previewPremise, setPreviewPremise] = useState(false);
+  const [openingIdx, setOpeningIdx] = useState(0);
+  const [previewOpening, setPreviewOpening] = useState(false);
+
+  // AI Architect & Blueprints drawer inside Story tab
+  const [aiOpen, setAiOpen] = useState(false);
+  const [concept, setConcept] = useState<StudioConcept>({
+    idea: '',
+    genre: 'Isekai Fantasy',
+    tone: 'Expressive anime / light-novel feel',
+    language: 'English',
+    openingCount: 2,
+    playStyle: defaultPlayStyle ?? DEFAULT_PLAY_STYLE,
+    mechanicsPack: 'none',
+  });
+  const [generating, setGenerating] = useState(false);
+  const [genError, setGenError] = useState<string | null>(null);
+  const [genCost, setGenCost] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  // Media state
+  const [cover, setCover] = useState<StagedAsset | null>(null);
+  const [backgrounds, setBackgrounds] = useState<StagedAsset[]>([]);
+  const [foregrounds, setForegrounds] = useState<StagedAsset[]>([]);
+  const [mediaPickerOn, setMediaPickerOn] = useState(true);
+  const [artError, setArtError] = useState<string | null>(null);
+  const [imgModel, setImgModel] = useState('');
+  const [imgBusy, setImgBusy] = useState<string | null>(null);
+  const coverRef = useRef<HTMLInputElement>(null);
+  const bgRef = useRef<HTMLInputElement>(null);
+  const fgRef = useRef<HTMLInputElement>(null);
+
+  // Linked Character Library IDs
+  const master = useSyncExternalStore(masterVault.subscribe, masterVault.getSnapshot);
+  const libSnap = useSyncExternalStore(characterLibrary.subscribe, characterLibrary.getSnapshot);
+  const [linkedCharIds, setLinkedCharIds] = useState<string[]>([]);
+
+  // Protection & Save
+  const [useMaster, setUseMaster] = useState(masterUnlocked);
+  const [secret, setSecret] = useState({ ...emptySecret });
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+
+  useEffect(() => { setUseMaster(masterUnlocked); }, [masterUnlocked]);
+  useEffect(() => {
+    if (master.unlocked) void characterLibrary.ensureUnlocked(remoteOn);
+  }, [master.unlocked, remoteOn]);
+
+  const urlsRef = useRef<string[]>([]);
+  useEffect(() => {
+    urlsRef.current = [...(cover ? [cover.url] : []), ...backgrounds.map((b) => b.url), ...foregrounds.map((f) => f.url)];
+  }, [cover, backgrounds, foregrounds]);
+  useEffect(() => () => {
+    abortRef.current?.abort();
+    for (const u of urlsRef.current) URL.revokeObjectURL(u);
+  }, []);
+
+  const loadBlueprint = (bp: (typeof STUDIO_BLUEPRINTS)[number]) => {
+    setDraft(structuredClone(bp.draft));
+    setOpeningIdx(0);
+    setGenError(null);
+    setAiOpen(false);
+  };
+
+  const runAiArchitect = async () => {
+    const ep = validateEndpoint(settings.baseUrl);
+    if (!ep.ok) { setGenError(ep.reason); return; }
+    if (!hasKey) { setGenError('Add your API key in Settings → Connection first.'); return; }
+    const built = buildStudioRequest({ ...concept, language }, settings);
+    if (!built.ok) { setGenError(built.reason); return; }
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    setGenerating(true);
+    setGenError(null);
+    setGenCost(null);
+    const res = await requestGenerate(ep.url, apiKey, built.body, ac.signal);
+    setGenerating(false);
+    if ('aborted' in res) return;
+    if (!res.ok) { setGenError(res.error.message); return; }
+    const usage = normalizeUsage(res.usage, res.providerExtras);
+    if (usage?.costUsd !== null && usage?.costUsd !== undefined) setGenCost(fmtUsd(usage.costUsd));
+    const parsed = parseStudioDraft(res.content, concept);
+    if (!parsed.ok) { setGenError(parsed.message); return; }
+    setDraft(parsed.draft);
+    setOpeningIdx(0);
+    setAiOpen(false);
+  };
+
+  const uploadFiles = async (slot: 'cover' | 'bg' | 'fg', files: FileList | File[]) => {
+    const list = [...files];
+    if (!list.length) return;
+    setArtError(null);
+    for (const file of list) {
+      const label = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'Artwork';
+      const asset = await blobToAsset(file, label);
+      if (typeof asset === 'string') { setArtError(asset); continue; }
+      if (slot === 'cover') {
+        if (cover) URL.revokeObjectURL(cover.url);
+        setCover(asset);
+        break;
+      } else if (slot === 'bg') {
+        setBackgrounds((cur) => [...cur, asset]);
+      } else {
+        setForegrounds((cur) => [...cur, asset]);
+      }
+    }
+  };
+
+  const generateArt = async (slot: 'cover' | 'bg' | 'fg', prompt: string, label: string) => {
+    const ep = validateEndpoint(settings.baseUrl);
+    if (!ep.ok) { setArtError(ep.reason); return; }
+    if (!imgModel.trim()) { setArtError('Enter an image model ID first (e.g. flux-schnell or demo-image-gen).'); return; }
+    setArtError(null);
+    setImgBusy(prompt);
+    const r = await requestGenerateImage(ep.url, apiKey, imgModel.trim(), prompt, '1024x1536');
+    setImgBusy(null);
+    if (!r.ok) { setArtError(r.message); return; }
+    const bytes = fromBase64(r.data);
+    if (!bytes) { setArtError('Could not decode generated image.'); return; }
+    const asset = await blobToAsset(new Blob([bytes as BlobPart], { type: r.type }), label);
+    if (typeof asset === 'string') { setArtError(asset); return; }
+    if (slot === 'cover') {
+      if (cover) URL.revokeObjectURL(cover.url);
+      setCover(asset);
+    } else if (slot === 'bg') setBackgrounds((cur) => [...cur, asset]);
+    else setForegrounds((cur) => [...cur, asset]);
+  };
+
+  const toggleLinkCharacter = async (lc: LibraryCharacter) => {
+    if (linkedCharIds.includes(lc.id)) {
+      setLinkedCharIds((ids) => ids.filter((x) => x !== lc.id));
+      setDraft((d) => ({ ...d, cast: d.cast.filter((c) => c.name.toLowerCase() !== lc.name.toLowerCase()) }));
+      setForegrounds((fgs) => {
+        for (const f of fgs) if (f.sourceCharId === lc.id) URL.revokeObjectURL(f.url);
+        return fgs.filter((f) => f.sourceCharId !== lc.id);
+      });
+      setBackgrounds((bgs) => {
+        for (const b of bgs) if (b.sourceCharId === lc.id) URL.revokeObjectURL(b.url);
+        return bgs.filter((b) => b.sourceCharId !== lc.id);
+      });
+      return;
+    }
+
+    setLinkedCharIds((ids) => [...ids, lc.id]);
+    const notes = [lc.description, lc.notes].filter(Boolean).join('\n\n').slice(0, 4000);
+    setDraft((d) => ({
+      ...d,
+      cast: [
+        ...(lc.isPersona ? d.cast.map((x) => ({ ...x, isPlayer: false })) : d.cast),
+        {
+          name: lc.name,
+          role: lc.role,
+          appearance: lc.appearance,
+          personality: lc.personality,
+          notes,
+          isPlayer: lc.isPersona,
+          hue: lc.hue,
+        },
+      ],
+    }));
+
+    // Automatically attach all foreground sprites & signature backgrounds from this Character Library card!
+    const newFgs: StagedAsset[] = [];
+    for (const fg of lc.foregrounds) {
+      const raw = characterLibrary.getImageBytes(fg.media);
+      if (!raw) continue;
+      const asset = await blobToAsset(new Blob([raw.bytes as BlobPart], { type: raw.type }), fg.label, lc.name, lc.id);
+      if (typeof asset !== 'string') newFgs.push(asset);
+    }
+    if (newFgs.length) setForegrounds((cur) => [...cur, ...newFgs]);
+
+    const newBgs: StagedAsset[] = [];
+    for (const bg of lc.backgrounds) {
+      const raw = characterLibrary.getImageBytes(bg.media);
+      if (!raw) continue;
+      const asset = await blobToAsset(new Blob([raw.bytes as BlobPart], { type: raw.type }), bg.label, undefined, lc.id);
+      if (typeof asset !== 'string') newBgs.push(asset);
+    }
+    if (newBgs.length) setBackgrounds((cur) => [...cur, ...newBgs]);
+  };
+
+  const submitStory = async () => {
+    setCreating(true);
+    setCreateError(null);
+    const mediaBundle: StudioMediaBundle = {
+      ...(cover ? { cover: { id: cover.id, type: cover.type, bytes: cover.bytes } } : {}),
+      backgrounds: backgrounds.map((b) => ({ label: b.label, id: b.id, type: b.type, bytes: b.bytes })),
+      foregrounds: foregrounds.map((f) => ({ label: f.label, character: f.character, id: f.id, type: f.type, bytes: f.bytes })),
+    };
+    const cleanedDraft: StudioDraft = {
+      ...draft,
+      openings: draft.openings.filter((o) => o.narration.trim().length > 0),
+    };
+    const story = buildStoryFromStudio(cleanedDraft, {
+      endpoint: settings.baseUrl,
+      mediaPicker: mediaPickerOn && (backgrounds.length > 0 || foregrounds.length > 0),
+      media: mediaBundle,
+    });
+    const vaultMedia: VaultMediaItem[] = [
+      ...(cover ? [{ id: cover.id, type: cover.type, bytes: cover.bytes }] : []),
+      ...backgrounds.map((b) => ({ id: b.id, type: b.type, bytes: b.bytes })),
+      ...foregrounds.map((f) => ({ id: f.id, type: f.type, bytes: f.bytes })),
+    ];
+    const err = await onCreate(story, vaultMedia, useMaster && masterUnlocked ? null : secret.password, useMaster && masterUnlocked ? false : secret.recovery);
+    setCreating(false);
+    if (err) setCreateError(err);
+  };
+
+  const safeOpeningIdx = Math.min(openingIdx, Math.max(0, draft.openings.length - 1));
+  const curOpening = draft.openings[safeOpeningIdx] ?? { title: 'Opening 1', narration: '' };
+  const npcLib = libSnap.characters.filter((c) => !c.isPersona);
+  const personaLib = libSnap.characters.filter((c) => c.isPersona);
+
+  // Live Token Summary
+  const tPremise = estTokens(draft.premise);
+  const tSystem = estTokens(draft.narratorPrompt);
+  const tCast = estTokens(draft.cast.map((c) => `${c.name} ${c.role} ${c.appearance} ${c.personality} ${c.notes}`).join('\n'));
+  const tCodexAlways = estTokens(draft.codex.filter((e) => !e.keywords?.length).map((e) => `${e.title} ${e.content}`).join('\n'));
+  const tOpening = estTokens(curOpening.narration);
+  const totalTokens = tPremise + tSystem + tCast + tCodexAlways + tOpening;
+
+  const readinessChecks = [
+    { label: 'Title & Premise written', done: !!draft.title.trim() && !!draft.premise.trim() },
+    { label: `At least 1 opening message (${draft.openings.filter((o) => o.narration.trim()).length})`, done: draft.openings.some((o) => o.narration.trim()) },
+    { label: `Cast members attached (${draft.cast.length})`, done: draft.cast.length > 0 },
+    { label: `Backgrounds (${backgrounds.length})`, done: backgrounds.length > 0 },
+    { label: `Foreground sprites (${foregrounds.length})`, done: foregrounds.length > 0 },
+  ];
+  const readinessPct = Math.round((readinessChecks.filter((x) => x.done).length / readinessChecks.length) * 100);
+  const canCreate = !disabled && !creating && !!draft.title.trim() && !!draft.premise.trim()
+    && ((useMaster && masterUnlocked) || secretValid(secret));
+
+  const tabs: { id: CreatorTab; label: string; icon: 'story' | 'scene' | 'users' | 'settings' | 'studio' }[] = [
+    { id: 'story', label: 'Story', icon: 'story' },
+    { id: 'media', label: `Media (${backgrounds.length + foregrounds.length + (cover ? 1 : 0)})`, icon: 'scene' },
+    { id: 'casts', label: `Casts (${draft.cast.length})`, icon: 'users' },
+    { id: 'advanced', label: 'Advanced', icon: 'settings' },
+    { id: 'save', label: 'Save', icon: 'studio' },
+  ];
+  const tabIndex = tabs.findIndex((t) => t.id === tab);
+
+  return (
+    <div className="sc-page" data-testid="storyline-creator">
+      <div className="sc-head">
+        <div>
+          <h2>Create Storyline</h2>
+          <p className="hint">Craft your visual novel or RPG storyline in a spacious workspace — every word and sprite is encrypted before saving.</p>
+        </div>
+        {onCancel && <button type="button" className="ghost" onClick={onCancel}>‹ Back to Library</button>}
+      </div>
+
+      <div className="iz-tabs" role="tablist" aria-label="Create Storyline sections">
+        {tabs.map((t) => (
+          <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)}>
+            <Icon kind={t.icon} size={18} />
+            <span>{t.label}</span>
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: STORY */}
+      {tab === 'story' && (
+        <div className="stack">
+          <div className="sc-banner">
+            <div className="sc-banner-head">
+              <div>
+                <strong>AI Story Architect &amp; 0-Token Blueprints</strong>
+                <p className="hint">Start from an instant starter template or let your connected AI generate premise, cast, lorebook &amp; openings.</p>
+              </div>
+              <button type="button" className="ghost" onClick={() => setAiOpen((v) => !v)}>
+                {aiOpen ? 'Hide Architect' : '✦ Templates & AI Architect'}
+              </button>
+            </div>
+            {aiOpen && (
+              <div className="stack">
+                <div className="studio-blueprints">
+                  {STUDIO_BLUEPRINTS.map((bp) => (
+                    <button key={bp.id} type="button" className="studio-bp" onClick={() => loadBlueprint(bp)}>
+                      <span className="studio-bp-tag">{bp.tag}</span>
+                      <strong>{bp.label}</strong>
+                      <p>{bp.summary}</p>
+                    </button>
+                  ))}
+                </div>
+                <div className="iz-card">
+                  <h4>Generate with AI (1 call · model: <code>{settings.model || 'not set'}</code>)</h4>
+                  <textarea
+                    rows={3}
+                    placeholder="Describe your storyline idea, characters, setting, factions, or tone…"
+                    value={concept.idea}
+                    onChange={(e) => setConcept((c) => ({ ...c, idea: e.target.value }))}
+                  />
+                  <div className="studio-grid-2">
+                    <Field label="Genre"><input value={concept.genre} onChange={(e) => setConcept((c) => ({ ...c, genre: e.target.value }))} /></Field>
+                    <Field label="Tone"><input value={concept.tone} onChange={(e) => setConcept((c) => ({ ...c, tone: e.target.value }))} /></Field>
+                  </div>
+                  {genError && <p className="warn" role="alert">{genError}</p>}
+                  <div className="row tight wrap">
+                    <button type="button" disabled={generating || !concept.idea.trim()} onClick={() => void runAiArchitect()}>
+                      {generating ? 'Drafting storyline…' : '✦ Generate Storyline Draft'}
+                    </button>
+                    {generating && <button type="button" className="ghost" onClick={() => abortRef.current?.abort()}>Stop</button>}
+                    {genCost && <span className="hint">Draft cost: {genCost}</span>}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="iz-card">
+            <div className="studio-grid-2">
+              <Field label="Storyline Title *">
+                <input maxLength={200} placeholder="e.g. City of Fallen Lanterns" value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
+              </Field>
+              <Field label="Language">
+                <select value={language} onChange={(e) => setLanguage(e.target.value)}>
+                  {LANGUAGES.map((l) => <option key={l} value={l}>{l}</option>)}
+                </select>
+              </Field>
+            </div>
+            <PlayStyleEditor label="Perspective & Roleplay Style" value={draft.playStyle} onChange={(playStyle) => setDraft({ ...draft, playStyle })} />
+            <div className="iz-row-head">
+              <div>
+                <h3>Premise &amp; Storyline World *</h3>
+                <p className="hint">Sent to the AI narrator to frame the world, stakes, and situation.</p>
+              </div>
+              <button type="button" className="ghost small-btn" onClick={() => setPreviewPremise((v) => !v)}>
+                {previewPremise ? 'Edit' : 'Preview'}
+              </button>
+            </div>
+            {previewPremise ? (
+              <div className="iz-preview-box">{draft.premise || 'No premise written yet.'}</div>
+            ) : (
+              <textarea
+                rows={7}
+                placeholder="Describe where {{user}} begins, the core conflict, atmosphere, and rules of the world…"
+                value={draft.premise}
+                onChange={(e) => setDraft({ ...draft, premise: e.target.value })}
+              />
+            )}
+            <div className="row tight" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              <button type="button" className="iz-token-chip" onClick={() => setDraft((d) => ({ ...d, premise: `${d.premise}${d.premise && !d.premise.endsWith(' ') ? ' ' : ''}{{user}}` }))}>{'{{user}}'}</button>
+              <span className="hint">~{tPremise} tokens</span>
+            </div>
+
+            <div className="iz-row-head" style={{ paddingTop: 6, borderTop: '1px solid var(--line)' }}>
+              <div>
+                <strong>Advanced Mode</strong>
+                <p className="hint">Add custom narrator voice, pacing or formatting instructions.</p>
+              </div>
+              <label className="switch">
+                <input type="checkbox" checked={advancedStoryMode} onChange={(e) => setAdvancedStoryMode(e.target.checked)} />
+              </label>
+            </div>
+            {advancedStoryMode && (
+              <Field label="Storyteller Style / Extra System Instructions" hint="Appended to this story's narrator system prompt.">
+                <textarea rows={4} placeholder="Write atmospheric prose, vivid dialogue, never speak for {{user}}…" value={draft.narratorPrompt} onChange={(e) => setDraft({ ...draft, narratorPrompt: e.target.value })} />
+              </Field>
+            )}
+          </div>
+
+          <div className="iz-card">
+            <div className="iz-row-head">
+              <div>
+                <h3>First Messages</h3>
+                <p className="hint">Add one or multiple alternate opening scenes players can pick from when starting.</p>
+              </div>
+              <div className="sc-opening-pills">
+                {draft.openings.map((_, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    className="sc-opening-pill"
+                    aria-selected={i === safeOpeningIdx}
+                    onClick={() => setOpeningIdx(i)}
+                  >
+                    {i + 1}
+                  </button>
+                ))}
+                {draft.openings.length < 6 && (
+                  <button
+                    type="button"
+                    className="sc-opening-pill"
+                    aria-label="Add alternate opening"
+                    onClick={() => {
+                      const next = [...draft.openings, { title: `Opening ${draft.openings.length + 1}`, narration: '' }];
+                      setDraft({ ...draft, openings: next });
+                      setOpeningIdx(next.length - 1);
+                    }}
+                  >
+                    +
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="row tight" style={{ alignItems: 'flex-end' }}>
+              <Field label={`Opening ${safeOpeningIdx + 1} Title`}>
+                <input
+                  value={curOpening.title}
+                  onChange={(e) => setDraft({ ...draft, openings: draft.openings.map((o, i) => (i === safeOpeningIdx ? { ...o, title: e.target.value } : o)) })}
+                />
+              </Field>
+              <button type="button" className="ghost small-btn" onClick={() => setPreviewOpening((v) => !v)}>
+                {previewOpening ? 'Edit' : 'Preview'}
+              </button>
+              {draft.openings.length > 1 && (
+                <button
+                  type="button"
+                  className="ghost small-btn danger-text"
+                  onClick={() => {
+                    const next = draft.openings.filter((_, i) => i !== safeOpeningIdx);
+                    setDraft({ ...draft, openings: next });
+                    setOpeningIdx(Math.max(0, safeOpeningIdx - 1));
+                  }}
+                >
+                  Delete
+                </button>
+              )}
+            </div>
+            {previewOpening ? (
+              <div className="iz-preview-box">{curOpening.narration || 'Empty opening.'}</div>
+            ) : (
+              <textarea
+                rows={7}
+                placeholder="Write the opening scene that kicks off the roleplay…"
+                value={curOpening.narration}
+                onChange={(e) => setDraft({ ...draft, openings: draft.openings.map((o, i) => (i === safeOpeningIdx ? { ...o, narration: e.target.value } : o)) })}
+              />
+            )}
+            <div className="row tight" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              <button
+                type="button"
+                className="iz-token-chip"
+                onClick={() => setDraft({
+                  ...draft,
+                  openings: draft.openings.map((o, i) => (i === safeOpeningIdx ? { ...o, narration: `${o.narration}${o.narration && !o.narration.endsWith(' ') ? ' ' : ''}{{user}}` } : o)),
+                })}
+              >
+                {'{{user}}'}
+              </button>
+              <span className="hint">~{tOpening} tokens</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: MEDIA (1 background + 1 foreground, NO soundtrack) */}
+      {tab === 'media' && (
+        <div className="stack">
+          {artError && <p className="warn" role="alert">{artError}</p>}
+
+          <div className="iz-card">
+            <h3>Cover Preview</h3>
+            <div className="iz-cover-box">
+              <div className="iz-cover-preview">
+                {cover ? (
+                  <img className="ch-bg" src={cover.url} alt="Story cover" />
+                ) : backgrounds[0] || foregrounds[0] ? (
+                  <>
+                    {backgrounds[0] && <img className="ch-bg" src={backgrounds[0].url} alt="" />}
+                    {foregrounds[0] && <img className="ch-fg" src={foregrounds[0].url} alt="" />}
+                  </>
+                ) : (
+                  <span>2:3 Auto Cover</span>
+                )}
+              </div>
+              <div className="stack tight">
+                <div className="row tight wrap">
+                  <button type="button" className="ghost" onClick={() => coverRef.current?.click()}>
+                    {cover ? 'Replace Custom Cover' : 'Upload Custom Cover'}
+                  </button>
+                  {cover && (
+                    <button type="button" className="ghost danger-text" onClick={() => { URL.revokeObjectURL(cover.url); setCover(null); }}>
+                      Remove cover
+                    </button>
+                  )}
+                </div>
+                <input ref={coverRef} type="file" accept="image/*" hidden onChange={(e) => { if (e.target.files) void uploadFiles('cover', e.target.files); e.target.value = ''; }} />
+                <p className="hint">Cover automatically previews your first foreground over your first background when no custom cover is uploaded.</p>
+                {draft.artPrompts.cover && (
+                  <div className="row tight wrap" style={{ alignItems: 'center' }}>
+                    <input style={{ maxWidth: 220 }} placeholder="Image model ID (optional)" value={imgModel} onChange={(e) => setImgModel(e.target.value)} />
+                    <button type="button" className="ghost small-btn" disabled={!!imgBusy} onClick={() => void generateArt('cover', draft.artPrompts.cover, 'Story cover')}>
+                      {imgBusy === draft.artPrompts.cover ? 'Generating…' : 'Generate cover'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <details className="iz-card" open>
+            <summary className="iz-row-head" style={{ cursor: 'pointer', listStyle: 'none' }}>
+              <h3>Backgrounds</h3>
+              <span className="tag">{backgrounds.length}</span>
+            </summary>
+            <p className="hint">Locations &amp; atmosphere scenes (2:3 vertical works best in Theater VN mode). The AI picker switches them dynamically by label.</p>
+            <div>
+              <button type="button" className="ghost" onClick={() => bgRef.current?.click()}>+ Add backgrounds</button>
+              <input ref={bgRef} type="file" accept="image/*" multiple hidden onChange={(e) => { if (e.target.files) void uploadFiles('bg', e.target.files); e.target.value = ''; }} />
+            </div>
+            {backgrounds.length > 0 && (
+              <ul className="iz-media-grid">
+                {backgrounds.map((b, i) => (
+                  <li key={b.id} className="iz-media-tile">
+                    <div className="iz-media-frame"><img src={b.url} alt={b.label} /></div>
+                    <input value={b.label} onChange={(e) => setBackgrounds((cur) => cur.map((x, idx) => (idx === i ? { ...x, label: e.target.value } : x)))} />
+                    <button type="button" className="ghost small-btn danger-text" onClick={() => { URL.revokeObjectURL(b.url); setBackgrounds((cur) => cur.filter((_, idx) => idx !== i)); }}>Remove</button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </details>
+
+          <details className="iz-card" open>
+            <summary className="iz-row-head" style={{ cursor: 'pointer', listStyle: 'none' }}>
+              <h3>Foregrounds (Character Sprites)</h3>
+              <span className="tag">{foregrounds.length}</span>
+            </summary>
+            <p className="hint">Transparent PNG/WebP character expressions &amp; poses. Linked characters from your Character Library bring all their sprites here automatically.</p>
+            <div>
+              <button type="button" className="ghost" onClick={() => fgRef.current?.click()}>+ Add foreground sprites</button>
+              <input ref={fgRef} type="file" accept="image/*" multiple hidden onChange={(e) => { if (e.target.files) void uploadFiles('fg', e.target.files); e.target.value = ''; }} />
+            </div>
+            {foregrounds.length > 0 && (
+              <ul className="iz-media-grid">
+                {foregrounds.map((f, i) => (
+                  <li key={f.id} className="iz-media-tile">
+                    <div className="iz-media-frame fg"><img src={f.url} alt={f.label} /></div>
+                    <input value={f.label} placeholder="e.g. Lyra - smile" onChange={(e) => setForegrounds((cur) => cur.map((x, idx) => (idx === i ? { ...x, label: e.target.value } : x)))} />
+                    <select
+                      aria-label={`Character for ${f.label}`}
+                      value={f.character ?? ''}
+                      onChange={(e) => setForegrounds((cur) => cur.map((x, idx) => (idx === i ? { ...x, character: e.target.value || undefined } : x)))}
+                    >
+                      <option value="">Any character</option>
+                      {draft.cast.map((c, ci) => <option key={ci} value={c.name}>{c.name || `Character ${ci + 1}`}</option>)}
+                    </select>
+                    <button type="button" className="ghost small-btn danger-text" onClick={() => { URL.revokeObjectURL(f.url); setForegrounds((cur) => cur.filter((_, idx) => idx !== i)); }}>Remove</button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </details>
+
+          <div className="iz-card">
+            <div className="iz-row-head">
+              <div>
+                <h3>Media Picker AI</h3>
+                <p className="hint">Automatically selects the best 1 background + 1 foreground sprite after each reply.</p>
+              </div>
+              <label className="switch">
+                <input type="checkbox" checked={mediaPickerOn} onChange={(e) => setMediaPickerOn(e.target.checked)} />
+              </label>
+            </div>
+            <div className="sc-media-summary">
+              <div className="sc-media-stat"><span>Backgrounds</span><strong>{backgrounds.length}</strong></div>
+              <div className="sc-media-stat"><span>Foregrounds</span><strong>{foregrounds.length}</strong></div>
+              <div className="sc-media-stat"><span>Default fallback</span><strong>{draft.scenery} · {draft.time}</strong></div>
+            </div>
+            <div className="studio-grid-2">
+              <Field label="Fallback scenery">
+                <select value={draft.scenery} onChange={(e) => setDraft({ ...draft, scenery: e.target.value as Scenery })}>
+                  {SCENERIES.map((s) => <option key={s} value={s}>{s}</option>)}
+                </select>
+              </Field>
+              <Field label="Fallback lighting">
+                <select value={draft.time} onChange={(e) => setDraft({ ...draft, time: e.target.value as SceneTime })}>
+                  {TIMES.map((t) => <option key={t} value={t}>{t}</option>)}
+                </select>
+              </Field>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: CASTS (Link Character Library + Player Personas + inline cast) */}
+      {tab === 'casts' && (
+        <div className="stack">
+          <div className="iz-card">
+            <div className="iz-row-head">
+              <div>
+                <h3>Link Characters from Character Library</h3>
+                <p className="hint">
+                  {master.unlocked
+                    ? 'Click any character below to attach their profile, sprites and backgrounds straight to this storyline.'
+                    : 'Unlock your Master Vault on the Library or Characters tab to link reusable characters.'}
+                </p>
+              </div>
+              <span className="tag">{npcLib.length} available</span>
+            </div>
+            {master.unlocked && npcLib.length > 0 && (
+              <div className="sc-cast-pick-grid">
+                {npcLib.map((lc) => {
+                  const linked = linkedCharIds.includes(lc.id);
+                  const url = characterLibrary.mediaUrl(lc.cover ?? lc.foregrounds[0]?.media);
+                  return (
+                    <button key={lc.id} type="button" className={`sc-cast-pick${linked ? ' linked' : ''}`} onClick={() => void toggleLinkCharacter(lc)}>
+                      <span className="sc-cast-thumb">{url ? <img src={url} alt="" /> : lc.name.slice(0, 2).toUpperCase()}</span>
+                      <span className="sc-cast-meta">
+                        <strong>{lc.name}</strong>
+                        <span>{lc.role || 'Character'} · {lc.foregrounds.length} sprites</span>
+                      </span>
+                      <span className="tag">{linked ? 'Linked ✓' : '+ Link'}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {master.unlocked && personaLib.length > 0 && (
+              <>
+                <h4>Player Personas</h4>
+                <div className="sc-cast-pick-grid">
+                  {personaLib.map((lc) => {
+                    const linked = linkedCharIds.includes(lc.id);
+                    const url = characterLibrary.mediaUrl(lc.cover ?? lc.foregrounds[0]?.media);
+                    return (
+                      <button key={lc.id} type="button" className={`sc-cast-pick${linked ? ' linked' : ''}`} onClick={() => void toggleLinkCharacter(lc)}>
+                        <span className="sc-cast-thumb">{url ? <img src={url} alt="" /> : lc.name.slice(0, 2).toUpperCase()}</span>
+                        <span className="sc-cast-meta">
+                          <strong>{lc.name}</strong>
+                          <span>Player Persona · {lc.foregrounds.length} sprites</span>
+                        </span>
+                        <span className="tag">{linked ? 'Linked ✓' : '+ Link'}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="iz-card">
+            <div className="iz-row-head">
+              <h3>Storyline Cast ({draft.cast.length})</h3>
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => setDraft({
+                  ...draft,
+                  cast: [...draft.cast, { name: '', role: '', appearance: '', personality: '', notes: '', isPlayer: false, hue: Math.floor(Math.random() * 360) }],
+                })}
+              >
+                + Add custom character
+              </button>
+            </div>
+            {draft.cast.length === 0 && <p className="hint">No cast members yet. Link characters above or add a story-specific character.</p>}
+            {draft.cast.map((c, i) => (
+              <details key={i} className="sheet" open={!c.name}>
+                <summary>
+                  <span className="swatch" style={{ background: `hsl(${c.hue} 75% 60%)` }} aria-hidden="true" />
+                  <strong>{c.name || 'Unnamed character'}</strong>
+                  {c.isPlayer && <span className="tag you">Player Persona</span>}
+                  {c.role && <span className="hint">{c.role}</span>}
+                </summary>
+                <div className="stack" style={{ paddingTop: 8 }}>
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={c.isPlayer}
+                      onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => ({ ...x, isPlayer: idx === i ? e.target.checked : e.target.checked ? false : x.isPlayer })) })}
+                    />
+                    Protagonist (you)
+                  </label>
+                  <div className="studio-grid-2">
+                    <Field label="Name"><input value={c.name} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, name: e.target.value } : x)) })} /></Field>
+                    <Field label="Role"><input value={c.role} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, role: e.target.value } : x)) })} /></Field>
+                  </div>
+                  <div className="studio-grid-2">
+                    <Field label="Appearance"><textarea rows={2} value={c.appearance} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, appearance: e.target.value } : x)) })} /></Field>
+                    <Field label="Personality"><textarea rows={2} value={c.personality} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, personality: e.target.value } : x)) })} /></Field>
+                  </div>
+                  <Field label="Backstory & AI Notes"><textarea rows={2} value={c.notes} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, notes: e.target.value } : x)) })} /></Field>
+                  <button type="button" className="ghost small-btn danger-text" onClick={() => setDraft({ ...draft, cast: draft.cast.filter((_, idx) => idx !== i) })}>Remove from storyline</button>
+                </div>
+              </details>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: ADVANCED (Custom Functions Pack + Keyword Lorebook) */}
+      {tab === 'advanced' && (
+        <div className="stack">
+          <div className="iz-card">
+            <h3>Custom Functions &amp; Mechanics (Optional · 0 bloat by default)</h3>
+            <p className="hint">
+              Leave off for pure, low-cost narrative roleplay. Turn on a starter pack only if you want structured tables or custom AI functions — you can add or edit custom functions &amp; tables any time inside the story.
+            </p>
+            <Field label="Starter mechanics pack">
+              <select value={draft.mechanicsPack} onChange={(e) => setDraft({ ...draft, mechanicsPack: e.target.value as StudioMechanicsPack })}>
+                <option value="none">Off — Pure roleplay (0 extra tokens)</option>
+                <option value="sheets_only">Character Sheets only (Stats, Inventory, Skills)</option>
+                <option value="rpg_affinity">RPG + Relationships &amp; Quests (Sheets + Custom Functions)</option>
+                <option value="investigation">Investigation &amp; Clues (Evidence Board + Suspicion tracker)</option>
+              </select>
+            </Field>
+          </div>
+
+          <div className="iz-card">
+            <div className="iz-row-head">
+              <div>
+                <h3>Keyword Lorebook ({draft.codex.length})</h3>
+                <p className="hint">Entries with keywords are only injected into the prompt when those words appear in recent turns — saving tokens every turn.</p>
+              </div>
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => setDraft({ ...draft, codex: [...draft.codex, { title: '', category: 'lore', description: '', content: '', pinned: false, keywords: [] }] })}
+              >
+                + Add lorebook entry
+              </button>
+            </div>
+            {draft.codex.length === 0 && <p className="hint">No lorebook entries yet.</p>}
+            {draft.codex.map((entry, i) => (
+              <div key={i} className="sheet stack">
+                <div className="studio-grid-2">
+                  <Field label="Title">
+                    <input value={entry.title} onChange={(e) => setDraft({ ...draft, codex: draft.codex.map((x, idx) => (idx === i ? { ...x, title: e.target.value } : x)) })} />
+                  </Field>
+                  <Field label="Category">
+                    <select value={entry.category} onChange={(e) => setDraft({ ...draft, codex: draft.codex.map((x, idx) => (idx === i ? { ...x, category: e.target.value as CodexCategory } : x)) })}>
+                      {CODEX_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                  </Field>
+                </div>
+                <Field label="Trigger keywords (comma-separated, leave blank for always-on)">
+                  <input
+                    placeholder="e.g. academy, council, relic"
+                    value={(entry.keywords ?? []).join(', ')}
+                    onChange={(e) => {
+                      const keywords = e.target.value.split(',').map((s) => s.trim()).filter(Boolean);
+                      setDraft({ ...draft, codex: draft.codex.map((x, idx) => (idx === i ? { ...x, keywords } : x)) });
+                    }}
+                  />
+                </Field>
+                <Field label="Content">
+                  <textarea rows={2} value={entry.content} onChange={(e) => setDraft({ ...draft, codex: draft.codex.map((x, idx) => (idx === i ? { ...x, content: e.target.value } : x)) })} />
+                </Field>
+                <button type="button" className="ghost small-btn danger-text" onClick={() => setDraft({ ...draft, codex: draft.codex.filter((_, idx) => idx !== i) })}>Remove entry</button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: SAVE (Token Summary, VN Readiness, Encryption & Launch) */}
+      {tab === 'save' && (
+        <div className="stack">
+          <div className="iz-card">
+            <h3>Token Summary</h3>
+            <p className="hint">Estimated initial prompt context size per turn (keyword-gated lorebook entries stay at 0 tokens until triggered).</p>
+            <table className="sc-token-table">
+              <tbody>
+                <tr><td>Premise &amp; World</td><td>{tPremise.toLocaleString()} tokens</td></tr>
+                <tr><td>System / Style Instructions</td><td>{tSystem.toLocaleString()} tokens</td></tr>
+                <tr><td>Cast Profiles ({draft.cast.length})</td><td>{tCast.toLocaleString()} tokens</td></tr>
+                <tr><td>Always-on Lorebook</td><td>{tCodexAlways.toLocaleString()} tokens</td></tr>
+                <tr><td>First Message</td><td>{tOpening.toLocaleString()} tokens</td></tr>
+                <tr className="total"><td><strong>Estimated Opening Context</strong></td><td><strong>~{totalTokens.toLocaleString()} tokens</strong></td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div className="iz-card">
+            <div className="iz-vn-head">
+              <h3>Visual Novel Readiness</h3>
+              <strong>{readinessPct}%</strong>
+            </div>
+            <div className="iz-vn-bar"><span style={{ width: `${readinessPct}%` }} /></div>
+            <ul className="sc-check-list">
+              {readinessChecks.map((item) => (
+                <li key={item.label} className={item.done ? 'done' : undefined}>
+                  <span aria-hidden="true">{item.done ? '✓' : '○'}</span>
+                  <span>{item.label}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="iz-card">
+            <h3>End-to-End Encryption</h3>
+            {masterUnlocked && (
+              <label className="switch">
+                <input type="checkbox" checked={useMaster} onChange={(e) => setUseMaster(e.target.checked)} />
+                <span>Protect automatically with Master Vault (unique 256-bit key)</span>
+              </label>
+            )}
+            {!(useMaster && masterUnlocked) && <NewPasswordFields value={secret} onChange={setSecret} showRecovery />}
+            {createError && <p className="warn" role="alert">{createError}</p>}
+            {(!draft.title.trim() || !draft.premise.trim()) && (
+              <p className="hint">Add a Title and Premise on the Story tab to enable Save &amp; Play.</p>
+            )}
+            <div className="row tight wrap">
+              <button type="button" disabled={!canCreate} onClick={() => void submitStory()}>
+                {creating ? 'Encrypting & creating…' : '✦ Save & Play Storyline'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="sc-footer-nav">
+        <button type="button" className="ghost" disabled={tabIndex <= 0} onClick={() => setTab(tabs[tabIndex - 1]!.id)}>
+          ‹ Previous
+        </button>
+        {tabIndex < tabs.length - 1 ? (
+          <button type="button" onClick={() => setTab(tabs[tabIndex + 1]!.id)}>
+            Next: {tabs[tabIndex + 1]!.label.replace(/ \(.*\)/, '')} ›
+          </button>
+        ) : (
+          <button type="button" disabled={!canCreate} onClick={() => void submitStory()}>
+            {creating ? 'Encrypting…' : '✦ Save & Play Storyline'}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}

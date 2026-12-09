@@ -99,7 +99,7 @@ describe('SN-019 CLI', () => {
     expect(out.join('\n')).toContain('cost: unknown');
     out = [];
     expect(await run('turn', id, 'Priced: walk to the pier')).toBe(0);
-    expect(out.join('\n')).toMatch(/cost: 1\.23 SA/);
+    expect(out.join('\n')).toContain('cost: $0.0123');
   });
 
   it('sets and clears the temperature sent with the story', async () => {

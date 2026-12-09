@@ -6,10 +6,12 @@ import { createSheet, deleteSheet, linkSheet, mechanicsOn, setStatus, updateShee
 import type { SheetDraft } from '../core/mechanics/index.ts';
 import { LIMITS, mint } from '../core/mechanics/common.ts';
 import { Field } from './common.tsx';
+import { CustomFunctionsTab, CustomStoresTab } from './CustomFunctionsPanel.tsx';
 import './SheetsPanel.css';
 
 type Apply = (edit: Mechanics | string) => string | null;
-export interface SheetDestination { sheetId?: string; castId?: string }
+export type SheetsTab = 'sheets' | 'stores' | 'functions';
+export interface SheetDestination { sheetId?: string; castId?: string; tab?: SheetsTab }
 const kinds: Record<SheetKind, string> = { protagonist: 'Protagonist', companion: 'Companion', npc: 'NPC', monster: 'Monster', creature: 'Temporary creature' };
 const statuses: Record<SheetStatus, string> = { active: 'Active', absent: 'Absent', archived: 'Archived' };
 
@@ -237,6 +239,7 @@ function SheetDetail({ m, sheet: s, cast, apply, back }: { m: Mechanics; sheet: 
 }
 
 export function SheetsPanel({ story, initial, apply }: { story: Story; initial?: SheetDestination; apply: Apply }) {
+  const [tab, setTab] = useState<SheetsTab>(() => initial?.tab ?? 'sheets');
   const [selected, setSelected] = useState<string | null>(() => initial?.sheetId ?? story.mechanics?.sheets.find((s) => s.castId === initial?.castId)?.id ?? null);
   const [creating, setCreating] = useState(!!initial?.castId && !selected);
   const [createFor, setCreateFor] = useState(initial?.castId);
@@ -247,8 +250,21 @@ export function SheetsPanel({ story, initial, apply }: { story: Story; initial?:
   const back = () => { setSelected(null); setCreating(false); setCreateFor(undefined); };
   const query = search.trim().toLowerCase();
   const filtered = m.sheets.filter((s) => [s.name, ...s.aliases].some((n) => n.toLowerCase().includes(query)));
+  const storeCount = m.customStores?.length ?? 0;
+  const fnCount = m.customFunctions?.length ?? 0;
   return <div className="stack mech-panel">
-    {creating ? <NewSheet m={m} cast={story.cast} castId={createFor} apply={apply} back={back} onCreated={(id) => { setCreating(false); setSelected(id); }} />
+    {!creating && !selectedSheet && (
+      <div className="cf-subtabs" role="tablist" aria-label="Mechanics sections">
+        <button type="button" role="tab" aria-selected={tab === 'sheets'} onClick={() => setTab('sheets')}>Sheets ({m.sheets.length})</button>
+        <button type="button" role="tab" aria-selected={tab === 'stores'} onClick={() => setTab('stores')}>Tables &amp; Notes{storeCount ? ` (${storeCount})` : ''}</button>
+        <button type="button" role="tab" aria-selected={tab === 'functions'} onClick={() => setTab('functions')}>Custom Functions{fnCount ? ` (${fnCount})` : ''}</button>
+      </div>
+    )}
+    {tab === 'stores' && !creating && !selectedSheet ? (
+      <CustomStoresTab m={m} apply={apply} />
+    ) : tab === 'functions' && !creating && !selectedSheet ? (
+      <CustomFunctionsTab m={m} apply={apply} />
+    ) : creating ? <NewSheet m={m} cast={story.cast} castId={createFor} apply={apply} back={back} onCreated={(id) => { setCreating(false); setSelected(id); }} />
       : selectedSheet ? <SheetDetail key={selectedSheet.id} m={m} sheet={selectedSheet} cast={story.cast} apply={apply} back={back} />
       : <>
         <div className="mech-roster-tools">
@@ -271,6 +287,6 @@ export function SheetsPanel({ story, initial, apply }: { story: Story; initial?:
         })}
         {m.settings.journal && <JournalEditor m={m} apply={apply} />}
       </>}
-    {!creating && <p className="hint mech-save-note">Your edits save immediately. Turn Undo is not an edit history.</p>}
+    {!creating && tab === 'sheets' && <p className="hint mech-save-note">Your edits save immediately. Turn Undo is not an edit history.</p>}
   </div>;
 }

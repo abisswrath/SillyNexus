@@ -14,7 +14,7 @@ import { GALLERY_LABEL_MAX, MAX_BACKGROUNDS, MAX_CAST, MAX_FOREGROUNDS, defaultR
 import { statsFromRounds } from './stats.ts';
 import { backfillLedger, pricingOf, usdFromRaw } from './spend.ts';
 import { isReasoningEffort } from './reasoning.ts';
-import { providerIdValid } from './providers.ts';
+import { allowedServiceTier, providerIdValid, providerKind } from './providers.ts';
 import { parsePlayStyle } from './playStyle.ts';
 import { parseMechanics, remapIds } from './mechanics/parse.ts';
 import { MechanicsHistoryError } from './mechanics/ledger.ts';
@@ -327,6 +327,9 @@ function parseCodex(v: unknown): CodexEntry[] {
     let slug = slugify(str(r.slug, 60) || r.title);
     for (let i = 2; slugs.has(slug); i++) slug = `${slugify(r.title).slice(0, 55)}-${i}`;
     slugs.add(slug);
+    const keywords = Array.isArray(r.keywords)
+      ? [...new Set(r.keywords.filter((k): k is string => typeof k === 'string' && !!k.trim()).map((k) => k.trim().slice(0, 60)))].slice(0, 20)
+      : undefined;
     out.push({
       id: idOf(r, 'x'),
       slug,
@@ -338,6 +341,7 @@ function parseCodex(v: unknown): CodexEntry[] {
       origin: r.origin === 'ai' ? 'ai' : 'author',
       pinned: r.pinned === true,
       revealed: r.revealed !== false,
+      ...(keywords?.length ? { keywords } : {}),
     });
   }
   return out;
@@ -775,11 +779,15 @@ function parseReasoning(v: unknown): ReasoningPreference | undefined {
 
 export function parseProviderChoice(v: unknown): ProviderChoice | undefined {
   const r = rec(v);
-  if (!r || typeof r.id !== 'string') return undefined;
+  if (!r) return undefined;
   const model = str(r.model, 200);
   const endpoint = str(r.endpoint, 500);
-  if (!model || !endpoint || !providerIdValid(r.id, endpoint)) return undefined;
-  return { id: r.id, name: str(r.name, 80) || r.id, model, endpoint };
+  if (!model || !endpoint) return undefined;
+  const tier = allowedServiceTier(r.serviceTier, providerKind(endpoint)) ? r.serviceTier : undefined;
+  if (r.serviceTier !== undefined && !tier) return undefined;
+  if (r.id !== null && (typeof r.id !== 'string' || !providerIdValid(r.id, endpoint))) return undefined;
+  if (r.id === null && !tier) return undefined;
+  return { id: r.id, name: str(r.name, 80) || r.id || 'Auto', model, endpoint, ...(tier ? { serviceTier: tier } : {}) };
 }
 
 /** Only a copy that exactly equals a shipped legacy default is upgraded; customised text is never touched. */
@@ -828,6 +836,9 @@ export function parsePresentation(v: unknown): PresentationSettings {
     backgroundOpacity: Math.max(0, Math.min(100, fnum(r.backgroundOpacity, d.backgroundOpacity))),
     phoneTextBackdrop: Math.max(0, Math.min(100, fnum(r.phoneTextBackdrop, d.phoneTextBackdrop))),
     compactTextScale: Math.max(60, Math.min(100, fnum(r.compactTextScale, d.compactTextScale))),
+    ...(r.layout === 'theater' || r.layout === 'reader' ? { layout: r.layout } : {}),
+    ...(typeof r.focusHeader === 'boolean' ? { focusHeader: r.focusHeader } : {}),
+    ...(typeof r.showHud === 'boolean' ? { showHud: r.showHud } : {}),
   };
 }
 

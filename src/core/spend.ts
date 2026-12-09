@@ -1,9 +1,5 @@
 import type { GenerateResponse, SpendBucket, SpendLedger, Story, Usage } from './types.ts';
 
-/** 1 SillyArcane (SA) = 1 US cent. */
-export const SA_PER_USD = 100;
-export const SA_NOTE = '1 SA = 1 US cent';
-
 function rec(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 }
@@ -44,41 +40,16 @@ export function usdOf(usage: Usage | null | undefined): number | null {
   return usdFromRaw(d?.usage, pricingOf(d));
 }
 
-const trim = (s: string) => s.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+const dollars = new Intl.NumberFormat('en-US', {
+  style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 6,
+});
+const microdollar = 0.000001;
 
-function amount(sa: number): string {
-  if (sa < 100) return trim(sa.toFixed(2));
-  if (sa < 10_000) return trim(sa.toFixed(1)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return Math.round(sa).toLocaleString('en-US');
-}
-
-/** An amount in SillyArcane. Null (unknown) is never shown as 0. */
-export function fmtSA(usd: number | null | undefined): string {
-  if (usd === null || usd === undefined || !Number.isFinite(usd)) return 'unknown';
-  const sa = usd * SA_PER_USD;
-  if (sa === 0) return '0 SA';
-  if (sa < 0.01) return '<0.01 SA';
-  return `${amount(sa)} SA`;
-}
-
-/** Number only, for tight spaces (the unit is stated elsewhere). */
-export function fmtSAValue(usd: number | null | undefined): string {
-  const s = fmtSA(usd);
-  return s.endsWith(' SA') ? s.slice(0, -3) : s;
-}
-
-/** A catalogue rate: USD per million tokens shown as SA/M. */
-export function fmtSARate(usdPerM: number | null | undefined): string {
-  if (usdPerM === null || usdPerM === undefined || !Number.isFinite(usdPerM)) return 'unknown';
-  const sa = usdPerM * SA_PER_USD;
-  if (sa > 0 && sa < 0.01) return '<0.01 SA/M';
-  return `${sa < 100 ? trim(sa.toFixed(2)) : Math.round(sa).toLocaleString('en-US')} SA/M`;
-}
-
-/** Account balance: two decimals with grouping. */
-export function fmtSABalance(usd: number | null | undefined): string {
-  if (usd === null || usd === undefined || !Number.isFinite(usd)) return 'unknown';
-  return `${(usd * SA_PER_USD).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} SA`;
+/** Display provider dollars without rounding a small positive charge to "free". */
+export function fmtUsd(usd: number | null | undefined): string {
+  if (typeof usd !== 'number' || !Number.isFinite(usd)) return 'unknown';
+  if (usd !== 0 && Math.abs(usd) < microdollar) return usd < 0 ? '>-$0.000001' : '<$0.000001';
+  return dollars.format(usd);
 }
 
 const bucket = (): SpendBucket => ({ usd: 0, requests: 0, unknown: 0 });
@@ -144,11 +115,11 @@ export function ledgerTotal(l: SpendLedger | undefined): SpendTotal {
   };
 }
 
-/** "≥ X SA" when some requests had no cost; a plain amount otherwise. */
+/** Show a lower bound when some requests did not report a USD cost. */
 export function fmtTotal(t: SpendTotal): string {
   if (t.usd === 0 && t.unknown > 0) return 'unknown';
-  const s = fmtSA(t.usd);
-  return t.unknown > 0 ? `≥ ${s}` : s;
+  if (t.unknown && t.usd > 0 && t.usd < microdollar) return '> $0.00';
+  return t.unknown > 0 ? `≥ ${fmtUsd(t.usd)}` : fmtUsd(t.usd);
 }
 
 /** Session figure: same rule, from the in-memory accumulator. */

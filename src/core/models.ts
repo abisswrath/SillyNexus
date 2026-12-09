@@ -7,8 +7,8 @@
  * Anything the provider does not state stays `null` (unknown). Unknown is never zero and never false.
  */
 
-import { fmtSARate } from './spend.ts';
-import { REASONING_EFFORTS } from './types.ts';
+import { fmtUsd } from './spend.ts';
+import { isServiceTier, REASONING_EFFORTS, type ServiceTier } from './types.ts';
 
 export const CAPABILITY_KEYS = [
   'reasoning',
@@ -63,6 +63,9 @@ export interface ModelDescriptor {
   providers?: string[];
   openWeights?: boolean | null;
   cacheWritePerM?: number | null;
+  quantization?: string | null;
+  privacy?: string | null;
+  serviceTiers?: ServiceTier[];
 }
 
 export interface Catalog {
@@ -74,6 +77,8 @@ export interface Catalog {
   priceUnit: 'USD per 1M tokens';
   /** True when the provider only returned bare IDs (no prices/capabilities). */
   basic: boolean;
+  /** Dedicated non-chat variants and unavailable entries omitted from the interactive catalogue. */
+  excluded?: number;
 }
 
 export type CatalogErrorCode =
@@ -144,13 +149,49 @@ export function parseModel(raw: unknown): ModelDescriptor | null {
     subscriptionIncluded: bool(sub.included),
     category: str(raw.category, 60),
     providers: strList(raw.providers) ?? [],
+    serviceTiers: Array.isArray(raw.supported_service_tiers) ? raw.supported_service_tiers.filter(isServiceTier) : [],
     openWeights: bool(raw.open_weights),
     cacheWritePerM: priced && num(p.cacheWriteInputPer1kTokens) !== null ? num(p.cacheWriteInputPer1kTokens)! * 1000 : null,
   };
 }
 
 /** `openrouter` is chosen by the server only for the OpenRouter host; any other host keeps the default parser. */
-export type CatalogDialect = 'default' | 'openrouter';
+export type CatalogDialect = 'default' | 'openrouter' | 'venice';
+
+function parseVeniceModel(raw: unknown): ModelDescriptor | null {
+  const m = parseModel(raw);
+  if (!m || !isObj(raw) || !isObj(raw.model_spec)) return m;
+  const s = raw.model_spec;
+  const c = isObj(s.capabilities) ? s.capabilities : {};
+  const p = isObj(s.pricing) ? s.pricing : {};
+  const usd = (rate: unknown) => isObj(rate) ? num(rate.usd) : null;
+  return {
+    ...m, name: str(s.name, 200) ?? m.id, ownedBy: m.ownedBy === 'venice.ai' ? null : m.ownedBy,
+    description: str(s.description), contextLength: num(s.availableContextTokens), maxOutputTokens: num(s.maxCompletionTokens),
+    inputPerM: usd(p.input), outputPerM: usd(p.output), cacheReadPerM: usd(p.cache_input), cacheWritePerM: usd(p.cache_write),
+    capabilities: { ...m.capabilities, toolCalling: bool(c.supportsFunctionCalling), vision: bool(c.supportsVision),
+      reasoning: bool(c.supportsReasoning), structuredOutput: bool(c.supportsResponseSchema) },
+    quantization: c.quantization === 'not-available' ? null : str(c.quantization, 24), privacy: str(s.privacy, 30),
+    inputModalities: raw.type === 'text' ? (c.supportsVision === true ? ['text', 'image'] : ['text']) : null,
+    outputModalities: raw.type === 'text' ? ['text'] : null,
+  };
+}
+
+// Optional image input or batch support does not disqualify an ordinary text chat model.
+// Match dedicated variants, not words in the description or a creator's namespace.
+const SPECIALIST = /(?:^|[\s/:_.()-])(?:vision|vl|vlm|ocr|batch|embed(?:ding)?s?|rerank(?:er)?|whisper|tts|asr|moderation|image[-_ ]gen(?:eration)?|text[-_ ]to[-_ ](?:image|speech|video))(?:$|[\s/:_.()-])/i;
+function outsideStoryChat(raw: unknown, m: ModelDescriptor): boolean {
+  if (!isObj(raw)) return false;
+  const spec = isObj(raw.model_spec) ? raw.model_spec : {};
+  if (raw.available === false || spec.offline === true || raw.batch_only === true) return true;
+  if ([raw.type, raw.category, raw.task].some(v => typeof v === 'string' &&
+    /^(?:image|video|audio|speech|music|transcription|embedding[s]?|rerank(?:er)?|moderation|batch|ocr|image-generation)$/i.test(v))) return true;
+  const tiers = strList(raw.supported_service_tiers);
+  if (tiers?.length && tiers.every(t => t.toLowerCase() === 'batch')) return true;
+  if ([m.inputModalities, m.outputModalities].some(list => list?.length && !list.some(t => t.toLowerCase() === 'text'))) return true;
+  const slug = m.id.split('/').at(-1)!;
+  return SPECIALIST.test(slug) || SPECIALIST.test(m.name) || /lightonocr|^(?:dall-e-|gpt-image-|stable-diffusion-|flux[.-]\d)/i.test(slug);
+}
 
 /** OpenRouter quotes USD per TOKEN as decimal strings; "-1" marks a variable-price router and stays unknown. */
 const perTokenToPerM = (v: unknown): number | null => {
@@ -221,17 +262,19 @@ export function parseOpenRouterModel(raw: unknown): ModelDescriptor | null {
 /** Parses an OpenAI-style `{ data: [...] }` list (basic, NanoGPT detailed or OpenRouter). Null when the shape is wrong. */
 export function parseModelList(json: unknown, source: string, fetchedAt: string, dialect: CatalogDialect = 'default'): Catalog | null {
   if (!isObj(json) || !Array.isArray(json.data)) return null;
-  const parse = dialect === 'openrouter' ? parseOpenRouterModel : parseModel;
+  const parse = dialect === 'openrouter' ? parseOpenRouterModel : dialect === 'venice' ? parseVeniceModel : parseModel;
   const seen = new Set<string>();
   const models: ModelDescriptor[] = [];
+  let excluded = 0;
   for (const raw of json.data) {
     const m = parse(raw);
     if (!m || seen.has(m.id)) continue;
     seen.add(m.id);
+    if (outsideStoryChat(raw, m)) { excluded++; continue; }
     models.push(m);
   }
   const basic = models.length > 0 && models.every((m) => m.inputPerM === null && m.outputPerM === null && m.contextLength === null && CAPABILITY_KEYS.every((k) => m.capabilities[k] === null));
-  return { models, source, fetchedAt, priceUnit: 'USD per 1M tokens', basic };
+  return { models, source, fetchedAt, priceUnit: 'USD per 1M tokens', basic, ...(excluded ? { excluded } : {}) };
 }
 
 export interface ModelFilter {
@@ -292,11 +335,10 @@ export function sortModels(models: readonly ModelDescriptor[], key: SortKey, dir
   });
 }
 
-/** SillyArcane label for a catalogue rate in USD per 1M tokens (1 SA = 1 US cent); null -> "unknown". */
+/** A published rate in USD per million tokens. Only an explicit zero means free. */
 export function formatPerM(v: number | null): string {
-  if (v === null) return 'unknown';
-  if (v === 0) return '0 SA/M (free)';
-  return fmtSARate(v);
+  if (v === null || !Number.isFinite(v)) return 'unknown';
+  return `${fmtUsd(v)}/M${v === 0 ? ' (free)' : ''}`;
 }
 
 export function formatTokens(v: number | null): string {

@@ -63,7 +63,7 @@ The first time you open the app, the library shows **Connect your AI**:
 
 1. **Provider:** **NanoGPT**, **OpenRouter** or **Custom OpenAI-compatible** (any other endpoint, including a local model server). The endpoint URL is filled in for the first two.
 2. **API key:** typed here, the key lives only in this tab. **Save key on server (permanent)** stores it in `.env.local` for the provider or endpoint shown. A key saved for a custom endpoint is sent only to that exact address.
-3. **Model ID:** type any model ID, or browse: open a story and use **Models** in the header. The model browser lists whatever the provider offers, with prices, context size and capabilities when the provider reports them.
+3. **Model ID:** type an ID or use **Browse models and providers**. Select a text model first; then select **Auto** or a specific provider. Nothing changes until you choose the route. Prices are USD per million tokens. A general chat model that also accepts images or supports batch remains available; dedicated vision, batch and non-chat variants are hidden.
 4. **NanoGPT balance** / **OpenRouter account balance** shows your remaining credit once a key is set.
 
 Every story can override the model in **Story settings → Overview → Connection**. The **AI media picker** (which chooses scene art) has its own, usually cheaper, model in **Story settings → Visuals**.

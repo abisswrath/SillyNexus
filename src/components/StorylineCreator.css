@@ -1,0 +1,178 @@
+/* Full-Page 5-Tab Create Storyline Workspace (Isekai Zero inspired) */
+
+.sc-page {
+  width: min(980px, 100%);
+  margin: 0 auto;
+  padding: 20px 20px 80px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.sc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.sc-head h2 {
+  margin: 0;
+  font: 650 clamp(1.35rem, 2.6vw, 1.75rem)/1.2 var(--serif);
+  color: var(--paper);
+}
+
+.sc-banner {
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  padding: 14px 16px;
+  background: linear-gradient(135deg, rgb(103 68 189 / .22), rgb(24 27 56 / .72));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sc-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sc-opening-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.sc-opening-pill {
+  min-width: 38px;
+  min-height: 36px;
+  padding: 4px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line-strong);
+  background: var(--ink);
+  color: var(--dim);
+  font-weight: 600;
+  cursor: pointer;
+}
+.sc-opening-pill:hover:not(:disabled) {
+  border-color: var(--amber);
+  background: var(--ink3);
+  color: var(--paper);
+}
+.sc-opening-pill[aria-selected="true"],
+.sc-opening-pill[aria-selected="true"]:hover:not(:disabled) {
+  background: var(--amber);
+  color: #160c24;
+  border-color: var(--amber);
+}
+
+.sc-media-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgb(255 255 255 / .03);
+  border: 1px solid var(--line);
+}
+.sc-media-stat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.88rem;
+  color: var(--paper);
+}
+.sc-media-stat strong { color: var(--amber2); font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+
+.sc-cast-pick-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+.sc-cast-pick {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.sc-cast-pick:hover:not(:disabled) { border-color: var(--amber); background: var(--ink3); color: var(--paper); }
+.sc-cast-pick.linked,
+.sc-cast-pick.linked:hover:not(:disabled) { border-color: var(--ok); background: rgb(143 214 164 / .12); color: var(--paper); }
+.sc-cast-thumb {
+  width: 44px;
+  height: 58px;
+  border-radius: 7px;
+  overflow: hidden;
+  background: var(--ink2);
+  flex: none;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  color: var(--amber2);
+}
+.sc-cast-thumb img { width: 100%; height: 100%; object-fit: cover; object-position: top center; }
+.sc-cast-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sc-cast-meta strong { font-size: 0.9rem; color: var(--paper); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-cast-meta span { font-size: 0.76rem; color: var(--dim); }
+
+.sc-token-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+.sc-token-table td {
+  padding: 7px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.sc-token-table td:last-child {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--amber2);
+}
+.sc-token-table tr.total td {
+  border-bottom: 0;
+  padding-top: 10px;
+  font-size: 1rem;
+  color: var(--paper);
+}
+
+.sc-check-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+.sc-check-list li {
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--ink);
+  font-size: 0.84rem;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sc-check-list li.done { border-color: rgb(143 214 164 / .4); color: #ccf2d7; }
+
+.sc-footer-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+@media (max-width: 640px) {
+  .sc-page { padding: 14px 12px 86px; }
+}

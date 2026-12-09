@@ -8,10 +8,11 @@ import { DEFAULT_MECHANICS_SETTINGS, defaultMechanics, toolCatalogue } from '../
 import { buildRequest, estimateTokens } from '../core/prompts.ts';
 import { TIMES } from '../core/scene.ts';
 import { Field, Thumb } from './common.tsx';
-import { newCampaignJournal } from './SheetsPanel.tsx';
+import { newCampaignJournal, type SheetDestination } from './SheetsPanel.tsx';
 import { ReasoningControls } from './ReasoningControls.tsx';
 import { ProviderPicker } from './ProviderPicker.tsx';
 import type { ProviderResult } from '../core/providers.ts';
+import { ModelBadge } from './ModelBadge.tsx';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
 import { presetOf, styleOf } from '../core/playStyle.ts';
 
@@ -62,7 +63,7 @@ function FunctionDescriptions({ settings, change }: { settings: MechanicsSetting
   </details>;
 }
 
-function MechanicsSection({ story, update, openSheets }: { story: Story; update: (f: (s: Story) => Story) => void; openSheets?: () => void }) {
+function MechanicsSection({ story, update, openSheets }: { story: Story; update: (f: (s: Story) => Story) => void; openSheets?: (where?: SheetDestination) => void }) {
   const cfg = story.mechanics?.settings ?? DEFAULT_MECHANICS_SETTINGS;
   const mode = !cfg.enabled ? 'off' : cfg.functions ? 'functions' : 'sheets';
   const set = (patch: Partial<MechanicsSettings> | ((s: MechanicsSettings) => Partial<MechanicsSettings>)) => update((s) => {
@@ -77,7 +78,13 @@ function MechanicsSection({ story, update, openSheets }: { story: Story; update:
         onChange={(v) => set({ enabled: v !== 'off', functions: v === 'functions' })} />
       <p className="hint">{mode === 'off' ? 'Play with narration alone. Your sheets stay saved and are not sent.' : mode === 'sheets' ? 'You edit the sheets. The narrator sees them but cannot call functions.' : 'The narrator can request local sheet changes and rolls before writing the outcome. It can also create a sheet for your designated protagonist if it has none; a duplicate is refused and the existing sheet is never replaced.'}</p>
       {cfg.enabled && <>
-        {openSheets && <button type="button" className="ghost" onClick={openSheets}>Open sheets</button>}
+        {openSheets && (
+          <div className="row tight wrap">
+            <button type="button" className="ghost" onClick={() => openSheets({ tab: 'sheets' })}>Open sheets</button>
+            <button type="button" className="ghost" onClick={() => openSheets({ tab: 'stores' })}>Custom tables &amp; notes</button>
+            <button type="button" className="ghost" onClick={() => openSheets({ tab: 'functions' })}>Custom functions</button>
+          </div>
+        )}
         <Field label="Dice mode"><select value={cfg.dice} onChange={(e) => set({ dice: e.target.value as MechanicsSettings['dice'] })}>
           <option value="off">Off</option><option value="dm">DM discretion</option><option value="rules">Campaign rules</option><option value="player">Player request</option>
         </select></Field>
@@ -144,7 +151,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
   onInspect: () => void;
   onUndo: () => void;
   onEditLast: () => void;
-  onOpenSheets?: () => void;
+  onOpenSheets?: (where?: SheetDestination) => void;
   undoable: boolean;
   catalog?: Catalog;
   onBrowseModels: (target: 'narration' | 'media') => void;
@@ -190,11 +197,11 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
         {tab === 'overview' && (
           <div className="stack settings-overview">
             <button type="button" className="model-card" onClick={() => onBrowseModels('narration')}>
-              <span className="model-orb" aria-hidden="true">N</span>
+              <ModelBadge small id={play.model || settings.model} />
               <span><strong>{play.model || settings.model || 'Choose a narration model'}</strong><span>Browse models, prices &amp; capabilities</span></span>
               <span className="model-chevron" aria-hidden="true">›</span>
             </button>
-            <ProviderPicker label="Narration" model={play.model || settings.model} endpoint={settings.baseUrl} choice={play.provider} inherits={inheritsModel ? { choice: settings.provider } : undefined}
+            <ProviderPicker label="Narration" model={play.model || settings.model} endpoint={settings.baseUrl} choice={play.provider} descriptor={catalog?.models.find(m => m.id === (play.model || settings.model))} inherits={inheritsModel ? { choice: settings.provider } : undefined}
               onChange={(provider) => setPlay({ provider })} load={loadProviders}
               limits={{ maxTokens: play.maxTokens ? Number(play.maxTokens) : null, effort: (play.reasoning ?? (inheritsModel ? settings.reasoning : undefined))?.effort ?? '' }} />
             <button type="button" className="context-preview ghost" onClick={onInspect}>
@@ -232,13 +239,14 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
             <p className="note">The background fills a vertical 2:3 scene. Foreground sprites of any shape sit at its bottom centre, without cropping. Simple illustrations fill in when there is no image.</p>
             <Toggle label="AI media picker" checked={play.media.enabled} onChange={(enabled) => setPlay({ media: { ...play.media, enabled } })} hint="One separate model request after each completed reply, including retries and continuations." />
             <button type="button" className="model-card" onClick={() => onBrowseModels('media')}>
+              <ModelBadge small id={play.media.model || play.model || settings.model} />
               <span><strong>{play.media.model || play.model || settings.model}</strong><span>Choose the media picker model</span></span><span aria-hidden="true">›</span>
             </button>
             {play.media.model.trim() && (
               <button type="button" className="ghost small-btn" onClick={() => setPlay({ media: { ...play.media, model: '', provider: undefined } })}>Use narration model for the picker</button>
             )}
             {isOpenRouter(settings.baseUrl) && play.media.model === DEFAULT_MEDIA_MODEL && <p className="hint">This story has the NanoGPT picker model selected. Choose an OpenRouter model above, or use the narration model.</p>}
-            <ProviderPicker label="Media picker" model={play.media.model || play.model || settings.model} endpoint={settings.baseUrl} choice={play.media.provider} onChange={(provider) => setPlay({ media: { ...play.media, provider: provider ?? undefined } })} load={loadProviders}
+            <ProviderPicker label="Media picker" model={play.media.model || play.model || settings.model} endpoint={settings.baseUrl} choice={play.media.provider} descriptor={catalog?.models.find(m => m.id === (play.media.model || play.model || settings.model))} onChange={(provider) => setPlay({ media: { ...play.media, provider: provider ?? undefined } })} load={loadProviders}
               limits={{ maxTokens: pickerOutputLimit(play.media.maxOutputTokens), effort: '' }} />
             <Field label="Picker output limit" hint="A maximum, not a billed minimum. Reasoning tokens may count toward it, and raising it can allow a higher cost. It does not affect the narrator.">
               <select value={pickerOutputLimit(play.media.maxOutputTokens)} onChange={(e) => setPlay({ media: { ...play.media, maxOutputTokens: Number(e.target.value) } })}>
@@ -298,6 +306,10 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
         {tab === 'gallery' && panels.gallery}
         {tab === 'interface' && (
           <div className="stack interface-settings">
+            <Choice label="Stage layout" value={view.layout ?? 'reader'} options={[['reader', 'Classic reader'], ['theater', 'Theater VN']]} onChange={(layout) => setView({ layout })} />
+            <p className="hint">Theater VN elevates your 1 background + 1 foreground stage with glassmorphic narration, atmospheric lighting and full-screen scene preview on desktop.</p>
+            <Toggle label="Focus mode header" checked={view.focusHeader === true} onChange={(focusHeader) => setView({ focusHeader })} hint="Collapse technical token metrics into a single clean cost pill. Click it anytime to open the full Inspector." />
+            <Toggle label="Show protagonist HUD" checked={view.showHud !== false} onChange={(showHud) => setView({ showHud })} hint="Displays a compact HP/gauge & status strip above the composer when Sheets are enabled." />
             <Toggle label="Reveal new replies gradually" checked={view.reveal} onChange={(reveal) => setView({ reveal })} hint="Animate received words at your reading speed. This works with live streaming and buffered replies, without extra model calls. Skip to show all text received so far." />
             <Field label={`Reading speed · ${view.wordsPerMinute} words/minute`}><input type="range" min={100} max={3000} step={100} value={view.wordsPerMinute} onChange={(e) => setView({ wordsPerMinute: Number(e.target.value) })} /></Field>
             <Toggle label="Auto-scroll while reading" checked={view.autoScroll} onChange={(autoScroll) => setView({ autoScroll })} hint="Scrolling upward pauses auto-scroll so you can read earlier text." />

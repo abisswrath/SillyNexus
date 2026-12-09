@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
@@ -13,7 +13,7 @@ import { buildChapterRequest, memoryOf } from '../src/core/chapters.ts';
 import { runTurn } from '../src/core/runTurn.ts';
 import { parseMemory, parseProviderChoice, parseStory } from '../src/core/storage.ts';
 import {
-  parseOpenRouterEndpoints, providerChoice, providerParameter, providerSelectionApplies, providerWarnings,
+  parseOpenRouterEndpoints, parseVeniceMetrics, providerChoice, providerParameter, providerSelectionApplies, providerWarnings,
 } from '../src/core/providers.ts';
 import type { ChatBody, GenerateOk } from '../src/core/types.ts';
 
@@ -94,9 +94,43 @@ describe('OpenRouter endpoint parsing', () => {
     expect(parseOpenRouterEndpoints({ data: { endpoints: 'x' } })).toBeNull();
     expect(parseOpenRouterEndpoints(null)).toBeNull();
   });
+
+  it('preserves selectable Flex tags, ignores batch routes and reads real p50 metrics', () => {
+    const raw = { tag: 'deepinfra/fp8/flex', service_tier: 'flex', pricing: { prompt: '0.000000112', discount: 0.3 },
+      latency_last_30m: { p50: 1130 }, throughput_last_30m: { p50: 135 }, uptime_last_30m: 100 };
+    const rows = parseOpenRouterEndpoints({ data: { endpoints: [raw, { ...raw, tag: 'deepinfra/batch', service_tier: 'batch' }] } })!.providers;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: raw.tag, serviceTier: 'flex', prices: { input: 0.112, output: null }, discountPct: 30, ttftMs: 1130, tps: 135, uptimePct: 100 });
+    const fixed = providerChoice(raw.tag, 'DeepInfra Flex', MODEL, OPENROUTER_BASE_URL, 'flex');
+    expect(providerParameter(parseProviderChoice(fixed), MODEL, OPENROUTER_BASE_URL)).toEqual({
+      ok: true, params: { service_tier: 'flex', provider: { only: [raw.tag], allow_fallbacks: false } },
+    });
+    expect(providerParameter(fixed, 'different/model', OPENROUTER_BASE_URL).ok).toBe(false);
+  });
+
+  it('attributes Venice measurements to the requested model only, never to invented providers', () => {
+    const raw = { model: { id: 'm' }, generated_at: '2026-12-01T10:00:00Z', uptime: { last_24h_percent: 98.95 },
+      performance: { windows: { '1h': { ttft_ms: { p50: 670 }, tokens_per_second: 68 } } } };
+    expect(parseVeniceMetrics(raw, 'm')).toMatchObject({ providers: [], supportsProviderSelection: false, auto: { ttftMs: 670, tps: 68, uptimePct: 98.95 } });
+    expect(parseVeniceMetrics(raw, 'other')).toBeNull();
+  });
 });
 
 describe('OpenRouter discovery loader', () => {
+  it('uses the regular telemetry key only on the canonical OpenRouter origin; public alternatives receive none', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      const u = new URL(String(url));
+      expect(new Headers(init?.headers).get('authorization')).toBe(u.origin === 'https://openrouter.ai' ? 'Bearer fixture-only' : null);
+      expect(init?.redirect).toBe('manual');
+      return Response.json(u.origin === 'https://api.nano-gpt.com' ? { providers: [] } : endpointsBody);
+    });
+    try {
+      for (const [endpoint, origin] of [[OPENROUTER_BASE_URL, undefined], [NANOGPT_BASE_URL, undefined], [OPENROUTER_BASE_URL, 'https://fixture.invalid']] as const) {
+        expect((await loadModelProviders(endpoint, MODEL, { openRouterApiKey: 'fixture-only', origin })).ok).toBe(true);
+      }
+      expect(fetch).toHaveBeenCalledTimes(3);
+    } finally { fetch.mockRestore(); }
+  });
   it('requests the endpoints URL of the exact author/slug without credentials and without following redirects', async () => {
     const seen: { url?: string; auth?: string | string[] }[] = [];
     await withUpstream((req, res) => {

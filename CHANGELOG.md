@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased — Master Vault, Story Studio, Custom Functions & Theater VN mode
+
+### Master Vault
+- Optional **Master Vault** encrypted keyring (`Argon2id` + `AES-256-GCM` + optional 256-bit recovery key) synced as opaque ciphertext via `/api/master-vault`.
+- Unlock once per session to open linked stories in 1 click, automatically protect new/imported/Studio stories with unique 256-bit per-story keys, link existing stories on unlock, rotate the master password, or lock the entire vault from RAM in one click.
+
+### Custom Functions, Custom Tables & Keyword Lorebook
+- **Tables & Notes** tab in Sheets: create standalone tables, character-attached tables (e.g. relationships/affinity) and simple text blocks with live inline editing and optional narrator context inclusion.
+- **Custom Functions** creator (100% opt-in, zero token cost when disabled): define deterministic declarative DM functions with typed parameters, multi-step atomic actions across custom tables, text blocks, character sheets and dice, 1-click starter presets, and a 0-token live sandbox tester.
+- **Keyword-triggered Lorebook** in Codex: unpinned entries with comma-separated keywords auto-inject into the volatile tail only when mentioned in recent turns (zero extra LLM calls, prompt-cache safe).
+
+### Integrated Story Studio
+- Built-in **Story Studio** in the library with 3 zero-token starter blueprints and an **AI Story Architect** that drafts title, premise, cast, keyword lorebook, selectable openings, art prompts and optional mechanics packs for review and editing before creation.
+- Optional manual on-demand BYOK image generation (`/api/generate-image`, never called automatically per turn).
+
+### Visual & Performance Upgrade
+- Show costs, balances and model price filters in US dollars, including sub-cent charges. Existing story totals keep their original value.
+- Choose a model before its serving route. Text catalogues omit dedicated vision/batch variants; all cards have local artwork. Compare reported route telemetry and select advertised service tiers, including Flex.
+- **Theater VN** layout toggle alongside Classic Reader (preserving the 1 background + 1 foreground model) with glassmorphic reading column, atmospheric time-of-day lighting, airy Focus header, full-screen desktop scene view, compact **Protagonist HUD**, and inline confirmed mechanical outcome chips.
+- Isolated `Composer` component so typing never re-renders the story transcript; accurate play-style and DM-function indicator in the toolbar.
+
+### Security & Reliability Hardening
+- Bounded Test Lab logs, symlink-safe bounded file reads (`lstat`), and read/delete serialization in `server/lab.ts`.
+- Malformed URI decoding returns `400` in static serving, selective eviction in login `RateLimiter` preserves active lockouts, single atomic fsynced multi-key writes in `.env.local`, remote SSRF guard for private/loopback targets, stricter ZIP local-header and overlap validation in `zipReader.ts`, and `vaultController.ts` sync flush / lock fixes.
+
 ## 0.3.0 — play from your phone
 
 - **Settings → Play on your phone or other devices** sets up other devices without editing files: choose an access passphrase, turn on the home network and/or Tailscale, and SillyNexus restarts itself with the launcher.

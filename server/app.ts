@@ -21,9 +21,11 @@ import { loadModelCatalog } from './models.ts';
 import { loadModelProviders } from './providers.ts';
 import { OPENROUTER_CREDITS_ORIGIN, createCreditsClient } from './openrouterCredits.ts';
 import { protectedPresetRoute } from './extraPrompt.ts';
+import { characterLibraryRoute } from './characterLibrary.ts';
 import { finishCapture, labRoute, labStoryExists, noteDelta, parseLabTag, startCapture } from './lab.ts';
+import { imageGenRoute } from './imageGen.ts';
 import type { LabTag } from '../src/core/labTypes.ts';
-import { OPENROUTER_TAG, PROVIDER_ID, providerErrorMessage, upstreamErrorCode } from '../src/core/providers.ts';
+import { OPENROUTER_TAG, PROVIDER_ID, allowedServiceTier, providerErrorMessage, upstreamErrorCode } from '../src/core/providers.ts';
 import { once } from 'node:events';
 import { CompletionStreamError, MAX_DISPLAY_REASONING_CHARS, MAX_PASSBACK_REASONING, boundedReasoningNote, consumeCompletionStream, emptyCompletionError, plainReasoning, readableReasoning } from './stream.ts';
 import { upstreamPost } from './transport.ts';
@@ -371,14 +373,48 @@ async function readBody(req: IncomingMessage, max = MAX_BODY): Promise<string | 
   return Buffer.concat(chunks).toString('utf8');
 }
 
-const ALLOWED_BODY_KEYS = new Set(['model', 'messages', 'temperature', 'max_tokens', 'include_usage', 'stream', 'stream_options', 'reasoning', 'reasoning_effort', 'provider', 'tools']);
+const ALLOWED_BODY_KEYS = new Set(['model', 'messages', 'temperature', 'max_tokens', 'include_usage', 'stream', 'stream_options', 'reasoning', 'reasoning_effort', 'provider', 'service_tier', 'tools']);
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const onlyKeys = (r: Record<string, unknown>, keys: string[]) => Object.keys(r).every((k) => keys.includes(k));
 const hasTools = (b: Record<string, unknown>) => Array.isArray(b.tools) && b.tools.length > 0;
 const toolName = /^[A-Za-z0-9_-]{1,64}$/;
 
+function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (h === 'localhost' || h === '::1' || h === '0.0.0.0' || h === '::') return true;
+  if (h.endsWith('.localhost') || h.endsWith('.local')) return true;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (a === 127 || a === 10 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  if (/^(?:fe80:|fc|fd|::ffff:127\.|::ffff:10\.|::ffff:192\.168\.|::ffff:169\.254\.)/.test(h)) return true;
+  return false;
+}
+
+function remoteEndpointBlocked(req: IncomingMessage, targetUrl: string, opts: AppOptions): boolean {
+  if (isLoopback(clientIp(req))) return false;
+  if (customKeyApplies(targetUrl, opts)) return false;
+  try {
+    const u = new URL(targetUrl);
+    if (opts.customBaseUrl) {
+      const saved = validateEndpoint(opts.customBaseUrl);
+      if (saved.ok && saved.url === targetUrl) return false;
+    }
+    return isPrivateOrLoopbackHost(u.hostname);
+  } catch {
+    return true;
+  }
+}
+
+export const MAX_TOOLS = 32;
+
 function validateTools(tools: unknown): string | null {
-  if (!Array.isArray(tools) || tools.length > 8) return 'tools must be an array of at most 8 functions';
+  if (!Array.isArray(tools) || tools.length > MAX_TOOLS) return `tools must be an array of at most ${MAX_TOOLS} functions`;
   for (const t of tools) {
     if (!isObj(t) || !onlyKeys(t, ['type', 'function']) || t.type !== 'function' || !isObj(t.function)
         || !onlyKeys(t.function, ['name', 'description', 'parameters']) || typeof t.function.name !== 'string'
@@ -423,6 +459,7 @@ function validateBody(b: unknown, nanoGpt = false, openRouter = false): string |
   if (!isObj(b)) return 'body must be an object';
   const o = b;
   const tools = hasTools(o);
+  if (o.service_tier !== undefined && !allowedServiceTier(o.service_tier, openRouter ? 'openrouter' : nanoGpt ? 'nanogpt' : null)) return 'unsupported service tier for this endpoint';
   if (o.provider !== undefined) {
     if (typeof o.provider === 'string') {
       if (!PROVIDER_ID.test(o.provider)) return 'invalid provider';
@@ -475,6 +512,10 @@ async function modelsRoute(req: IncomingMessage, res: ServerResponse, opts: AppO
   const ac = new AbortController();
   res.on('close', () => { if (!res.writableEnded) ac.abort(); });
   if (typeof value.apiKey === 'string' && isPassphrase(opts, value.apiKey)) return fail(res, 400, 'invalid_key', PASSPHRASE_AS_KEY);
+  const checkEp = validateEndpoint(value.baseUrl);
+  if (checkEp.ok && remoteEndpointBlocked(req, checkEp.url, opts)) {
+    return fail(res, 403, 'forbidden', 'Private or local network endpoints cannot be queried from another device unless saved on this computer.');
+  }
   const result = await loadModelCatalog(value.baseUrl, typeof value.apiKey === 'string' ? value.apiKey : '', {
     serverApiKey: isPassphrase(opts, opts.serverApiKey) ? undefined : opts.serverApiKey,
     serverKeyHosts: opts.serverKeyHosts,
@@ -497,12 +538,15 @@ async function providersRoute(req: IncomingMessage, res: ServerResponse, opts: A
   if (text === null) return fail(res, 413, 'payload_too_large', 'Request body is too large.');
   let value: unknown;
   try { value = JSON.parse(text); } catch { return fail(res, 400, 'bad_request', 'Body is not valid JSON.'); }
-  if (!isObj(value) || typeof value.baseUrl !== 'string' || typeof value.model !== 'string') {
+  if (!isObj(value) || typeof value.baseUrl !== 'string' || typeof value.model !== 'string' || (value.apiKey !== undefined && typeof value.apiKey !== 'string')) {
     return fail(res, 400, 'bad_request', 'An endpoint and a model ID are required.');
   }
   const ac = new AbortController();
   res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+  const key = isOpenRouter(value.baseUrl) ? (typeof value.apiKey === 'string' && value.apiKey ? value.apiKey : opts.openRouterApiKey) : undefined;
+  if (key && (isPassphrase(opts, key) || key === opts.openRouterManagementKey)) return fail(res, 400, 'invalid_key', 'Use a regular inference key for model telemetry.');
   const result = await loadModelProviders(value.baseUrl, value.model, {
+    openRouterApiKey: key,
     origin: opts.providersOrigin,
     serverKeyHosts: opts.serverKeyHosts,
     timeoutMs: opts.upstreamTimeoutMs,
@@ -539,6 +583,9 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
   }
   const ep = typeof parsed.baseUrl === 'string' ? validateEndpoint(parsed.baseUrl) : { ok: false as const, reason: 'baseUrl is required.' };
   if (!ep.ok) return fail(res, 400, 'invalid_endpoint', ep.reason);
+  if (remoteEndpointBlocked(req, ep.url, opts)) {
+    return fail(res, 403, 'forbidden', 'Private or local network endpoints cannot be called from another device unless saved on this computer.');
+  }
   const typed = typeof parsed.apiKey === 'string' ? parsed.apiKey : '';
   if (typed && !/^[\x21-\x7e]{1,4096}$/.test(typed)) return fail(res, 400, 'bad_request', 'The API key contains invalid characters.');
   const useLocal = !typed && !!opts.serverApiKey && localKeyApplies(ep.url, opts.serverKeyHosts, !opts.serverKeyHosts);
@@ -756,7 +803,13 @@ async function readUpstream(up: Response, watch: (body: ReadableStream<Uint8Arra
 }
 
 function serveStatic(req: IncomingMessage, res: ServerResponse, distDir: string): void {
-  const urlPath = decodeURIComponent((req.url ?? '/').split('?')[0] ?? '/');
+  let urlPath: string;
+  try {
+    urlPath = decodeURIComponent((req.url ?? '/').split('?')[0] ?? '/');
+  } catch {
+    res.writeHead(400, { 'content-type': 'text/plain' }).end('Bad request');
+    return;
+  }
   const root = resolve(distDir);
   let file = resolve(join(root, normalize(urlPath)));
   if (file !== root && !file.startsWith(root + sep)) {
@@ -995,6 +1048,23 @@ export function createApp(opts: AppOptions = {}): Server {
           if (req.method !== 'POST') return fail(res, 405, 'bad_request', 'Use POST.', {});
           return await generate(req, res, opts);
         }
+        if (path === '/api/generate-image') {
+          return await imageGenRoute(req, res, {
+            send,
+            fail,
+            originAllowed: (r) => originAllowed(r, opts),
+            readBody,
+            isPassphrase: (k) => isPassphrase(opts, k),
+            remoteBlocked: (r, url) => remoteEndpointBlocked(r, url, opts),
+            resolveKey: (url, typed) => {
+              if (typed) return typed;
+              if (opts.serverApiKey && localKeyApplies(url, opts.serverKeyHosts, !opts.serverKeyHosts)) return opts.serverApiKey;
+              if (opts.openRouterApiKey && isOpenRouter(url, opts.openRouterKeyHosts, !opts.openRouterKeyHosts)) return opts.openRouterApiKey;
+              if (customKeyApplies(url, opts)) return opts.customApiKey!;
+              return '';
+            },
+          });
+        }
         if (path === '/api/models') return await modelsRoute(req, res, opts);
         if (path === '/api/model-providers') return await providersRoute(req, res, opts);
         if (path === '/api/balance') return await balanceRoute(req, res, opts);
@@ -1002,10 +1072,13 @@ export function createApp(opts: AppOptions = {}): Server {
         if (path === '/api/server-key') return await serverKeyRoute(req, res, opts, store);
         if (path === '/api/update') return await updateRoute(req, res, opts);
         if (path === '/api/remote') return await remoteRoute(req, res, opts);
-        if ((path === '/api/extra-prompt' || path === '/api/saved-protagonist') && opts.dataDir) {
+        if ((path === '/api/extra-prompt' || path === '/api/saved-protagonist' || path === '/api/master-vault') && opts.dataDir) {
           const dataDir = opts.dataDir;
-          return await protectedPresetRoute(req, res, { dataDir, send, fail, readBody, readAllowed: (r) => readAllowed(r, opts), originAllowed: (r) => originAllowed(r, opts) },
-            path === '/api/extra-prompt' ? 'extra-prompt' : 'saved-protagonist');
+          const presetId = path === '/api/extra-prompt' ? 'extra-prompt' : path === '/api/saved-protagonist' ? 'saved-protagonist' : 'master-vault';
+          return await protectedPresetRoute(req, res, { dataDir, send, fail, readBody, readAllowed: (r) => readAllowed(r, opts), originAllowed: (r) => originAllowed(r, opts) }, presetId);
+        }
+        if (opts.dataDir && (path === '/api/character-library' || path.startsWith('/api/character-library/'))) {
+          return await characterLibraryRoute(req, res, path, { dataDir: opts.dataDir, send, fail, readBody, readAllowed: (r) => readAllowed(r, opts), originAllowed: (r) => originAllowed(r, opts) });
         }
         if (opts.dataDir && (path === '/api/lab' || path.startsWith('/api/lab/'))) {
           return await labRoute(req, res, path, { dataDir: opts.dataDir, send, fail, readBody, readAllowed: (r) => readAllowed(r, opts), originAllowed: (r) => originAllowed(r, opts) });

@@ -1,7 +1,7 @@
 /**
  * Creator branding and pure UI helpers for the model browser.
  * Marks are local static SVGs under /model-brands (see NOTICE.txt there). A creator with no bundled mark
- * gets labelled initials, which are explicitly not an official logo.
+ * gets a local generated emblem, not an official logo.
  */
 import type { ModelDescriptor, ModelFilter } from '../core/models.ts';
 
@@ -105,7 +105,17 @@ export function resolveBrand(m: Pick<ModelDescriptor, 'ownedBy' | 'id'>): Brand 
 }
 
 export const brandIconUrl = (b: Brand): string | null => (b.icon ? `/model-brands/${b.icon}` : null);
-export const BRAND_ICON_FILES: readonly string[] = [...new Set(BRANDS.map((b) => b.icon))];
+const ROUTE_MARKS = ['baseten', 'cerebras', 'cloudflare', 'deepinfra', 'digitalocean', 'fireworks', 'groq',
+  'nebius', 'novita', 'openrouter', 'parasail', 'replicate', 'sambanova', 'together', 'venice'];
+export const BRAND_ICON_FILES: readonly string[] = [...new Set([...BRANDS.map(b => b.icon), ...ROUTE_MARKS.map(id => `${id}.svg`)])];
+
+export function markUrl(id: string, owner?: string | null): string | null {
+  const creator = resolveBrand({ id, ownedBy: owner ?? null });
+  if (creator.icon) return brandIconUrl(creator);
+  const name = (owner || id).toLowerCase().split('/')[0]!;
+  const mark = ROUTE_MARKS.find(key => name === key || name.startsWith(`${key}-`) || name === `${key}.ai`);
+  return mark ? `/model-brands/${mark}.svg` : null;
+}
 
 export interface Facet { value: string; count: number }
 export interface Facets { creators: Facet[]; providers: Facet[]; categories: Facet[]; inputModalities: Facet[]; outputModalities: Facet[] }

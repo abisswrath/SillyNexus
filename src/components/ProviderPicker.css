@@ -1,4 +1,4 @@
-.pp { display: grid; gap: 8px; min-width: 0; }
+.pp { display: grid; gap: 8px; min-width: 0; container: routes / inline-size; }
 .pp-card { display: flex; width: 100%; align-items: center; gap: 12px; min-height: 64px; padding: 12px 16px; border: 1px solid #5b456e; border-radius: 12px; background: #150e26; color: var(--paper); text-align: left; }
 .pp-card:hover:not(:disabled) { background: #2a1c3e; border-color: #b68bdf; }
 .pp-card > span:first-child { flex: 1; min-width: 0; }
@@ -18,3 +18,26 @@
 .pp-sort select { min-height: 44px; }
 .pp-error { display: grid; gap: 8px; color: var(--danger); }
 .pp-error p { margin: 0; }
+.pp-list { gap: 0; border-block: 1px solid var(--line-strong); }
+.pp-list > li + li { border-top: 1px solid var(--line); }
+.pp-columns, .pp-route { display: grid; grid-template-columns: minmax(135px, 2.2fr) repeat(6,minmax(0,1fr)); gap: 8px; align-items: center; padding: 9px 10px; }
+.pp-columns { font-size: .76rem; color: var(--dim); background: var(--ink2); }
+.pp-route { width: 100%; min-height: 48px; border: 0; border-radius: 0; background: transparent; color: var(--paper); text-align: left; font-weight: 400; }
+.pp-route:hover:not(:disabled), .pp-route[aria-pressed=true] { background: var(--ink3); color: var(--paper); }
+.pp-route[aria-pressed=true] { outline: 1px solid var(--amber); outline-offset: -1px; }
+.pp-identity { display: flex; align-items: center; gap: 7px; min-width: 0; overflow-wrap: anywhere; }
+.pp-sub, .pp-row-info { display: block; color: var(--dim); font-size: .73rem; }
+.pp-row-info { grid-column: 1 / -1; }
+.pp-metric { display: grid; font-size: .82rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.pp-metric del { color: var(--dim); }
+.pp-metric-label { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+.pp-freshness, .pp-tiers { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pp-freshness .hint { flex: 1 1 200px; }
+.pp-tiers .hint { width: 100%; }
+.pp-freshness button, .pp-tiers button { min-height: 44px; }
+@container routes (max-width: 690px) {
+  .pp-columns { display: none; }
+  .pp-route { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 7px; padding: 12px 8px; }
+  .pp-identity { grid-column: 1 / -1; }
+  .pp-metric-label { position: static; clip-path: none; width: auto; height: auto; color: var(--dim); font-size: .7rem; }
+}

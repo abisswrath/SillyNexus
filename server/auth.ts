@@ -170,7 +170,20 @@ export class RateLimiter {
   fail(key: string, now = Date.now()): void {
     const h = this.hits.get(key);
     if (!h || now - h.start >= this.windowMs) {
-      if (this.hits.size > 10_000) this.hits.clear();
+      if (this.hits.size >= 10_000) {
+        for (const [k, v] of this.hits) {
+          if (now - v.start >= this.windowMs) this.hits.delete(k);
+        }
+        // Evict only the oldest non-blocked entry (or oldest entry overall) instead of wiping active lockouts.
+        if (this.hits.size >= 10_000) {
+          let victim: string | undefined;
+          for (const [k, v] of this.hits) {
+            if (v.count < this.limit) { victim = k; break; }
+          }
+          victim ??= this.hits.keys().next().value;
+          if (victim !== undefined) this.hits.delete(victim);
+        }
+      }
       this.hits.set(key, { count: 1, start: now });
     } else h.count++;
   }

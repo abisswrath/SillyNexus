@@ -18,7 +18,9 @@ export interface RouteKit {
 }
 
 export const EXTRA_PROMPT_ID = 'extra-prompt';
+export const MASTER_VAULT_ID = 'master-vault';
 export const MAX_EXTRA_ENVELOPE_BYTES = 256 * 1024;
+export const MAX_MASTER_ENVELOPE_BYTES = 512 * 1024;
 // Kept in a subdirectory so the library's top-level `<id>.json` listing can never show it as a story.
 const FILE = 'current.json';
 const TOMB = 'deleted.json';
@@ -56,11 +58,17 @@ async function tombstone(dir: string): Promise<number | null> {
   } catch { return null; }
 }
 
-type PresetId = typeof EXTRA_PROMPT_ID | 'saved-protagonist';
+type PresetId = typeof EXTRA_PROMPT_ID | 'saved-protagonist' | typeof MASTER_VAULT_ID;
 function matchesRecord(env: VaultEnvelope, id: PresetId) {
-  return env.story.id === id && (id === EXTRA_PROMPT_ID || (env.story.title === 'Saved protagonist'
-    && env.version === 2 && !env.media.length && env.wraps.length === 1 && env.wraps[0]?.kind === 'password'));
+  if (env.story.id !== id) return false;
+  if (id === EXTRA_PROMPT_ID) return true;
+  if (id === MASTER_VAULT_ID) {
+    return env.story.title === 'Master vault' && env.version === 2 && !env.media.length && env.wraps.some((w) => w.kind === 'password');
+  }
+  return env.story.title === 'Saved protagonist'
+    && env.version === 2 && !env.media.length && env.wraps.length === 1 && env.wraps[0]?.kind === 'password';
 }
+const maxBytesFor = (id: PresetId) => (id === MASTER_VAULT_ID ? MAX_MASTER_ENVELOPE_BYTES : MAX_EXTRA_ENVELOPE_BYTES);
 async function current(dir: string, id: PresetId): Promise<{ envelope: string; updatedAt: number } | null> {
   const text = await readText(join(dir, FILE));
   if (text === null) return null;
@@ -73,6 +81,7 @@ const baseOf = (v: unknown): number | null | undefined => (v === null || v === u
 /** Each fixed route has its own opaque record and tombstone outside the list of story vaults. */
 export async function protectedPresetRoute(req: IncomingMessage, res: ServerResponse, kit: RouteKit, id: PresetId): Promise<void> {
   const dir = join(kit.dataDir, id);
+  const maxBytes = maxBytesFor(id);
   const method = req.method ?? 'GET';
   if (method === 'GET') {
     if (!kit.readAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
@@ -84,7 +93,7 @@ export async function protectedPresetRoute(req: IncomingMessage, res: ServerResp
   }
   if (method !== 'PUT' && method !== 'DELETE') return kit.fail(res, 405, 'bad_request', 'Method not allowed.');
   if (!kit.originAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
-  const raw = await kit.readBody(req, MAX_EXTRA_ENVELOPE_BYTES + 4096);
+  const raw = await kit.readBody(req, maxBytes + 4096);
   if (raw === null) return kit.fail(res, 413, 'too_large', 'The record is too large.');
   let body: Record<string, unknown>;
   try {
@@ -99,7 +108,7 @@ export async function protectedPresetRoute(req: IncomingMessage, res: ServerResp
   let text = '';
   let updatedAt = 0;
   if (method === 'PUT') {
-    if (typeof body.envelope !== 'string' || Buffer.byteLength(body.envelope, 'utf8') > MAX_EXTRA_ENVELOPE_BYTES) {
+    if (typeof body.envelope !== 'string' || Buffer.byteLength(body.envelope, 'utf8') > maxBytes) {
       return kit.fail(res, body.envelope && typeof body.envelope === 'string' ? 413 : 400, 'bad_request', 'Invalid or oversized record.');
     }
     const p = parseEnvelope(body.envelope);

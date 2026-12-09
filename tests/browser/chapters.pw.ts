@@ -12,7 +12,6 @@ const narrationCalls = async (page: Page) => (await requests(page)).filter(isNar
 const lastNarration = async (page: Page) => (await narrationCalls(page)).at(-1)!;
 /** Turn numbers of every "Scene N" input inside a text. */
 const scenes = (text: string) => [...text.matchAll(/\bScene (\d+)\b/g)].map((m) => Number(m[1]));
-const sa = (usd: number) => `${(usd * 100).toFixed(2)} SA`;
 
 async function openMemory(page: Page) {
   await page.getByRole('button', { name: 'Quick commands', exact: true }).click();
@@ -166,7 +165,7 @@ for (const [name, viewport] of [
       expect((await lastNarration(page)).messages[0]!.content).toBe(before);
 
       await fixture(page, 'summary-release');
-      await expect(page.getByText(`4 chapters packaged · turns 1–20 · ${sa(0.0004)}`)).toBeVisible();
+      await expect(page.getByText('4 chapters packaged · turns 1–20 · $0.0004')).toBeVisible();
       const calls = await summaryCalls(page);
       expect(calls).toHaveLength(4);
       calls.forEach((c, i) => {
@@ -192,7 +191,7 @@ for (const [name, viewport] of [
       expect(await noOverflow(page)).toBe(true);
       await page.screenshot({ path: testInfo.outputPath(`${name}-memory-chapters.png`), animations: 'disabled' });
       await closePanel(page);
-      await spendRow(page, `${sa(0.0004)} · 4 requests`);
+      await spendRow(page, '$0.0004 · 4 requests');
     });
 
     test(`failure at block 3 keeps 1–2 frozen and 3–4 pending (${name})`, async ({ page }, testInfo) => {
@@ -209,7 +208,7 @@ for (const [name, viewport] of [
       await page.screenshot({ path: testInfo.outputPath(`${name}-memory-failed.png`), animations: 'disabled' });
       await closePanel(page);
       await expect(page.locator('.chapter-marker')).toHaveText('2 chapters are ready to package — open Memory');
-      await spendRow(page, `${sa(0.0002)} · 3 requests, 1 without cost`);
+      await spendRow(page, '≥ $0.0002 · 3 requests, 1 without cost');
     });
   });
 }
