@@ -1030,7 +1030,7 @@ export function createApp(opts: AppOptions = {}): Server {
         const path = (req.url ?? '/').split('?')[0] ?? '/';
         if (path === '/api/health' && req.method === 'GET') {
           const authed = !opts.passphrase || sessions.verify(readCookie(req, SESSION_COOKIE));
-          return send(res, 200, { ok: true, version: opts.version ?? null, updates: !!opts.updater, serverKey: !!opts.serverApiKey, openRouterKey: !!opts.openRouterApiKey, customKeyUrl: opts.customApiKey && opts.customBaseUrl ? opts.customBaseUrl : null, openRouterManagementKey: !!opts.openRouterManagementKey, auth, ...(opts.passphrase ? { session: authed } : {}) });
+          return send(res, 200, { ok: true, version: opts.version ?? null, updates: !!opts.updater, serverKey: !!opts.serverApiKey, openRouterKey: !!opts.openRouterApiKey, customKeyUrl: opts.customApiKey && opts.customBaseUrl ? opts.customBaseUrl : null, openRouterManagementKey: !!opts.openRouterManagementKey, remote: !!opts.remote, auth, ...(opts.passphrase ? { session: authed } : {}) });
         }
         if (path === '/api/login') {
           if (req.method !== 'POST') return fail(res, 405, 'bad_request', 'Use POST.');

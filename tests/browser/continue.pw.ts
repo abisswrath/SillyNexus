@@ -167,12 +167,16 @@ test('Continue waits for the opening, then works even when Extend is frozen', as
   await button(page, 'Begin the story').click();
   await finishReply(page);
   await expectSaved(page);
-  const { story, updatedAt } = await read();
+  const { story } = await read();
   expect(story.turns).toHaveLength(1);
   await page.reload();
   // Seed the already-frozen boundary in this isolated Lab story, without spending a summary call.
   const chapters = [{ id: 'bell', title: 'The bell', summary: 'You reached the observatory.', fromTurn: 0, toTurn: 1, frozenAt: Date.now() }];
-  expect((await page.request.put(url, { headers: { Origin: APP }, data: { base: updatedAt, story: { ...story, chapters } } })).ok()).toBe(true);
+  // The app may save once more after the reload; a write against a stale base is refused, so read again and retry.
+  await expect.poll(async () => {
+    const latest = await read();
+    return (await page.request.put(url, { headers: { Origin: APP }, data: { base: latest.updatedAt, story: { ...latest.story, chapters } } })).ok();
+  }, { timeout: 10_000 }).toBe(true);
   await openFromLibrary();
   await expect(button(page, 'Extend')).toBeDisabled();
   await expect(button(page, 'Continue')).toBeEnabled();

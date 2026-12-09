@@ -141,6 +141,8 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
 
 export interface Health {
   reachable: boolean;
+  /** False when this server cannot set up other devices (no launcher); older servers do not say, so it reads true. */
+  remote: boolean;
   serverKey: boolean;
   openRouterKey: boolean;
   /** Endpoint that has a key saved on the server for a custom provider, or null. */
@@ -156,11 +158,11 @@ export interface Health {
 
 export async function fetchHealth(): Promise<Health> {
   try {
-    const json = (await (await call('/api/health')).json()) as { serverKey?: unknown; openRouterKey?: unknown; customKeyUrl?: unknown; version?: unknown; updates?: unknown; openRouterManagementKey?: unknown; auth?: unknown; session?: unknown };
+    const json = (await (await call('/api/health')).json()) as { serverKey?: unknown; openRouterKey?: unknown; customKeyUrl?: unknown; version?: unknown; updates?: unknown; openRouterManagementKey?: unknown; remote?: unknown; auth?: unknown; session?: unknown };
     const authRequired = json.auth === 'required';
-    return { reachable: true, serverKey: json.serverKey === true, openRouterKey: json.openRouterKey === true, customKeyUrl: typeof json.customKeyUrl === 'string' ? json.customKeyUrl : null, version: typeof json.version === 'string' ? json.version : null, updates: json.updates === true, openRouterManagementKey: json.openRouterManagementKey === true, authRequired, session: authRequired ? json.session === true : true };
+    return { reachable: true, remote: json.remote !== false, serverKey: json.serverKey === true, openRouterKey: json.openRouterKey === true, customKeyUrl: typeof json.customKeyUrl === 'string' ? json.customKeyUrl : null, version: typeof json.version === 'string' ? json.version : null, updates: json.updates === true, openRouterManagementKey: json.openRouterManagementKey === true, authRequired, session: authRequired ? json.session === true : true };
   } catch {
-    return { reachable: false, serverKey: false, openRouterKey: false, customKeyUrl: null, version: null, updates: false, openRouterManagementKey: false, authRequired: false, session: true };
+    return { reachable: false, remote: false, serverKey: false, openRouterKey: false, customKeyUrl: null, version: null, updates: false, openRouterManagementKey: false, authRequired: false, session: true };
   }
 }
 

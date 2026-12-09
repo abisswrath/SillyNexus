@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import type { Character, ChatBody, DiceResult, MemorySettings, PlayStyle, Settings, Story, Turn } from './core/types.ts';
 import type { Catalog, ModelDescriptor } from './core/models.ts';
@@ -261,6 +261,8 @@ export default function App() {
   const [homeTab, setHomeTab] = useState<HomeTab>('library');
   const [session, setSession] = useState<SessionSpend>(emptySession);
   const [sceneMode, setSceneMode] = useState(false);
+  // Hiding the narration (display: none) resets its scroll position; keep it across scene mode.
+  const sceneScroll = useRef<number | null>(null);
   const sceneBtnRef = useRef<HTMLButtonElement>(null);
   const [galleryFocus, setGalleryFocus] = useState<string | undefined>();
   const [sheetDestination, setSheetDestination] = useState<SheetDestination>();
@@ -347,6 +349,12 @@ export default function App() {
   useEffect(() => {
     if (!open) setSceneMode(false);
   }, [open]);
+  useLayoutEffect(() => {
+    const el = scrollerRef.current;
+    if (sceneMode || !el || sceneScroll.current === null) return;
+    el.scrollTop = sceneScroll.current;
+    sceneScroll.current = null;
+  }, [sceneMode]);
   useEffect(() => {
     if (!sceneMode) return;
     const onKey = (e: KeyboardEvent) => {
@@ -1126,7 +1134,7 @@ export default function App() {
         >
           <Icon kind="theater" /><span className="btn-label">{theaterMode ? 'Theater' : 'Reader'}</span>
         </button>
-        <button ref={sceneBtnRef} type="button" className="ghost scene-open" aria-pressed={sceneMode} title={sceneMode ? 'Show story' : 'View scene'} onClick={() => { setSceneMode((v) => !v); sceneBtnRef.current?.focus(); }}>
+        <button ref={sceneBtnRef} type="button" className="ghost scene-open" aria-pressed={sceneMode} title={sceneMode ? 'Show story' : 'View scene'} onClick={() => { if (!sceneMode) sceneScroll.current = scrollerRef.current?.scrollTop ?? null; setSceneMode((v) => !v); sceneBtnRef.current?.focus(); }}>
           <Icon kind={sceneMode ? 'story' : 'scene'} /><span className="btn-label">{sceneMode ? 'Show story' : 'View scene'}</span>
         </button>
         <button type="button" className="ghost models-open" title="Models" disabled={busy} onClick={() => openModels('narration')}><Icon kind="models" /><span className="btn-label">Models</span></button>

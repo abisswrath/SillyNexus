@@ -77,10 +77,12 @@ for (const [platform, width, height] of [['desktop', 1440, 900], ['mobile', 390,
       const d = p.getByRole('dialog', { name: zipped ? 'Import story package' : 'Import stories', exact: true });
       await expect(d.getByTestId('package-summary')).toBeVisible();
       const importedTitle = await d.getByTestId('package-title').innerText();
+      // Earlier tests on this server may have imported the same example package already.
+      const existing = await storyCard(p, importedTitle).count();
       await d.getByLabel('Use my saved protagonist').check();
       await d.getByLabel('Password', { exact: true }).fill(PASSWORD); await d.getByLabel('Confirm password', { exact: true }).fill(PASSWORD);
       await d.getByLabel('Protagonist password').fill('incorrect fixture password'); await d.getByRole('button', { name: 'Import and protect' }).click();
-      await expect(d.getByRole('alert')).toBeVisible(); await expect(storyCard(p, importedTitle)).toHaveCount(0);
+      await expect(d.getByRole('alert')).toBeVisible(); await expect(storyCard(p, importedTitle)).toHaveCount(existing);
       await d.getByLabel('Protagonist password').fill(pw); await d.getByRole('button', { name: 'Import and protect' }).click();
       await d.getByTestId('import-done').click(); await unlockStory(p, importedTitle); await inspectPlayer(p, name, look);
 

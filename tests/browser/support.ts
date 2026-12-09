@@ -182,7 +182,8 @@ export async function lockStory(page: Page, title: string) {
 
 /** Unlocks from the library. Returns the dialog so callers can assert a rejected secret. */
 export async function unlockStory(page: Page, title: string, secret = PASSWORD, kind: 'password' | 'recovery' = 'password', expectOpen = true) {
-  await storyCard(page, title).getByRole('button', { name: 'Unlock', exact: true }).click();
+  // The library lists the most recently updated story first; with duplicate titles, that is the one just made.
+  await storyCard(page, title).first().getByRole('button', { name: 'Unlock', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: `Unlock “${title}”`, exact: true });
   if (kind === 'recovery') await dialog.getByRole('button', { name: 'Use a recovery key instead', exact: true }).click();
   const input = dialog.getByLabel(kind === 'recovery' ? 'Recovery key' : 'Password', { exact: true });

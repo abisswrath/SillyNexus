@@ -66,6 +66,12 @@ export function RemoteAccessCard() {
 
   const load = useCallback(async () => {
     setChecking(true);
+    // Ask only servers that can set up other devices, so others don't log a failed request.
+    if (!(await fetchHealth()).remote) {
+      setChecking(false);
+      setError('Remote access setup is not available on this server.');
+      return;
+    }
     const r = await fetchRemoteStatus();
     setChecking(false);
     if (!r.ok) { setError(r.message); return; }
