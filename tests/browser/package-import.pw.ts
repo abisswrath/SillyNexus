@@ -499,7 +499,7 @@ test('desktop: a ZIP dropped on the import row opens the package dialog and a no
       await drop.dispatchEvent('drop', { dataTransfer: dt });
     };
     await dropFile('notes.txt', 'text/plain', Buffer.from('plain synthetic text'));
-    await expect(page.locator('.import-report')).toContainText('Drop a .zip story package or a .json story file.');
+    await expect(page.locator('.import-report')).toContainText('Drop a .zip story package, a .json story file or a character card (.png or .json).');
     await dropFile('example-package.zip', 'application/zip', pkg);
     const dialog = packageDialog(page);
     await expect(dialog.getByTestId('package-summary')).toBeVisible({ timeout: 60_000 });

@@ -95,6 +95,8 @@ export async function signIn(page: Page) {
 
 export async function connect(page: Page) {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  // Drawer panels load on demand: wait for the panel before deciding whether it has tabs.
+  await expect(page.getByRole('tab', { name: 'Connection', exact: true }).or(page.getByLabel(/^Endpoint URL/)).first()).toBeVisible();
   if (await page.getByRole('tab', { name: 'Connection', exact: true }).count()) {
     await page.getByRole('tab', { name: 'Connection', exact: true }).click();
   }

@@ -196,6 +196,7 @@ for (const [name, viewport] of [
     await page.route(/nano-gpt\.com/, (route) => route.abort());
     await signIn(page);
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await expect(page.getByRole('tab', { name: 'Connection', exact: true }).or(page.getByLabel(/^Endpoint URL/)).first()).toBeVisible();
     if (await page.getByRole('tab', { name: 'Connection', exact: true }).count()) await page.getByRole('tab', { name: 'Connection', exact: true }).click();
     await page.getByLabel(/^Endpoint URL/).fill('https://api.nano-gpt.com/api/v1');
     await page.getByLabel(/^API key/).fill('synthetic-browser-key');

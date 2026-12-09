@@ -71,7 +71,10 @@ async function configure(p: Page, mode: 'Off' | 'Sheets only' | 'Sheets + DM fun
   await openSettings(p);
   await p.getByRole('tab', { name: 'Overview', exact: true }).click();
   await p.locator('summary').filter({ hasText: 'Sheets & dice' }).click();
-  await p.getByRole('group', { name: 'Story mechanics', exact: true }).getByRole('radio', { name: mode, exact: true }).check();
+  // The radio is visually hidden inside its label, so click the label as a player would.
+  const group = p.getByRole('group', { name: 'Story mechanics', exact: true });
+  await group.locator('label').filter({ has: p.getByRole('radio', { name: mode, exact: true }) }).click();
+  await expect(group.getByRole('radio', { name: mode, exact: true })).toBeChecked();
   await more?.();
   await closeSettings(p);
 }
@@ -97,6 +100,8 @@ async function attach(p: Page, check: string, notation = '2d6+1', target = '6') 
 async function bodiesShown(p: Page) {
   await quick(p, 'Inspect request');
   const rounds = p.getByRole('dialog', { name: 'Request inspector' }).locator('.round');
+  // The inspector loads on demand: wait for its rounds before reading them.
+  await expect(rounds.first()).toBeAttached();
   const actual: ChatBody[] = [];
   for (const r of await rounds.all()) {
     if (await r.getAttribute('open') === null) await r.locator(':scope > summary').click();
@@ -435,7 +440,8 @@ test('transfer, refused purchase and dice agree across the reader, wire, inspect
   const { stored, reopen } = await campaign(p, info, 'outcomes');
   const custom = 'Establish the check before requesting a local roll.';
   await configure(p, 'Sheets + DM functions', async () => {
-    await p.getByRole('radio', { name: 'At most the target' }).check();
+    await p.locator('label').filter({ has: p.getByRole('radio', { name: 'At most the target' }) }).click();
+    await expect(p.getByRole('radio', { name: 'At most the target' })).toBeChecked();
     await p.getByText('Function descriptions', { exact: true }).click();
     await p.getByRole('combobox', { name: 'Function', exact: true }).selectOption('roll_dice');
     const desc = p.getByRole('textbox', { name: 'Description: roll_dice', exact: true });

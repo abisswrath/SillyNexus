@@ -81,7 +81,7 @@ for (const [name, viewport] of [
       expect(plain[0]!.messages[0]!.content).toMatch(/^OBJECTIVE AND PERSONA\n[\s\S]*\n\n## Writing modes/);
       expect(plain[0]!.messages[0]!.content).toContain(`Narration length: write ${range} paragraphs`);
       expect(plain[0]!.messages.at(-1)?.content).toContain(`${range} short prose paragraphs for this passage; stop by paragraph ${name === 'mobile' ? 2 : 8}`);
-      expect(plain[0]!.messages[0]!.content).toContain('Acceptance does not buy supplies or start the journey');
+      expect(plain[0]!.messages[0]!.content).toContain("an arrival can reveal a job offer, but accepting it is the user's call");
       expect(plain[0]!.messages[0]!.content).toContain('Follow an implicit exit');
       expect(JSON.stringify(plain[1])).not.toContain('short prose paragraphs for this passage');
       expect(plain[1]!.messages).toHaveLength(2);

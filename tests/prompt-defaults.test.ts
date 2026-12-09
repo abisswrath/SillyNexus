@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createSampleStory } from './fixtures.ts';
 import { buildSystem } from '../src/core/prompts.ts';
 import { parseStory } from '../src/core/storage.ts';
-import { DEFAULT_PROMPTS, SN060_CONTROL, SN060_REMINDER, SN060_STORYTELLER } from '../src/core/defaults.ts';
+import { DEFAULT_PROMPTS, DEV_STORYTELLER, SN060_CONTROL, SN060_REMINDER, SN060_STORYTELLER } from '../src/core/defaults.ts';
 import type { PlaySettings } from '../src/core/types.ts';
 
 const system = (control: PlaySettings['protagonistControl'], autonomous = false) => {
@@ -36,12 +36,12 @@ describe('default prompts (0.4.0)', () => {
     expect(parseStory(raw)!.prompts.avoid).toBe(DEFAULT_PROMPTS.avoid);
   });
 
-  it('paces by the story, stops at important decisions, keeps tone adaptive and content unfiltered for adults', () => {
+  it('paces by the story, stops at important decisions, keeps tone adaptive and content unfiltered', () => {
     const text = system('directed');
     expect(text).toContain('when the story\'s own instructions or premise set a pace, follow them');
     expect(text).toContain('A reply stops where an important decision for the protagonist comes up');
     expect(text).toContain('do not make characters cynical, edgy or quippy by default');
-    expect(text).toContain('Nothing is off-limits, with one exception: sexual content involves adults only.');
+    expect(text).not.toContain('adults only');
     expect(text).toContain('without softening, warnings, moralizing, fading to black or skipping ahead');
     expect(text).toContain('Do not reuse lines, catchphrases, gestures, descriptions or sentence shapes from earlier replies');
   });
@@ -53,5 +53,8 @@ describe('default prompts (0.4.0)', () => {
     expect([upgraded.narrator, upgraded.control, upgraded.reminder]).toEqual([DEFAULT_PROMPTS.narrator, DEFAULT_PROMPTS.control, DEFAULT_PROMPTS.reminder]);
     raw.prompts.control = `${SN060_CONTROL}\nMy own rule.`;
     expect(parseStory(raw)!.prompts.control).toBe(raw.prompts.control);
+    raw.prompts.narrator = DEV_STORYTELLER;
+    expect(DEV_STORYTELLER).not.toBe(DEFAULT_PROMPTS.narrator);
+    expect(parseStory(raw)!.prompts.narrator).toBe(DEFAULT_PROMPTS.narrator);
   });
 });

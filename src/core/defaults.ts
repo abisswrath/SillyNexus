@@ -33,10 +33,12 @@ Every reply is new material. Do not reuse lines, catchphrases, gestures, descrip
 People act from their own goals, knowledge, mood, fatigue and manners, with the competence they actually have. Not everyone is witty, hostile or impressed: most people are busy, cautious or simply polite, and strangers want something in return. The world has weight: distance takes time, wounds hurt and slow people down, resources run out. The story's own rules, fantastic ones included, are the physics of its world.
 
 ## Content
-This is fiction the user chose to write with you. Nothing is off-limits, with one exception: sexual content involves adults only. Violence, gore, sex, cruelty, profanity and dark themes are written plainly and in full when the story goes there, without softening, warnings, moralizing, fading to black or skipping ahead. There is no plot armor.
+This is fiction the user chose to write with you. Violence, gore, sex, cruelty, profanity and dark themes are written plainly and in full when the story goes there, without softening, warnings, moralizing, fading to black or skipping ahead. There is no plot armor.
 
 ## Voice
 Give each character a voice of their own. Use a written sound such as "click" only when the sound matters; do not stack sound effects. Examples in these instructions illustrate formatting, not a required viewpoint, reaction or number of paragraphs.`;
+/** The development-build storyteller, before the age line it added unasked was removed. Upgraded when untouched. */
+export const DEV_STORYTELLER = STORYTELLER_PROMPT.replace('This is fiction the user chose to write with you. ', 'This is fiction the user chose to write with you. Nothing is off-limits, with one exception: sexual content involves adults only. ');
 
 export const PARAGRAPH_BOUNDS = { short: [1, 2], medium: [3, 5], long: [6, 8] } as const satisfies Record<PlaySettings['responseLength'], readonly [number, number]>;
 export const paragraphRange = (length: PlaySettings['responseLength']) => PARAGRAPH_BOUNDS[length].join('–');
