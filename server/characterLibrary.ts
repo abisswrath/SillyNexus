@@ -1,0 +1,198 @@
+/**
+ * Encrypted Character Library server store (`/api/character-library` & `/api/character-library/media/:mediaId`).
+ * Stores strictly opaque v2 vault ciphertext and encrypted SNM1 media blobs in `<dataDir>/character-library/`,
+ * completely isolated from the story library listing.
+ */
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { lstat, mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import {
+  isMediaBlob,
+  MAX_ENVELOPE_V2_BYTES,
+  MAX_MEDIA_COUNT_V2,
+  MAX_MEDIA_ITEM_BYTES,
+  MEDIA_BLOB_OVERHEAD,
+  MEDIA_ID_RE,
+  parseEnvelope,
+  type VaultEnvelopeV2,
+} from '../src/core/vaultEnvelope.ts';
+
+export const CHAR_LIBRARY_ID = 'character-library';
+export const CHAR_LIBRARY_TITLE = 'Character library';
+const MAX_BLOB = MEDIA_BLOB_OVERHEAD + MAX_MEDIA_ITEM_BYTES;
+const ENVELOPE_FILE = 'current.json';
+
+export interface CharLibraryKit {
+  dataDir: string;
+  send(res: ServerResponse, status: number, body: unknown): void;
+  fail(res: ServerResponse, status: number, code: string, message: string, extra?: Record<string, unknown>): void;
+  readAllowed(req: IncomingMessage): boolean;
+  originAllowed(req: IncomingMessage): boolean;
+  readBody(req: IncomingMessage, max: number): Promise<string | null>;
+}
+
+let chain: Promise<unknown> = Promise.resolve();
+const serial = <T>(fn: () => Promise<T>): Promise<T> => {
+  const next = chain.then(fn, fn);
+  chain = next.catch(() => undefined);
+  return next;
+};
+
+async function readBuffer(req: IncomingMessage, max: number): Promise<Buffer | null> {
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > max) return null;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > max) return null;
+    chunks.push(c as Buffer);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function atomicWrite(dir: string, name: string, data: string | Buffer): Promise<void> {
+  await mkdir(dir, { recursive: true });
+  const path = join(dir, name);
+  const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    await writeFile(tmp, data);
+    await rename(tmp, path);
+  } catch (e) {
+    await unlink(tmp).catch(() => undefined);
+    throw e;
+  }
+}
+
+function validEnvelope(text: string): VaultEnvelopeV2 | null {
+  const p = parseEnvelope(text);
+  if (!p.ok || p.envelope.version !== 2) return null;
+  if (p.envelope.story.id !== CHAR_LIBRARY_ID || p.envelope.story.title !== CHAR_LIBRARY_TITLE) return null;
+  return p.envelope;
+}
+
+async function readCurrent(dir: string): Promise<{ envelope: string; parsed: VaultEnvelopeV2 } | null> {
+  try {
+    const p = join(dir, ENVELOPE_FILE);
+    const st = await lstat(p);
+    if (!st.isFile() || st.size > MAX_ENVELOPE_V2_BYTES) return null;
+    const text = await readFile(p, 'utf8');
+    const parsed = validEnvelope(text);
+    return parsed ? { envelope: text, parsed } : null;
+  } catch {
+    return null;
+  }
+}
+
+const ctOf = (req: IncomingMessage) => (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
+
+export async function characterLibraryRoute(req: IncomingMessage, res: ServerResponse, path: string, kit: CharLibraryKit): Promise<void> {
+  const dir = join(kit.dataDir, CHAR_LIBRARY_ID);
+  const mdir = join(dir, 'media');
+  const method = req.method ?? 'GET';
+  const rest = path.slice('/api/character-library'.length).split('/').filter(Boolean);
+
+  if (rest.length === 0) {
+    if (method === 'GET') {
+      if (!kit.readAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+      return void await serial(async () => {
+        const cur = await readCurrent(dir);
+        if (!cur) return kit.send(res, 200, { ok: true, envelope: null, updatedAt: null });
+        return kit.send(res, 200, { ok: true, envelope: cur.envelope, updatedAt: cur.parsed.story.updatedAt });
+      });
+    }
+    if (method !== 'PUT') return kit.fail(res, 405, 'bad_request', 'Use GET or PUT.');
+    if (!kit.originAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+    if (ctOf(req) !== 'application/json') return kit.fail(res, 415, 'unsupported_media_type', 'Content-Type must be application/json.');
+    const raw = await kit.readBody(req, MAX_ENVELOPE_V2_BYTES + 4096);
+    if (raw === null) return kit.fail(res, 413, 'payload_too_large', 'Character library envelope exceeds server limit.');
+    let body: { envelope?: unknown; base?: unknown };
+    try {
+      const v: unknown = JSON.parse(raw);
+      if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error();
+      body = v as typeof body;
+    } catch {
+      return kit.fail(res, 400, 'bad_request', 'Invalid JSON.');
+    }
+    if (typeof body.envelope !== 'string') return kit.fail(res, 400, 'bad_request', 'Missing encrypted envelope.');
+    const parsed = validEnvelope(body.envelope);
+    if (!parsed) return kit.fail(res, 400, 'invalid_envelope', 'Invalid encrypted character library envelope.');
+    const base = body.base === null || body.base === undefined ? null : typeof body.base === 'number' && Number.isFinite(body.base) ? body.base : undefined;
+    if (base === undefined) return kit.fail(res, 400, 'bad_request', 'Invalid base.');
+
+    return void await serial(async () => {
+      const cur = await readCurrent(dir);
+      const have = cur ? cur.parsed.story.updatedAt : null;
+      if (have !== base) {
+        return kit.send(res, 412, {
+          ok: false,
+          error: { code: 'conflict', message: 'The character library changed on another device.' },
+          ...(cur ? { envelope: cur.envelope, updatedAt: cur.parsed.story.updatedAt } : {}),
+        });
+      }
+      // Verify referenced blobs exist before committing envelope.
+      let existing = new Set<string>();
+      try { existing = new Set((await readdir(mdir)).map((f) => f.replace(/\.bin$/, ''))); } catch { /* none */ }
+      const missing = parsed.media.filter((id) => !existing.has(id));
+      if (missing.length) return kit.fail(res, 409, 'media_missing', 'Upload character images before saving.', { missing });
+      await atomicWrite(dir, ENVELOPE_FILE, body.envelope as string);
+      // Clean up unreferenced old blobs cleanly.
+      const keep = new Set(parsed.media);
+      for (const id of existing) {
+        if (!keep.has(id)) await unlink(join(mdir, `${id}.bin`)).catch(() => undefined);
+      }
+      return kit.send(res, 200, { ok: true, updatedAt: parsed.story.updatedAt });
+    });
+  }
+
+  if (rest[0] === 'media' && rest.length === 2) {
+    const mid = rest[1]!;
+    if (mid === 'missing') {
+      if (method !== 'POST') return kit.fail(res, 405, 'bad_request', 'Use POST.');
+      if (!kit.originAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+      const text = await kit.readBody(req, 256 * 1024);
+      if (text === null) return kit.fail(res, 413, 'payload_too_large', 'Request is too large.');
+      let ids: string[] = [];
+      try {
+        const j = JSON.parse(text) as { ids?: unknown };
+        if (Array.isArray(j.ids)) ids = j.ids.filter((x): x is string => typeof x === 'string' && MEDIA_ID_RE.test(x)).slice(0, MAX_MEDIA_COUNT_V2);
+      } catch {
+        return kit.fail(res, 400, 'bad_request', 'Invalid JSON.');
+      }
+      return void await serial(async () => {
+        let existing = new Set<string>();
+        try { existing = new Set((await readdir(mdir)).map((f) => f.replace(/\.bin$/, ''))); } catch { /* none */ }
+        return kit.send(res, 200, { ok: true, missing: ids.filter((id) => !existing.has(id)) });
+      });
+    }
+    if (!MEDIA_ID_RE.test(mid)) return kit.fail(res, 400, 'invalid_id', 'Invalid media id.');
+    const file = join(mdir, `${mid}.bin`);
+    if (method === 'GET') {
+      if (!kit.readAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+      return void await serial(async () => {
+        try {
+          const st = await lstat(file);
+          if (!st.isFile() || st.size > MAX_BLOB) return kit.fail(res, 404, 'not_found', 'Image not found.');
+          const bytes = await readFile(file);
+          res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': bytes.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+          res.end(bytes);
+        } catch {
+          return kit.fail(res, 404, 'not_found', 'Image not found.');
+        }
+      });
+    }
+    if (method !== 'PUT') return kit.fail(res, 405, 'bad_request', 'Use GET or PUT.');
+    if (!kit.originAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+    if (ctOf(req) !== 'application/octet-stream') return kit.fail(res, 415, 'unsupported_media_type', 'Content-Type must be application/octet-stream.');
+    const bytes = await readBuffer(req, MAX_BLOB);
+    if (bytes === null) return kit.fail(res, 413, 'payload_too_large', 'Encrypted image exceeds server limit.');
+    if (!isMediaBlob(new Uint8Array(bytes))) return kit.fail(res, 400, 'invalid_media', 'Not a valid encrypted image blob.');
+    return void await serial(async () => {
+      await atomicWrite(mdir, `${mid}.bin`, bytes);
+      return kit.send(res, 200, { ok: true });
+    });
+  }
+
+  return kit.fail(res, 404, 'bad_request', 'Unknown character library route.');
+}

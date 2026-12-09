@@ -4,8 +4,8 @@ import { BALANCE_OFF, balanceText, balanceTitle } from '../src/core/balance.ts';
 const data = { usd: 12.5, usdSpendable: 10, usdPending: 0.25, nano: null, subscription: null };
 
 describe('NanoGPT balance at the top', () => {
-  it('shows the balance in SA with two decimals', () => {
-    expect(balanceText({ ...BALANCE_OFF, enabled: true, data, at: 0 })).toBe('1,250.00 SA');
+  it('shows the reported USD balance without rescaling it', () => {
+    expect(balanceText({ ...BALANCE_OFF, enabled: true, data, at: 0 })).toBe('$12.50');
   });
 
   it('never shows an unknown balance as 0', () => {
@@ -17,11 +17,11 @@ describe('NanoGPT balance at the top', () => {
 
   it('keeps the last figure when a later check fails, and says so', () => {
     const s = { ...BALANCE_OFF, enabled: true, data, at: 0, error: 'Could not reach the SillyNexus server.' };
-    expect(balanceText(s)).toBe('1,250.00 SA');
+    expect(balanceText(s)).toBe('$12.50');
     const title = balanceTitle(s);
-    expect(title).toContain('Balance: 1,250.00 SA');
-    expect(title).toContain('Spendable: 1,000.00 SA');
-    expect(title).toContain('Pending usage: 25 SA');
+    expect(title).toContain('Balance: $12.50');
+    expect(title).toContain('Spendable: $10.00');
+    expect(title).toContain('Pending usage: $0.25');
     expect(title).toContain('The latest check failed: Could not reach the SillyNexus server.');
   });
 });

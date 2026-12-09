@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { setup, openSettings, closeSettings, selectModel } from './support.ts';
+import { setup, openSettings, closeSettings, selectModel, signIn } from './support.ts';
 
 for (const [name, viewport] of [
   ['desktop', { width: 1440, height: 900 }],
@@ -37,6 +37,7 @@ for (const [name, viewport] of [
       expect(metrics.cardTopRatio).toBeLessThan(0.35);
       expect(metrics.cardWidthRatio).toBeGreaterThan(0.9);
     }
+
     await expect(list.getByRole('article').first()).toContainText(/per|\$|\/ 1M/);
     await page.screenshot({ path: testInfo.outputPath(`${name}-models.png`), animations: 'disabled' });
 
@@ -57,6 +58,7 @@ for (const [name, viewport] of [
     await search.fill('synthetic-cheap');
     await search.press('ArrowDown');
     await search.press('Enter');
+    await page.getByRole('region', { name: 'Model provider selection' }).getByRole('button', { name: /^Auto ·/ }).click();
     await expect(page.getByRole('button', { name: /synthetic-cheap.*Browse models/ })).toBeVisible();
 
     // media model returns to Visuals
@@ -67,3 +69,40 @@ for (const [name, viewport] of [
     await closeSettings(page);
   });
 }
+
+test('model first, then a priced Flex route: reviewing and cancelling never change the active connection', async ({ page }) => {
+  const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem('sillynexus.settings.v1') ?? '{}'));
+  let lookups = 0;
+  await page.route('**/api/models', r => r.fulfill({ json: { ok: true, catalog: {
+    models: [{ id: 'unlisted/lamp', name: 'Lamp', ownedBy: null, capabilities: {}, providers: [], inputPerM: 0.16, outputPerM: 0.48,
+      cacheReadPerM: null, contextLength: 8000, maxOutputTokens: null, subscriptionIncluded: null }],
+    priceUnit: 'USD per 1M tokens', fetchedAt: '2026-12-01T00:00:00Z', source: 'fixture', basic: false,
+  } } }));
+  await page.route('**/api/model-providers', r => {
+    lookups++;
+    return r.fulfill({ json: { ok: true, discovery: { supportsProviderSelection: true,
+      auto: { prices: { input: null, output: null, cacheRead: null }, tps: null, ttftMs: null, cacheReadRate: null },
+      providers: [{ id: 'deepinfra/fp8/flex', name: 'DeepInfra', serviceTier: 'flex', prices: { input: 0.112, output: 0.336, cacheRead: 0.00336 },
+        quantization: 'fp8', tps: 135, ttftMs: 1130, uptimePct: 100, privacy: { classification: null, retainsPrompts: null, training: null },
+        region: null, maxInputTokens: null, maxOutputTokens: null, cacheReadRate: null, supportsPromptCaching: null, reasoningEfforts: null }],
+    } } });
+  });
+  await signIn(page);
+  await page.getByRole('navigation', { name: 'Workspace', exact: true }).getByRole('button', { name: 'Models', exact: true }).click();
+  const before = await saved();
+  await page.getByRole('combobox', { name: 'Catalogue', exact: true }).selectOption('https://openrouter.ai/api/v1');
+  const card = page.getByRole('article', { name: 'Lamp' });
+  await expect(card).toBeVisible();
+  await expect.poll(() => card.locator('img').evaluate(i => (i as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  expect(lookups).toBe(0);
+  await card.getByRole('button', { name: /^Use / }).click();
+  await expect(page.getByRole('button', { name: /^DeepInfra/ })).toContainText('135 tok/s');
+  await page.getByRole('button', { name: 'Refresh route data' }).click();
+  await expect.poll(() => lookups).toBeGreaterThan(1);
+  await page.getByRole('button', { name: /Back to models/ }).click();
+  expect(await saved()).toEqual(before);
+  await selectModel(page, 'unlisted/lamp', /^DeepInfra/);
+  expect(await saved()).toEqual(before);
+  await page.getByRole('button', { name: 'Switch connection and apply' }).click();
+  await expect.poll(saved).toMatchObject({ model: 'unlisted/lamp', provider: { id: 'deepinfra/fp8/flex', serviceTier: 'flex' } });
+});

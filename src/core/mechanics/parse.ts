@@ -2,6 +2,7 @@ import { DICE_MODES, QUEST_STATUSES, SHEET_KINDS, SHEET_STATUSES } from '../type
 import type { Journal, Mechanics, MechanicsSettings, MechSheet, MechStat } from '../types.ts';
 import { validDescriptionKey } from './catalogue.ts';
 import { clamp, DEFAULT_MECHANICS_SETTINGS, fold, isObj, LIMITS, NUMBER_LIMIT, type Obj } from './common.ts';
+import { parseCustomFunctions, parseCustomStores, remapCustomStores } from './custom.ts';
 
 const str = (v: unknown, max: number) => typeof v === 'string' ? v.slice(0, max).trim() : '';
 const list = (v: unknown, max: number): unknown[] => Array.isArray(v) ? v.slice(0, max) : [];
@@ -93,8 +94,22 @@ export function parseMechanics(raw: unknown, castIds: ReadonlySet<string> | read
     if (s.kind === 'protagonist') protagonist = true;
     used.add(s.id); sheets.push(s);
   }
-  return { settings: settings(raw.settings), sheets, ...(isObj(raw.journal) ? { journal: storedJournal(raw.journal) } : {}) };
+  const sheetIds = new Set(sheets.map((s) => s.id));
+  const customStores = parseCustomStores(raw.customStores, sheetIds);
+  const customFunctions = parseCustomFunctions(raw.customFunctions);
+  return {
+    settings: settings(raw.settings),
+    sheets,
+    ...(isObj(raw.journal) ? { journal: storedJournal(raw.journal) } : {}),
+    ...(customStores.length ? { customStores } : {}),
+    ...(customFunctions.length ? { customFunctions } : {}),
+  };
 }
 export function remapIds(m: Mechanics, sheetMap: ReadonlyMap<string, string>, castMap: ReadonlyMap<string, string>): Mechanics {
-  return { ...m, sheets: m.sheets.map((s) => ({ ...s, id: sheetMap.get(s.id) ?? s.id, castId: s.castId ? castMap.get(s.castId) ?? null : null })) };
+  const customStores = remapCustomStores(m.customStores, sheetMap);
+  return {
+    ...m,
+    sheets: m.sheets.map((s) => ({ ...s, id: sheetMap.get(s.id) ?? s.id, castId: s.castId ? castMap.get(s.castId) ?? null : null })),
+    ...(customStores ? { customStores } : {}),
+  };
 }

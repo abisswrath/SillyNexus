@@ -124,6 +124,14 @@ const sendSse = (res: ServerResponse, wire: string) => {
 };
 
 describe('real loopback proxy and client', () => {
+  it.each(['openrouter', 'nanogpt'] as const)('forwards a chosen Flex tier to %s, but never accepts batch for chat', async kind => {
+    await withProxy(res => res.end(JSON.stringify({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] })), async ({ send, requests }) => {
+      const body = { ...legacy, service_tier: 'flex', ...(kind === 'openrouter' ? { provider: { only: ['deepinfra/fp8/flex'], allow_fallbacks: false } } : {}) };
+      expect((await send(body)).status).toBe(200);
+      expect((await send({ ...legacy, service_tier: 'batch' })).status).toBe(400);
+      expect(requests.map(text => JSON.parse(text))).toEqual([body]);
+    }, kind);
+  });
   it.each([false, true])('returns a call-only round, even when streaming is requested but JSON comes back (SSE=%s)', async (sse) => {
     const body = { ...routed, stream: true };
     const details = [{ type: 'reasoning.encrypted', data: 'opaque', format: 'mock' }, { type: 'reasoning.text', text: 'display', signature: 'signed' }];
@@ -245,7 +253,7 @@ describe('tool request allowlist', () => {
     const message = (m: unknown) => ({ ...routed, messages: [m] });
     const fn = (f: object) => ({ ...routed, tools: [{ ...tool, function: { ...tool.function, ...f } }] });
     const bad: Array<[unknown, string]> = [
-      [{ ...routed, tools: Array(9).fill(tool) }, '8'], [fn({ description: 'é'.repeat(8200) }), '16 KiB'],
+      [{ ...routed, tools: Array(33).fill(tool) }, '32'], [fn({ description: 'é'.repeat(8200) }), '16 KiB'],
       [fn({ parameters: [] }), 'schema'], [fn({ strict: true }), 'schema'],
       [{ ...routed, tool_choice: 'none' }, 'auto'], [{ ...routed, tool_choice: { type: 'function' } }, 'auto'],
       [{ ...routed, parallel_tool_calls: false }, 'unsupported'], [{ ...routed, cache_control: {} }, 'unsupported'],

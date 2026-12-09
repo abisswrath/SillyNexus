@@ -1,4 +1,4 @@
-import { SA_NOTE, fmtSA, fmtSABalance } from './spend.ts';
+import { fmtUsd } from './spend.ts';
 
 /** The NanoGPT account state returned by the SillyNexus server's /api/balance. */
 export interface Balance {
@@ -23,10 +23,10 @@ export interface BalanceState {
 
 export const BALANCE_OFF: BalanceState = { enabled: false, loading: false, data: null, at: null, error: null };
 
-/** The figure for the header: SA balance, "…" during the first check, "—" when unknown. Never 0 for unknown. */
+/** The figure for the header: USD balance, "…" during the first check, "—" when unknown. */
 export function balanceText(s: BalanceState): string {
   const usd = s.data?.usd;
-  if (typeof usd === 'number' && Number.isFinite(usd)) return fmtSABalance(usd);
+  if (typeof usd === 'number' && Number.isFinite(usd)) return fmtUsd(usd);
   return s.loading ? '…' : '—';
 }
 
@@ -49,8 +49,6 @@ export const OPENROUTER_BALANCE_OFF: OpenRouterBalanceState = { enabled: false, 
 
 export const OPENROUTER_DELAY_NOTE = 'Provider accounting can lag behind a request; the figure is as of the last check.';
 
-export const fmtUsd = (n: number): string => `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
-
 /** Header figure: remaining USD, "…" during the first check, "—" when unknown. Never 0 for unknown. */
 export function openRouterBalanceText(s: OpenRouterBalanceState): string {
   if (s.data) return fmtUsd(s.data.remaining);
@@ -70,11 +68,11 @@ export function openRouterBalanceTitle(s: OpenRouterBalanceState): string {
 }
 
 export function balanceTitle(s: BalanceState): string {
-  const lines = [`NanoGPT account balance (${SA_NOTE}).`];
+  const lines = ['NanoGPT account balance (USD).'];
   if (s.data) {
-    lines.push(`Balance: ${fmtSABalance(s.data.usd)}`);
-    if (s.data.usdSpendable !== null) lines.push(`Spendable: ${fmtSABalance(s.data.usdSpendable)}`);
-    if (s.data.usdPending) lines.push(`Pending usage: ${fmtSA(s.data.usdPending)}`);
+    lines.push(`Balance: ${fmtUsd(s.data.usd)}`);
+    if (s.data.usdSpendable !== null) lines.push(`Spendable: ${fmtUsd(s.data.usdSpendable)}`);
+    if (s.data.usdPending !== null) lines.push(`Pending usage: ${fmtUsd(s.data.usdPending)}`);
     if (s.at !== null) lines.push(`Checked at ${new Date(s.at).toLocaleTimeString()}.`);
   }
   if (s.error) lines.push(`${s.data ? 'The latest check failed' : 'Not available'}: ${s.error}`);

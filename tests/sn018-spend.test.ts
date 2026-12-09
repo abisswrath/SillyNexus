@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  allVersionsTotal, applySpend, backfillLedger, emptyLedger, emptySession, fmtSA, fmtSABalance, fmtSARate, fmtTotal,
+  allVersionsTotal, applySpend, backfillLedger, emptyLedger, emptySession, fmtUsd, fmtTotal,
   ledgerTotal, recordSpend, sessionAdd, usdFromRaw, usdOf, type SpendRequest,
 } from '../src/core/spend.ts';
 import { normalizeUsage } from '../src/core/usage.ts';
@@ -48,28 +48,17 @@ describe('SN-018 usdOf precedence', () => {
   });
 });
 
-describe('SN-018 SillyArcane formatting', () => {
+describe('SN-018 USD formatting', () => {
   it.each([
-    [null, 'unknown'], [0, '0 SA'], [0.00004, '<0.01 SA'], [0.00069795, '0.07 SA'], [0.0125, '1.25 SA'],
-    [0.5, '50 SA'], [1.234, '123.4 SA'], [12.345, '1,234.5 SA'], [123.456, '12,346 SA'],
-  ])('fmtSA(%s) = %s', (usd, text) => expect(fmtSA(usd)).toBe(text));
-  it('formats rates and balances', () => {
-    expect(fmtSARate(1.25)).toBe('125 SA/M');
-    expect(fmtSARate(2.25)).toBe('225 SA/M');
-    expect(fmtSARate(0.2)).toBe('20 SA/M');
-    expect(fmtSARate(0.0001)).toBe('0.01 SA/M');
-    expect(fmtSARate(null)).toBe('unknown');
-    expect(fmtSABalance(12.3456)).toBe('1,234.56 SA');
-    expect(fmtSABalance(null)).toBe('unknown');
-  });
+    [null, 'unknown'], [NaN, 'unknown'], [0, '$0.00'], [0.0000002, '<$0.000001'],
+    [0.00004, '$0.00004'], [0.00069795, '$0.000698'], [0.0125, '$0.0125'],
+    [0.5, '$0.50'], [1234.56, '$1,234.56'], [-0.015, '-$0.015'],
+  ])('fmtUsd(%s) = %s', (usd, text) => expect(fmtUsd(usd)).toBe(text));
   it('shows a lower bound when some requests had no cost', () => {
-    expect(fmtTotal({ usd: 0.5, requests: 2, unknown: 0 })).toBe('50 SA');
-    expect(fmtTotal({ usd: 0.5, requests: 2, unknown: 1 })).toBe('≥ 50 SA');
+    expect(fmtTotal({ usd: 0.5, requests: 2, unknown: 0 })).toBe('$0.50');
+    expect(fmtTotal({ usd: 0.5, requests: 2, unknown: 1 })).toBe('≥ $0.50');
+    expect(fmtTotal({ usd: 0.0000002, requests: 2, unknown: 1 })).toBe('> $0.00');
     expect(fmtTotal({ usd: 0, requests: 2, unknown: 2 })).toBe('unknown');
-  });
-  it('never shows a non-zero rate as zero', () => {
-    expect(fmtSARate(0.00001)).toBe('<0.01 SA/M');
-    expect(fmtSARate(0)).toBe('0 SA/M');
   });
 });
 

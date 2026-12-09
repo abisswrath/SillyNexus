@@ -1,11 +1,11 @@
 :root {
-  --ink: #100b1b; --ink2: #1a112b; --ink3: #281c3b; --ink4: #514064;
-  --paper: #f4effa; --amber: #c4a0f4; --amber2: #e2c9ff; --copper: #9163bc; --dim: #c2b3d2; --danger: #ffa49c;
+  --ink: #0a0d19; --ink2: #11162a; --ink3: #1a213d; --ink4: #37416b;
+  --paper: #f3f1fc; --amber: #b898ff; --amber2: #e4d4ff; --copper: #7c5cd6; --dim: #aab3d6; --danger: #ffa49c;
   --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
   --sans: system-ui, "Segoe UI", sans-serif;
   /* Semantic surfaces: --amber/--copper are historical names for the lilac accent and its deep purple. */
-  --surface-composer: #140e21; --surface-field: #1f1630; --line: #33264a; --line-strong: #4f3c68;
-  --accent: var(--amber); --accent-ring: rgb(196 160 244 / .2); --dialogue: #f2c08d; --ok: #8fd6a4;
+  --surface-card: #12172c; --surface-composer: #0e1326; --surface-field: #171e37; --line: #272f52; --line-strong: #3e4977;
+  --accent: var(--amber); --accent-soft: #2c2357; --accent-ring: rgb(184 152 255 / .22); --dialogue: #f2c08d; --ok: #8fd6a4;
   --ease-out: cubic-bezier(.16, 1, .3, 1); --ease-in: cubic-bezier(.4, 0, 1, 1);
   --dur-fast: .16s; --dur-base: .28s; --dur-slow: .6s;
   color-scheme: dark;
@@ -844,7 +844,7 @@ html[data-motion="reduced"] .word-enter { animation: none; filter: none; }
 
 /* Narrow portrait phones: the costs and balance strip takes its own thin row, so the title stays readable and every header control keeps its 44 px target. */
 @media (max-width: 600px) {
-  .reader .reader-bar { flex-wrap: wrap; row-gap: 0; padding: 4px 10px 3px; }
+  .reader .reader-bar { flex-wrap: wrap; gap: 0 2px; padding: 4px 6px 3px; }
   /* The cost strip reads as a quiet subtitle under the controls rather than a second toolbar. */
   .reader .meter { order: 9; flex: 1 0 100%; border-radius: 8px; border-color: transparent; background: rgb(255 255 255 / .035); }
   .reader .meter .m-l { font-size: 10px; letter-spacing: .04em; }

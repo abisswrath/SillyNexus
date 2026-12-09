@@ -88,12 +88,48 @@ function tidy(s: string): string {
 /** Lines that are only a template heading or rule, with nothing under them, are dropped with the empty state. */
 const EMPTY_STATE = /^(?:-{3,}|#+[^\n]*|\s)*$/;
 
+const MAX_TRIGGERED_CODEX_ENTRIES = 6;
+const MAX_TRIGGERED_CODEX_CHARS = 4000;
+
+/** Unpinned codex entries whose keywords appear in the recent turns or current input (zero extra LLM calls). */
+export function triggeredCodexEntries(story: Story, currentInput: string | null = null): CodexEntry[] {
+  const candidates = story.codex.filter((e) => !e.pinned && e.keywords?.length && e.content.trim());
+  if (!candidates.length) return [];
+  const recent = [
+    ...story.turns.slice(-3).flatMap((t) => [t.input, t.narration]),
+    currentInput ?? '',
+  ].join('\n').toLowerCase();
+  if (!recent.trim()) return [];
+  const matched: CodexEntry[] = [];
+  let chars = 0;
+  for (const e of candidates) {
+    if (matched.length >= MAX_TRIGGERED_CODEX_ENTRIES) break;
+    const hit = e.keywords!.some((kw) => {
+      const k = kw.trim().toLowerCase();
+      if (!k) return false;
+      const escaped = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?:^|[^\\p{L}\\p{N}_])${escaped}(?:$|[^\\p{L}\\p{N}_])`, 'iu').test(recent);
+    });
+    if (!hit) continue;
+    const blockLen = e.title.length + e.content.length + 12;
+    if (matched.length > 0 && chars + blockLen > MAX_TRIGGERED_CODEX_CHARS) continue;
+    matched.push(e);
+    chars += blockLen;
+  }
+  return matched;
+}
+
 /**
  * Volatile per-turn state, only ever appended to the final user message. A custom template without {{codex}} gets
  * the codex changes after the block. Nothing is sent when there is nothing to report.
  */
-export function buildStateBlock(story: Story): string {
-  const codex = codexChanges(story);
+export function buildStateBlock(story: Story, currentInput: string | null = null): string {
+  const changes = codexChanges(story);
+  const triggered = triggeredCodexEntries(story, currentInput);
+  const triggeredText = triggered.length
+    ? `Triggered lorebook entries:\n${triggered.map((e) => pinnedBlock(e)).join('\n\n')}`
+    : '';
+  const codex = [changes, triggeredText].filter(Boolean).join('\n\n');
   if (!codex) return '';
   const template = story.prompts.state;
   const block = tidy(render(template, { cast: '', codex }));
@@ -193,8 +229,8 @@ export function outputReminder(story: Story): string {
   }).trim();
 }
 
-export function closingParts(story: Story, playerRolls?: readonly DiceResult[], sheets = sheetsTail(story)): string[] {
-  return [buildStateBlock(story), sheets?.text ?? '', sheets ? renderRecord([], playerRolls, story.prompts) : '', outputReminder(story)].filter(Boolean);
+export function closingParts(story: Story, playerRolls?: readonly DiceResult[], sheets = sheetsTail(story), currentInput: string | null = null): string[] {
+  return [buildStateBlock(story, currentInput), sheets?.text ?? '', sheets ? renderRecord([], playerRolls, story.prompts) : '', outputReminder(story)].filter(Boolean);
 }
 
 function turnRecord(story: Story, turn: Turn): string {
@@ -228,7 +264,7 @@ export function buildRequest(story: Story, settings: Settings, input: string | n
   }
   const sheets = sheetsTail(story);
   const newest = options.advance ?? (options.continue ? story.prompts.continue : userText(story, input));
-  appendUser([newest, ...closingParts(story, options.playerRolls, sheets)].filter(Boolean).join('\n\n'));
+  appendUser([newest, ...closingParts(story, options.playerRolls, sheets, input)].filter(Boolean).join('\n\n'));
   const body: ChatBody = { model, messages };
   const inherits = !story.play?.model?.trim();
   const ownReasoning = story.play?.reasoning;
@@ -242,7 +278,7 @@ export function buildRequest(story: Story, settings: Settings, input: string | n
   Object.assign(body, reasoning.params);
   const ownProvider = story.play?.provider;
   const providerChoice = ownProvider === null ? undefined : ownProvider ?? (inherits ? settings.provider : undefined);
-  const fixed = providerParameter(providerChoice, model, settings.baseUrl, functionsOn(story) ? toolCatalogue(story.mechanics.settings) : undefined);
+  const fixed = providerParameter(providerChoice, model, settings.baseUrl, functionsOn(story) ? toolCatalogue(story.mechanics.settings, story.mechanics.customFunctions) : undefined);
   if (!fixed.ok) {
     return ownProvider || !providerChoice
       ? fixed

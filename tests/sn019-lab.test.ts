@@ -166,6 +166,19 @@ describe('SN-019 lab store', () => {
     expect(order).toEqual([1, 2, 3, 4]);
   });
 
+  it('renders new USD commits and old cent-denominated log entries without relabelling or rewriting them', () => {
+    const file = { format: 'sillynexus.lab', version: 1, createdAt: 1, updatedAt: 2, story: {} };
+    const log = [
+      { type: 'turn-commit', turnCostUsd: 0, spendUsd: 0.00123 },
+      { type: 'turn-commit', turnCostSa: '<0.01 SA', spendSa: '1,250.00 SA' },
+      { type: 'turn-commit', turnCostSa: 'unknown', spendSa: null },
+    ].map((event, seq) => ({ t: 1, seq, source: 'ui', event }));
+    const md = renderTranscript(file, 'one', log, []);
+    expect(md).toContain('turn cost $0.00 · spend added $0.00123');
+    expect(md).toContain('turn cost <$0.0001 · spend added $12.50');
+    expect(md).toContain('turn cost unknown · spend added unknown');
+  });
+
   it('parses lab tags strictly', () => {
     expect(parseLabTag({ storyId: 'ok-1', round: 2 })).toEqual({ storyId: 'ok-1', round: 2 });
     expect(parseLabTag({ storyId: 'a/b' })).toBeNull();

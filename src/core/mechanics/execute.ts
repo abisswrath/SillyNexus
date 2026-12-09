@@ -5,6 +5,7 @@ import { choice, entries, fail, integer, isObj, limit, LIMITS, MechanicsError, m
   type CastRef, type EditEnvironment, type Obj } from './common.ts';
 import { diceLine, draw } from './dice.ts';
 import { editBatch } from './edit.ts';
+import { executeCustomFunction, validateCustomArgs } from './custom.ts';
 import { MAX_ARGS_BYTES, MAX_RECEIPTS, operationKey, ReceiptLimitError } from './ledger.ts';
 import { renderJournal, renderSheet } from './render.ts';
 import { insertSheet, resolveSheet, sheetLabel } from './sheets.ts';
@@ -79,16 +80,20 @@ export function executeCalls(m: Mechanics, calls: readonly ToolCall[], ctx: Call
   const receipts: MechReceipt[] = [], messages: Extract<ChatMessage, { role: 'tool' }>[] = [];
   const presence = new Map<string, boolean>(), ledger = [...ctx.receipts];
   const allowed = offered(ctx.settings);
+  const customFns = (m.customFunctions ?? []).filter((f) => f.enabled && f.actions.length > 0);
+  const allNames = [...allowed, ...customFns.map((f) => f.name)];
   let seq = Math.max(0, ...ledger.map((r) => Number(r.id)));
   for (const call of calls) {
     const tool = call.function.name, args = call.function.arguments;
     const r: MechReceipt = { id: String(++seq), tool, callId: call.id || null, round: ctx.round, args, ok: false, key: '', result: '', lines: [] };
     try {
       const name = allowed.find((s) => s === tool);
-      if (!name) fail('unknown_function', `Function "${tool}" is not offered; available: ${allowed.join(', ') || 'none'}`);
+      const custom = name ? undefined : customFns.find((f) => f.name === tool);
+      if (!name && !custom) fail('unknown_function', `Function "${tool}" is not offered; available: ${allNames.join(', ') || 'none'}`);
       const a = parseArgs(args);
-      validateArgs(name, a);
-      r.key = operationKey(name, a);
+      if (name) validateArgs(name, a);
+      else validateCustomArgs(custom!, a);
+      r.key = operationKey(tool, a);
       const prev = name === 'read_sheet' ? undefined : ledger.findLast((old) => old.ok && old.key === r.key);
       if (prev) {
         r.code = 'duplicate'; r.duplicateOf = prev.id; r.failureKind = 'request';
@@ -96,12 +101,16 @@ export function executeCalls(m: Mechanics, calls: readonly ToolCall[], ctx: Call
         r.result = `error duplicate: Already applied in receipt ${prev.id}. Nothing new happened in the fiction.${tip}\nOriginal receipt (not a new result):\n${prev.result}`;
       } else {
         const copy = structuredClone(mechanics);
-        const result = apply(copy, mechanics, name, a, ctx, ledger);
+        const result = name
+          ? apply(copy, mechanics, name, a, ctx, ledger)
+          : executeCustomFunction(copy, custom!, a, ctx);
         r.lines = result.lines; r.ok = true;
         if (result.rolls) r.rolls = result.rolls;
-        if (result.changes) r.changes = result.changes;
-        r.result = `ok ${name}${result.rolls ? `: ${result.rolls[0]!.check}` : ''}\n${result.detail ?? r.lines.join('\n')}`;
-        for (const [k, v] of Object.entries(result.presence ?? {})) presence.set(k, v);
+        if (result.changes && result.changes.length) r.changes = result.changes;
+        r.result = `ok ${tool}${result.rolls ? `: ${result.rolls[0]!.check}` : ''}\n${result.detail ?? r.lines.join('\n')}`;
+        if (name && 'presence' in result) {
+          for (const [k, v] of Object.entries(result.presence ?? {})) presence.set(k, v);
+        }
         if (name !== 'read_sheet' && name !== 'roll_dice') mechanics = copy;
       }
     } catch (e) {

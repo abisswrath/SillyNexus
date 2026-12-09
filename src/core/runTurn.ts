@@ -270,7 +270,7 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
   const mediaModel = work.play?.media?.model?.trim() || first.model;
   const mediaFixed = work.play?.media?.enabled
     ? providerParameter(work.play.media.provider, mediaModel, opts.baseUrl ?? '')
-    : { ok: true as const, params: {} as { provider?: ChatBody['provider'] } };
+    : { ok: true as const, params: {} };
   if (!mediaFixed.ok) {
     media = { status: 'error', message: `${mediaFixed.reason} Your previous visuals were kept.` };
   }
@@ -278,7 +278,7 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
   const mediaBody = !finalOnly && mediaFixed.ok
     ? buildMediaRequest(work, [opts.mediaPrefix, narration].filter(Boolean).join('\n\n'), first.model, first.include_usage === true)
     : null;
-  if (mediaBody && mediaFixed.ok && mediaFixed.params.provider !== undefined) mediaBody.provider = mediaFixed.params.provider;
+  if (mediaBody && mediaFixed.ok) Object.assign(mediaBody, mediaFixed.params);
   if (mediaBody) {
     opts.onRequest?.(mediaBody, rounds.length, 'media');
     opts.onProgress?.({ content: narration, reasoning: joinReasoning(rounds) ?? '', round: rounds.length, purpose: 'media', complete: true,

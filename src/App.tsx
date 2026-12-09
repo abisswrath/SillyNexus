@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import type { CSSProperties } from 'react';
 import type { Character, ChatBody, DiceResult, MemorySettings, PlayStyle, Settings, Story, Turn } from './core/types.ts';
 import type { Catalog, ModelDescriptor } from './core/models.ts';
+import type { ProviderChoice } from './core/types.ts';
 import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, defaultPlay } from './core/defaults.ts';
 import { liveFrom } from './core/prompts.ts';
 import { freezeChapters, memoryOf, packageBlocks, planBlocks } from './core/chapters.ts';
@@ -9,17 +10,19 @@ import type { Block, RunResult as PackageResult } from './core/chapters.ts';
 import { isOpenRouter, localKeyApplies, validateEndpoint } from './core/endpoint.ts';
 import { newId } from './core/ids.ts';
 import { authoredOpening, defaultRpg, newCharacter } from './core/factory.ts';
-import { DEFAULT_PLAY_STYLE, composerPlaceholder, emptyStoryHint } from './core/playStyle.ts';
+import { DEFAULT_PLAY_STYLE, emptyStoryHint } from './core/playStyle.ts';
 import { hasOpeningChoice, openingTurn } from './core/openings.ts';
 import { SETTINGS_KEY, loadSettings, saveSettings } from './core/storage.ts';
 const SETUP_KEY = 'sillynexus.setup.v1';
 import { canUndo, runTurn, undoLast } from './core/runTurn.ts';
 import type { LiveFunctionActivity, RunOptions, RunRequest, RunResult, Transport } from './core/runTurn.ts';
-import { applySpend, emptySession, fmtSA, ledgerTotal, sessionAdd, usdOf } from './core/spend.ts';
+import { applySpend, emptySession, fmtUsd, ledgerTotal, sessionAdd, usdOf } from './core/spend.ts';
 import type { SessionSpend, SpendKind, SpendRequest } from './core/spend.ts';
 import { setMediaSink } from './core/media.ts';
 import type { MediaSink } from './core/media.ts';
 import { createVaultController } from './core/vaultController.ts';
+import { generateStorySecret, masterVault } from './core/masterVault.ts';
+import { characterLibrary } from './core/characterLibrary.ts';
 import { createLabController } from './core/labController.ts';
 import { actionEvent, changedKeys, commitEvent, errorEvent, LAB_BADGE_TIP, LAB_STALE_NOTE, roundEvents, turnStartEvent } from './core/labTypes.ts';
 import type { VaultEntry, VaultResult, VaultSnapshot } from './core/vaultTypes.ts';
@@ -39,12 +42,17 @@ import { HeaderMeter, BalancePill } from './components/HeaderMeter.tsx';
 import { useBalance, useOpenRouterBalance } from './components/useBalance.ts';
 import { Toasts, useToasts } from './components/Toasts.tsx';
 import { GalleryPanel } from './components/GalleryPanel.tsx';
-import { applyPlayerSheetEdit, canRetryFrom, continuedText, continueLast, deleteFrom, deleteTurnOnly, editTurn, oocInput, retryFrom, selectSwipe, setCastPresence, swipeUnavailableReason } from './core/actions.ts';
+import { applyPlayerSheetEdit, canRetryFrom, continuedText, continueLast, deleteFrom, deleteTurnOnly, editTurn, retryFrom, selectSwipe, setCastPresence, swipeUnavailableReason } from './core/actions.ts';
 import { mechanicsOn } from './core/mechanics/index.ts';
 import { CastWing } from './components/CastWing.tsx';
 import { SheetsPanel } from './components/SheetsPanel.tsx';
 import type { SheetDestination } from './components/SheetsPanel.tsx';
-import { DiceRoller } from './components/DiceRoller.tsx';
+import { Composer, type ComposerHandle } from './components/Composer.tsx';
+import { StoryStudio } from './components/StoryStudio.tsx';
+import { StorylineCreator } from './components/StorylineCreator.tsx';
+import { CharacterLibraryPage } from './components/CharacterLibrary.tsx';
+import './components/TheaterMode.css';
+import './components/AppShell.css';
 import { StoriesPanel } from './components/StoriesPanel.tsx';
 import { ConnectWizard } from './components/ConnectWizard.tsx';
 import { UpdateNotice, UpdatesCard, useReleaseCheck } from './components/Updates.tsx';
@@ -57,11 +65,13 @@ import { CodexPanel } from './components/CodexPanel.tsx';
 import { MemoryPanel } from './components/MemoryPanel.tsx';
 import { StorySettings } from './components/StorySettings.tsx';
 import { ModelPicker } from './components/ModelPicker.tsx';
+import { HomeModels } from './components/HomeModels.tsx';
 import { reasoningProfile } from './core/reasoning.ts';
 import { useReadingScroll } from './components/useReadingScroll.ts';
 import { Icon } from './components/icons.tsx';
 
-type Panel = 'menu' | 'models' | 'visuals' | 'cast' | 'gallery' | 'prompts' | 'codex' | 'memory' | 'inspector' | 'settings' | 'stories' | 'sheets';
+type Panel = 'menu' | 'models' | 'visuals' | 'cast' | 'gallery' | 'prompts' | 'codex' | 'memory' | 'inspector' | 'settings' | 'stories' | 'sheets' | 'studio';
+type HomeTab = 'library' | 'characters' | 'create' | 'models';
 interface PendingReply { index: number; turn: Turn; storyId: string; key: string; streaming: boolean; round?: number; activity?: LiveFunctionActivity }
 
 function blankStory(title: string, premise: string, opening: string, media: boolean, endpoint?: string, style: PlayStyle = DEFAULT_PLAY_STYLE, protagonist = ''): Story {
@@ -137,6 +147,7 @@ export default function App() {
   const snap = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const snapRef = useRef(snap);
   snapRef.current = snap;
+  const masterSnap = useSyncExternalStore(masterVault.subscribe, masterVault.getSnapshot);
   const labSnap = useSyncExternalStore(labCtl.subscribe, labCtl.getSnapshot);
   const labRef = useRef(labSnap);
   labRef.current = labSnap;
@@ -191,12 +202,14 @@ export default function App() {
     setServerUpdates(h.updates);
     const signedIn = h.reachable && (!h.authRequired || h.session);
     controller.setRemote(!!signedIn);
+    if (signedIn) void masterVault.sync();
     setAuth(h.reachable && h.authRequired && !h.session ? 'login' : 'ready');
   }, []);
   // Dropping the open story is how a sign-out or an auth loss forgets its key material. An unlock,
   // create or sync still running could open a story afterwards, so wait (bounded) for it to settle first.
   const dropOpenStory = useCallback(async (who: string) => {
     abortRef.current?.abort();
+    masterVault.lock();
     if (labRef.current.open) await labCtl.close();
     const until = Date.now() + 10_000;
     while (controller.getSnapshot().busy && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
@@ -228,10 +241,10 @@ export default function App() {
       // leaving the tab: store the open story, then upload any change still waiting for its automatic sync
       if (document.visibilityState === 'hidden') { void controller.flush().then(() => controller.syncPending()); void labCtl.flush(); void labCtl.flushLog(); }
       else if (labRef.current.open) void labCtl.check();
-      else if (signedIn()) void controller.sync();
+      else if (signedIn()) { void controller.sync(); void masterVault.sync(); }
     };
     const hide = () => void controller.flush();
-    const online = () => { if (signedIn()) void controller.sync(); };
+    const online = () => { if (signedIn()) { void controller.sync(); void masterVault.sync(); } };
     document.addEventListener('visibilitychange', visibility);
     window.addEventListener('pagehide', hide);
     window.addEventListener('online', online);
@@ -256,18 +269,13 @@ export default function App() {
   const orBalanceOn = auth === 'ready' && reachable && settings.preset === 'openrouter' && openRouterManagementKey;
   const { state: orBalance, refresh: refreshOrBalance, afterSpend: orAfterSpend } = useOpenRouterBalance(orBalanceOn, mgmtRevision);
   const [panel, setPanel] = useState<Panel | null>(null);
+  const [homeTab, setHomeTab] = useState<HomeTab>('library');
   const [session, setSession] = useState<SessionSpend>(emptySession);
   const [sceneMode, setSceneMode] = useState(false);
   const sceneBtnRef = useRef<HTMLButtonElement>(null);
   const [galleryFocus, setGalleryFocus] = useState<string | undefined>();
-  const [draft, setDraft] = useState('');
   const [sheetDestination, setSheetDestination] = useState<SheetDestination>();
   const [playerRolls, setPlayerRolls] = useState<DiceResult[]>([]);
-  const [rollerOpen, setRollerOpen] = useState(false);
-  const [composerMode, setComposerMode] = useState<'message' | 'retry'>('message');
-  const [retryDraft, setRetryDraft] = useState('');
-  const [expandedInput, setExpandedInput] = useState(false);
-  const [commandsOpen, setCommandsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState('');
@@ -285,7 +293,7 @@ export default function App() {
   const abortRef = useRef<AbortController | null>(null);
   const prevBodies = useRef(new Map<string, ChatBody>());
   const scrollerRef = useRef<HTMLDivElement>(null);
-  const draftRef = useRef<HTMLTextAreaElement>(null);
+  const composerRef = useRef<ComposerHandle>(null);
   const toast = useToasts();
 
   const open = labSnap.open ?? snap.open;
@@ -302,15 +310,14 @@ export default function App() {
     }
   }, [spendCount, balanceAfterSpend, orAfterSpend]);
   const presentation = { ...DEFAULT_PRESENTATION, ...settings.presentation };
+  const theaterMode = presentation.layout === 'theater';
   const reduced = settings.motion === 'reduced' || (settings.motion === 'system' && systemReduced);
-  const composerText = composerMode === 'retry' ? retryDraft : draft;
-  const setComposerText = composerMode === 'retry' ? setRetryDraft : setDraft;
   const loadModels = useCallback(async (signal: AbortSignal) => {
     const result = await requestModels(settings.baseUrl, apiKey, signal);
     if (result.ok && !signal.aborted) setCatalog({ endpoint: settings.baseUrl, value: result.catalog });
     return result;
   }, [settings.baseUrl, apiKey]);
-  const loadProviders = useCallback((model: string, signal: AbortSignal) => requestModelProviders(settings.baseUrl, model, signal), [settings.baseUrl]);
+  const loadProviders = useCallback((model: string, signal: AbortSignal) => requestModelProviders(settings.baseUrl, model, signal, apiKey), [settings.baseUrl, apiKey]);
   const { request: scrollReading, resume: followLatest, handlers: scrollHandlers } = useReadingScroll(scrollerRef, presentation.autoScroll, reduced);
 
   useEffect(() => {
@@ -331,17 +338,14 @@ export default function App() {
     packagingRef.current?.abort();
     packagingRef.current = null;
     setPackaging(null);
-    setDraft('');
+    composerRef.current?.resetForStory();
     setPlayerRolls([]);
-    setRollerOpen(false);
     setSheetDestination(undefined);
-    setRetryDraft('');
-    setComposerMode('message');
     setPendingReply(null);
     setRevealing(null);
     setLastSent(null);
     setError(null);
-    setPanel((p) => (p === 'stories' || p === 'settings' ? p : null));
+    setPanel((p) => (p === 'stories' || p === 'settings' || p === 'studio' ? p : null));
     setStale(null);
     setKeepMine(false);
     setKeptAs(null);
@@ -355,24 +359,12 @@ export default function App() {
     if (!open) setSceneMode(false);
   }, [open]);
   useEffect(() => {
-    if (!commandsOpen) return;
-    // The quick-command list closes on a tap elsewhere or Escape, like any other popover.
-    const outside = (e: PointerEvent) => {
-      const el = e.target as Element | null;
-      if (!el?.closest('.command-list, [aria-controls="command-list"]')) setCommandsOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setCommandsOpen(false); };
-    document.addEventListener('pointerdown', outside);
-    document.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', onKey); };
-  }, [commandsOpen]);
-  useEffect(() => {
     if (!sceneMode) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setSceneMode(false);
     };
     const onResize = () => {
-      if (window.innerWidth >= 900) setSceneMode(false);
+      if (window.innerWidth >= 900 && !theaterMode) setSceneMode(false);
     };
     // Back leaves scene mode instead of the app; other exits drop our history entry.
     let popped = false;
@@ -387,7 +379,7 @@ export default function App() {
       window.removeEventListener('popstate', onPop);
       if (!popped && (window.history.state as { sceneView?: boolean } | null)?.sceneView) window.history.back();
     };
-  }, [sceneMode]);
+  }, [sceneMode, theaterMode]);
   useEffect(() => saveSettings(localStorage, settings), [settings]);
   useEffect(() => {
     document.documentElement.dataset.motion = settings.motion;
@@ -397,8 +389,6 @@ export default function App() {
   }, [story.turns.length, busy, scrollReading]);
   useEffect(() => {
     setRevealing(null);
-    setComposerMode('message');
-    setRetryDraft('');
     followLatest();
   }, [story.id, followLatest]);
   useEffect(() => {
@@ -422,10 +412,6 @@ export default function App() {
       window.removeEventListener('resize', resize);
     };
   }, []);
-  useEffect(() => {
-    const input = draftRef.current;
-    if (input) { input.style.height = 'auto'; input.style.height = `${expandedInput ? 220 : Math.min(110, input.scrollHeight)}px`; }
-  }, [composerText, story.id, expandedInput]);
 
   const setSettings = useCallback((s: Settings) => {
     setSettingsState((prev) => {
@@ -594,7 +580,7 @@ export default function App() {
     prevBodies.current.set(base.id, res.lastBody);
     setPendingReply(null);
     if (res.turn.media?.status === 'error') toast.push(res.turn.media.message, 'error');
-    if (submittedDraft !== null && (label === 'Turn' || label === 'OOC')) setDraft((current) => current.trim() === submittedDraft.trim() ? '' : current);
+    if (submittedDraft !== null && (label === 'Turn' || label === 'OOC')) composerRef.current?.clearIfMatches(submittedDraft);
     setStatus('The narrator replied.');
   };
 
@@ -703,29 +689,6 @@ export default function App() {
     return canRetryFrom(story, i);
   };
 
-  const send = () => {
-    const text = composerText.trim();
-    if (!text || busy) return;
-    if (composerMode === 'retry') {
-      actionsFor(story.turns.length - 1).retry(text);
-      setComposerMode('message');
-      setRetryDraft('');
-    } else void run(text);
-    setCommandsOpen(false);
-  };
-  const sendOoc = () => {
-    if (busyRef.current || composerMode !== 'message') return;
-    const text = oocInput(draft);
-    if (text) void run(text, story, 'OOC', draft);
-  };
-  const wrapDraft = (before: string, after = before) => {
-    const input = draftRef.current;
-    const start = input?.selectionStart ?? composerText.length;
-    const end = input?.selectionEnd ?? start;
-    setComposerText(composerText.slice(0, start) + before + composerText.slice(start, end) + after + composerText.slice(end));
-    requestAnimationFrame(() => { input?.focus(); input?.setSelectionRange(start + before.length, end + before.length); });
-    setCommandsOpen(false);
-  };
   const last = story.turns[story.turns.length - 1];
   const undoable = canUndo(story);
 
@@ -740,7 +703,7 @@ export default function App() {
     const prev = undoLast(story);
     if (!prev) return;
     replaceStory(prev);
-    setDraft(last.input);
+    composerRef.current?.setDraft(last.input);
     setStatus('Last turn undone; its input is back in the box.');
   };
   /** Packages blocks oldest first. Runs beside the composer; the freeze waits for any turn in flight. */
@@ -792,8 +755,8 @@ export default function App() {
         const spent = frozen.frozen.reduce((sum, c) => sum + (usdOf(c.usage) ?? 0), 0);
         const known = frozen.frozen.every((c) => usdOf(c.usage) !== null);
         toast.push(frozen.frozen.length === 1
-          ? `${last.title} packaged · turns ${last.fromTurn + 1}–${last.toTurn}${known ? ` · ${fmtSA(spent)}` : ''}`
-          : `${frozen.frozen.length} chapters packaged · turns ${frozen.frozen[0]!.fromTurn + 1}–${last.toTurn}${known ? ` · ${fmtSA(spent)}` : ''}`, 'ok');
+          ? `${last.title} packaged · turns ${last.fromTurn + 1}–${last.toTurn}${known ? ` · ${fmtUsd(spent)}` : ''}`
+          : `${frozen.frozen.length} chapters packaged · turns ${frozen.frozen[0]!.fromTurn + 1}–${last.toTurn}${known ? ` · ${fmtUsd(spent)}` : ''}`, 'ok');
       }
       setPkg(message ? { storyId: base.id, error: message, paused: auto } : null);
     } else {
@@ -825,6 +788,8 @@ export default function App() {
   };
   const clearData = async () => {
     abortRef.current?.abort();
+    masterVault.clearLocal();
+    await characterLibrary.clearLocal();
     const r = await vault.clearDevice();
     localStorage.removeItem(SETTINGS_KEY);
     setApiKey('');
@@ -845,6 +810,20 @@ export default function App() {
       return;
     }
     setVaultNotice(null);
+  };
+  const lockAllVault = async () => {
+    abortRef.current?.abort();
+    if (labRef.current.open) await labCtl.close();
+    if (snapRef.current.open) {
+      const r = await controller.lock();
+      if (!r.ok) {
+        setStale(`The open story could not be saved before locking the vault. ${r.message}`);
+        return;
+      }
+    }
+    masterVault.lock();
+    characterLibrary.lock();
+    setVaultNotice('Master Vault and all stories locked.');
   };
   const reloadNewer = async () => {
     abortRef.current?.abort();
@@ -910,9 +889,10 @@ export default function App() {
   const activePreview = pendingReply?.storyId === story.id ? pendingReply : null;
   const displayedTurns = activePreview ? [...story.turns.slice(0, activePreview.index), activePreview.turn] : story.turns;
   const openModels = (target: 'narration' | 'media' | 'summary') => { setModelTarget(target); setModelsReturnPanel(target === 'media' ? 'visuals' : target === 'summary' ? 'memory' : panel); setPanel('models'); };
-  const selectModel = (id: string, model?: ModelDescriptor) => {
+  const selectModel = (id: string, model?: ModelDescriptor, provider?: ProviderChoice) => {
     if (modelTarget === 'summary') {
-      setMemory({ model: id, provider: undefined, reasoning: model ? reasoningProfile(model, settings.baseUrl) : undefined });
+      const current = memoryOf(story);
+      setMemory({ model: id, provider, reasoning: current.model === id ? current.reasoning : model ? reasoningProfile(model, settings.baseUrl) : undefined });
       setPanel(modelsReturnPanel);
       return;
     }
@@ -920,8 +900,9 @@ export default function App() {
       const play = s.play ?? defaultPlay();
       const inheritsMedia = !play.media.model;
       return { ...s, play: modelTarget === 'media'
-        ? { ...play, media: { ...play.media, model: id, provider: undefined } }
-        : { ...play, model: id, provider: undefined, media: inheritsMedia ? { ...play.media, provider: undefined } : play.media, reasoning: model ? reasoningProfile(model, settings.baseUrl) : undefined } };
+        ? { ...play, media: { ...play.media, model: id, provider } }
+        : { ...play, model: id, provider, media: inheritsMedia && id !== (play.model || settings.model) ? { ...play.media, provider: undefined } : play.media,
+          reasoning: (play.model || settings.model) === id ? play.reasoning ?? (!play.model ? settings.reasoning : undefined) : model ? reasoningProfile(model, settings.baseUrl) : undefined } };
     });
     setPanel(modelsReturnPanel);
   };
@@ -932,8 +913,32 @@ export default function App() {
     setGalleryFocus(story.scene.foreground);
     setPanel('gallery');
   };
-  const panelTitle = panel === 'sheets' ? 'Sheets' : panel === 'stories' ? 'Stories' : panel === 'models' ? 'Models' : panel === 'inspector' ? 'Request inspector' : open ? 'Story settings' : 'Connection';
-  const connection = <SettingsPanel updatesCard={<UpdatesCard rc={releases} version={appVersion} />} settings={settings} setSettings={setSettings} apiKey={apiKey} setApiKey={setApiKey} serverKey={serverKey} setServerKey={setServerKey} openRouterKey={openRouterKey} customKeyUrl={customKeyUrl} setCustomKeyUrl={setCustomKeyUrl} setOpenRouterKey={setOpenRouterKey} balance={balance} onRefreshBalance={() => refreshBalance(true)} openRouterManagementKey={openRouterManagementKey} setOpenRouterManagementKey={setOpenRouterManagementKey} orBalance={orBalance} onRefreshOrBalance={() => refreshOrBalance(true)} onManagementKeyChanged={() => setMgmtRevision((n) => n + 1)} clearData={clearData} sync={syncView} onSyncNow={() => void controller.sync()} onLogout={() => void signOut()} loadModels={loadModels} loadProviders={loadProviders} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} />;
+  const panelTitle = panel === 'studio' ? 'Story Studio' : panel === 'sheets' ? 'Sheets' : panel === 'stories' ? 'Stories' : panel === 'models' ? 'Models' : panel === 'inspector' ? 'Request inspector' : open ? 'Story settings' : 'Connection';
+  const connection = <SettingsPanel updatesCard={<UpdatesCard rc={releases} version={appVersion} />} settings={settings} setSettings={setSettings} apiKey={apiKey} setApiKey={setApiKey} serverKey={serverKey} setServerKey={setServerKey} openRouterKey={openRouterKey} customKeyUrl={customKeyUrl} setCustomKeyUrl={setCustomKeyUrl} setOpenRouterKey={setOpenRouterKey} balance={balance} onRefreshBalance={() => refreshBalance(true)} openRouterManagementKey={openRouterManagementKey} setOpenRouterManagementKey={setOpenRouterManagementKey} orBalance={orBalance} onRefreshOrBalance={() => refreshOrBalance(true)} onManagementKeyChanged={() => setMgmtRevision((n) => n + 1)} clearData={clearData} sync={syncView} onSyncNow={() => { void controller.sync(); void masterVault.sync(); }} onLogout={() => void signOut()} loadModels={loadModels} loadProviders={loadProviders} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} />;
+  const studioPanel = (
+    <StoryStudio
+      settings={settings}
+      apiKey={apiKey}
+      hasKey={keyReady(settings.baseUrl.trim())}
+      defaultPlayStyle={settings.playStyle ?? DEFAULT_PLAY_STYLE}
+      masterUnlocked={masterSnap.unlocked}
+      disabled={!snap.secure || busy}
+      onClose={() => setPanel(null)}
+      onCreate={async (builtStory, vaultMedia, manualPw, recovery) => {
+        if (labRef.current.open) await labCtl.close();
+        const autoMaster = manualPw === null && masterSnap.unlocked;
+        const password = autoMaster ? generateStorySecret() : (manualPw ?? '');
+        const r = await vault.create({ story: builtStory, media: vaultMedia, password, recovery: autoMaster ? false : recovery, open: true });
+        if (!r.ok) return r.message;
+        if (autoMaster) {
+          try { await masterVault.putStorySecret(r.value.id, password, 'password'); } catch { /* non-fatal */ }
+        }
+        setPanel(null);
+        if (r.value.recoveryKey) setRecoveryShown({ key: r.value.recoveryKey, label: `It unlocks “${builtStory.title}”.` });
+        return null;
+      }}
+    />
+  );
   const storiesProps = { snap, controller: vault, endpoint: settings.baseUrl,
     buildStory: (title: string, premise: string, opening: string, media: boolean, style?: PlayStyle, protagonist?: string) => blankStory(title, premise, opening, media, settings.baseUrl, style ?? settings.playStyle ?? DEFAULT_PLAY_STYLE, protagonist),
     playStyle: settings.playStyle ?? DEFAULT_PLAY_STYLE,
@@ -941,6 +946,8 @@ export default function App() {
       <UpdateNotice rc={releases} />
       {setup === 'pending' && reachable && !serverKey && !openRouterKey && !customKeyUrl && <ConnectWizard settings={settings} setSettings={setSettings} setApiKey={setApiKey} onSavedKey={() => void refreshHealth()} onDone={finishSetup} />}
     </>,
+    onOpenStudio: () => setPanel('studio'),
+    onLockVault: lockAllVault,
     onOpened: () => { if (labRef.current.open) void labCtl.close(); setPanel(null); }, onOpenLab: async (id: string) => {
     if (snap.open) {
       abortRef.current?.abort();
@@ -951,14 +958,19 @@ export default function App() {
     if (r.ok) setPanel(null); else toast.push(`The lab story could not be opened — ${r.message}`, 'error');
   }, showRecoveryKey: (key: string, label: string) => setRecoveryShown({ key, label }), busy };
   const history = <StoriesPanel {...storiesProps} />;
-  const body = panel === 'models'
-    ? <ModelPicker selected={modelTarget === 'summary' ? memoryOf(story).model : modelTarget === 'media' ? story.play?.media.model || story.play?.model || settings.model : story.play?.model || settings.model} load={loadModels} onSelect={selectModel} onClose={() => setPanel(modelsReturnPanel)} />
+  const body = panel === 'studio' ? studioPanel
+    : panel === 'models'
+    ? <ModelPicker key={settings.baseUrl} endpoint={settings.baseUrl} loadProviders={loadProviders}
+        provider={modelTarget === 'summary' ? memoryOf(story).provider : modelTarget === 'media' ? story.play?.media.provider : story.play?.provider === null ? null : story.play?.provider ?? (!story.play?.model ? settings.provider : undefined)}
+        limits={{ maxTokens: Number(modelTarget === 'summary' ? memoryOf(story).maxTokens : modelTarget === 'media' ? story.play?.media.maxOutputTokens : story.play?.maxTokens || settings.maxTokens) || null,
+          effort: modelTarget === 'summary' ? memoryOf(story).reasoning?.effort ?? '' : modelTarget === 'media' ? '' : story.play?.reasoning?.effort ?? '' }}
+        selected={modelTarget === 'summary' ? memoryOf(story).model : modelTarget === 'media' ? story.play?.media.model || story.play?.model || settings.model : story.play?.model || settings.model} load={loadModels} onSelect={selectModel} onClose={() => setPanel(modelsReturnPanel)} />
     : panel === 'stories' ? history : panel === 'inspector'
-    ? <InspectorPanel story={story} settings={settings} hasKey={keyReady(settings.baseUrl.trim())} draft={draft} playerRolls={diceSettings ? playerRolls : undefined} lastSent={lastSent} session={session} prevBody={prevBodies.current.get(story.id) ?? null} />
+    ? <InspectorPanel story={story} settings={settings} hasKey={keyReady(settings.baseUrl.trim())} draft={composerRef.current?.getDraft() ?? ''} playerRolls={diceSettings ? playerRolls : undefined} lastSent={lastSent} session={session} prevBody={prevBodies.current.get(story.id) ?? null} />
     : panel === 'sheets' && open ? <SheetsPanel story={story} initial={sheetDestination} apply={(edit) => savePlayerEdit(applyPlayerSheetEdit(story, edit))} />
     : !open ? connection : <StorySettings
       key={panel}
-      story={story} update={updateStory} settings={settings} setSettings={setSettings} initial={panel ?? undefined} onOpenSheets={() => openSheets()}
+      story={story} update={updateStory} settings={settings} setSettings={setSettings} initial={panel ?? undefined} onOpenSheets={(where) => openSheets(where)}
       loadModels={loadModels} loadProviders={loadProviders} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} onBrowseModels={openModels} onInspect={() => setPanel('inspector')} onUndo={undo} onEditLast={editLast} undoable={!busy && undoable}
       panels={{
         cast: <CastWing story={story} update={updateStory} onRemove={removeCharacter} onSheet={openSheets} onPresence={(id, present) => {
@@ -979,24 +991,112 @@ export default function App() {
   if (auth === 'login') return <LoginScreen onSignedIn={() => void refreshHealth()} />;
 
   if (!open) {
+    const createStoryFromCreator = async (builtStory: Story, vaultMedia: import('./core/vaultEnvelope.ts').VaultMediaItem[], manualPw: string | null, recovery: boolean) => {
+      if (labRef.current.open) await labCtl.close();
+      const autoMaster = manualPw === null && masterSnap.unlocked;
+      const password = autoMaster ? generateStorySecret() : (manualPw ?? '');
+      const r = await vault.create({ story: builtStory, media: vaultMedia, password, recovery: autoMaster ? false : recovery, open: true });
+      if (!r.ok) return r.message;
+      if (autoMaster) {
+        try { await masterVault.putStorySecret(r.value.id, password, 'password'); } catch { /* non-fatal */ }
+      }
+      setPanel(null);
+      setHomeTab('library');
+      if (r.value.recoveryKey) setRecoveryShown({ key: r.value.recoveryKey, label: `It unlocks “${builtStory.title}”.` });
+      return null;
+    };
+    const navItems: { id: HomeTab; label: string; shortLabel: string; icon: 'story' | 'users' | 'studio' | 'models' }[] = [
+      { id: 'library', label: 'Library', shortLabel: 'Library', icon: 'story' },
+      { id: 'characters', label: 'Characters', shortLabel: 'Chars', icon: 'users' },
+      { id: 'create', label: 'Create Storyline', shortLabel: 'Create', icon: 'studio' },
+      { id: 'models', label: 'Models', shortLabel: 'Models', icon: 'models' },
+    ];
     return (
-      <div className="app">
-        <header className="bar">
-          <h1>SillyNexus</h1>
-          {balance.enabled && <BalancePill state={balance} onRefresh={() => refreshBalance(true)} />}
-          {orBalance.enabled && <BalancePill state={orBalance} openRouter onRefresh={() => refreshOrBalance(true)} />}
-          <nav className="tabs" aria-label="Panels">
-            <button type="button" className="tab" aria-haspopup="dialog" aria-expanded={panel === 'settings'} onClick={() => setPanel('settings')}>Settings</button>
+      <div className="app app-shell-home">
+        <header className="bar home-bar">
+          <button type="button" className="brand-btn" onClick={() => setHomeTab('library')}>
+            <span className="brand-mark" aria-hidden="true">✦</span>
+            <h1>SillyNexus</h1>
+          </button>
+          <nav className="primary-nav" aria-label="Workspace">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                aria-current={homeTab === item.id ? 'page' : undefined}
+                onClick={() => setHomeTab(item.id)}
+              >
+                <Icon kind={item.icon} size={16} />
+                <span>{item.label}</span>
+              </button>
+            ))}
           </nav>
+          <div className="bar-right">
+            {balance.enabled && <BalancePill state={balance} onRefresh={() => refreshBalance(true)} />}
+            {orBalance.enabled && <BalancePill state={orBalance} openRouter onRefresh={() => refreshOrBalance(true)} />}
+            <nav className="tabs" aria-label="Panels">
+              <button type="button" className="tab" aria-haspopup="dialog" aria-expanded={panel === 'settings'} onClick={() => setPanel('settings')}>Settings</button>
+            </nav>
+          </div>
         </header>
         {updateReady && <UpdateBanner busy={busy} beforeReload={() => controller.flush()} />}
-        <main className="welcome">
-          {vaultNotice && <p className="note" role="status">{vaultNotice}</p>}
-          <StoriesPanel {...storiesProps} />
-        </main>
+        <div className="home-main">
+          {homeTab === 'library' && (
+            <main className="welcome">
+              {vaultNotice && <p className="note" role="status">{vaultNotice}</p>}
+              <StoriesPanel {...storiesProps} />
+            </main>
+          )}
+          {homeTab === 'characters' && (
+            <main>
+              <CharacterLibraryPage
+                secure={snap.secure}
+                remoteOn={snap.remote === 'on'}
+                busy={busy}
+                onLockVault={lockAllVault}
+                showRecoveryKey={(key, label) => setRecoveryShown({ key, label })}
+              />
+            </main>
+          )}
+          {homeTab === 'create' && (
+            <main>
+              <StorylineCreator
+                settings={settings}
+                apiKey={apiKey}
+                hasKey={keyReady(settings.baseUrl.trim())}
+                defaultPlayStyle={settings.playStyle ?? DEFAULT_PLAY_STYLE}
+                masterUnlocked={masterSnap.unlocked}
+                remoteOn={snap.remote === 'on'}
+                disabled={!snap.secure || busy}
+                onCreate={createStoryFromCreator}
+                onCancel={() => setHomeTab('library')}
+              />
+            </main>
+          )}
+          {homeTab === 'models' && (
+            <HomeModels settings={settings} apiKey={apiKey} apply={next => {
+              if (next.baseUrl !== settings.baseUrl) setApiKey('');
+              setSettings(next);
+              toast.push(`Default: ${next.model} · ${next.provider?.name ?? 'Auto'}${next.provider?.serviceTier ? ` · ${next.provider.serviceTier}` : ''}`, 'ok');
+            }} />
+          )}
+        </div>
+        <nav className="mobile-nav" aria-label="Mobile workspace navigation">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              aria-current={homeTab === item.id ? 'page' : undefined}
+              onClick={() => setHomeTab(item.id)}
+            >
+              <Icon kind={item.icon} size={20} />
+              <span>{item.shortLabel}</span>
+            </button>
+          ))}
+        </nav>
         <div className="sr" role="status" aria-live="polite">{status}</div>
-        {panel === 'settings' && (
-          <Drawer title={panelTitle} onClose={() => setPanel(null)}>
+        {(panel === 'settings' || panel === 'studio') && (
+          <Drawer title={panelTitle} wide={panel === 'studio'} onClose={() => setPanel(null)}>
             {body}
           </Drawer>
         )}
@@ -1008,7 +1108,12 @@ export default function App() {
   }
 
   return (
-    <div className="app reader" style={{ '--reading-font': `${presentation.fontSize}px`, '--compact-scale': presentation.compactTextScale / 100, '--scene-opacity': presentation.backgroundOpacity / 100, '--text-backdrop': presentation.phoneTextBackdrop / 100 } as CSSProperties}>
+    <div
+      className="app reader"
+      data-layout={presentation.layout ?? 'reader'}
+      data-focus-header={presentation.focusHeader ? 'on' : undefined}
+      style={{ '--reading-font': `${presentation.fontSize}px`, '--compact-scale': presentation.compactTextScale / 100, '--scene-opacity': presentation.backgroundOpacity / 100, '--text-backdrop': presentation.phoneTextBackdrop / 100 } as CSSProperties}
+    >
       <a className="skip" href="#draft">Skip to the director input</a>
       <header className="bar reader-bar">
         <button type="button" className="ghost library-back" aria-label="Open stories" title="Stories" disabled={busy} onClick={() => { if (labOpen) void labCtl.close(); setPanel('stories'); }}>‹</button>
@@ -1017,6 +1122,15 @@ export default function App() {
         <HeaderMeter story={story} session={session} balance={balance.enabled ? balance : null} orBalance={orBalance.enabled ? orBalance : null} onOpen={() => { setPanel('inspector'); refreshBalance(); refreshOrBalance(); }} />
         <SaveIndicator save={open.save} onRetry={() => void store().flush()} />
         {!labOpen && <button type="button" className="ghost lock-open" aria-label="Lock story" title="Lock story" disabled={busy} onClick={() => void lockStory()}><span aria-hidden="true">🔒</span><span className="lock-text"> Lock</span></button>}
+        <button
+          type="button"
+          className="ghost layout-toggle"
+          aria-pressed={theaterMode}
+          title={theaterMode ? 'Switch to classic reader' : 'Switch to Theater VN mode'}
+          onClick={() => setSettings({ ...settings, presentation: { ...presentation, layout: theaterMode ? 'reader' : 'theater' } })}
+        >
+          <Icon kind="theater" /><span className="btn-label">{theaterMode ? 'Theater' : 'Reader'}</span>
+        </button>
         <button ref={sceneBtnRef} type="button" className="ghost scene-open" aria-pressed={sceneMode} title={sceneMode ? 'Show story' : 'View scene'} onClick={() => { setSceneMode((v) => !v); sceneBtnRef.current?.focus(); }}>
           <Icon kind={sceneMode ? 'story' : 'scene'} /><span className="btn-label">{sceneMode ? 'Show story' : 'View scene'}</span>
         </button>
@@ -1086,57 +1200,35 @@ export default function App() {
             )}
             </div>
           </div>
-          <div className={`director${expandedInput ? ' expanded' : ''}`} inert={sceneMode}>
-            {error && <p className="warn" role="alert">{error}</p>}
-            {blockedTurn && <p className="warn" role="alert">The turn template has no {'{{input}}'} placeholder. Fix it in Settings → Overview → Custom prompts.</p>}
-            <div className="composer-toolbar" role="toolbar" aria-label="Story shortcuts">
-              <button type="button" className="ghost composer-settings" aria-label="Story settings" title="Story settings" disabled={busy} onClick={() => setPanel('menu')}>⚒</button>
-              {sheetsOn && <button type="button" className="ghost" disabled={busy} onClick={() => openSheets()}>Sheets</button>}
-              {diceSettings && <button type="button" className="ghost" disabled={busy || composerMode !== 'message'} aria-expanded={rollerOpen && composerMode === 'message'} onClick={() => setRollerOpen(!rollerOpen)}>Roll dice</button>}
-              <button type="button" className="ghost" disabled={busy || blockedTurn || !last || composerMode !== 'message'} title="Start a new turn and let the narrator choose what your protagonist does next" onClick={() => void run('', story, 'Continue', null)}><span aria-hidden="true">✦</span> Continue</button>
-              <button type="button" className="ghost" disabled={busy || !retryableAt(story.turns.length - 1)} aria-pressed={composerMode === 'retry'} onClick={() => { setComposerMode(composerMode === 'retry' ? 'message' : 'retry'); setRetryDraft(''); requestAnimationFrame(() => draftRef.current?.focus()); }}><span aria-hidden="true">↻</span> Retry +</button>
-              <button type="button" className="ghost" disabled={busy || !draft.trim() || composerMode !== 'message'} title="Send the current draft as [OOC: your direction]" onClick={sendOoc}>OOC</button>
-              <button type="button" className="ghost" disabled={busy || !last || story.turns.length <= liveFrom(story) || (last.kind === 'action' && !last.narration)} title="Delete the latest reply after confirmation; your input stays" aria-label="Erase last message" onClick={() => actionsFor(story.turns.length - 1).deleteOnly()}><span aria-hidden="true">⌫</span> Erase</button>
-              <span className="toolbar-divider" aria-hidden="true" />
-              <button type="button" className="format-button" aria-label="Insert quoted dialogue" title="Dialogue" disabled={busy} onClick={() => wrapDraft('"')}>❞</button>
-              <button type="button" className="format-button" aria-label="Insert emphasis" title="Emphasis" disabled={busy} onClick={() => wrapDraft('*')}>✳</button>
-              <button type="button" className="format-button" aria-label="Quick commands" aria-expanded={commandsOpen} aria-controls="command-list" title="Commands" disabled={busy} onClick={() => setCommandsOpen(!commandsOpen)}>/</button>
-              <button type="button" className="format-button" aria-label={expandedInput ? 'Collapse input' : 'Expand input'} aria-pressed={expandedInput} title={expandedInput ? 'Collapse input' : 'Expand input'} onClick={() => setExpandedInput(!expandedInput)}>⤢</button>
-              <div className="composer-meta"><span>RP · narrator only</span><span>Visuals {story.play?.media.enabled ? 'on' : 'off'}</span></div>
-            </div>
-            {commandsOpen && <div className="command-list" id="command-list">
-              <button type="button" onClick={() => { setGalleryFocus(undefined); setPanel('gallery'); setCommandsOpen(false); }}>Gallery</button>
-              <button type="button" onClick={() => { setPanel('memory'); setCommandsOpen(false); }}>Chapters and memory</button>
-              <button type="button" onClick={() => { setPanel('inspector'); setCommandsOpen(false); }}>Inspect request</button>
-              <button type="button" disabled={!draft.trim() || composerMode !== 'message'} onClick={() => { sendOoc(); setCommandsOpen(false); }}>Send OOC direction</button>
-            </div>}
-            {diceSettings && composerMode === 'message' && <DiceRoller settings={diceSettings} rolls={playerRolls} onChange={setPlayerRolls} disabled={busy} open={rollerOpen} onClose={() => setRollerOpen(false)} />}
-            {composerMode === 'retry' && <div className="retry-banner"><span>Retry the last reply with your guidance. Your ordinary draft is kept.</span><button type="button" className="ghost" onClick={() => setComposerMode('message')}>Cancel</button></div>}
-            <label className="sr" htmlFor="draft">{composerMode === 'retry' ? 'Guidance for retry' : 'What do you do, or what happens next?'}</label>
-            <div className="composer-surface">
-            <div className="composer-line">
-            <textarea
-              id="draft"
-              ref={draftRef}
-              rows={1}
-              value={composerText}
-              placeholder={composerMode === 'retry' ? 'How should this version differ?' : composerPlaceholder(story.play?.protagonistControl ?? 'directed')}
-              onChange={(e) => setComposerText(e.target.value)}
-              onKeyDown={(e) => { if (!e.nativeEvent.isComposing && e.key === 'Enter' && (e.ctrlKey || e.metaKey || (presentation.sendOnEnter && !e.shiftKey))) { e.preventDefault(); send(); } }}
-            />
-            <div className="send-area">{busy
-              ? <button type="button" className="danger send-button" onClick={() => abortRef.current?.abort()} aria-label="Stop request">■</button>
-              : <button type="button" className="send-button" onClick={send} disabled={!composerText.trim() || blockedTurn} aria-label={composerMode === 'retry' ? 'Generate guided retry' : 'Send message'} title="Send (Ctrl+Enter)">➤</button>}
-              <span className="send-hint">Ctrl + Enter</span>
-            </div>
-            </div>
-            </div>
-          </div>
+          <Composer
+            ref={composerRef}
+            story={story}
+            presentation={presentation}
+            busy={busy}
+            blockedTurn={blockedTurn}
+            sceneMode={sceneMode}
+            error={error}
+            retryableLast={retryableAt(story.turns.length - 1)}
+            diceSettings={diceSettings}
+            playerRolls={playerRolls}
+            setPlayerRolls={setPlayerRolls}
+            onSend={(text) => void run(text)}
+            onSendOoc={(oocText, rawDraft) => void run(oocText, story, 'OOC', rawDraft)}
+            onContinue={() => void run('', story, 'Continue', null)}
+            onRetryGuided={(guidance) => actionsFor(story.turns.length - 1).retry(guidance)}
+            onEraseLast={() => actionsFor(story.turns.length - 1).deleteOnly()}
+            onStop={() => abortRef.current?.abort()}
+            onOpenMenu={() => setPanel('menu')}
+            onOpenSheets={openSheets}
+            onOpenGallery={() => { setGalleryFocus(undefined); setPanel('gallery'); }}
+            onOpenMemory={() => setPanel('memory')}
+            onOpenInspector={() => setPanel('inspector')}
+          />
         </section>
       </main>
       <div className="sr" role="status" aria-live="polite">{status}</div>
       {panel && (
-        <Drawer title={panelTitle} wide={panel === 'inspector'} catalogue={panel === 'models'} onClose={() => setPanel(panel === 'models' ? modelsReturnPanel : null)}>
+        <Drawer title={panelTitle} wide={panel === 'inspector' || panel === 'studio'} catalogue={panel === 'models'} onClose={() => setPanel(panel === 'models' ? modelsReturnPanel : null)}>
           {body}
         </Drawer>
       )}

@@ -61,6 +61,7 @@ for (const [name, viewport] of [
       await expect(list.getByRole('article')).toHaveCount(1);
       await page.getByRole('searchbox', { name: 'Search models', exact: true }).press('ArrowDown');
       await page.getByRole('searchbox', { name: 'Search models', exact: true }).press('Enter');
+      await page.getByRole('region', { name: 'Model provider selection' }).getByRole('button', { name: /^Auto ·/ }).click();
       await expect(page.getByRole('button', { name: /synthetic-cheap.*Browse models/ })).toBeVisible();
       await page.getByRole('tab', { name: 'Visuals', exact: true }).click();
       await page.getByRole('button', { name: /Choose the media picker model/ }).click();

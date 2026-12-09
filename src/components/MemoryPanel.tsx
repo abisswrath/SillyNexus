@@ -5,11 +5,12 @@ import { COMPRESSION_LEVELS } from '../core/types.ts';
 import { COMPRESSION_LABELS, RESERVED_TURNS } from '../core/defaults.ts';
 import { blockLabel, clampChapterTurns, historyLimitWarning, maxWordsFor, memoryOf, planBlocks, summaryModel, summaryModelCost } from '../core/chapters.ts';
 import type { Block } from '../core/chapters.ts';
-import { fmtSA, usdOf } from '../core/spend.ts';
+import { fmtUsd, usdOf } from '../core/spend.ts';
 import { Field } from './common.tsx';
 import { ReasoningControls } from './ReasoningControls.tsx';
 import { ProviderPicker } from './ProviderPicker.tsx';
 import type { ProviderResult } from '../core/providers.ts';
+import { ModelBadge } from './ModelBadge.tsx';
 import './MemoryPanel.css';
 
 type Update = (f: (s: Story) => Story) => void;
@@ -111,12 +112,13 @@ export function MemoryPanel({ story, update, setMemory, packaging, problem, hist
       <section className="card stack">
         <h3>Summary model</h3>
         <button type="button" className="model-card" onClick={onBrowseModels}>
+          <ModelBadge small id={m.model} />
           <b>{summaryModel(story, endpoint) || (m.model && m.model !== summaryModel(story, endpoint) ? 'Same as the narration model' : 'Choose a model')}</b>
           {cost.map((line) => <small key={line} className="mem-cost">{line}</small>)}
           <small>Each chapter is one extra request, listed in the Inspector.</small>
         </button>
         {loadProviders && (
-          <ProviderPicker label="Summary" model={m.model} endpoint={endpoint} choice={m.provider}
+          <ProviderPicker label="Summary" model={m.model} endpoint={endpoint} choice={m.provider} descriptor={model}
             onChange={(provider) => setMemory({ provider: provider ?? undefined })} load={loadProviders}
             limits={{ maxTokens: m.maxTokens.trim() === '' ? null : Number(m.maxTokens), effort: m.reasoning?.effort ?? '' }} />
         )}
@@ -135,7 +137,7 @@ export function MemoryPanel({ story, update, setMemory, packaging, problem, hist
               <details key={c.id} className="card chapter" open={i === lastIdx}>
                 <summary>
                   <strong>{c.title}</strong> <span className="hint">turns {c.fromTurn + 1}–{c.toTurn}</span>
-                  <span className="hint mem-meta">{[c.level ? COMPRESSION_LABELS[c.level].label : null, c.model, usd !== null ? fmtSA(usd) : null, new Date(c.frozenAt).toLocaleDateString()].filter(Boolean).join(' · ')}</span>
+                  <span className="hint mem-meta">{[c.level ? COMPRESSION_LABELS[c.level].label : null, c.model, usd !== null ? fmtUsd(usd) : null, new Date(c.frozenAt).toLocaleDateString()].filter(Boolean).join(' · ')}</span>
                 </summary>
                 <div className="stack">
                   <Field label="Title"><input value={c.title} maxLength={120} onChange={(e) => update((s) => ({ ...s, chapters: s.chapters.map((x) => (x.id === c.id ? { ...x, title: e.target.value } : x)) }))} /></Field>

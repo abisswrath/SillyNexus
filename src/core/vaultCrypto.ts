@@ -3,7 +3,7 @@
 // Note: JS cannot guarantee memory zeroization; owned transient byte buffers are overwritten best-effort only.
 import { argon2id } from 'hash-wasm';
 import {
-  IV_BYTES, KDF_CREATE, KEY_BYTES, SALT_BYTES, MAX_STORY_PLAIN_BYTES, MAX_STORY_INDEX_BYTES, VAULT_FORMAT, VAULT_VERSION, VAULT_VERSION_2,
+  IV_BYTES, KDF_CREATE, KDF_LIMITS, KEY_BYTES, SALT_BYTES, MAX_STORY_PLAIN_BYTES, MAX_STORY_INDEX_BYTES, VAULT_FORMAT, VAULT_VERSION, VAULT_VERSION_2,
   MAX_MEDIA_COUNT_V2, MAX_MEDIA_ITEM_BYTES, MAX_MEDIA_TOTAL_BYTES_V2, MEDIA_BLOB_OVERHEAD, MEDIA_ID_RE, MEDIA_MAGIC,
   VaultError, assertEnvelope, b64decode, b64encode, checkItem, packMedia, serializeEnvelope, unpackMedia, validateMeta,
 } from './vaultEnvelope.ts';
@@ -97,7 +97,13 @@ async function kdfKey(kdf: PasswordKdf, password: string): Promise<CryptoKey> {
   const out = await argon2id({ password, salt, parallelism: kdf.p, iterations: kdf.t, memorySize: kdf.m, hashLength: KEY_BYTES, outputType: 'binary' });
   try { return await aesKey(out); } finally { wipe(out); }
 }
-const newKdf = (): PasswordKdf => ({ alg: 'argon2id', ...KDF_CREATE, salt: b64encode(rand(SALT_BYTES)) });
+const newKdf = (cost: { m: number; t: number; p: number } = KDF_CREATE): PasswordKdf => ({
+  alg: 'argon2id',
+  m: Math.min(KDF_LIMITS.mMax, Math.max(KDF_LIMITS.mMin, Math.trunc(cost.m))),
+  t: Math.min(KDF_LIMITS.tMax, Math.max(KDF_LIMITS.tMin, Math.trunc(cost.t))),
+  p: Math.min(KDF_LIMITS.pMax, Math.max(KDF_LIMITS.pMin, Math.trunc(cost.p))),
+  salt: b64encode(rand(SALT_BYTES)),
+});
 
 async function wrapKey(id: string, kind: SecretKind, kdf: KeyWrap['kdf'], wrapper: CryptoKey, raw: Uint8Array): Promise<KeyWrap> {
   const w = { kind, kdf };
@@ -283,6 +289,8 @@ export function rekeyMedia(text: string, media: VaultMediaItem[]): { text: strin
 export interface CreateVaultOptions {
   /** Called after each image is sealed (count only, never content). */
   onSealed?: (done: number, total: number) => void;
+  /** Optional Argon2id cost override within KDF_LIMITS (e.g. 64 MiB for Master Vault). */
+  kdf?: { m: number; t: number; p: number };
 }
 
 async function sealAllBlobs(key: CryptoKey, storyId: string, media: VaultMediaItem[], onSealed?: CreateVaultOptions['onSealed']): Promise<{ index: MediaIndex; blobs: Map<string, Uint8Array> }> {
@@ -314,7 +322,7 @@ export async function createVault(meta: VaultMeta, storyText: string, media: Vau
   const recRaw = supplied ? recovery : recovery ? rand(KEY_BYTES) : undefined;
   try {
     const key = await aesKey(raw);
-    const kdf = newKdf();
+    const kdf = newKdf(opts.kdf);
     const wraps: KeyWrap[] = [await wrapKey(m.id, 'password', kdf, await kdfKey(kdf, password), raw)];
     if (recRaw) wraps.push(await wrapKey(m.id, 'recovery', { alg: 'raw' }, await aesKey(recRaw), raw));
     const rk = rekeyMedia(storyText, media ?? []);
@@ -433,13 +441,13 @@ export async function convertToV2(envelope: VaultEnvelope, secret: string, kind:
  * Replaces the password wrap using the current password (or recovery key). Recovery wrap is retained; media ciphertext is untouched;
  * the story part is resealed with an advanced updatedAt so sync sees the change.
  */
-export async function changePassword<E extends VaultEnvelope>(envelope: E, currentSecret: string, newPassword: string, kind: SecretKind = 'password'): Promise<E> {
+export async function changePassword<E extends VaultEnvelope>(envelope: E, currentSecret: string, newPassword: string, kind: SecretKind = 'password', kdfCost?: { m: number; t: number; p: number }): Promise<E> {
   const env = assertEnvelope(envelope);
   checkPassword(newPassword);
   const raw = await unwrapRaw(env, currentSecret, kind);
   try {
     const key = await aesKey(raw);
-    const kdf = newKdf();
+    const kdf = newKdf(kdfCost);
     const pw = await wrapKey(env.story.id, 'password', kdf, await kdfKey(kdf, newPassword), raw);
     const story: VaultMeta = { ...env.story, updatedAt: Math.max(Date.now(), env.story.updatedAt + 1) };
     const wraps = env.wraps.map((w) => (w.kind === 'password' ? pw : w));

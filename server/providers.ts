@@ -1,5 +1,5 @@
-import { localKeyApplies, validateEndpoint } from '../src/core/endpoint.ts';
-import { openRouterModelParts, parseOpenRouterEndpoints, parseProviderDiscovery, providerKind } from '../src/core/providers.ts';
+import { isVenice, localKeyApplies, validateEndpoint } from '../src/core/endpoint.ts';
+import { openRouterModelParts, parseOpenRouterEndpoints, parseProviderDiscovery, parseVeniceMetrics, providerKind } from '../src/core/providers.ts';
 import type { ProviderErrorCode, ProviderResult } from '../src/core/providers.ts';
 
 export const MAX_PROVIDER_BYTES = 2 * 1024 * 1024;
@@ -14,25 +14,31 @@ export interface ProviderLoadOptions {
   serverKeyHosts?: readonly string[];
   timeoutMs?: number;
   maxBytes?: number;
+  /** Regular OpenRouter inference key only; authenticated endpoint metrics are not public. */
+  openRouterApiKey?: string;
 }
 
 const fail = (code: ProviderErrorCode, message: string): ProviderResult => ({ ok: false, code, message });
 
 /**
- * One-shot read of the public provider list (NanoGPT) or endpoint list (OpenRouter) for a model. Sends no credentials,
- * never follows redirects, caps size and time. Only NanoGPT and OpenRouter connections are accepted.
+ * Read from fixed metadata origins only. Only OpenRouter's own origin can receive an inference key.
+ * Venice exposes model-level metrics, not selectable providers.
  */
 export async function loadModelProviders(baseUrl: string, model: string, options: ProviderLoadOptions = {}, signal?: AbortSignal): Promise<ProviderResult> {
   const ep = validateEndpoint(baseUrl);
   if (!ep.ok) return fail('invalid_endpoint', ep.reason);
   const nano = options.serverKeyHosts ? localKeyApplies(ep.url, options.serverKeyHosts, false) : providerKind(ep.url) === 'nanogpt';
   const router = !nano && providerKind(ep.url) === 'openrouter';
-  if (!nano && !router) return fail('not_nanogpt', 'Provider selection is available only on a NanoGPT or OpenRouter connection.');
-  const label = router ? 'OpenRouter' : 'NanoGPT';
+  const venice = isVenice(ep.url);
+  if (!nano && !router && !venice) return fail('not_nanogpt', 'This connection does not publish routing metadata in a supported format.');
+  const label = router ? 'OpenRouter' : venice ? 'Venice' : 'NanoGPT';
   const id = model.trim();
   if (!id || id.length > 200) return fail('invalid_endpoint', 'A model ID is required.');
   let url: string;
-  if (router) {
+  if (venice) {
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,159}$/.test(id)) return fail('not_found', 'Venice does not publish metrics for this ID.');
+    url = `${options.origin ?? 'https://metrics.venice.ai'}/v1/models/${encodeURIComponent(id)}.json`;
+  } else if (router) {
     const parts = openRouterModelParts(id);
     if (!parts) return fail('invalid_endpoint', 'OpenRouter models are named author/model.');
     url = `${options.origin ?? OPENROUTER_API_ORIGIN}/api/v1/models/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1])}/endpoints`;
@@ -45,7 +51,12 @@ export async function loadModelProviders(baseUrl: string, model: string, options
   if (signal?.aborted) onAbort();
   signal?.addEventListener('abort', onAbort, { once: true });
   try {
-    const up = await fetch(url, { method: 'GET', headers: { accept: 'application/json' }, redirect: 'manual', signal: ac.signal });
+    const headers: Record<string, string> = { accept: 'application/json' };
+    if (router && options.openRouterApiKey && new URL(ep.url).origin === OPENROUTER_API_ORIGIN && new URL(url).origin === OPENROUTER_API_ORIGIN) {
+      if (!/^[\x21-\x7e]{1,4096}$/.test(options.openRouterApiKey)) return fail('invalid_endpoint', 'The OpenRouter key contains invalid characters.');
+      headers.authorization = `Bearer ${options.openRouterApiKey}`;
+    }
+    const up = await fetch(url, { method: 'GET', headers, redirect: 'manual', signal: ac.signal });
     if (up.status >= 300 && up.status < 400) {
       await up.body?.cancel();
       return fail('redirect_blocked', `${label} tried to redirect the provider request. Redirects are blocked.`);
@@ -66,7 +77,7 @@ export async function loadModelProviders(baseUrl: string, model: string, options
     } catch {
       return fail('bad_upstream_response', `${label} did not return a JSON provider list.`);
     }
-    const discovery = router ? parseOpenRouterEndpoints(json) : parseProviderDiscovery(json);
+    const discovery = router ? parseOpenRouterEndpoints(json) : venice ? parseVeniceMetrics(json, id) : parseProviderDiscovery(json);
     if (!discovery) return fail('bad_upstream_response', `The ${label} provider list had an unexpected shape.`);
     return { ok: true, discovery };
   } catch {

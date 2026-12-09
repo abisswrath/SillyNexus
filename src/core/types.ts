@@ -118,11 +118,103 @@ export interface MechanicsSettings {
   descriptions: Record<string, string>;
 }
 
+export const CUSTOM_COLUMN_TYPES = ['text', 'number', 'gauge', 'boolean'] as const;
+export type CustomColumnType = (typeof CUSTOM_COLUMN_TYPES)[number];
+
+export interface CustomColumn {
+  name: string;
+  type: CustomColumnType;
+  min?: number;
+  max?: number;
+}
+
+export type CustomCellValue = string | number | boolean;
+
+export interface CustomTableRow {
+  id: string;
+  /** Sheet id for character-attached tables (`character_table`). */
+  sheetId?: string;
+  cells: Record<string, CustomCellValue>;
+}
+
+export const CUSTOM_STORE_KINDS = ['table', 'character_table', 'text'] as const;
+export type CustomStoreKind = (typeof CUSTOM_STORE_KINDS)[number];
+
+export interface CustomStore {
+  id: string;
+  name: string;
+  kind: CustomStoreKind;
+  description: string;
+  includeInContext: boolean;
+  columns?: CustomColumn[];
+  keyColumn?: string;
+  rows?: CustomTableRow[];
+  text?: string;
+  rev: number;
+}
+
+export const CUSTOM_PARAM_TYPES = ['string', 'number', 'integer', 'boolean'] as const;
+export type CustomParamType = (typeof CUSTOM_PARAM_TYPES)[number];
+
+export interface CustomFunctionParam {
+  name: string;
+  type: CustomParamType;
+  description: string;
+  required: boolean;
+  enum?: string[];
+}
+
+export const CUSTOM_ACTION_KINDS = [
+  'table_upsert',
+  'table_add',
+  'table_delete',
+  'char_table_upsert',
+  'char_table_add',
+  'char_table_delete',
+  'text_set',
+  'text_append',
+  'text_clear',
+  'sheet_stat_set',
+  'sheet_stat_add',
+  'sheet_item_add',
+  'sheet_item_remove',
+  'sheet_condition_add',
+  'sheet_condition_remove',
+  'roll_dice',
+] as const;
+export type CustomActionKind = (typeof CUSTOM_ACTION_KINDS)[number];
+
+export interface CustomAction {
+  kind: CustomActionKind;
+  storeId?: string;
+  sheet?: string;
+  rowKey?: string;
+  field?: string;
+  cells?: Record<string, string>;
+  value?: string;
+  note?: string;
+  target?: string;
+}
+
+export interface CustomFunctionDef {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  parameters: CustomFunctionParam[];
+  actions: CustomAction[];
+  replyTemplate?: string;
+}
+
 export interface Mechanics {
   settings: MechanicsSettings;
   sheets: MechSheet[];
   /** Present once the journal has been enabled; kept (inert) when it is turned off again. */
   journal?: Journal;
+  /** Player-defined tables, character-attached tables, and text blocks. */
+  customStores?: CustomStore[];
+  /** Player-defined deterministic DM functions. */
+  customFunctions?: CustomFunctionDef[];
 }
 
 export const QUEST_STATUSES = ['active', 'done', 'failed', 'dropped'] as const;
@@ -289,6 +381,8 @@ export interface CodexEntry {
   origin: 'author' | 'ai';
   pinned: boolean;
   revealed: boolean;
+  /** Optional case-insensitive keywords that auto-inject this entry when mentioned in recent turns (no extra LLM call). */
+  keywords?: string[];
 }
 
 export interface Chapter {
@@ -388,12 +482,17 @@ export interface MediaPickerSettings {
   provider?: ProviderChoice;
 }
 
-/** A fixed upstream provider, bound to the model and normalized endpoint it was chosen for. */
+export const SERVICE_TIERS = ['flex', 'priority', 'fast', 'ultrafast'] as const;
+export type ServiceTier = (typeof SERVICE_TIERS)[number];
+export const isServiceTier = (v: unknown): v is ServiceTier => SERVICE_TIERS.some(tier => tier === v);
+
+/** Bound to one model and connection. A null id requests a service tier without pinning a host. */
 export interface ProviderChoice {
-  id: string;
+  id: string | null;
   name: string;
   model: string;
   endpoint: string;
+  serviceTier?: ServiceTier;
 }
 
 export interface PlaySettings {
@@ -441,6 +540,12 @@ export interface PresentationSettings {
   compactTextScale: number;
   /** Shrink oversized uploads (long side 1600px) before they are stored. Per device. */
   optimizeImages: boolean;
+  /** Visual layout: classic split 'reader' or immersive full-bleed 'theater' (still 1 background + 1 foreground). */
+  layout?: 'reader' | 'theater';
+  /** Compact Focus Mode header: collapses telemetry cells into one clean pill. */
+  focusHeader?: boolean;
+  /** Show compact protagonist vitals HUD bar when Sheets are enabled. */
+  showHud?: boolean;
 }
 
 export interface Usage {
@@ -827,6 +932,7 @@ export interface ChatBody {
   reasoning_effort?: ReasoningEffort;
   /** NanoGPT provider id, or OpenRouter's strict routing object. Present only when the user fixed a provider. */
   provider?: string | OpenRouterProvider;
+  service_tier?: ServiceTier;
   /** SN-034 function catalogue; identical bytes on every request of a story while its settings are unchanged. */
   tools?: ToolSchema[];
   /** Sent as "auto" with `tools`, except for routes that reject it (see providers.ts tool quirks). Never "none". */

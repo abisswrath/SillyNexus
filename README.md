@@ -8,9 +8,10 @@ A local AI roleplay app for one player. Write what your character does, or what 
 - **Bring your own AI.** Works with [NanoGPT](https://nano-gpt.com), [OpenRouter](https://openrouter.ai), a model on your own PC (Ollama, LM Studio, KoboldCpp, llama.cpp…) or any OpenAI-compatible API. The first start walks you through connecting it. You pay the provider directly; the app shows the cost of every reply when the provider reports it.
 - **Your play style.** Presets for director play, classic roleplay, text adventures, co-written novels and first person, or fine-tune perspective, tense, who writes your character and reply length, per story.
 - **Updates itself.** The app tells you when a new release is out and installs it with one click.
-- **Stories are encrypted.** Each story has its own password and is encrypted in the browser before it is saved.
-- **Scenes with art.** One background and one character sprite per scene, picked automatically by an optional, cheap second model.
-- **Everything is editable.** Narrator prompts, reminders, cast, lore (codex), character sheets and dice. **Inspect request** shows exactly what is sent.
+- **Stories are encrypted — with optional Master Vault.** Each story has its own independent Argon2id + AES-256-GCM encryption; enable the optional **Master Vault** to unlock your entire library with one master password while keeping every story and keyring encrypted at rest and during sync.
+- **Integrated Story Studio.** Launch from 0-token starter blueprints or draft a complete story (premise, cast, keyword lorebook, selectable openings, art prompts and optional on-demand BYOK artwork) with your configured AI.
+- **Scenes with art & Theater VN mode.** Keep the clean one-background, one-foreground stage in classic Reader mode or switch to **Theater VN** mode with glassmorphic narration, atmospheric lighting, Focus header and full-screen scene preview.
+- **Everything is editable — including Custom Functions.** Narrator prompts, reminders, cast, keyword-triggered lorebook (codex), character sheets, dice, and a declarative **Custom Functions & Tables** creator (standalone tables, character-attached tables and text blocks, opt-in with zero cost when disabled). **Inspect request** shows exactly what is sent.
 - **Shareable story packages.** Import and export `.zip` stories with their images.
 - **Use it from your phone** (optional): turn it on in Settings and scan a QR code, at home over Wi‑Fi or anywhere through Tailscale.
 

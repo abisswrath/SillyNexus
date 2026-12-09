@@ -123,7 +123,7 @@ test('story roles share the ordering without changing inherited or exact endpoin
   const unexpected = await openDefaults(page, true);
   const defaults = picker(page, 'Default');
   await defaults.locator('.pp-card').click();
-  await rows(defaults).getByText('fp8', { exact: true }).click();
+  await rows(defaults).getByText(/^FP8$/i).click();
   await expect.poll(() => savedTag(page)).toBe('north/zone-2/fp8');
   await page.getByRole('button', { name: 'Close Connection', exact: true }).click();
 
@@ -151,8 +151,11 @@ test('story roles share the ordering without changing inherited or exact endpoin
     const region = picker(page, role);
     await region.locator('.pp-card').click();
     await expect(region.getByRole('combobox')).toHaveValue('precision');
-    await expectOrder(region, noOfficial);
-    await expect(region.getByText('Official', { exact: true })).toHaveCount(0);
+    // On OpenRouter the unconfigured media picker uses the narration model; summaries have their own model.
+    const usesNarrator = role === 'Media picker';
+    if (usesNarrator) await expect(page.getByRole('button', { name: /Choose the media picker model/ })).toContainText(MODEL);
+    await expectOrder(region, usesNarrator ? precision : noOfficial);
+    await expect(region.getByText('Official', { exact: true })).toHaveCount(usesNarrator ? 1 : 0);
   }
   expect(await savedTag(page)).toBe('north/zone-2/fp8');
   expect(unexpected).toEqual([]);

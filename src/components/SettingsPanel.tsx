@@ -2,6 +2,8 @@ import type { Settings } from '../core/types.ts';
 import { NANOGPT_BASE_URL, OPENROUTER_BASE_URL, isOpenRouter, localKeyApplies, validateEndpoint } from '../core/endpoint.ts';
 import { Field } from './common.tsx';
 import { ProviderPicker } from './ProviderPicker.tsx';
+import { ModelPicker } from './ModelPicker.tsx';
+import { reasoningProfile } from '../core/reasoning.ts';
 import { ReasoningControls } from './ReasoningControls.tsx';
 import type { Catalog, CatalogResult } from '../core/models.ts';
 import type { ProviderResult } from '../core/providers.ts';
@@ -9,15 +11,11 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { RemoteAccessCard } from './RemoteAccess.tsx';
 import { saveServerKey, saveManagementKey, type ServerKeyProvider } from '../api.ts';
-import { OPENROUTER_DELAY_NOTE, fmtUsd } from '../core/balance.ts';
+import { OPENROUTER_DELAY_NOTE } from '../core/balance.ts';
 import type { BalanceState, OpenRouterBalanceState } from '../core/balance.ts';
-import { SA_NOTE, fmtSA, fmtSABalance } from '../core/spend.ts';
+import { fmtUsd } from '../core/spend.ts';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
 import { DEFAULT_PLAY_STYLE } from '../core/playStyle.ts';
-
-const money = fmtSABalance;
-
-const orMoney = fmtUsd;
 
 function OpenRouterBalanceCard({ state, saved, setSaved, onRefresh, onKeyChanged }: { state: OpenRouterBalanceState; saved: boolean; setSaved: (v: boolean) => void; onRefresh: () => void; onKeyChanged: () => void }) {
   const [draft, setDraft] = useState('');
@@ -74,9 +72,9 @@ function OpenRouterBalanceCard({ state, saved, setSaved, onRefresh, onKeyChanged
       {msg && <p className="muted" role="status">{msg}</p>}
       {data && (
         <dl className="kv">
-          <dt>Remaining</dt><dd>{orMoney(data.remaining)} USD</dd>
-          <dt>Total credits</dt><dd>{orMoney(data.totalCredits)} USD</dd>
-          <dt>Total usage</dt><dd>{orMoney(data.totalUsage)} USD</dd>
+          <dt>Remaining</dt><dd>{fmtUsd(data.remaining)} USD</dd>
+          <dt>Total credits</dt><dd>{fmtUsd(data.totalCredits)} USD</dd>
+          <dt>Total usage</dt><dd>{fmtUsd(data.totalUsage)} USD</dd>
           {state.at !== null && (<><dt>Last checked</dt><dd>{new Date(state.at).toLocaleTimeString()}</dd></>)}
         </dl>
       )}
@@ -102,11 +100,9 @@ function BalanceCard({ state, onRefresh }: { state: BalanceState; onRefresh: () 
       <h3 id="balance-heading">NanoGPT balance</h3>
       {data && (
         <dl className="kv">
-          <dt>Balance</dt><dd>{money(data.usd)}</dd>
-          <dt>Spendable</dt><dd>{money(data.usdSpendable)}</dd>
-          <dt>Pending usage</dt><dd>{fmtSA(data.usdPending)}</dd>
-          <dt>Nano</dt><dd>{data.nano === null ? 'unknown' : `${data.nano} XNO`}</dd>
-          <dt>Unit</dt><dd>{SA_NOTE}</dd>
+          <dt>Balance (USD)</dt><dd>{fmtUsd(data.usd)}</dd>
+          <dt>Spendable</dt><dd>{fmtUsd(data.usdSpendable)}</dd>
+          <dt>Pending usage</dt><dd>{fmtUsd(data.usdPending)}</dd>
           <dt>Subscription</dt>
           <dd>{data.subscription ? (data.subscription.active ? `active${data.subscription.weeklyRemaining !== null ? `, ${data.subscription.weeklyRemaining.toLocaleString()} weekly input tokens left` : ''}` : 'not active (pay as you go)') : 'unknown'}</dd>
         </dl>
@@ -177,6 +173,7 @@ const presetOf = (url: string): Settings['preset'] => {
 export function SettingsPanel({ updatesCard, settings, setSettings, apiKey, setApiKey, serverKey, setServerKey, openRouterKey, setOpenRouterKey, customKeyUrl = null, setCustomKeyUrl = () => {}, balance, onRefreshBalance, openRouterManagementKey, setOpenRouterManagementKey, orBalance, onRefreshOrBalance, onManagementKeyChanged, clearData, sync, onSyncNow, onLogout, loadModels, loadProviders, catalog }: Props) {
   const [keyBusy, setKeyBusy] = useState(false);
   const [keyMsg, setKeyMsg] = useState('');
+  const [browsing, setBrowsing] = useState(false);
   const ep = validateEndpoint(settings.baseUrl);
   const onOpenRouter = ep.ok && isOpenRouter(ep.url);
   const onNanoKeyHost = ep.ok && localKeyApplies(ep.url);
@@ -191,6 +188,14 @@ export function SettingsPanel({ updatesCard, settings, setSettings, apiKey, setA
     if (endpointChanged) setApiKey('');
     setSettings({ ...settings, ...(endpointChanged ? { provider: undefined, reasoning: undefined } : {}), ...p });
   };
+  if (browsing && loadModels && loadProviders) return <div className="stack">
+    <button className="ghost" type="button" onClick={() => setBrowsing(false)}>‹ Back to connection</button>
+    <ModelPicker selected={settings.model} provider={settings.provider} endpoint={settings.baseUrl} load={loadModels} loadProviders={loadProviders}
+      onClose={() => setBrowsing(false)} onSelect={(id, m, provider) => {
+        change({ model: id, provider, reasoning: id === settings.model ? settings.reasoning : m ? reasoningProfile(m, settings.baseUrl) : undefined });
+        setBrowsing(false);
+      }} />
+  </div>;
   return (
     <div className="stack">
       <section className="card stack">
@@ -214,6 +219,7 @@ export function SettingsPanel({ updatesCard, settings, setSettings, apiKey, setA
           <input value={settings.baseUrl} spellCheck={false} aria-invalid={!ep.ok} onChange={(e) => change({ baseUrl: e.target.value, preset: presetOf(e.target.value) }, true)} />
         </Field>
         {!ep.ok && <p className="warn" role="alert">{ep.reason}</p>}
+        {loadModels && loadProviders && <button className="ghost" type="button" disabled={!ep.ok} onClick={() => setBrowsing(true)}>Browse models and providers</button>}
         <Field label="Model ID" hint="The exact model ID from your provider. Default: z-ai/glm-5.3-flash-uncensored (NanoGPT). OpenRouter IDs look like vendor/model; browse them from a story's model card.">
           <input value={settings.model} spellCheck={false} onChange={(e) => {
             const v = e.target.value;
@@ -227,7 +233,7 @@ export function SettingsPanel({ updatesCard, settings, setSettings, apiKey, setA
         {settings.preset === 'nanogpt' && loadProviders && loadModels && (
           <div className="stack" data-testid="settings-defaults">
             <h4>Narration defaults</h4>
-            <ProviderPicker label="Default" model={settings.model} endpoint={settings.baseUrl} choice={settings.provider}
+            <ProviderPicker label="Default" model={settings.model} endpoint={settings.baseUrl} choice={settings.provider} descriptor={catalog?.models.find(m => m.id === settings.model)}
               onChange={(provider) => change({ provider: provider ?? undefined })} load={loadProviders}
               limits={{ maxTokens: null, effort: settings.reasoning?.effort ?? '' }} />
             <ReasoningControls modelId={settings.model} endpoint={settings.baseUrl} model={catalog?.models.find((m) => m.id === settings.model)}
@@ -239,7 +245,7 @@ export function SettingsPanel({ updatesCard, settings, setSettings, apiKey, setA
           <div className="stack" data-testid="settings-defaults">
             <h4>Narration defaults</h4>
             {loadProviders && (
-              <ProviderPicker label="Default" model={settings.model} endpoint={settings.baseUrl} choice={settings.provider}
+              <ProviderPicker label="Default" model={settings.model} endpoint={settings.baseUrl} choice={settings.provider} descriptor={catalog?.models.find(m => m.id === settings.model)}
                 onChange={(provider) => change({ provider: provider ?? undefined })} load={loadProviders}
                 limits={{ maxTokens: null, effort: settings.reasoning?.effort ?? '' }} />
             )}
@@ -318,7 +324,7 @@ export function SettingsPanel({ updatesCard, settings, setSettings, apiKey, setA
             </button>
           )}
         </div>
-        <p className="hint">Saving writes the key to <code>.env.local</code> ({target === 'openrouter' ? 'OPENROUTER_API_KEY' : 'NANOGPT_API_KEY'}) on the computer running SillyNexus, replacing any key saved there before. It is never sent back to any browser.</p>
+        <p className="hint">Saving writes the key to <code>.env.local</code> ({target === 'openrouter' ? 'OPENROUTER_API_KEY' : target === 'custom' ? 'CUSTOM_BASE_URL & CUSTOM_API_KEY' : 'NANOGPT_API_KEY'}) on the computer running SillyNexus, replacing any key saved there before. It is never sent back to any browser.</p>
         {keyMsg && <p className="muted" role="status">{keyMsg}</p>}
         <div className="row">
           <Field label="Temperature (optional)"><input inputMode="decimal" value={settings.temperature} onChange={(e) => change({ temperature: e.target.value })} /></Field>

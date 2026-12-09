@@ -1,5 +1,5 @@
 import type { Story } from '../core/types.ts';
-import { SA_NOTE, emptySession, fmtSA, fmtTotal, ledgerTotal } from '../core/spend.ts';
+import { emptySession, fmtTotal, fmtUsd, ledgerTotal } from '../core/spend.ts';
 import type { SessionSpend } from '../core/spend.ts';
 import { balanceText, balanceTitle, openRouterBalanceText, openRouterBalanceTitle } from '../core/balance.ts';
 import type { BalanceState, OpenRouterBalanceState } from '../core/balance.ts';
@@ -11,7 +11,7 @@ const Glyph = () => (
   </svg>
 );
 
-const comboV = (v: string) => (v === 'unknown' ? '—' : v.replace(/^(≥ )?(.*?)( SA)?$/, '$1$2'));
+const compactValue = (value: string) => value === 'unknown' ? '—' : value;
 
 /** The NanoGPT balance as a meter cell; "…" and "—" read as not yet known. */
 const BalanceCell = ({ state, openRouter = false }: { state: BalanceState | OpenRouterBalanceState; openRouter?: boolean }) => {
@@ -36,19 +36,19 @@ export function BalancePill({ state, onRefresh, openRouter = false }: { state: B
   );
 }
 
-/** Compact header readout: last reply, this session and the story total in SillyArcane, the NanoGPT balance, plus context and cache. Opens the inspector. */
+/** Compact spend and context readout; opens the request inspector. */
 export function HeaderMeter({ story, session = emptySession(), balance = null, orBalance = null, onOpen }: { story: Story; session?: SessionSpend; balance?: BalanceState | null; orBalance?: OpenRouterBalanceState | null; onOpen: () => void }) {
   const last = [...story.turns].reverse().find(hasModelRequests);
   const s = last ? statsOf(last) : null;
   const total = ledgerTotal(story.spend);
-  const lastSa = fmtSA(s?.costUsd ?? null);
-  const sessionSa = fmtTotal(session);
-  const totalSa = fmtTotal(total);
+  const lastCost = fmtUsd(s?.costUsd);
+  const sessionCost = fmtTotal(session);
+  const totalCost = fmtTotal(total);
   const title = [
-    `${SA_NOTE}. Amounts are shown only when the provider reported USD.`,
-    `Last reply: ${lastSa}`,
-    `This session: ${sessionSa} (this tab since the story was opened)`,
-    `Story total: ${totalSa}${total.unknown ? ` (${total.unknown} of ${total.requests} requests had no reported cost)` : ''}`,
+    'Costs are in US dollars. Unreported costs are unknown.',
+    `Last reply: ${lastCost}`,
+    `This session: ${sessionCost} (this tab since the story was opened)`,
+    `Story total: ${totalCost}${total.unknown ? ` (${total.unknown} of ${total.requests} requests had no reported cost)` : ''}`,
     `Context: prompt ${fmtTokens(s?.contextTokens ?? null)} tokens, cache ${fmtPct(s?.cacheRatio ?? null)}`,
     ...(balance ? [balanceTitle(balance)] : []),
     ...(orBalance ? [openRouterBalanceTitle(orBalance)] : []),
@@ -57,22 +57,22 @@ export function HeaderMeter({ story, session = emptySession(), balance = null, o
   const cell = (label: string, value: string, cls = '') => (
     <span className={`m-cell ${cls}${value === 'unknown' ? ' unknown' : ''}`}>
       <span className="m-l">{label}</span>
-      <span className="m-v">{value === 'unknown' ? '—' : value}</span>
+      <span className="m-v">{compactValue(value)}</span>
     </span>
   );
   return (
     <button type="button" className="meter" onClick={onOpen} title={title} aria-label={`Usage. ${title.replace(/\n\s*/g, ' ')}`}>
       {cell('ctx', fmtTokens(s?.contextTokens ?? null), 'm-opt')}
       {cell('cache', fmtPct(s?.cacheRatio ?? null), 'm-opt')}
-      {cell('last', lastSa, 'm-last')}
-      {cell('session', sessionSa, 'm-session')}
+      {cell('last', lastCost, 'm-last')}
+      {cell('session', sessionCost, 'm-session')}
       <span className="m-cell m-total">
         <span className="m-l"><Glyph /> total</span>
-        <span className="m-v">{totalSa}</span>
+        <span className="m-v">{compactValue(totalCost)}</span>
       </span>
       <span className="m-cell m-combo">
         <span className="m-l">session · <Glyph /> total</span>
-        <span className="m-v">{comboV(sessionSa)} · <b>{comboV(totalSa)}</b>{sessionSa.endsWith(' SA') || totalSa.endsWith(' SA') ? ' SA' : ''}</span>
+        <span className="m-v">{compactValue(sessionCost)} · <b>{compactValue(totalCost)}</b></span>
       </span>
       {balance && <BalanceCell state={balance} />}
       {orBalance && <BalanceCell state={orBalance} openRouter />}

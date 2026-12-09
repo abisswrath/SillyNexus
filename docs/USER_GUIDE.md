@@ -59,9 +59,15 @@ The header shows the story title and a cost meter:
 | --- | --- |
 | **CTX** | Size of the last request's context. |
 | **CACHE** | How much of it the provider served from its prompt cache (cheaper), when reported. |
-| **LAST / SESSION / TOTAL** | Cost of the last reply, this session and the whole story, in **SA** (1 SA = 1 US cent). A dash means the provider did not report it; the app never guesses. |
+| **LAST / SESSION / TOTAL** | Cost of the last reply, this session and the whole story, in **US dollars**. A dash means the provider did not report a USD cost; `≥` marks a partial total. Prices and budget filters in the model browser are USD per million tokens, not the cost of a single reply. |
 
 Then **Lock**, **Models** (the model browser) and **Settings** (this story's settings).
+
+**Models → Compare providers** shows input, output and cached-input prices in USD/M beside quantization, time to first token, output speed and uptime when reported. Picking a row applies that exact model and route; **Back to models** cancels the tentative pick. The same browser is used for defaults, narration, the media picker and summaries. Logos and fallback emblems are local.
+
+On the Library's **Models** page, the **Catalogue** selector also lets you inspect NanoGPT, OpenRouter or Venice while keeping your current connection. Switching the actual connection requires a separate confirmation and clears the previous temporary API key.
+
+OpenRouter and NanoGPT expose selectable providers. On OpenRouter, authenticated latency and throughput use your regular inference key with OpenRouter only (never your management key). On NanoGPT an explicit provider is pay-as-you-go. Choose a **Flex** endpoint, or **Auto · Flex** if the model advertises a model-level tier; Flex can trade latency or availability for price. Ordinary Auto sends no tier. Venice exposes model-level speed and uptime, not a choice of upstreams; a generic endpoint may publish neither. Dash means unreported, not zero. Only the visible route panel refreshes; browsing makes no inference requests.
 
 ### Writing a turn
 

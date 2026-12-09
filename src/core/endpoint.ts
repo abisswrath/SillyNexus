@@ -13,6 +13,8 @@ export function localKeyApplies(url: string, hosts: readonly string[] = LOCAL_KE
 }
 
 export const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
+export const VENICE_BASE_URL = 'https://api.venice.ai/api/v1';
+export const isVenice = (url: string): boolean => url.trim().replace(/\/+$/, '') === VENICE_BASE_URL;
 
 /** Hosts the server may send its OpenRouter key (OPENROUTER_API_KEY) to. */
 export const OPENROUTER_HOSTS = ['openrouter.ai'];

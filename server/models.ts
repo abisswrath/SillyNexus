@@ -1,4 +1,4 @@
-import { isOpenRouter, localKeyApplies, validateEndpoint } from '../src/core/endpoint.ts';
+import { isOpenRouter, isVenice, localKeyApplies, validateEndpoint } from '../src/core/endpoint.ts';
 import { parseModelList } from '../src/core/models.ts';
 import type { CatalogErrorCode, CatalogResult } from '../src/core/models.ts';
 
@@ -39,7 +39,8 @@ export async function loadModelCatalog(baseUrl: string, apiKey: string, options:
   const useCustom = !apiKey && !useLocal && !useOpenRouter && !!options.customApiKey && !!savedCustom?.ok && savedCustom.url === ep.url;
   const key = useLocal ? options.serverApiKey! : useOpenRouter ? options.openRouterApiKey! : useCustom ? options.customApiKey! : apiKey;
 
-  const url = `${ep.url}/models?detailed=true`;
+  const venice = isVenice(ep.url);
+  const url = `${ep.url}/models?${venice ? 'type=text' : 'detailed=true'}`;
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort('timeout'), options.timeoutMs ?? DEFAULT_CATALOG_TIMEOUT_MS);
   const onAbort = () => ac.abort('client');
@@ -70,7 +71,7 @@ export async function loadModelCatalog(baseUrl: string, apiKey: string, options:
     } catch {
       return fail('bad_upstream_response', 'The provider did not return a JSON model list. Check the endpoint URL.');
     }
-    const catalog = parseModelList(json, new URL(ep.url).host, new Date().toISOString(), openRouter ? 'openrouter' : 'default');
+    const catalog = parseModelList(json, new URL(ep.url).host, new Date().toISOString(), openRouter ? 'openrouter' : venice ? 'venice' : 'default');
     if (!catalog) return fail('bad_upstream_response', 'The provider response was not an OpenAI-style model list ({ "data": [...] }).');
     return { ok: true, catalog };
   } catch {

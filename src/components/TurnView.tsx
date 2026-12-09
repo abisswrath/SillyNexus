@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import type { AuthoredOpening, PresentationSettings, Turn } from '../core/types.ts';
 import type { LiveFunctionActivity } from '../core/runTurn.ts';
 import { TurnOutcomes } from './MechanicalOutcomes.tsx';
+import { OutcomeChips } from './ProtagonistHud.tsx';
 import { Narration } from './Narration.tsx';
 import { DEFAULT_PRESENTATION } from '../core/defaults.ts';
 import { fmtPct, fmtTokens, hasModelRequests, statsOf } from './stats.ts';
-import { SA_NOTE, allVersionsTotal, fmtSA, fmtTotal, usdOf } from '../core/spend.ts';
+import { allVersionsTotal, fmtTotal, fmtUsd, usdOf } from '../core/spend.ts';
 
 export interface TurnActions {
   retry: (guidance: string) => void;
@@ -66,7 +67,7 @@ function StatsFooter({ t }: { t: Turn }) {
       <Stat label="context" value={fmtTokens(s.contextTokens)} title="Prompt tokens of the final narration request (not the small media request)" />
       <Stat label="out" value={fmtTokens(s.completionTokens)} title="Completion tokens" />
       <Stat label="cache" value={fmtPct(s.cacheRatio)} title={s.cachedTokens !== null ? `${s.cachedTokens.toLocaleString('en-US')} cached prompt tokens` : 'Cache use not reported'} />
-      <Stat label="cost" value={fmtSA(s.costUsd)} title={`Provider-reported cost in SillyArcane (${SA_NOTE}); unknown unless the provider reported USD`} />
+      <Stat label="cost" value={fmtUsd(s.costUsd)} title="Cost in US dollars; unknown if the provider did not report a USD amount." />
       {all && <Stat label="all versions" value={fmtTotal(all)} title="Everything spent on every version of this reply, including discarded ones" />}
       {t.rounds.some((r) => r.purpose === 'media') && <span className="stat">Includes media selection</span>}
     </footer>
@@ -227,6 +228,7 @@ export function TurnView({ turn: t, openings, index, latest, busy, retryable, ac
           {t.narration || pending
             ? <Narration key={revealKey ?? 'saved'} text={t.narration} from={revealFrom} speed={presentation.wordsPerMinute} onDone={onRevealDone} onProgress={onRevealProgress} streaming={streaming} />
             : <p className="hint reply-deleted">Reply deleted. Your input was kept.</p>}
+          {!pending && <OutcomeChips receipts={swipe ? swipe.receipts : t.receipts} />}
         </>
       )}
 
@@ -257,10 +259,10 @@ export function TurnView({ turn: t, openings, index, latest, busy, retryable, ac
         <div className="turn-foot">
           {!generated && <footer className="turn-stats"><span className="stat">{authorLabel}</span></footer>}
           {hasModelRequests(t) && <details className="turn-metrics">
-            <summary><span>{fmtTokens(stats.contextTokens)} ctx</span><span>{fmtPct(stats.cacheRatio)} cache</span><span>{stats.costUsd === null ? 'cost unknown' : fmtSA(stats.costUsd)}</span></summary>
+            <summary><span>{fmtTokens(stats.contextTokens)} ctx</span><span>{fmtPct(stats.cacheRatio)} cache</span><span>{stats.costUsd === null ? 'cost unknown' : fmtUsd(stats.costUsd)}</span></summary>
             <StatsFooter t={t} />
             {t.media && <p className={t.media.status === 'error' ? 'warn' : 'hint'}>Visual picker: {t.media.message}</p>}
-            {t.rounds.map((r, i) => <p key={i} className="hint">{r.purpose === 'media' ? 'Media' : 'Narration'} · {r.model || t.model || 'unknown model'} · {fmtTokens(r.usage?.promptTokens ?? null)} in / {fmtTokens(r.usage?.completionTokens ?? null)} out{typeof r.usage?.reasoningTokens === 'number' ? ` (${fmtTokens(r.usage.reasoningTokens)} reasoning)` : ''} · {fmtSA(usdOf(r.usage))}</p>)}
+            {t.rounds.map((r, i) => <p key={i} className="hint">{r.purpose === 'media' ? 'Media' : 'Narration'} · {r.model || t.model || 'unknown model'} · {fmtTokens(r.usage?.promptTokens ?? null)} in / {fmtTokens(r.usage?.completionTokens ?? null)} out{typeof r.usage?.reasoningTokens === 'number' ? ` (${fmtTokens(r.usage.reasoningTokens)} reasoning)` : ''} · {fmtUsd(usdOf(r.usage))}</p>)}
           </details>}
           <div className="turn-actions" role="toolbar" aria-label={`Actions for turn ${index + 1}`}>
             {swipes > 1 && latest && (

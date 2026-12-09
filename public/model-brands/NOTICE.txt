@@ -19,7 +19,10 @@ XiaomiMiMo #000; Zhipu #3859FF (used for Z.ai/GLM, which shows the Zhipu mark); 
 Moonshot); Minimax #F23F5D; XAI #fff; Nvidia #74B71B; Microsoft #00A4EF; Cohere #39594D;
 Perplexity #22B8CD; Baidu #2932E1; ByteDance #325AB4; Tencent #0052D9; Stepfun #000; Yi #003425;
 HuggingFace #fff. Amazon: no published value was found, so a neutral treatment is used (mark kept,
-no brand color claimed). Creators without a mark use neutral labelled initials.
+no brand color claimed). Providers also use monochrome marks from that same pinned collection:
+Baseten, Cerebras, Cloudflare, DeepInfra, DigitalOcean, Fireworks, Groq, Nebius, Novita,
+OpenRouter, Parasail, Replicate, SambaNova, Together and Venice. Unknown identities and failed
+image loads use locally generated geometric emblems, not third-party or official logos.
 
 Trademark note: the MIT license covers the collection's artwork files. The marks themselves
 remain trademarks of their respective owners (DeepSeek, Alibaba/Qwen, Google, Anthropic,

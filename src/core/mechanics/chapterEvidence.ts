@@ -66,7 +66,24 @@ export function receiptFacts(r: MechReceipt): Fact[] {
   if (r.tool === 'roll_dice') return (r.rolls ?? []).map((roll) => fact('Confirmed roll', rollText(roll)));
   const changes = r.changes ?? [];
   if (r.tool === 'create_sheet') return changes.filter((c) => c.created).map((c) => fact('Confirmed creation', name(c.name)));
-  if (r.tool !== 'edit_sheets' || !changes.length) return [];
+  if (r.tool !== 'edit_sheets') {
+    const out: Fact[] = [];
+    for (const roll of r.rolls ?? []) out.push(fact(`Confirmed ${name(r.tool)} roll`, rollText(roll)));
+    if (changes.length) {
+      const effects = changes.flatMap((c) => {
+        const fields = c.changes.filter((f) => f.before !== f.after).map(publicChange);
+        return fields.length ? [{ sheet: name(c.name), fields }] : [];
+      });
+      if (effects.length) {
+        const detail = effects.map(({ sheet, fields }) => `${sheet}: ${fields.join('; ')}`).join(' | ');
+        out.push(fact(`Confirmed ${name(r.tool)}`, detail.slice(0, 600)));
+      }
+    } else if (!out.length && r.lines.length) {
+      out.push(fact(`Confirmed ${name(r.tool)}`, name(r.lines[0]!)));
+    }
+    return out;
+  }
+  if (!changes.length) return [];
   const effects = changes.flatMap((c) => {
     const fields = c.changes.filter((f) => f.before !== f.after).map(publicChange);
     if (c.deleted) fields.push('deleted');

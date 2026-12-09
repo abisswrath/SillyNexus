@@ -6,7 +6,7 @@ const fixture = (page: Page, action: string) => page.request.post(`${PROVIDER}/_
 const cell = (page: Page, cls: string) => page.locator(`.reader .meter .${cls} .m-v`);
 const noOverflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
 const nums = (text: string) => (text.match(/[\d,]+(?:\.\d+)?/g) ?? []).map((n) => Number(n.replace(/,/g, '')));
-// Desktop has separate session and total cells; the phone header shows them in one combined cell ("0.02 · 0.06 SA").
+// Desktop has separate cells; the phone combines two independently labelled USD amounts.
 const figures = async (page: Page) => {
   const combo = page.locator('.reader .meter .m-combo .m-v');
   if (await combo.isVisible()) {
@@ -15,31 +15,30 @@ const figures = async (page: Page) => {
   }
   return { session: nums((await cell(page, 'm-session').textContent()) ?? '')[0] ?? NaN, total: nums((await cell(page, 'm-total').textContent()) ?? '')[0] ?? NaN };
 };
-const saNumber = async (page: Page, cls: string) => (await figures(page))[cls === 'm-total' ? 'total' : 'session'];
+const costNumber = async (page: Page, cls: string) => (await figures(page))[cls === 'm-total' ? 'total' : 'session'];
 const chatCount = async (page: Page) => ((await (await page.request.get(`${PROVIDER}/__test/requests`)).json()) as unknown[]).length;
-const sa = (requestsMade: number) => Number((requestsMade * 0.01).toFixed(2));
 const expectExact = async (page: Page, n?: number) => {
   const count = n ?? (await chatCount(page));
   const f = await figures(page);
-  expect(f.total).toBe(sa(count));
-  expect(f.session).toBe(sa(count));
+  expect(f.total).toBe(count / 10_000); // The fixture bills $0.0001 per request.
+  expect(f.session).toBe(count / 10_000);
 };
 
 for (const [name, viewport] of [
   ['desktop', { width: 1440, height: 900 }],
   ['phone', { width: 390, height: 844 }],
 ] as const) {
-  test(`SillyArcane spend: header, messages, rewind, summary, reload, unknown (${name})`, async ({ page }, testInfo) => {
+  test(`USD spend: header, messages, rewind, summary, reload, unknown (${name})`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport);
     await fixture(page, 'reset');
     const { title } = await setup(page, `spend-${name}`);
     await page.getByRole('button', { name: 'Begin the story', exact: true }).click();
     await finishReveal(page);
 
-    // First reply: the provider reported USD, so every figure is SA, never dollars.
+    // Both header layouts show the provider's USD without a conversion.
     const phone = viewport.width < 600;
     if (phone) {
-      await expect(page.locator('.reader .meter .m-combo')).toContainText('SA');
+      await expect(page.locator('.reader .meter .m-combo')).toContainText(/\$\d+\.\d+ · \$\d+\.\d+/);
       await expect(page.locator('.reader .meter .m-combo')).toContainText('session');
       await expect(page.locator('.reader .meter .m-combo')).toContainText('total');
       const w = await page.locator('.reader .reader-title').evaluate((e) => e.getBoundingClientRect().width);
@@ -53,16 +52,16 @@ for (const [name, viewport] of [
       }
       for (const n of ['Settings', 'Open stories']) await expect(page.getByRole('button', { name: new RegExp(n) }).first()).toBeVisible();
     } else {
-      await expect(cell(page, 'm-last')).toContainText('SA');
-      await expect(cell(page, 'm-session')).toContainText('SA');
-      await expect(cell(page, 'm-total')).toContainText('SA');
+      await expect(cell(page, 'm-last')).toContainText('$');
+      await expect(cell(page, 'm-session')).toContainText('$');
+      await expect(cell(page, 'm-total')).toContainText('$');
     }
-    await expect(page.locator('.reader .meter')).not.toContainText('$');
-    const first = await saNumber(page, 'm-total');
+    await expect(page.locator('.reader .meter')).not.toContainText(/\bSA\b/);
+    const first = await costNumber(page, 'm-total');
     expect(first).toBeGreaterThan(0);
-    expect(await saNumber(page, 'm-session')).toBe(first);
+    expect(await costNumber(page, 'm-session')).toBe(first);
     await expectExact(page);
-    await expect(page.locator('.turn-stats .stat', { hasText: 'cost' }).first()).toContainText('SA');
+    await expect(page.locator('.turn-stats .stat', { hasText: 'cost' }).first()).toContainText('$');
     expect(await noOverflow(page)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath(`${name}-header.png`), animations: 'disabled' });
 
@@ -70,25 +69,25 @@ for (const [name, viewport] of [
     await page.locator('#draft').fill('Next scene');
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
     await finishReply(page);
-    const second = await saNumber(page, 'm-total');
+    const second = await costNumber(page, 'm-total');
     expect(second).toBeGreaterThan(first);
     await page.getByTitle('Generate another version of this reply').click();
     await finishReply(page);
-    const afterRetry = await saNumber(page, 'm-total');
+    const afterRetry = await costNumber(page, 'm-total');
     expect(afterRetry).toBeGreaterThan(second);
     await expectExact(page);
 
-    // Every message carries its own SA figure.
+    // Every message carries its own dollar figure.
     const costs = await page.locator('.turn-stats').allTextContents();
     expect(costs.length).toBeGreaterThan(0);
-    for (const c of costs) expect(c).toContain('SA');
+    for (const c of costs) expect(c).toContain('$');
     await page.locator('.turn').last().scrollIntoViewIfNeeded();
     await page.screenshot({ path: testInfo.outputPath(`${name}-message-stats.png`), animations: 'disabled' });
 
     // Inspector: spending breakdown.
     await page.locator('.reader .meter').click();
     const insp = page.getByRole('region', { name: 'Spending' });
-    await expect(insp).toContainText('1 SA = 1 US cent');
+    await expect(insp).toContainText('US dollars');
     await expect(insp).toContainText('Narration');
     await expect(insp).toContainText('Story total');
     await insp.scrollIntoViewIfNeeded();
@@ -99,7 +98,7 @@ for (const [name, viewport] of [
     }
 
     // Erasing the reply keeps the input and never refunds a billed request.
-    const beforeRewind = await saNumber(page, 'm-total');
+    const beforeRewind = await costNumber(page, 'm-total');
     await page.locator('.turn').last().locator('.prose').click();
     const turnsBefore = await page.locator('.turn:not(.pending-turn)').count();
     page.once('dialog', (d) => d.accept());
@@ -109,12 +108,12 @@ for (const [name, viewport] of [
     await expect(page.locator('.turn:not(.pending-turn)')).toHaveCount(turnsBefore);
     await expect(page.locator('.turn').last().locator('.reply-deleted')).toBeVisible();
     await expect(page.locator('.turn').last().locator('.you')).toHaveText('Next scene');
-    expect(await saNumber(page, 'm-total')).toBe(beforeRewind);
+    expect(await costNumber(page, 'm-total')).toBe(beforeRewind);
     await expectExact(page);
 
     // Chapter summary spending is covered in chapters.pw.ts.
     // Reload and unlock: the total persists, the session restarts.
-    const persisted = await saNumber(page, 'm-total');
+    const persisted = await costNumber(page, 'm-total');
     await reloadAndUnlock(page, title);
     await expect(page.locator('.turn').last().locator('.you')).toHaveText('Next scene');
     await expect(page.locator('.turn').last().locator('.reply-deleted')).toBeVisible();
@@ -135,7 +134,7 @@ for (const [name, viewport] of [
     await page.screenshot({ path: testInfo.outputPath(`${name}-inspector-unknown.png`), animations: 'disabled' });
   });
 
-  test(`SillyArcane prices and balance (${name})`, async ({ page }, testInfo) => {
+  test(`USD catalogue prices, filters and account balance (${name})`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport);
     await fixture(page, 'reset');
     await setup(page, `spend-price-${name}`);
@@ -143,8 +142,20 @@ for (const [name, viewport] of [
     await page.route(/nano-gpt\.com/, (route) => route.abort());
     await openSettings(page);
     await page.getByRole('button', { name: /Browse models, prices/ }).click();
-    await expect(page.locator('.mp')).toContainText('SA');
-    await expect(page.locator('.mp')).not.toContainText('$');
+    const list = page.getByRole('list', { name: 'Models', exact: true });
+    await expect(list.getByRole('article', { name: 'Synthetic affordable storyteller' })).toContainText('$0.10/M');
+    await page.getByRole('button', { name: 'Input ≤ $0.50/M' }).click();
+    await expect(list.getByRole('article')).toHaveCount(2);
+    await page.getByRole('button', { name: /^Filters/ }).click();
+    const filters = page.getByRole('complementary', { name: 'Model filters' });
+    await expect(filters.getByLabel('Max input USD/M')).toHaveValue('0.50');
+    await filters.getByLabel('Max input USD/M').fill('0.10');
+    await expect(list.getByRole('article')).toHaveCount(2);
+    await filters.getByLabel('Max output USD/M').fill('0.04');
+    await expect(list.getByRole('article')).toHaveCount(1);
+    await expect(list).toContainText('Synthetic visual selector');
+    await filters.getByRole('button', { name: 'Done' }).click();
+    await expect(page.locator('.mp')).not.toContainText(/\bSA\b/);
     expect(await noOverflow(page)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath(`${name}-model-prices.png`), animations: 'disabled' });
     await page.keyboard.press('Escape');
@@ -153,9 +164,9 @@ for (const [name, viewport] of [
     await page.getByLabel(/^API key/).fill('synthetic-browser-key');
     await page.getByRole('button', { name: /^(Check|Refresh) balance$/ }).click();
     const card = page.getByRole('region', { name: 'NanoGPT balance' });
-    await expect(card).toContainText('1,250.00 SA');
-    await expect(card).toContainText('1,000.00 SA');
-    await expect(card).not.toContainText('$');
+    await expect(card).toContainText('$12.50');
+    await expect(card).toContainText('$10.00');
+    await expect(card).toContainText('$0.25');
     await page.screenshot({ path: testInfo.outputPath(`${name}-balance.png`), animations: 'disabled' });
     await closeSettings(page).catch(() => undefined);
   });
@@ -192,26 +203,31 @@ for (const [name, viewport] of [
 
     // The library shows it before any story is open.
     const pill = page.locator('.bar .bar-balance');
-    await expect(pill).toContainText('1,250.00 SA');
+    await expect(pill).toContainText('$12.50');
     expect((await pill.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     expect(await noOverflow(page)).toBe(true);
     await page.mouse.move(0, viewport.height - 1);
     await page.screenshot({ path: testInfo.outputPath(`${name}-balance-library.png`), animations: 'disabled' });
     // Hovering keeps the figures readable (the generic light button hover must not apply).
     await pill.hover();
-    expect(await pill.evaluate((e) => getComputedStyle(e).backgroundColor)).toBe('rgb(40, 28, 59)');
+    expect(await pill.evaluate((e) => {
+      const style = getComputedStyle(e);
+      const swatch = document.createElement('span');
+      swatch.style.backgroundColor = style.getPropertyValue('--ink3').trim();
+      return style.backgroundColor === swatch.style.backgroundColor;
+    })).toBe(true);
 
     await createStory(page, { title: `Rain at the observatory balance-${name}` });
     const bal = page.getByTestId('balance-cell');
-    await expect(bal).toContainText('1,250.00 SA');
-    await expect(bal).not.toContainText('$');
+    await expect(bal).toContainText('$12.50');
+    await expect(bal).not.toContainText(/\bSA\b/);
 
     // A reply spends: the balance is read again a moment later, once (twice if the image picker settles late), with no polling.
     await page.request.post(`${PROVIDER}/__test/balance`, { data: '12.34' });
     const before = await balanceCalls();
     await page.getByRole('button', { name: 'Begin the story', exact: true }).click();
     await finishReveal(page);
-    await expect(bal).toContainText('1,234.00 SA', { timeout: 15_000 });
+    await expect(bal).toContainText('$12.34', { timeout: 15_000 });
     await page.waitForTimeout(4_000);
     const checks = (await balanceCalls()) - before;
     expect(checks).toBeGreaterThanOrEqual(1);

@@ -120,7 +120,20 @@ function Receipt({ receipt: r }: { receipt: MechReceipt }) {
         {rows?.length ? <Facts rows={rows} label="Current journal" /> : <p>{rows ? 'The journal is empty.' : 'Journal details were not recorded.'}</p>}
       </Entry>;
     }
-    default: return <Entry title="Unknown function" state="Recorded"><p>No readable outcome is available.</p></Entry>;
+    default: {
+      if (r.changes?.length || r.rolls?.length) {
+        const label = /^[\w.-]{1,64}$/.test(r.tool) ? r.tool : 'Custom function';
+        return <>
+          {r.rolls?.map((roll, i) => <Roll key={`c-roll-${i}`} roll={roll} who="DM roll" />)}
+          {r.changes?.map((s, i) => (
+            <Entry key={`${s.sheetId}-${i}`} title={`${readableValue(s.name)} · ${label}`} state="Applied">
+              {s.changes.length > 0 && <Changes sheet={s} />}
+            </Entry>
+          ))}
+        </>;
+      }
+      return <Entry title="Unknown function" state="Recorded"><p>No readable outcome is available.</p></Entry>;
+    }
   }
 }
 

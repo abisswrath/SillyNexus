@@ -868,7 +868,15 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
     syncState = { state: 'running' };
     publish({ sync: syncState });
     const o0 = open;
-    if (o0) await flushOpen(o0);
+    let flushFailedId: string | null = null;
+    let flushFailMessage: string | undefined;
+    if (o0) {
+      const flushed = await flushOpen(o0);
+      if (!flushed.ok) {
+        flushFailedId = o0.id;
+        flushFailMessage = flushed.message;
+      }
+    }
     // everything saved so far is uploaded below; only writes from here on need another automatic sync
     cancelAutoSync();
     const listed = await refreshRemote();
@@ -883,12 +891,17 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
     const failed = new Set<string>();
     let unauthorized = false;
     let reason: string | undefined;
+    if (flushFailedId) {
+      failed.add(flushFailedId);
+      reason = flushFailMessage;
+    }
     const ids = new Set<string>([...recs.keys(), ...remoteById.keys(), ...Object.keys(meta.tombstones)]);
     const apply = (id: string, updatedAt: number) => { meta.base[id] = updatedAt; };
     const markConflict = (o: Open) => { o.newer = true; setSave(o, { state: 'failed', message: CONFLICT_MSG }); };
 
     for (const id of ids) {
       if (unauthorized) break;
+      if (id === flushFailedId) continue;
       const rem = remoteById.get(id);
       const local = recs.get(id);
       const isOpen = open?.id === id && !open.closed;
@@ -1255,14 +1268,13 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
         }
         if (!ID_RE.test(env.story.id)) return fail('invalid-envelope', 'That file is not a valid protected story.');
         const serialized = serializeEnvelope(env);
-        const existing = await store.get(env.story.id);
-        if (existing) {
-          if (existing.envelope === serialized) return ok({ id: env.story.id, title: env.story.title });
-          return fail('exists', 'A different version of this story is already stored here.');
-        }
+        let identical = false;
         const res = await store.withLock(env.story.id, async (): Promise<PutResult> => {
-          // a record that appeared since the check above (another tab) is never overwritten, and its blobs are not touched
-          if (await store.get(env.story.id)) return { ok: false, reason: 'stale', message: 'exists' };
+          const existing = await store.get(env.story.id);
+          if (existing) {
+            identical = existing.envelope === serialized;
+            return { ok: false, reason: 'stale', message: 'exists' };
+          }
           const w = await putBlobs(env.story.id, blobs);
           if (!w.ok) return w;
           const put = await store.put(recordOf(env, 'sealed', []), null);
@@ -1270,8 +1282,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
           return put;
         });
         if (!res.ok && res.reason === 'stale') {
-          const now2 = await store.get(env.story.id);
-          if (now2?.envelope === serialized) return ok({ id: env.story.id, title: env.story.title });
+          if (identical) return ok({ id: env.story.id, title: env.story.title });
           return fail('exists', 'A different version of this story is already stored here.');
         }
         if (!res.ok) return fromStore(res);

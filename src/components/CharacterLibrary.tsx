@@ -1,0 +1,564 @@
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  characterLibrary,
+  newLibraryCharacter,
+  type CharacterLibraryController,
+  type CharacterMediaSlot,
+  type LibraryCharacter,
+} from '../core/characterLibrary.ts';
+import { masterVault } from '../core/masterVault.ts';
+import { MasterVaultBanner } from './MasterVaultPanel.tsx';
+import { Field } from './common.tsx';
+import { Icon } from './icons.tsx';
+import './CharacterLibrary.css';
+
+const LANGUAGES = ['English', 'Español', '日本語', 'Français', 'Deutsch', 'Português', '한국어', '中文'];
+const VN_READY_TARGET = 10;
+
+function CharCoverPreview({ char, lib, className }: { char: LibraryCharacter; lib: CharacterLibraryController; className?: string }) {
+  const coverUrl = lib.mediaUrl(char.cover);
+  const bgUrl = !coverUrl ? lib.mediaUrl(char.backgrounds[0]?.media) : null;
+  const fgUrl = !coverUrl ? lib.mediaUrl(char.foregrounds[0]?.media) : null;
+  const fallbackUrl = !coverUrl && !bgUrl && !fgUrl ? lib.mediaUrl(char.illustrations[0]?.media) : null;
+  const initials = (char.name.trim().split(/\s+/).slice(0, 2).map((w) => w[0] ?? '').join('') || '?').toUpperCase();
+
+  return (
+    <div className={className ?? 'iz-cover-preview'}>
+      {coverUrl ? (
+        <img className="ch-bg" src={coverUrl} alt={char.name} />
+      ) : bgUrl || fgUrl ? (
+        <>
+          {bgUrl && <img className="ch-bg" src={bgUrl} alt="" />}
+          {fgUrl && <img className="ch-fg" src={fgUrl} alt={char.name} />}
+        </>
+      ) : fallbackUrl ? (
+        <img className="ch-bg" src={fallbackUrl} alt={char.name} />
+      ) : (
+        <span className="ch-card-mono" style={{ background: `radial-gradient(circle at 50% 25%, hsl(${char.hue} 45% 28%), #0e1124)` }}>
+          {initials}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function MediaSlotSection({
+  title,
+  hint,
+  kind,
+  slots,
+  lib,
+  onChange,
+  vnMeter,
+}: {
+  title: string;
+  hint: string;
+  kind: 'fg' | 'bg' | 'ill';
+  slots: CharacterMediaSlot[];
+  lib: CharacterLibraryController;
+  onChange: (next: CharacterMediaSlot[]) => void;
+  vnMeter?: boolean;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const uploadFiles = async (files: FileList | File[]) => {
+    const list = [...files];
+    if (!list.length) return;
+    setBusy(true);
+    setErr(null);
+    const added: CharacterMediaSlot[] = [];
+    for (const f of list) {
+      const r = await lib.putImage(f);
+      if (r.ok) {
+        const cleanLabel = f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 80) || 'Artwork';
+        added.push({ label: cleanLabel, media: r.id });
+      } else {
+        setErr(r.reason);
+      }
+    }
+    setBusy(false);
+    if (added.length) onChange([...slots, ...added]);
+  };
+
+  const pct = Math.min(100, Math.round((slots.length / VN_READY_TARGET) * 100));
+
+  return (
+    <details className="iz-card" open={kind === 'fg' || slots.length > 0}>
+      <summary className="iz-row-head" style={{ cursor: 'pointer', listStyle: 'none' }}>
+        <h3>{title}</h3>
+        <span className="tag">{slots.length}</span>
+      </summary>
+      <p className="hint">{hint}</p>
+      {vnMeter && (
+        <div className="iz-vn-ready">
+          <div className="iz-vn-head">
+            <span><strong>Visual novel ready</strong> <span className="tag">Optional</span></span>
+            <span>{slots.length} / {VN_READY_TARGET}</span>
+          </div>
+          <div className="iz-vn-bar"><span style={{ width: `${pct}%` }} /></div>
+          <span className="hint">
+            {slots.length >= VN_READY_TARGET
+              ? 'Great variety of expressions & poses ready for Visual Novel mode.'
+              : `${VN_READY_TARGET - slots.length} more sprites to reach full VN expression coverage. Sprites are transparent cut-outs the media picker chooses by name.`}
+          </span>
+        </div>
+      )}
+      <div className="row tight wrap">
+        <button type="button" className="ghost" disabled={busy} onClick={() => inputRef.current?.click()}>
+          {busy ? 'Encrypting & saving…' : `+ Add ${title.toLowerCase()}`}
+        </button>
+        <input
+          ref={inputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          multiple
+          hidden
+          onChange={(e) => { if (e.target.files) void uploadFiles(e.target.files); e.target.value = ''; }}
+        />
+      </div>
+      {err && <p className="warn" role="alert">{err}</p>}
+      {slots.length > 0 && (
+        <ul className="iz-media-grid">
+          {slots.map((s, i) => {
+            const url = lib.mediaUrl(s.media);
+            return (
+              <li key={`${s.media}-${i}`} className="iz-media-tile">
+                <div className={`iz-media-frame${kind === 'fg' ? ' fg' : ''}`}>
+                  {url ? <img src={url} alt={s.label} /> : <span className="hint">Encrypted</span>}
+                </div>
+                <input
+                  value={s.label}
+                  maxLength={80}
+                  aria-label={`Label for ${s.label}`}
+                  onChange={(e) => onChange(slots.map((x, idx) => (idx === i ? { ...x, label: e.target.value } : x)))}
+                />
+                <button
+                  type="button"
+                  className="ghost small-btn danger-text"
+                  onClick={() => onChange(slots.filter((_, idx) => idx !== i))}
+                >
+                  Remove
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </details>
+  );
+}
+
+function CharacterEditor({
+  initial,
+  lib,
+  onSave,
+  onCancel,
+  onExport,
+}: {
+  initial: LibraryCharacter;
+  lib: CharacterLibraryController;
+  onSave: (char: LibraryCharacter) => Promise<void>;
+  onCancel: () => void;
+  onExport?: () => void;
+}) {
+  const [char, setChar] = useState<LibraryCharacter>(initial);
+  const [tab, setTab] = useState<'profile' | 'media' | 'package'>('profile');
+  const [previewDesc, setPreviewDesc] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const coverRef = useRef<HTMLInputElement>(null);
+  const descRef = useRef<HTMLTextAreaElement>(null);
+
+  const insertToken = (field: 'summary' | 'description', token = '{{user}}') => {
+    setChar((c) => ({ ...c, [field]: `${c[field]}${c[field] && !c[field].endsWith(' ') ? ' ' : ''}${token}` }));
+    if (field === 'description') requestAnimationFrame(() => descRef.current?.focus());
+  };
+
+  const uploadCover = async (file: File | undefined) => {
+    if (!file) return;
+    setError(null);
+    const r = await lib.putImage(file);
+    if (!r.ok) { setError(r.reason); return; }
+    setChar((c) => ({ ...c, cover: r.id }));
+  };
+
+  const submit = async () => {
+    if (!char.name.trim()) { setError('Give the character a name.'); setTab('profile'); return; }
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave(char);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not save character.');
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="ch-editor">
+      <div className="ch-editor-top">
+        <button type="button" className="ghost" onClick={onCancel}>‹ Back to Characters</button>
+        <h2>{initial.name ? `Edit ${initial.name}` : 'Create Character'}</h2>
+        <button type="button" disabled={saving || !char.name.trim()} onClick={() => void submit()}>
+          {saving ? 'Encrypting…' : 'Save Character'}
+        </button>
+      </div>
+
+      <div className="iz-tabs" role="tablist" aria-label="Character editor sections">
+        <button type="button" role="tab" aria-selected={tab === 'profile'} onClick={() => setTab('profile')}>
+          <Icon kind="story" size={18} />
+          <span>Profile</span>
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'media'} onClick={() => setTab('media')}>
+          <Icon kind="scene" size={18} />
+          <span>Media ({char.foregrounds.length + char.backgrounds.length + char.illustrations.length + (char.cover ? 1 : 0)})</span>
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'package'} onClick={() => setTab('package')}>
+          <Icon kind="models" size={18} />
+          <span>Package</span>
+        </button>
+      </div>
+
+      {error && <p className="warn" role="alert">{error}</p>}
+
+      {tab === 'profile' && (
+        <div className="stack">
+          <div className="iz-card">
+            <div className="iz-row-head">
+              <div>
+                <h3>Player Persona</h3>
+                <p className="hint">Turn on if this card can be linked as the protagonist you play as in storylines.</p>
+              </div>
+              <label className="switch">
+                <input type="checkbox" checked={char.isPersona} onChange={(e) => setChar({ ...char, isPersona: e.target.checked })} />
+              </label>
+            </div>
+            <div className="studio-grid-2">
+              <Field label="Name *">
+                <input maxLength={120} placeholder="e.g. Lyra Vance, Kuro, Sora" value={char.name} onChange={(e) => setChar({ ...char, name: e.target.value })} />
+              </Field>
+              <Field label="Language">
+                <select value={char.language} onChange={(e) => setChar({ ...char, language: e.target.value })}>
+                  {LANGUAGES.map((l) => <option key={l} value={l}>{l}</option>)}
+                </select>
+              </Field>
+            </div>
+            <div className="studio-grid-2">
+              <Field label="Role / Archetype">
+                <input maxLength={200} placeholder="e.g. Guild Arcanist, Childhood Friend" value={char.role} onChange={(e) => setChar({ ...char, role: e.target.value })} />
+              </Field>
+              <Field label="Accent hue">
+                <div className="row tight" style={{ alignItems: 'center' }}>
+                  <span className="swatch" style={{ background: `hsl(${char.hue} 75% 60%)`, width: 22, height: 22 }} aria-hidden="true" />
+                  <input type="range" min={0} max={359} value={char.hue} onChange={(e) => setChar({ ...char, hue: Number(e.target.value) })} />
+                </div>
+              </Field>
+            </div>
+            <Field label="Description Summary" hint="Short blurb shown on character cards (not sent to the AI).">
+              <textarea rows={2} maxLength={280} placeholder="A sharp-tongued arcanist hiding a soft spot for outsiders." value={char.summary} onChange={(e) => setChar({ ...char, summary: e.target.value })} />
+            </Field>
+            <div className="row tight">
+              <button type="button" className="iz-token-chip" onClick={() => insertToken('summary')}>{'{{user}}'}</button>
+            </div>
+          </div>
+
+          <div className="iz-card">
+            <div className="studio-grid-2">
+              <Field label="Appearance">
+                <textarea rows={3} maxLength={2000} placeholder="Hair, eyes, clothing, distinctive visual details…" value={char.appearance} onChange={(e) => setChar({ ...char, appearance: e.target.value })} />
+              </Field>
+              <Field label="Personality">
+                <textarea rows={3} maxLength={2000} placeholder="Voice, quirks, loyalties, fears, speech patterns…" value={char.personality} onChange={(e) => setChar({ ...char, personality: e.target.value })} />
+              </Field>
+            </div>
+            <div className="iz-row-head">
+              <div>
+                <h3>Full AI Description &amp; Backstory</h3>
+                <p className="hint">Detailed lore, relationships and secrets read by the narrator when linked to a storyline.</p>
+              </div>
+              <button type="button" className="ghost small-btn" onClick={() => setPreviewDesc((v) => !v)}>
+                {previewDesc ? 'Edit' : 'Preview'}
+              </button>
+            </div>
+            {previewDesc ? (
+              <div className="iz-preview-box">{char.description || 'No description yet.'}</div>
+            ) : (
+              <textarea
+                ref={descRef}
+                rows={8}
+                maxLength={8000}
+                placeholder={'Full Name:\nOccupation:\nSpeech style:\nLikes / Dislikes:\nBackstory & secrets:\nHow they treat {{user}}…'}
+                value={char.description}
+                onChange={(e) => setChar({ ...char, description: e.target.value })}
+              />
+            )}
+            <div className="row tight">
+              <button type="button" className="iz-token-chip" onClick={() => insertToken('description')}>{'{{user}}'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === 'media' && (
+        <div className="stack">
+          <div className="iz-card">
+            <h3>Cover Preview</h3>
+            <div className="iz-cover-box">
+              <CharCoverPreview char={char} lib={lib} />
+              <div className="stack tight">
+                <div className="row tight wrap">
+                  <button type="button" className="ghost" onClick={() => coverRef.current?.click()}>
+                    {char.cover ? 'Replace Custom Cover' : 'Upload Custom Cover'}
+                  </button>
+                  {char.cover && (
+                    <button type="button" className="ghost danger-text" onClick={() => setChar({ ...char, cover: undefined })}>
+                      Use auto cover
+                    </button>
+                  )}
+                </div>
+                <input
+                  ref={coverRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  hidden
+                  onChange={(e) => { void uploadCover(e.target.files?.[0]); e.target.value = ''; }}
+                />
+                <p className="hint">Cover is auto-made from your first foreground sprite + background when no custom cover is set.</p>
+              </div>
+            </div>
+          </div>
+
+          <MediaSlotSection
+            title="Foregrounds (Sprites)"
+            hint="Transparent PNG or WebP cut-out sprites for expressions and poses (e.g. Lyra - smile, Lyra - angry). Automatically linked to this character when attached to any storyline."
+            kind="fg"
+            slots={char.foregrounds}
+            lib={lib}
+            vnMeter
+            onChange={(foregrounds) => setChar({ ...char, foregrounds })}
+          />
+          <MediaSlotSection
+            title="Backgrounds"
+            hint="Signature locations associated with this character (2:3 vertical scenes)."
+            kind="bg"
+            slots={char.backgrounds}
+            lib={lib}
+            onChange={(backgrounds) => setChar({ ...char, backgrounds })}
+          />
+          <MediaSlotSection
+            title="Illustrations"
+            hint="Extra character portraits or CG references."
+            kind="ill"
+            slots={char.illustrations}
+            lib={lib}
+            onChange={(illustrations) => setChar({ ...char, illustrations })}
+          />
+        </div>
+      )}
+
+      {tab === 'package' && (
+        <div className="iz-card">
+          <h3>Shareable Character Package</h3>
+          <p className="note">
+            Export this character together with every foreground sprite, background and cover image into a portable <code>.sillynexus-character.json</code> file. Import it on any device or link this character into multiple storylines.
+          </p>
+          <div className="row tight wrap">
+            {onExport && (
+              <button type="button" className="ghost" onClick={onExport}>Download character package</button>
+            )}
+            <button type="button" disabled={saving || !char.name.trim()} onClick={() => void submit()}>
+              {saving ? 'Saving…' : 'Save Character'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function CharacterLibraryPage({
+  lib = characterLibrary,
+  secure,
+  remoteOn,
+  busy,
+  onLockVault,
+  showRecoveryKey,
+}: {
+  lib?: CharacterLibraryController;
+  secure: boolean;
+  remoteOn: boolean;
+  busy: boolean;
+  onLockVault: () => Promise<void>;
+  showRecoveryKey: (key: string, label: string) => void;
+}) {
+  const master = useSyncExternalStore(masterVault.subscribe, masterVault.getSnapshot);
+  const snap = useSyncExternalStore(lib.subscribe, lib.getSnapshot);
+  const [filter, setFilter] = useState<'all' | 'npc' | 'persona'>('all');
+  const [query, setQuery] = useState('');
+  const [editing, setEditing] = useState<LibraryCharacter | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const importRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (master.unlocked) void lib.ensureUnlocked(remoteOn);
+  }, [master.unlocked, remoteOn, lib]);
+
+  const downloadPkg = (id: string) => {
+    const pkg = lib.exportPackage(id);
+    if (!pkg) return;
+    const url = URL.createObjectURL(pkg.blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = pkg.name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const doImport = async (f: File | undefined) => {
+    if (!f) return;
+    setNotice(null);
+    const r = await lib.importPackage(f);
+    if (r.ok) setNotice(`Imported “${r.character.name}” with ${r.character.foregrounds.length} sprites.`);
+    else setNotice(r.message);
+  };
+
+  if (editing && snap.unlocked) {
+    return (
+      <CharacterEditor
+        initial={editing}
+        lib={lib}
+        onCancel={() => setEditing(null)}
+        onExport={snap.characters.some((c) => c.id === editing.id) ? () => downloadPkg(editing.id) : undefined}
+        onSave={async (updated) => {
+          await lib.upsert(updated);
+          setEditing(null);
+          setNotice(`Saved “${updated.name}” (encrypted).`);
+        }}
+      />
+    );
+  }
+
+  const needle = query.trim().toLowerCase();
+  const filtered = snap.characters.filter((c) => {
+    if (filter === 'npc' && c.isPersona) return false;
+    if (filter === 'persona' && !c.isPersona) return false;
+    if (!needle) return true;
+    return `${c.name} ${c.summary} ${c.role} ${c.personality}`.toLowerCase().includes(needle);
+  });
+
+  return (
+    <div className="ch-page">
+      <header className="ch-head">
+        <div className="ch-head-left">
+          <h2>Characters</h2>
+          <p>Reusable encrypted characters &amp; player personas with named sprites — link them into any storyline or batch-import from story packages.</p>
+        </div>
+        <div className="ch-actions">
+          <button type="button" disabled={!snap.unlocked || busy} onClick={() => setEditing(newLibraryCharacter())}>
+            <Icon kind="plus" size={18} /> Create Character
+          </button>
+          <button type="button" className="ghost" disabled={!snap.unlocked || busy} onClick={() => importRef.current?.click()}>
+            Import Package…
+          </button>
+          <input
+            ref={importRef}
+            type="file"
+            accept="application/json,.json,application/zip,.zip"
+            hidden
+            onChange={(e) => { void doImport(e.target.files?.[0]); e.target.value = ''; }}
+          />
+        </div>
+      </header>
+
+      {!master.unlocked && (
+        <MasterVaultBanner secure={secure} busy={busy} onLockAll={onLockVault} showRecoveryKey={showRecoveryKey} />
+      )}
+      {!master.unlocked && (
+        <p className="note">
+          Your Character Library and all sprites stay encrypted end-to-end inside your Master Vault. {master.configured ? 'Unlock your Master Vault above to browse, edit and link characters.' : 'Set up your Master Vault above to start building your reusable Character Library.'}
+        </p>
+      )}
+      {snap.error && <p className="warn" role="alert">{snap.error}</p>}
+      {notice && <p className="note" role="status">{notice}</p>}
+
+      {master.unlocked && (
+        <>
+          <div className="ch-filterbar">
+            <div className="ch-pills" role="group" aria-label="Character type filter">
+              <button type="button" className="ch-pill" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
+                All ({snap.characters.length})
+              </button>
+              <button type="button" className="ch-pill" aria-pressed={filter === 'npc'} onClick={() => setFilter('npc')}>
+                Characters ({snap.characters.filter((c) => !c.isPersona).length})
+              </button>
+              <button type="button" className="ch-pill" aria-pressed={filter === 'persona'} onClick={() => setFilter('persona')}>
+                Player Personas ({snap.characters.filter((c) => c.isPersona).length})
+              </button>
+            </div>
+            <input
+              type="search"
+              className="ch-search"
+              aria-label="Search characters"
+              placeholder="Search characters…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+
+          {snap.busy && <p className="note">Decrypting Character Library…</p>}
+          {!snap.busy && filtered.length === 0 && (
+            <div className="iz-card" style={{ textAlign: 'center', alignItems: 'center', padding: '36px 20px' }}>
+              <h3>{snap.characters.length ? 'No matching characters' : 'Your Character Library is empty'}</h3>
+              <p className="hint" style={{ maxWidth: '52ch' }}>
+                Create reusable characters with custom-named expression sprites, import a character package, or import a story package to batch-add its cast here automatically.
+              </p>
+              {!snap.characters.length && (
+                <button type="button" onClick={() => setEditing(newLibraryCharacter())}>+ Create your first character</button>
+              )}
+            </div>
+          )}
+
+          {filtered.length > 0 && (
+            <ul className="ch-grid" data-testid="character-library-grid">
+              {filtered.map((c) => (
+                <li key={c.id} className="ch-card">
+                  <div className="ch-card-cover" onClick={() => setEditing(c)}>
+                    <CharCoverPreview char={c} lib={lib} className="ch-card-cover" />
+                    <div className="ch-card-badges">
+                      <span className={`ch-badge${c.isPersona ? ' persona' : ''}`}>{c.isPersona ? 'Persona' : 'Character'}</span>
+                      {c.foregrounds.length > 0 && <span className="ch-badge">{c.foregrounds.length} sprites</span>}
+                    </div>
+                  </div>
+                  <div className="ch-card-body">
+                    <div className="ch-card-name">
+                      <span className="swatch" style={{ background: `hsl(${c.hue} 75% 60%)` }} aria-hidden="true" />
+                      <span>{c.name}</span>
+                    </div>
+                    <p className="ch-card-summary">{c.summary || c.role || c.personality || 'No summary yet.'}</p>
+                    <div className="ch-card-foot">
+                      <button type="button" className="ghost" onClick={() => setEditing(c)}>Edit</button>
+                      <button type="button" className="ghost" onClick={() => downloadPkg(c.id)}>Export</button>
+                      <button
+                        type="button"
+                        className="ghost danger-text"
+                        onClick={() => {
+                          if (window.confirm(`Delete “${c.name}” from Character Library? Stories already using copies of this character are untouched.`)) {
+                            void lib.remove(c.id);
+                          }
+                        }}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

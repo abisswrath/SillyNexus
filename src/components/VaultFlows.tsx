@@ -49,9 +49,16 @@ function Actions({ children }: { children: React.ReactNode }) {
   return <div className="row tight wrap vault-actions">{children}</div>;
 }
 
-export function UnlockDialog({ title, onSubmit, onClose }: { title: string; onSubmit: Submit<[string, 'password' | 'recovery']>; onClose: () => void }) {
+export function UnlockDialog({ title, onSubmit, onClose, rememberLabel, rememberDefault = true }: {
+  title: string;
+  onSubmit: Submit<[string, 'password' | 'recovery', boolean]>;
+  onClose: () => void;
+  rememberLabel?: string;
+  rememberDefault?: boolean;
+}) {
   const [kind, setKind] = useState<'password' | 'recovery'>('password');
   const [secret, setSecret] = useState('');
+  const [remember, setRemember] = useState(rememberDefault);
   const [reveal, setReveal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -59,7 +66,7 @@ export function UnlockDialog({ title, onSubmit, onClose }: { title: string; onSu
   const submit = async () => {
     setBusy(true);
     setError(null);
-    const e = await onSubmit(secret, kind);
+    const e = await onSubmit(secret, kind, remember);
     setBusy(false);
     if (e) setError(e);
   };
@@ -74,6 +81,12 @@ export function UnlockDialog({ title, onSubmit, onClose }: { title: string; onSu
             <button type="button" className="ghost" aria-pressed={reveal} aria-label={recovery ? 'Show recovery key' : 'Show password'} onClick={() => setReveal(!reveal)}>{reveal ? 'Hide' : 'Show'}</button>
           </span>
         </div>
+        {rememberLabel && (
+          <label className="check">
+            <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+            <span>{rememberLabel}</span>
+          </label>
+        )}
         {error && <p className="warn" role="alert">{error}</p>}
         <button type="button" className="link-button" onClick={() => { setKind(recovery ? 'password' : 'recovery'); setSecret(''); setError(null); }}>{recovery ? 'Use my password instead' : 'Use a recovery key instead'}</button>
         <Actions>

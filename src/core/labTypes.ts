@@ -1,7 +1,7 @@
 /** Shared shapes and event builders for the Test lab (SN-019). Lab stories are unprotected and fully logged on the server. */
 import type { RunRequest } from './runTurn.ts';
 import type { Story, Turn } from './types.ts';
-import { fmtSA, usdOf } from './spend.ts';
+import { usdOf } from './spend.ts';
 import { normalizeUsage } from './usage.ts';
 
 export const LAB_FORMAT = 'sillynexus.lab';
@@ -59,11 +59,11 @@ export function roundEvents(turnId: string, requests: RunRequest[]): LabEvent[] 
   return out;
 }
 
-/** The committed turn: narration and aggregates, with the spend this turn added (SA). */
+/** Keep numeric USD in the log; format it only when rendering a transcript. */
 export function commitEvent(turn: Turn, wallMs: number, spendUsd: number | null): LabEvent {
   return {
     type: 'turn-commit', turnId: turn.id, kind: turn.kind, input: turn.input, narration: turn.narration, reasoning: turn.reasoning, model: turn.model,
-    rounds: turn.rounds, stats: turn.stats, usage: turn.usage, toolEvents: turn.toolEvents.length, spendSa: spendUsd === null ? null : fmtSA(spendUsd), turnCostSa: fmtSA(usdOf(turn.usage)), wallMs,
+    rounds: turn.rounds, stats: turn.stats, usage: turn.usage, toolEvents: turn.toolEvents.length, spendUsd, turnCostUsd: usdOf(turn.usage), wallMs,
     ...(turn.receipts ? { version: turn.swipeIndex ?? 0, receipts: turn.receipts.length } : {}),
     ...(turn.playerRolls?.length ? { playerRolls: turn.playerRolls } : {}),
   };

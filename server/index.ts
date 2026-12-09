@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { writeEnvKey } from './envfile.ts';
+import { writeEnvKey, writeEnvKeys } from './envfile.ts';
 import { createApp } from './app.ts';
 import type { AppOptions } from './app.ts';
 import { resolveConfig } from './auth.ts';
@@ -75,7 +75,7 @@ async function main(): Promise<void> {
     openRouterApiKey,
     customApiKey,
     customBaseUrl,
-    persistCustomKey: async (k, url) => { await writeEnvKey('.env.local', 'CUSTOM_BASE_URL', url); await writeEnvKey('.env.local', 'CUSTOM_API_KEY', k); },
+    persistCustomKey: (k, url) => writeEnvKeys('.env.local', [['CUSTOM_BASE_URL', url], ['CUSTOM_API_KEY', k]]),
     openRouterManagementKey,
     persistOpenRouterManagementKey: (k) => writeEnvKey('.env.local', 'OPENROUTER_MANAGEMENT_KEY', k),
     allowedHosts: cfg.allowedHosts,

@@ -22,6 +22,7 @@ function useStoryGuard(storyId: string) {
 }
 
 const sizeCache = new Map<string, number>();
+const MAX_SIZE_CACHE = 500;
 
 /** Sums the stored size of the story's images. `complete` is false while a size is still unknown. */
 function useStoryBytes(ids: string[]): { bytes: number; complete: boolean } {
@@ -35,11 +36,17 @@ function useStoryBytes(ids: string[]): { bytes: number; complete: boolean } {
         if (sizeCache.has(id)) continue;
         try {
           const url = await mediaUrl(id);
-          sizeCache.set(id, url ? (await (await fetch(url)).blob()).size : -1);
+          if (!url) continue;
+          const bytes = (await (await fetch(url)).blob()).size;
+          if (sizeCache.size >= MAX_SIZE_CACHE) {
+            const first = sizeCache.keys().next().value;
+            if (first !== undefined) sizeCache.delete(first);
+          }
+          sizeCache.set(id, bytes);
+          changed = true;
         } catch {
-          sizeCache.set(id, -1);
+          // Do not cache transient lookup failures permanently.
         }
-        changed = true;
       }
       if (live && changed) tick((n) => n + 1);
     })();

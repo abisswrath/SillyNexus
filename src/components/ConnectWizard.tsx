@@ -1,8 +1,10 @@
-import { useId, useRef, useState } from 'react';
-import type { Settings } from '../core/types.ts';
+import { useEffect, useRef, useState } from 'react';
+import type { ProviderChoice, Settings } from '../core/types.ts';
+import type { Catalog } from '../core/models.ts';
 import { NANOGPT_BASE_URL, OPENROUTER_BASE_URL, isOpenRouter, localKeyApplies, validateEndpoint } from '../core/endpoint.ts';
 import { DEFAULT_SETTINGS } from '../core/defaults.ts';
-import { requestModels, saveServerKey } from '../api.ts';
+import { requestModelProviders, requestModels, saveServerKey } from '../api.ts';
+import { ModelPicker } from './ModelPicker.tsx';
 import type { ServerKeyProvider } from '../api.ts';
 import { Field } from './common.tsx';
 
@@ -41,21 +43,27 @@ export function ConnectWizard({ settings, setSettings, setApiKey, onSavedKey, on
   onSavedKey: () => void;
   onDone: () => void;
 }) {
-  const listId = useId();
   const [choice, setChoice] = useState<Choice | null>(null);
   const [baseUrl, setBaseUrl] = useState('');
   const [key, setKey] = useState('');
   const [remember, setRemember] = useState(true);
-  const [models, setModels] = useState<string[] | null>(null);
+  const [catalog, setCatalog] = useState<Catalog | null>(null);
+  const [browsing, setBrowsing] = useState(false);
+  const [route, setRoute] = useState<ProviderChoice | null | undefined>();
   const [model, setModel] = useState('');
   const [status, setStatus] = useState<{ busy: boolean; text: string; warn?: boolean }>({ busy: false, text: '' });
   const abort = useRef<AbortController | null>(null);
   const ep = validateEndpoint(baseUrl);
+  useEffect(() => () => abort.current?.abort(), []);
+
+  const resetEndpoint = (url: string) => {
+    abort.current?.abort(); setBaseUrl(url); setKey(''); setCatalog(null); setBrowsing(false); setRoute(undefined);
+    setStatus({ busy: false, text: '' });
+  };
 
   const pick = (c: Choice) => {
     setChoice(c);
-    setBaseUrl(c.baseUrl);
-    setModels(null);
+    resetEndpoint(c.baseUrl);
     setModel(c.preset === 'nanogpt' ? DEFAULT_SETTINGS.model : '');
     setStatus({ busy: false, text: '' });
   };
@@ -70,8 +78,8 @@ export function ConnectWizard({ settings, setSettings, setApiKey, onSavedKey, on
     if (ac.signal.aborted) return;
     if (!r.ok) return setStatus({ busy: false, text: `${r.message} You can still type a model ID below.`, warn: true });
     const ids = r.catalog.models.map((m) => m.id).sort((a, b) => a.localeCompare(b));
-    setModels(ids);
-    if (!model || !ids.includes(model)) setModel(ids.includes(DEFAULT_SETTINGS.model) ? DEFAULT_SETTINGS.model : (ids[0] ?? ''));
+    setCatalog(r.catalog);
+    setBrowsing(ids.length > 0);
     setStatus({ busy: false, text: ids.length ? `Connected: ${ids.length} models available.` : 'Connected, but the provider listed no models. Type a model ID below.' });
   };
 
@@ -92,7 +100,7 @@ export function ConnectWizard({ settings, setSettings, setApiKey, onSavedKey, on
       baseUrl: ep.url,
       model: model.trim(),
       // Provider routing and reasoning defaults are NanoGPT-model specific; anything else starts on Auto.
-      provider: nano ? DEFAULT_SETTINGS.provider : undefined,
+      provider: route === null ? undefined : route ?? (nano ? DEFAULT_SETTINGS.provider : undefined),
       reasoning: nano ? DEFAULT_SETTINGS.reasoning : undefined,
       includeUsage: preset !== 'custom',
     });
@@ -116,12 +124,12 @@ export function ConnectWizard({ settings, setSettings, setApiKey, onSavedKey, on
           {choice.examples && (
             <div className="connect-examples" aria-label="Common addresses">
               {choice.examples.map(([name, url]) => (
-                <button key={url} type="button" className={`ghost small-btn${baseUrl === url ? ' selected' : ''}`} onClick={() => { setBaseUrl(url); setModels(null); }}>{name}</button>
+                <button key={url} type="button" className={`ghost small-btn${baseUrl === url ? ' selected' : ''}`} onClick={() => resetEndpoint(url)}>{name}</button>
               ))}
             </div>
           )}
           <Field label="Endpoint URL" hint="The provider’s OpenAI-compatible base URL, usually ending in /v1. HTTPS, or http:// on this PC only.">
-            <input value={baseUrl} spellCheck={false} aria-invalid={!ep.ok} onChange={(e) => { setBaseUrl(e.target.value); setModels(null); }} />
+            <input value={baseUrl} spellCheck={false} aria-invalid={!ep.ok} onChange={(e) => resetEndpoint(e.target.value)} />
           </Field>
           {!ep.ok && <p className="warn" role="alert">{ep.reason}</p>}
           <Field label={choice.keyless ? 'API key (usually not needed)' : 'API key'} hint={choice.keyless ? 'Leave blank unless you set a key in that program.' : 'Create one in your account on the provider’s website.'}>
@@ -137,12 +145,16 @@ export function ConnectWizard({ settings, setSettings, setApiKey, onSavedKey, on
             <button type="button" disabled={!ep.ok || status.busy} onClick={() => void load()}>Test connection &amp; list models</button>
           </div>
           {status.text && <p className={status.warn ? 'warn' : 'hint'} role="status">{status.text}</p>}
-          <Field label="Model" hint={models?.length ? 'Start typing to filter the list, or type any model ID. You can browse prices and details later with Models.' : 'The exact model ID. Test the connection to list the models this provider offers.'}>
-            <input value={model} list={models?.length ? listId : undefined} spellCheck={false} onChange={(e) => setModel(e.target.value)} placeholder={choice.keyless ? 'for example llama3.1:8b' : ''} />
+          {browsing && catalog && ep.ok && <ModelPicker selected={model} endpoint={ep.url} provider={route}
+            load={async () => ({ ok: true, catalog })} loadProviders={(id, signal) => requestModelProviders(ep.url, id, signal, key)}
+            onSelect={(id, _descriptor, provider) => { setModel(id); setRoute(provider ?? null); setBrowsing(false); }}
+            onClose={() => setBrowsing(false)} />}
+          {!browsing && catalog && <button className="ghost" type="button" onClick={() => setBrowsing(true)}>Browse models and providers</button>}
+          <Field label="Model" hint="Type the exact model ID, or test the connection to compare models and providers.">
+            <input value={model} spellCheck={false} onChange={(e) => { setModel(e.target.value); setRoute(undefined); }} placeholder={choice.keyless ? 'for example llama3.1:8b' : ''} />
           </Field>
-          {models && models.length > 0 && <datalist id={listId}>{models.slice(0, 2000).map((m) => <option key={m} value={m} />)}</datalist>}
           <div className="row">
-            <button type="button" disabled={!ep.ok || !model.trim() || status.busy} onClick={() => void finish()}>Use this connection</button>
+            <button type="button" disabled={!ep.ok || !model.trim() || status.busy || browsing} onClick={() => void finish()}>Use this connection</button>
             <button type="button" className="ghost" onClick={onDone}>Set up later</button>
           </div>
         </div>

@@ -1,5 +1,6 @@
 import { MAX_CHAPTER_EVIDENCE, type Chapter, type DiceResult, type Journal, type Mechanics, type MechanicsSettings, type MechReceipt, type MechSheet, type Prompts } from '../types.ts';
 import { factLine, receiptFacts, rollText } from './chapterEvidence.ts';
+import { renderCustomStores } from './custom.ts';
 import { statText } from './edit.ts';
 import { sheetLabel } from './sheets.ts';
 
@@ -32,7 +33,8 @@ export function renderSheetsBlock(m: Mechanics, prompts: Prompts): { text: strin
   const absent = m.sheets.filter((s) => s.status === 'absent'), archived = m.sheets.filter((s) => s.status === 'archived');
   const shown = new Map<string, string>();
   const budget = m.settings.contextBudget;
-  const journal = m.settings.journal ? renderJournal(m.journal) : '';
+  const customBlock = renderCustomStores(m);
+  const journal = [m.settings.journal ? renderJournal(m.journal) : '', customBlock].filter(Boolean).join('\n\n');
   const build = (cap: number, journalText = '') => {
     let remaining = cap;
     const roster = (title: string, list: MechSheet[], kind: boolean) => {
