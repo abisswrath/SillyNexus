@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased — Master Vault, Story Studio, Custom Functions & Theater VN mode
+## 0.4.0 — encrypted character libraries, Story Studio and model routing
 
-### Master Vault
+### Master Vault & Character Library
 - Optional **Master Vault** encrypted keyring (`Argon2id` + `AES-256-GCM` + optional 256-bit recovery key) synced as opaque ciphertext via `/api/master-vault`.
 - Unlock once per session to open linked stories in 1 click, automatically protect new/imported/Studio stories with unique 256-bit per-story keys, link existing stories on unlock, rotate the master password, or lock the entire vault from RAM in one click.
+- Keep reusable characters, player personas and named sprites in an encrypted library. Import a story package's cast or link a character and its artwork into another story.
 
 ### Custom Functions, Custom Tables & Keyword Lorebook
 - **Tables & Notes** tab in Sheets: create standalone tables, character-attached tables (e.g. relationships/affinity) and simple text blocks with live inline editing and optional narrator context inclusion.
@@ -13,6 +14,7 @@
 
 ### Integrated Story Studio
 - Built-in **Story Studio** in the library with 3 zero-token starter blueprints and an **AI Story Architect** that drafts title, premise, cast, keyword lorebook, selectable openings, art prompts and optional mechanics packs for review and editing before creation.
+- **Create Storyline** brings the story, media, cast, advanced settings and save preview into one workspace on desktop and mobile.
 - Optional manual on-demand BYOK image generation (`/api/generate-image`, never called automatically per turn).
 
 ### Visual & Performance Upgrade
