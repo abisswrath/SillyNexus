@@ -8,7 +8,7 @@ import { buildRequest, buildSystem, narrativePreferences, outputReminder } from 
 import { hydrateStory, parseStory } from '../src/core/storage.ts';
 
 const settings = { ...DEFAULT_SETTINGS, model: 'm1', provider: undefined, reasoning: undefined };
-const TONE = 'Tone: write with the feel of an anime or light novel.';
+const TONE = 'Tone: the premise and the moment set it, not a house style.';
 const DECISION_POINT = /director can act|next decision|decision point|what do you do/i;
 const lastUser = (b: ChatBody) => b.messages[b.messages.length - 1]!.content ?? '';
 function body(s = createSampleStory(), input: string | null = 'I look around.'): ChatBody {
@@ -49,7 +49,7 @@ describe('SN-025 natural endings', () => {
   it('asks player mode to leave decisions to the reader without prompting for them', () => {
     const s = createSampleStory();
     s.play = { ...s.play!, protagonistControl: 'player' };
-    expect(narrativePreferences(s)).toContain('Leave every other choice, thought and reaction of the protagonist to the user, without prompting for them');
+    expect(narrativePreferences(s)).toContain('add no other action, line, thought or feeling for the protagonist and do not prompt for one');
   });
 });
 
@@ -60,7 +60,7 @@ describe('SN-025 adaptive tone', () => {
     const system = buildSystem(s);
     expect(system.split(TONE)).toHaveLength(2);
     expect(system.indexOf(TONE)).toBeGreaterThan(system.indexOf('## Narrative preferences'));
-    expect(narrativePreferences(s)).toMatch(/playful in everyday moments, tense in danger, tender in quiet ones, heavy in real loss/);
+    expect(narrativePreferences(s)).toMatch(/go big and epic when the stakes earn it/);
   });
 
   it('leaves the tone editable: a custom control template replaces it exactly', () => {
@@ -88,7 +88,7 @@ describe('SN-047 start of reply and System notices', () => {
       expect(prefix).toContain('not a routine time/place heading');
       expect(prefix).toContain('> on each line');
       expect(prefix).toContain('a separate later event gets another notice');
-      expect(prefix).toContain('Otherwise omit notices unless the player requests a readout');
+      expect(prefix).toContain('Otherwise omit notices unless the user requests a readout');
       expect(messages.slice(1).some(m => m.content?.includes('System notices:'))).toBe(false);
       expect(messages.at(-1)!.content?.endsWith(s.prompts.reminder)).toBe(true);
       expect(tools).toBeUndefined();

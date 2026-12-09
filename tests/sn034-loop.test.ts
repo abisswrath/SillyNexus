@@ -75,7 +75,8 @@ describe('mechanics request boundary', () => {
       control: SN046_CONTROL.replace('{{responseLength}}', 'Use a few readable paragraphs, usually three to five, with enough detail to enact the current beat.'),
       characters: SN051_CHARACTERS } };
     const oldBytes = JSON.stringify(bodyOf(original, 'Light the beacon.', config));
-    expect(createHash('sha256').update(oldBytes).digest('hex')).toBe('4f387ea8c32afa402ab1308ffbc32bc125310928ea9a1fa4062480713c67b18c');
+    // 0.4.0 reworded the protagonist-control sentences the app writes into every request, so this body changed once then.
+    expect(createHash('sha256').update(oldBytes).digest('hex')).toBe('af4fd1aebff064b32dac5f375a986d53945ca183ff0fbba9570e7c51ce9af5ec');
     const disabled = campaign().mechanics;
     disabled.settings.enabled = false;
     for (const s of [original, story]) {

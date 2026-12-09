@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Steadier narration.** The default storyteller prompt and narrative preferences were rewritten. Each reply now covers one beat, and scenes change only when you direct it or the scene has run its course. Replies don't reuse earlier lines, gestures or descriptions. Characters act from their own goals and limits. The tone follows the story instead of a fixed anime style, epic when the stakes call for it and never edgy by default. Content stays unfiltered for adults. Stories that kept the previous default prompts get the new ones automatically; prompts you edited are left alone.
+- **Clearer protagonist control.** Each mode now says plainly who decides and who writes the protagonist, and states that it takes priority over the general writing modes. Before, the Director mode said both that the narrator had no control of the protagonist and that it should write their actions.
+- **Story language:** choose the language the narrator writes in (Play style → Story language).
+- **Keyword codex entries:** an unpinned codex entry with trigger words is sent once, with the message that mentions one of them. It then stays in the story's history until that part leaves the context, so it is never repeated.
+- **SillyTavern character cards:** import a card as a story from a PNG or JSON file (V1, V2 and V3), including alternative greetings and the character book.
+- **Install on your phone:** SillyNexus can be added to the home screen and opens like an app.
+- **Faster start:** panels load on demand, and React stays cached between updates.
+- Built with Vite 8, Vitest 5 and TypeScript 7.
+
 ## 0.3.0 — play from your phone
 
 - **Settings → Play on your phone or other devices** sets up other devices without editing files: choose an access passphrase, turn on the home network and/or Tailscale, and SillyNexus restarts itself with the launcher.

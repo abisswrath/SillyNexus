@@ -27,10 +27,10 @@ describe('play styles', () => {
   it('in "you write your character" mode forbids retelling or writing the protagonist', () => {
     const text = narrativePreferences(withStyle({ protagonistControl: 'own' }));
     expect(text).toContain('already part of the story exactly as written');
-    expect(text).toContain('Do not retell, quote, paraphrase or summarize it');
-    expect(text).toContain('Never write the protagonist\'s actions, dialogue, thoughts or feelings.');
+    expect(text).toContain('do not retell, quote, paraphrase or summarize it');
+    expect(text).toContain('never write the protagonist\'s actions, dialogue, thoughts or feelings.');
     // Continue hands the protagonist to the narrator for that one turn, whatever the style.
-    expect(narrativePreferences(withStyle({ protagonistControl: 'own' }), true)).toContain('You also play the protagonist');
+    expect(narrativePreferences(withStyle({ protagonistControl: 'own' }), true)).toContain('you also play the protagonist');
   });
 
   it('labels the player character to match the viewpoint', () => {

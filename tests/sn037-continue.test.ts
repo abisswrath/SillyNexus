@@ -39,8 +39,8 @@ describe('composer Continue vs inline Extend', () => {
     const r = completed(await runTurn(s, settings, 'UNSENT DRAFT', mock.transport, { advance: true }));
     expect(mock.bodies).toHaveLength(1);
     const b = mock.bodies[0]!;
-    expect(b.messages[0]?.content).toContain('control includes the protagonist');
-    expect(b.messages[0]?.content).not.toContain('control of the protagonist excludes you');
+    expect(b.messages[0]?.content).toContain('you also play the protagonist');
+    expect(b.messages[0]?.content).not.toContain('the user decides, you write');
     expect(b.messages[0]?.content).toContain('Narrate in third person');
     expect(b.messages[0]?.content).toContain('6–8 paragraphs');
     expect(b.messages.at(-1)?.content).toContain(DEFAULT_PROMPTS.advance);
@@ -54,7 +54,7 @@ describe('composer Continue vs inline Extend', () => {
     expect(r.story.play).toEqual(s.play);
     const next = buildRequest(r.story, settings, 'I open the case.');
     if (!next.ok) throw Error(next.reason);
-    expect(next.body.messages[0]?.content?.includes('control includes the protagonist')).toBe(control === 'free');
+    expect(next.body.messages[0]?.content?.includes('you also play the protagonist')).toBe(control === 'free');
     expect(next.body.messages.at(-3)).toEqual({ role: 'user', content: DEFAULT_PROMPTS.advance });
     expect(next.body.messages.at(-1)?.content).toContain('Spoken input: I open the case.');
     expect(undoLast(r.story)?.turns).toEqual(s.turns);
@@ -72,7 +72,7 @@ describe('composer Continue vs inline Extend', () => {
     const retry = completed(await retryLast(restored, settings, mock.transport));
     expect(mock.bodies[0]!.messages.at(-1)?.content).toContain('[Take the next step as the protagonist.]');
     expect(mock.bodies[0]!.messages.at(-1)?.content).not.toContain('[A later revision.]');
-    expect(mock.bodies[0]!.messages[0]?.content).toContain('control includes the protagonist');
+    expect(mock.bodies[0]!.messages[0]?.content).toContain('you also play the protagonist');
     expect(retry.story.turns).toHaveLength(2);
     expect(retry.turn.id).toBe(r.turn.id);
     expect(selectSwipe(retry.story, 1, 0)?.turns[1]!.narration).toBe('A new passage.');

@@ -26,7 +26,7 @@ describe('SN-030 narrator defaults (existing persona, no app functions)', () => 
   });
 
   it('frame protagonist control in the system message', () => {
-    for (const [control, phrase] of [['directed', 'control of the protagonist excludes you'], ['free', 'control includes the protagonist'], ['player', 'Write only the protagonist actions']] as const) {
+    for (const [control, phrase] of [['directed', 'the user decides, you write'], ['free', 'you also play the protagonist'], ['player', 'you write only what they state']] as const) {
       const s = createSampleStory(true);
       s.play = { ...s.play!, protagonistControl: control };
       expect(buildSystem(s)).toContain(phrase);
