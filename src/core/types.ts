@@ -344,6 +344,8 @@ export interface Prompts {
   system: string;
   /** The Storyteller prompt: style, pacing and presentation. */
   narrator: string;
+  /** Phrases, words and patterns the narrator avoids; cached system section after the Storyteller prompt. */
+  avoid: string;
   context: string;
   turn: string;
   opening: string;

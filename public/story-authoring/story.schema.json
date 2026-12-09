@@ -179,6 +179,10 @@
           "type": "string",
           "maxLength": 20000
         },
+        "avoid": {
+          "type": "string",
+          "maxLength": 20000
+        },
         "context": {
           "type": "string",
           "maxLength": 20000

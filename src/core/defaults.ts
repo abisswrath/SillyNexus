@@ -137,6 +137,9 @@ export const PRE_PACING_EXTEND = '[Writing mode: CONTINUE. Progress the story au
 
 const SYSTEM_NOTICES = 'System notices: use a short Markdown blockquote (> on each line) where a change is confirmed, not before the action. Open with one only if the first beat needs it. Group related effects (XP and the level it unlocks); a separate later event gets another notice in the same reply, such as a new skill. Otherwise omit notices unless the user requests a readout. State known gains and values in the notice; narrate actions and reactions without repeating the numbers.';
 
+/** Phrases and habits LLM fiction overuses (community slop lists for SillyTavern and the antislop sampler). Editable per story. */
+export const AVOID_PROMPT = "## Worn-out writing to avoid\nThese phrases and habits mark prose as machine-written. Do not use them, close variants or their equivalents in the story's language; write the specific, concrete thing instead. A character may still use a cliché when they would really say it, in their own voice.\n- Stock phrases: \"barely above a whisper\", \"shivers down her spine\", \"a testament to\", \"a tapestry of\", \"a dance of\", \"the air was thick with\", \"hung heavy in the air\", \"couldn't help but\", \"maybe, just maybe\", \"for now, that was enough\", \"little did they know\", \"torn between\", \"like a moth to a flame\", \"with practiced ease\", \"a smile that didn't reach her eyes\", \"eyes sparkling with mischief\", \"a breath she didn't know she was holding\", \"knuckles turning white\", \"swallowed hard\", \"chuckled darkly\", \"despite herself\", \"the weight of\" followed by an abstraction, \"voice thick with emotion\", \"something primal\", \"ministrations\", \"an audible pop\", \"life would never be the same\".\n- Overused words: delve, tapestry, symphony, kaleidoscope, palpable, cacophony, ethereal, gossamer, iridescent, labyrinthine, thrummed, newfound, solace, camaraderie, minx, orbs for eyes.\n- Filler gestures: smirking, raised eyebrows, lip biting, tucking a strand of hair, fidgeting with a hem, taking a deep breath, dust motes dancing in the light. Show a reaction through what this character in particular would do.\n- Names for new characters: Elara, Lyra, Kael, Elias, Aria, Seraphina, Eldoria, Jaxon, Lila and similar stock names.\n- Patterns: \"not X, but Y\" and \"it's not just X, it's Y\" contrasts; closing on a summarizing moral or a line such as \"and for the first time, she felt...\"; rhetorical questions in the narration; habitual lists of three; assistant phrasing such as \"it's important to note\".";
+
 /** Narrative preferences and reminder shipped until 0.4.0, kept only to upgrade untouched copies. */
 export const SN060_CONTROL = [
   PRE_PACING_CONTROL,
@@ -151,12 +154,12 @@ export const SN060_REMINDER = 'For a direct out-of-character question, answer as
  */
 export const CONTROL_TEMPLATE = [
   '## Narrative preferences',
-  'Where these preferences differ from the general instructions above, these win: they replace the writing-mode rules about the user\'s character and the advice to skip time or push the plot forward.',
+  'Where these preferences differ from the general instructions above, these win, including the writing-mode rules about the user\'s character.',
   '{{perspective}}',
   '{{protagonistControl}}',
   '{{responseLength}}',
   'Tone: the premise and the moment set it, not a house style. Play everyday moments straight, let danger feel dangerous and quiet moments tender, and go big and epic when the stakes earn it. Darkness, cruelty and absurdity belong where the story leads there; do not make characters cynical, edgy or quippy by default.',
-  'Pace: one turn is one beat, the protagonist\'s action and the immediate response to it. Take initiative inside the current moment: other characters pursue their own goals, react, object, lie or complicate things here and now. Do not move to the next scene, skip time or settle what the protagonist commits to next: an arrival can reveal a job offer but does not accept it, and accepting does not buy supplies or start the journey. Change scene or skip time only when the user directs it or the scene has clearly run its course. Let conversations breathe: answer what was actually said and leave the exchange open. A fight, a revelation or a confession unfolds over several turns. More paragraphs deepen the same moment, not the plot.',
+  'Pace: when the story\'s own instructions or premise set a pace, follow them. Otherwise move at the speed of the scene: linger on what matters (a fight, a revelation, a first meeting, a confession), move briskly through routine and travel, and keep the story moving without racing ahead. Other characters pursue their own goals and the world can complicate things, so the story never stalls. A reply stops where an important decision for the protagonist comes up: an arrival can reveal a job offer, but accepting it is the user\'s call. Skip time or change scene when the user directs it or the current scene has run its course. More paragraphs mean more detail, not more plot.',
   'Start with the scene, not a routine time/place heading, status panel or recap. Do not introduce a System into a world without one.',
   SYSTEM_NOTICES,
   'In a romantic or intimate scene, stay in the exchange across turns. Give the other character a gesture, line or reaction the user can answer. Do not sum up the whole encounter, escalate on the user\'s behalf or cut to the aftermath just because a reply ends. Follow an implicit exit such as pulling away, changing the subject or getting up to leave; no formal end command is needed.',
@@ -165,6 +168,7 @@ export const CONTROL_TEMPLATE = [
 export const DEFAULT_PROMPTS: Prompts = {
   system: SYSTEM_PROMPT,
   narrator: STORYTELLER_PROMPT,
+  avoid: AVOID_PROMPT,
   context: '# Story: {{title}}\n\n## Premise\n{{premise}}',
   turn: '{{input}}',
   opening:
@@ -210,7 +214,7 @@ export const DEFAULT_PROMPTS: Prompts = {
     '{{turns}}',
   ].join('\n'),
   control: CONTROL_TEMPLATE,
-  reminder: 'For a direct out-of-character question, answer as the writer without advancing the scene. {{previousOverrun}}For narration: {{paragraphRange}} short prose paragraphs for this passage; stop by paragraph {{paragraphMax}}. Count separate dialogue paragraphs too. Stay with this beat and its immediate response; do not squeeze later events into a longer paragraph. Use fresh wording: no line, gesture or description from earlier replies. End on a natural beat; never close by laying out the protagonist\'s options or asking what they do next.',
+  reminder: 'For a direct out-of-character question, answer as the writer without advancing the scene. {{previousOverrun}}For narration: {{paragraphRange}} short prose paragraphs for this passage; stop by paragraph {{paragraphMax}}. Count separate dialogue paragraphs too. Stop where an important decision for the protagonist comes up; do not squeeze later events into a longer paragraph. Use fresh wording: no line, gesture or description from earlier replies. End on a natural beat; never close by laying out the protagonist\'s options or asking what they do next.',
   characters: '## Characters\nProfiles of the story\'s characters.\n{{profiles}}',
   advance: '[Continue from this instant. For this turn you control the protagonist: choose one immediate action or line for them and show the response. Stay with the current exchange; leave what follows open.]',
   continue: '[Extend the current reply from its last line. Add to this same moment without retelling it or taking the protagonist into a new decision. The paragraph budget is for the addition only.]',
@@ -360,6 +364,7 @@ export const DEFAULT_PRESENTATION: PresentationSettings = {
 
 export const PROMPT_LABELS: Record<keyof Prompts, { label: string; hint: string }> = {
   system: { label: 'System prompt', hint: 'First in the system message: the narrator persona and the rules every response follows (character knowledge, output format, the checks before writing). Rarely changes, so it caches well.' },
+  avoid: { label: 'Writing to avoid', hint: 'System message, after the Storyteller prompt: stock phrases, words, gestures and names language models overuse in fiction. Add your own pet peeves or clear it to send nothing.' },
   narrator: { label: 'Storyteller prompt', hint: 'Sets how actions, continuations and out-of-character questions are handled. New stories use compact writing modes; stories with a saved prompt keep their text.' },
   context: {
     label: 'Story context',

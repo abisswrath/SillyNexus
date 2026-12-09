@@ -115,6 +115,7 @@ Omit `prompts`, or individual keys, to keep the app defaults. An authored overri
 |---|---|---|
 | `system` | Start of the system message: universal principles. | — |
 | `narrator` | System, after `system`: this story's voice, style and rules. | — |
+| `avoid` | System, after `narrator`: phrases, words and habits the narrator avoids. Leave it out to keep the app's list; an empty string sends nothing. | — |
 | `control` | System: viewpoint, protagonist control, prose length, tone, System notices and the pace of player-led scenes. | `{{perspective}}` `{{protagonistControl}}` `{{responseLength}}` (text chosen by `play`) |
 | `context` | System: story context. | `{{title}}` `{{premise}}` |
 | `characters` | System: each current character profile, without an edit history. | `{{profiles}}` |

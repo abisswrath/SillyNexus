@@ -53,7 +53,7 @@ export const CONTROL_OPTIONS: readonly { value: PlayStyle['protagonistControl'];
   { value: 'directed', label: 'You direct, the AI writes it', hint: 'Give ideas, actions or lines; the AI turns them into prose with natural detail, without adding major choices for your character.' },
   { value: 'own', label: 'You write your character', hint: 'Your message is your character’s part of the story, kept as you wrote it. The AI continues from it with the world and other characters, and never retells, controls or speaks for your character.' },
   { value: 'player', label: 'Only what you state', hint: 'The AI writes only the actions and lines you give your character and leaves every other choice, thought and reaction to you.' },
-  { value: 'free', label: 'The AI plays your character too', hint: 'The AI acts, speaks and decides for your character in keeping with who they are. Your messages steer the story.' },
+  { value: 'free', label: 'The AI plays your character too', hint: 'The AI acts, speaks and makes everyday choices for your character in keeping with who they are; the important decisions stay yours. Your messages steer the story.' },
 ];
 
 /** Common story languages offered as suggestions; any other language can be typed. */

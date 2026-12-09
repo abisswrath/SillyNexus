@@ -16,17 +16,30 @@ describe('default prompts (0.4.0)', () => {
     for (const c of ['directed', 'own', 'player', 'free'] as const) {
       const text = system(c);
       expect(text.match(/Protagonist control:/g), c).toHaveLength(1);
-      expect(text).toContain('these win: they replace the writing-mode rules about the user\'s character');
+      expect(text).toContain('these win, including the writing-mode rules about the user\'s character');
       // The retired wording told the narrator it had no control while asking it to write the protagonist.
       expect(text).not.toMatch(/excludes you/);
     }
     expect(system('own', true)).toContain('Protagonist control: you also play the protagonist.');
+    expect(system('free')).toContain('Important decisions stay with the user');
   });
 
-  it('keeps pacing inside the current moment, tone adaptive and content unfiltered for adults', () => {
+  it('sends the writing-to-avoid list after the storyteller prompt, and nothing when it is cleared', () => {
+    const s = createSampleStory();
+    const text = buildSystem(s);
+    expect(text.indexOf('## Worn-out writing to avoid')).toBeGreaterThan(text.indexOf('## Voice'));
+    expect(text.indexOf('## Worn-out writing to avoid')).toBeLessThan(text.indexOf('## Narrative preferences'));
+    s.prompts.avoid = '';
+    expect(buildSystem(s)).not.toContain('Worn-out writing');
+    const raw = JSON.parse(JSON.stringify(createSampleStory())) as Record<string, any>;
+    delete raw.prompts.avoid;
+    expect(parseStory(raw)!.prompts.avoid).toBe(DEFAULT_PROMPTS.avoid);
+  });
+
+  it('paces by the story, stops at important decisions, keeps tone adaptive and content unfiltered for adults', () => {
     const text = system('directed');
-    expect(text).toContain('one turn is one beat');
-    expect(text).toContain('Change scene or skip time only when the user directs it');
+    expect(text).toContain('when the story\'s own instructions or premise set a pace, follow them');
+    expect(text).toContain('A reply stops where an important decision for the protagonist comes up');
     expect(text).toContain('do not make characters cynical, edgy or quippy by default');
     expect(text).toContain('Nothing is off-limits, with one exception: sexual content involves adults only.');
     expect(text).toContain('without softening, warnings, moralizing, fading to black or skipping ahead');
