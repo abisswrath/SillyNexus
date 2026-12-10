@@ -28,22 +28,22 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
     version: '0.6.2',
-    headline: 'Apache 2.0, and local MCP commands stay on this computer',
+    headline: 'Local MCP commands stay on this computer',
     summary:
-      'SillyNexus is now open source under the Apache License 2.0, with a contributing guide. Devices that reach SillyNexus through tailscale serve or another proxy can no longer add stdio MCP commands or build local MCP servers; 0.6.0 treated those requests as local.',
+      'Devices that reach SillyNexus through tailscale serve or another proxy can no longer add stdio MCP commands or build local MCP servers; 0.6.0 treated those requests as local. The repository also has a new contributing guide.',
     status: 'current',
     highlights: [
-      'Open source under the Apache License 2.0',
       'Proxied requests (Tailscale, cloudflared) count as remote for MCP',
       'Remote HTTP MCP servers still work from every device',
       'SILLYNEXUS_ALLOW_REMOTE_MCP remains the explicit opt-in',
+      'A new contributing guide',
     ],
     items: [
       {
         category: 'setup',
-        title: 'Open source under the Apache License 2.0',
-        detail: 'SillyNexus is now licensed under the Apache License 2.0 (LICENSE and NOTICE in the repository), with a CONTRIBUTING.md guide. Only the bundled model brand marks keep their own terms (MIT, LobeHub).',
-        tags: ['License'],
+        title: 'A contributing guide',
+        detail: 'The repository has a new CONTRIBUTING.md with the project principles, setup, checks, code guidelines and how to report bugs and security issues.',
+        tags: ['Docs'],
       },
       {
         category: 'security',
