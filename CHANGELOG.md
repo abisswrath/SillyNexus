@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2 — Apache 2.0, and local MCP commands stay on this computer
+
+- **SillyNexus is now open source under the Apache License 2.0.** See `LICENSE` and `NOTICE`. Only the bundled model brand marks keep their own terms (MIT, LobeHub).
+- **New `CONTRIBUTING.md`** with the project's principles, setup, checks, code guidelines and how to report bugs and security issues.
+- **Security: local MCP commands are only set up on this computer.** `tailscale serve` and `cloudflared` connect to SillyNexus from `127.0.0.1`, so 0.6.0 took every device signed in through them for this computer and let it add stdio MCP commands or build Node.js MCP scripts that run here. Requests carrying the forwarding headers these proxies add (`X-Forwarded-*`, `Forwarded`, `Via`, `CF-Connecting-IP`, `Tailscale-User-*`) now count as remote. Open SillyNexus at `localhost` on the computer to manage local MCP commands. Servers already set up keep working from other devices, remote HTTP MCP servers can still be added from anywhere, and `SILLYNEXUS_ALLOW_REMOTE_MCP=1` remains the explicit opt-in.
+
 ## 0.6.1 — public npm registry for every dependency
 
 - **Dependencies download from the public npm registry.** 0.6.0 recorded 90 packages in `package-lock.json` from a corporate npm mirror, so installs and updates depended on a server outside the project. All 196 entries now point to `registry.npmjs.org`. Each file was checked against the hashes npm publishes before the switch; package versions are unchanged.

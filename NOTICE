@@ -1,0 +1,13 @@
+SillyNexus
+Copyright 2026 abisswrath and the SillyNexus contributors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This distribution also contains third-party material that keeps its own terms
+and is NOT licensed under the Apache License 2.0:
+
+- Model brand marks: public/model-brands/*.svg
+  From LobeHub "lobe-icons" (@lobehub/icons-static-svg), MIT License,
+  Copyright (c) 2023 LobeHub. Full notice and license text:
+  public/model-brands/NOTICE.txt. The marks themselves are trademarks of
+  their respective owners and are shown only to identify a model's creator.

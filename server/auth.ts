@@ -11,6 +11,19 @@ export function isLoopback(host: string): boolean {
   return LOOPBACK.has(host.trim().toLowerCase()) || /^127\.\d+\.\d+\.\d+$/.test(host.trim());
 }
 
+/** Headers that a reverse proxy on this computer (tailscale serve, cloudflared, nginx…) adds to the requests it forwards. */
+const PROXY_HEADERS = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip', 'via', 'cf-connecting-ip', 'tailscale-user-login', 'tailscale-user-name'];
+
+/**
+ * True only for a request made on this computer itself. A proxy such as `tailscale serve` connects from
+ * 127.0.0.1 too, so a loopback socket alone does not prove the user is at this machine; the forwarding
+ * headers the proxy adds mark the request as remote.
+ */
+export function isDirectLocal(req: IncomingMessage): boolean {
+  if (!isLoopback((req.socket.remoteAddress ?? '').replace(/^::ffff:/, ''))) return false;
+  return !PROXY_HEADERS.some((h) => req.headers[h] !== undefined);
+}
+
 const HOST_ENTRY = /^(?:\[[0-9a-f:.]+\]|[a-z0-9.-]{1,253})(?::\d{1,5})?$/;
 
 /** Parses SILLYNEXUS_ALLOWED_HOSTS ("host[:port], ..."). Throws on an invalid entry. */

@@ -65,3 +65,11 @@ The browser tests use synthetic content and a local mock provider. They never re
 - Only OpenAI-compatible chat APIs. Native Anthropic and Gemini APIs are not supported (use them through NanoGPT or OpenRouter).
 - Costs and token counts are shown only when the provider reports them; the app never estimates a bill. A stopped request may still be billed.
 - Encryption protects stories at rest. It does not protect an unlocked story on a compromised device.
+
+## Contributing
+
+Bug reports, story packages and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+SillyNexus is licensed under the [Apache License 2.0](LICENSE). The bundled model brand marks keep their own terms (MIT, LobeHub; the marks are trademarks of their owners). [NOTICE](NOTICE) has the details.

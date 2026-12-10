@@ -490,7 +490,7 @@ export class McpManager {
 
   private async openSession(srv: McpServerConfig): Promise<ActiveSession> {
     this.statuses.set(srv.id, { status: 'connecting', tools: [], resources: [], prompts: [] });
-    const client = new Client({ name: 'sillynexus', version: '0.6.1' }, { capabilities: {} });
+    const client = new Client({ name: 'sillynexus', version: '0.6.2' }, { capabilities: {} });
     try {
       let transport: StdioClientTransport | StreamableHTTPClientTransport;
       if (srv.transport === 'stdio') {
@@ -711,7 +711,7 @@ export async function mcpRoute(
     const body = await readJson();
     if (!body) return;
     if (body.transport === 'stdio' && !kit.isStdioAllowed(req)) {
-      return kit.fail(res, 403, 'forbidden', 'Adding or editing local stdio MCP commands is restricted to this computer (set SILLYNEXUS_ALLOW_REMOTE_MCP=1 to allow remotely).');
+      return kit.fail(res, 403, 'forbidden', 'Adding or editing local stdio MCP commands is restricted to this computer. Open SillyNexus at localhost on it, not through Tailscale or another proxy (or set SILLYNEXUS_ALLOW_REMOTE_MCP=1 to allow it remotely).');
     }
     try {
       const server = await manager.saveServer(body as Partial<McpServerConfig>);
@@ -782,7 +782,7 @@ export async function mcpRoute(
 
   if (path === '/api/mcp/scaffold' && req.method === 'POST') {
     if (!kit.isStdioAllowed(req)) {
-      return kit.fail(res, 403, 'forbidden', 'Building local Node.js MCP servers is restricted to this computer (set SILLYNEXUS_ALLOW_REMOTE_MCP=1 to allow remotely).');
+      return kit.fail(res, 403, 'forbidden', 'Building local Node.js MCP servers is restricted to this computer. Open SillyNexus at localhost on it, not through Tailscale or another proxy (or set SILLYNEXUS_ALLOW_REMOTE_MCP=1 to allow it remotely).');
     }
     const body = await readJson();
     if (!body) return;
