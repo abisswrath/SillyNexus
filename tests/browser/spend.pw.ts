@@ -200,7 +200,7 @@ for (const [name, viewport] of [
     if (await page.getByRole('tab', { name: 'Connection', exact: true }).count()) await page.getByRole('tab', { name: 'Connection', exact: true }).click();
     await page.getByLabel(/^Endpoint URL/).fill('https://api.nano-gpt.com/api/v1');
     await page.getByLabel(/^API key/).fill('synthetic-browser-key');
-    await page.getByRole('button', { name: /^Close (Connection|Story settings)$/ }).click();
+    await page.getByRole('button', { name: '‹ Back to Library', exact: true }).click();
 
     // The library shows it before any story is open.
     const pill = page.locator('.bar .bar-balance');

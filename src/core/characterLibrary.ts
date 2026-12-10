@@ -69,10 +69,18 @@ export interface LibraryCharacter {
 
 export interface CharacterLibrarySnapshot {
   unlocked: boolean;
+  /** 'encrypted' when backed by Master Vault, 'local' when used unencrypted in this browser, 'locked' otherwise. */
+  mode: 'locked' | 'encrypted' | 'local';
   busy: boolean;
   characters: LibraryCharacter[];
   updatedAt: number | null;
   error: string | null;
+}
+
+export interface PlainCharRecord {
+  characters: LibraryCharacter[];
+  mediaIndex: Array<{ id: string; type: string }>;
+  updatedAt: number;
 }
 
 export interface CharLocalStore {
@@ -81,11 +89,15 @@ export interface CharLocalStore {
   getBlob(id: string): Promise<Uint8Array | null>;
   putBlob(id: string, bytes: Uint8Array): Promise<void>;
   deleteBlob(id: string): Promise<void>;
+  getPlain?(): Promise<PlainCharRecord | null>;
+  putPlain?(rec: PlainCharRecord): Promise<void>;
+  clearPlain?(): Promise<void>;
   clear(): Promise<void>;
 }
 
 export function createMemoryCharStore(): CharLocalStore {
   let env: { envelope: string; updatedAt: number } | null = null;
+  let plain: PlainCharRecord | null = null;
   const blobs = new Map<string, Uint8Array>();
   return {
     async getEnvelope() { return env; },
@@ -93,7 +105,13 @@ export function createMemoryCharStore(): CharLocalStore {
     async getBlob(id) { return blobs.get(id) ?? null; },
     async putBlob(id, bytes) { blobs.set(id, new Uint8Array(bytes)); },
     async deleteBlob(id) { blobs.delete(id); },
-    async clear() { env = null; blobs.clear(); },
+    async getPlain() { return plain ? structuredClone(plain) : null; },
+    async putPlain(rec) { plain = structuredClone(rec); },
+    async clearPlain() {
+      plain = null;
+      for (const k of [...blobs.keys()]) if (k.startsWith('plain/')) blobs.delete(k);
+    },
+    async clear() { env = null; plain = null; blobs.clear(); },
   };
 }
 
@@ -144,6 +162,31 @@ function createIdbCharStore(): CharLocalStore {
     deleteBlob: (id) => withDb(async (db) => {
       const tx = db.transaction('blobs', 'readwrite');
       tx.objectStore('blobs').delete(id);
+      await txDone(tx);
+    }).catch(() => undefined),
+    getPlain: () => withDb(async (db) => {
+      const r = await reqP(db.transaction('meta', 'readonly').objectStore('meta').get('plain-local')) as { record?: PlainCharRecord } | undefined;
+      return r?.record ?? null;
+    }).catch(() => null),
+    putPlain: (record) => withDb(async (db) => {
+      const tx = db.transaction('meta', 'readwrite');
+      tx.objectStore('meta').put({ id: 'plain-local', record });
+      await txDone(tx);
+    }),
+    clearPlain: () => withDb(async (db) => {
+      const tx = db.transaction(['meta', 'blobs'], 'readwrite');
+      tx.objectStore('meta').delete('plain-local');
+      const cur = tx.objectStore('blobs').openCursor();
+      await new Promise<void>((resolve, reject) => {
+        cur.onsuccess = () => {
+          const c = cur.result;
+          if (c) {
+            if (typeof c.key === 'string' && c.key.startsWith('plain/')) c.delete();
+            c.continue();
+          } else resolve();
+        };
+        cur.onerror = () => reject(cur.error ?? new Error('Cursor failed'));
+      });
       await txDone(tx);
     }).catch(() => undefined),
     clear: () => withDb(async (db) => {
@@ -327,8 +370,10 @@ export function buildStoryLinkFromCharacter(
 export interface CharacterLibraryController {
   subscribe(listener: () => void): () => void;
   getSnapshot(): CharacterLibrarySnapshot;
-  /** Unlocks or initializes the encrypted Character Library using the unlocked Master Vault. */
+  /** Unlocks or initializes the encrypted Character Library using the unlocked Master Vault (or opens saved local mode if Master Vault is unconfigured). */
   ensureUnlocked(remoteOn?: boolean): Promise<boolean>;
+  /** Opt-in passwordless local mode (this browser only, unencrypted) when Master Vault is not used. */
+  enableLocalMode(): Promise<boolean>;
   lock(): void;
   upsert(char: LibraryCharacter): Promise<void>;
   remove(id: string): Promise<void>;
@@ -372,6 +417,8 @@ export function createCharacterLibrary(opts: {
   let sessionKey: CryptoKey | null = null;
   let sessionEnv: VaultEnvelopeV2 | null = null;
   let sessionIndex: MediaIndex = new Map();
+  let localPlainMode = false;
+  let plainUpdatedAt: number | null = null;
   let characters: LibraryCharacter[] = [];
   const plainMedia = new Map<string, { type: string; bytes: Uint8Array }>();
   const objectUrls = new Map<string, string>();
@@ -380,14 +427,20 @@ export function createCharacterLibrary(opts: {
   let remoteEnabled = false;
   let chain: Promise<unknown> = Promise.resolve();
 
-  let snap: CharacterLibrarySnapshot = { unlocked: false, busy: false, characters: [], updatedAt: null, error: null };
+  let snap: CharacterLibrarySnapshot = { unlocked: false, mode: 'locked', busy: false, characters: [], updatedAt: null, error: null };
+
+  function isOpen(): boolean {
+    return sessionKey !== null || localPlainMode;
+  }
 
   function emit() {
+    const mode: CharacterLibrarySnapshot['mode'] = sessionKey !== null ? 'encrypted' : localPlainMode ? 'local' : 'locked';
     snap = {
-      unlocked: sessionKey !== null,
+      unlocked: mode !== 'locked',
+      mode,
       busy,
       characters: [...characters],
-      updatedAt: sessionEnv?.story.updatedAt ?? null,
+      updatedAt: sessionEnv?.story.updatedAt ?? plainUpdatedAt,
       error,
     };
     listeners.forEach((l) => l());
@@ -439,30 +492,51 @@ export function createCharacterLibrary(opts: {
   }
 
   async function persistAll(): Promise<void> {
-    if (!sessionKey || !sessionEnv) throw new Error('Unlock Master Vault first.');
     const usedIds = collectCharMediaIds(characters);
-    const nextIndex: MediaIndex = new Map();
-    for (const id of usedIds) {
-      const m = sessionIndex.get(id);
-      if (m) nextIndex.set(id, m);
-    }
-    for (const oldId of [...sessionIndex.keys()]) {
-      if (!usedIds.has(oldId)) {
+    if (localPlainMode && !sessionKey) {
+      const obsoleteIds = [...plainMedia.keys()].filter((oldId) => !usedIds.has(oldId));
+      const ts = Math.max(now(), (plainUpdatedAt ?? 0) + 1);
+      const mediaIndex = [...usedIds].flatMap((id) => {
+        const m = plainMedia.get(id);
+        return m ? [{ id, type: m.type }] : [];
+      });
+      // Commit metadata FIRST so a failed write never destroys blobs referenced by the previous snapshot.
+      await localStore.putPlain?.({ characters: structuredClone(characters), mediaIndex, updatedAt: ts });
+      plainUpdatedAt = ts;
+      for (const oldId of obsoleteIds) {
         const u = objectUrls.get(oldId);
         if (u) URL.revokeObjectURL(u);
         objectUrls.delete(oldId);
         plainMedia.get(oldId)?.bytes.fill(0);
         plainMedia.delete(oldId);
-        await localStore.deleteBlob(oldId);
+        await localStore.deleteBlob(`plain/${oldId}`).catch(() => undefined);
       }
+      emit();
+      return;
     }
+    if (!sessionKey || !sessionEnv) throw new Error('Unlock Master Vault first.');
+    const nextIndex: MediaIndex = new Map();
+    for (const id of usedIds) {
+      const m = sessionIndex.get(id);
+      if (m) nextIndex.set(id, m);
+    }
+    const obsoleteIds = [...sessionIndex.keys()].filter((oldId) => !usedIds.has(oldId));
     const ts = Math.max(now(), sessionEnv.story.updatedAt + 1);
     const meta = { id: CHAR_LIBRARY_ID, title: CHAR_LIBRARY_TITLE, createdAt: sessionEnv.story.createdAt, updatedAt: ts };
     const nextEnv = await updateVault(sessionEnv, sessionKey, meta, JSON.stringify({ version: 1, characters }), nextIndex);
     const serialized = serializeEnvelope(nextEnv);
+    // Commit replacement envelope BEFORE garbage-collecting unreferenced encrypted blobs.
     await localStore.putEnvelope(serialized, meta.updatedAt);
     sessionEnv = nextEnv;
     sessionIndex = nextIndex;
+    for (const oldId of obsoleteIds) {
+      const u = objectUrls.get(oldId);
+      if (u) URL.revokeObjectURL(u);
+      objectUrls.delete(oldId);
+      plainMedia.get(oldId)?.bytes.fill(0);
+      plainMedia.delete(oldId);
+      await localStore.deleteBlob(oldId).catch(() => undefined);
+    }
     emit();
     if (remoteEnabled) void pushToServer(nextEnv, serialized);
   }
@@ -489,13 +563,87 @@ export function createCharacterLibrary(opts: {
     } catch { /* offline: stays sealed locally */ }
   }
 
+  async function enableLocalInner(): Promise<boolean> {
+    if (mv.getSnapshot().unlocked) return ensureUnlockedInner(remoteEnabled);
+    if (localPlainMode) return true;
+    busy = true;
+    error = null;
+    emit();
+    try {
+      const saved = await localStore.getPlain?.();
+      revokeAllUrls();
+      characters = saved ? parseCharacters(JSON.stringify({ characters: saved.characters })) : [];
+      plainUpdatedAt = saved?.updatedAt ?? now();
+      if (saved) {
+        for (const item of saved.mediaIndex ?? []) {
+          if (!MEDIA_ID_RE.test(item.id)) continue;
+          const raw = await localStore.getBlob(`plain/${item.id}`);
+          if (!raw) continue;
+          const copy = new Uint8Array(raw);
+          plainMedia.set(item.id, { type: item.type, bytes: copy });
+          if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+            objectUrls.set(item.id, URL.createObjectURL(new Blob([copy as BlobPart], { type: item.type })));
+          }
+        }
+      } else {
+        await localStore.putPlain?.({ characters: [], mediaIndex: [], updatedAt: plainUpdatedAt });
+      }
+      localPlainMode = true;
+      busy = false;
+      emit();
+      return true;
+    } catch (e) {
+      busy = false;
+      error = e instanceof Error ? e.message : 'Could not open local Character Library.';
+      emit();
+      return false;
+    }
+  }
+
+  /** Migrates any plain local characters + images into the encrypted Master Vault library once unlocked. */
+  async function migratePlainIntoEncrypted(): Promise<void> {
+    if (!sessionKey || !sessionEnv) return;
+    const saved = await localStore.getPlain?.();
+    if (!saved) return;
+    const incoming = parseCharacters(JSON.stringify({ characters: saved.characters }));
+    let changed = false;
+    for (const c of incoming) {
+      if (characters.some((x) => x.id === c.id)) continue;
+      for (const mid of collectCharMediaIds([c])) {
+        if (sessionIndex.has(mid)) continue;
+        const raw = await localStore.getBlob(`plain/${mid}`);
+        if (!raw) continue;
+        const sniff = sniffImage(raw);
+        if (!sniff.ok) continue;
+        const sealed = await sealMediaBlob(sessionKey, CHAR_LIBRARY_ID, { id: mid, type: sniff.type, bytes: raw });
+        await localStore.putBlob(mid, sealed);
+        const copy = new Uint8Array(raw);
+        sessionIndex.set(mid, { type: sniff.type, size: copy.length });
+        plainMedia.set(mid, { type: sniff.type, bytes: copy });
+        if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          objectUrls.set(mid, URL.createObjectURL(new Blob([copy as BlobPart], { type: sniff.type })));
+        }
+      }
+      characters.push(c);
+      changed = true;
+    }
+    if (changed) await persistAll();
+    await localStore.clearPlain?.();
+  }
+
   async function ensureUnlockedInner(remoteOn: boolean): Promise<boolean> {
     remoteEnabled = remoteOn;
-    if (!mv.getSnapshot().unlocked) {
+    const mvSnap = mv.getSnapshot();
+    if (!mvSnap.unlocked) {
+      if (!mvSnap.configured && (localPlainMode || (await localStore.getPlain?.()))) {
+        return enableLocalInner();
+      }
       lockInner();
       return false;
     }
     if (sessionKey && sessionEnv) return true;
+    localPlainMode = false;
+    plainUpdatedAt = null;
     busy = true;
     error = null;
     emit();
@@ -518,19 +666,31 @@ export function createCharacterLibrary(opts: {
         } catch { /* offline */ }
       }
 
-      if (localRec && secret) {
-        const parsed = parseEnvelope(localRec.envelope);
-        if (parsed.ok && parsed.envelope.version === 2) {
-          const unlocked = await unlockVault(parsed.envelope, secret, 'password');
-          sessionKey = unlocked.key;
-          sessionEnv = parsed.envelope;
-          sessionIndex = unlocked.index;
-          characters = parseCharacters(unlocked.storyText);
-          await hydrateBlobs(unlocked.key, unlocked.index);
+      if (localRec) {
+        if (!secret) {
           busy = false;
+          error = 'An encrypted Character Library already exists, but its key is missing from this Master Vault. Sync your Master Vault first to avoid overwriting existing characters.';
           emit();
-          return true;
+          return false;
         }
+        const parsed = parseEnvelope(localRec.envelope);
+        if (!parsed.ok || parsed.envelope.version !== 2) {
+          busy = false;
+          error = 'The stored encrypted Character Library file is damaged and was preserved untouched.';
+          emit();
+          return false;
+        }
+        const unlocked = await unlockVault(parsed.envelope, secret, 'password');
+        revokeAllUrls();
+        sessionKey = unlocked.key;
+        sessionEnv = parsed.envelope;
+        sessionIndex = unlocked.index;
+        characters = parseCharacters(unlocked.storyText);
+        await hydrateBlobs(unlocked.key, unlocked.index);
+        await migratePlainIntoEncrypted();
+        busy = false;
+        emit();
+        return true;
       }
 
       secret = secret ?? generateStorySecret();
@@ -545,10 +705,12 @@ export function createCharacterLibrary(opts: {
       await mv.putPresetSecret('characterLibrary', secret);
       const serialized = serializeEnvelope(created.envelope);
       await localStore.putEnvelope(serialized, ts);
+      revokeAllUrls();
       sessionKey = created.key;
       sessionEnv = created.envelope;
       sessionIndex = new Map();
       characters = [];
+      await migratePlainIntoEncrypted();
       busy = false;
       emit();
       if (remoteOn) void pushToServer(created.envelope, serialized);
@@ -565,6 +727,8 @@ export function createCharacterLibrary(opts: {
     sessionKey = null;
     sessionEnv = null;
     sessionIndex = new Map();
+    localPlainMode = false;
+    plainUpdatedAt = null;
     characters = [];
     revokeAllUrls();
     busy = false;
@@ -577,11 +741,22 @@ export function createCharacterLibrary(opts: {
   });
 
   async function storeBytes(bytes: Uint8Array): Promise<{ ok: true; id: string } | { ok: false; reason: string }> {
-    if (!sessionKey) return { ok: false, reason: 'Unlock the Master Vault to save character artwork.' };
+    if (!isOpen()) return { ok: false, reason: 'Open the Character Library first.' };
     const sniff = sniffImage(bytes);
     if (!sniff.ok) return sniff;
+    if (localPlainMode && !sessionKey) {
+      const taken = new Set(plainMedia.keys());
+      const id = newMediaId(taken);
+      const copy = new Uint8Array(bytes);
+      await localStore.putBlob(`plain/${id}`, copy);
+      plainMedia.set(id, { type: sniff.type, bytes: copy });
+      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        objectUrls.set(id, URL.createObjectURL(new Blob([copy as BlobPart], { type: sniff.type })));
+      }
+      return { ok: true, id };
+    }
     const id = newMediaId(sessionIndex);
-    const sealed = await sealMediaBlob(sessionKey, CHAR_LIBRARY_ID, { id, type: sniff.type, bytes });
+    const sealed = await sealMediaBlob(sessionKey!, CHAR_LIBRARY_ID, { id, type: sniff.type, bytes });
     await localStore.putBlob(id, sealed);
     const copy = new Uint8Array(bytes);
     sessionIndex.set(id, { type: sniff.type, size: copy.length });
@@ -603,13 +778,17 @@ export function createCharacterLibrary(opts: {
       return serialize(() => ensureUnlockedInner(remoteOn));
     },
 
+    enableLocalMode() {
+      return serialize(() => enableLocalInner());
+    },
+
     lock() {
       lockInner();
     },
 
     upsert(char) {
       return serialize(async () => {
-        if (!sessionKey) throw new Error('Unlock the Master Vault first.');
+        if (!isOpen()) throw new Error('Open the Character Library first.');
         const clean: LibraryCharacter = {
           ...char,
           name: char.name.trim().slice(0, 120) || 'Unnamed',
@@ -624,7 +803,7 @@ export function createCharacterLibrary(opts: {
 
     remove(id) {
       return serialize(async () => {
-        if (!sessionKey) return;
+        if (!isOpen()) return;
         characters = characters.filter((c) => c.id !== id);
         await persistAll();
       });
@@ -651,7 +830,7 @@ export function createCharacterLibrary(opts: {
 
     importCastFromStory(story, resolveMedia, onlyIds) {
       return serialize(async () => {
-        if (!sessionKey) throw new Error('Unlock the Master Vault first.');
+        if (!isOpen()) throw new Error('Open the Character Library first.');
         let imported = 0;
         let updated = 0;
         const allow = onlyIds ? new Set(onlyIds) : null;
@@ -731,7 +910,7 @@ export function createCharacterLibrary(opts: {
 
     importPackage(file) {
       return serialize(async () => {
-        if (!sessionKey) return { ok: false as const, message: 'Unlock the Master Vault before importing characters.' };
+        if (!isOpen()) return { ok: false as const, message: 'Open the Character Library before importing characters.' };
         try {
           const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
           const isZip = head[0] === 0x50 && head[1] === 0x4b;

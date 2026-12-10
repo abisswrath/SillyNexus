@@ -1,0 +1,501 @@
+.arch-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.arch-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--ink2);
+  border: 1px solid var(--line);
+}
+
+.arch-perms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.arch-perm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--ink3);
+  color: var(--dim);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 140ms, background 140ms, color 140ms;
+}
+
+.arch-perm-chip.on {
+  border-color: color-mix(in srgb, var(--amber) 55%, var(--line));
+  background: color-mix(in srgb, var(--amber) 14%, var(--ink3));
+  color: var(--paper);
+}
+
+.arch-perm-chip:hover {
+  border-color: var(--amber);
+}
+
+.arch-meta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.arch-model-input {
+  width: 220px;
+  max-width: 100%;
+  font-size: 0.82rem;
+  padding: 5px 9px;
+}
+
+.arch-meter {
+  font-size: 0.78rem;
+  color: var(--amber2);
+  font-variant-numeric: tabular-nums;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--amber) 10%, var(--ink3));
+  border: 1px solid color-mix(in srgb, var(--amber) 35%, var(--line));
+}
+
+.arch-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(320px, 0.95fr);
+  gap: 14px;
+  align-items: stretch;
+  min-height: 540px;
+}
+
+.arch-chat-col,
+.arch-side-col {
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  background: var(--ink2);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  min-height: 540px;
+}
+
+.arch-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--ink3);
+}
+
+.arch-col-head h3 {
+  margin: 0;
+  font-size: 0.96rem;
+  font-family: var(--serif);
+}
+
+.arch-subtabs {
+  display: flex;
+  gap: 4px;
+}
+
+.arch-subtabs button {
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dim);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.arch-subtabs button.on {
+  background: color-mix(in srgb, var(--amber) 18%, var(--ink2));
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--line));
+  color: var(--paper);
+}
+
+.arch-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 560px;
+}
+
+.arch-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 6px;
+}
+
+.arch-empty p {
+  margin: 0;
+  color: var(--dim);
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+
+.arch-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.arch-quick-btn {
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--ink3);
+  color: var(--paper);
+  font-size: 0.83rem;
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.arch-quick-btn:hover {
+  border-color: var(--amber);
+}
+
+.arch-quick-btn strong {
+  display: block;
+  color: var(--amber2);
+  margin-bottom: 3px;
+  font-size: 0.85rem;
+}
+
+.arch-msg {
+  padding: 10px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  line-height: 1.5;
+  font-size: 0.9rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.arch-msg.user {
+  align-self: flex-end;
+  max-width: 88%;
+  background: color-mix(in srgb, var(--amber) 14%, var(--ink3));
+  border-color: color-mix(in srgb, var(--amber) 35%, var(--line));
+}
+
+.arch-msg.assistant {
+  align-self: stretch;
+  background: var(--ink3);
+}
+
+.arch-msg-err {
+  color: var(--danger, #ff8f8f);
+  font-size: 0.84rem;
+  margin-top: 6px;
+}
+
+.arch-traces {
+  margin-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.arch-trace-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.77rem;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--ink2);
+  border: 1px solid var(--line);
+  color: var(--dim);
+}
+
+.arch-trace-item.ok .arch-trace-dot { color: #7ae2a6; }
+.arch-trace-item.fail .arch-trace-dot { color: #ff8f8f; }
+.arch-trace-tool { font-family: var(--mono); color: var(--amber2); font-weight: 600; }
+.arch-trace-badge {
+  font-size: 0.72rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--amber) 16%, transparent);
+  color: var(--amber2);
+}
+
+.arch-msg-stats {
+  margin-top: 6px;
+  font-size: 0.74rem;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.arch-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--ink3);
+}
+
+.arch-composer textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 62px;
+  max-height: 180px;
+}
+
+.arch-composer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.arch-side-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 640px;
+}
+
+/* Live Draft preview */
+.arch-draft-media-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.arch-thumb {
+  flex: 0 0 auto;
+  width: 78px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.72rem;
+  color: var(--dim);
+}
+
+.arch-thumb img {
+  width: 78px;
+  height: 104px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--ink);
+}
+
+.arch-pill-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.arch-pill {
+  font-size: 0.76rem;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--ink3);
+  border: 1px solid var(--line);
+  color: var(--paper);
+}
+
+.arch-pill.accent {
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--line));
+  color: var(--amber2);
+}
+
+/* Internal Browser */
+.arch-browser-bar {
+  display: flex;
+  gap: 6px;
+}
+
+.arch-browser-bar input {
+  flex: 1;
+  min-width: 0;
+}
+
+.arch-browser-shot {
+  width: 100%;
+  max-height: 220px;
+  object-fit: cover;
+  object-position: top;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+}
+
+.arch-img-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+  gap: 8px;
+}
+
+.arch-web-img-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--ink3);
+}
+
+.arch-web-img-card img {
+  width: 100%;
+  height: 110px;
+  object-fit: cover;
+  border-radius: 6px;
+  background: var(--ink);
+}
+
+.arch-web-img-actions {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.arch-web-img-actions button {
+  flex: 1;
+  font-size: 0.7rem;
+  padding: 3px 5px;
+}
+
+.arch-search-hit {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--ink3);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.arch-search-hit button {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--amber2);
+  font-weight: 600;
+  font-size: 0.85rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.arch-search-hit button:hover { text-decoration: underline; }
+
+.arch-readable {
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--dim);
+  white-space: pre-wrap;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--ink);
+  border: 1px solid var(--line);
+}
+
+/* MCP Hub */
+.arch-mcp-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--ink3);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.arch-status-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+}
+
+.arch-status-dot.connected { color: #7ae2a6; border-color: rgba(122, 226, 166, 0.4); }
+.arch-status-dot.error { color: #ff8f8f; border-color: rgba(255, 143, 143, 0.4); }
+.arch-status-dot.connecting { color: var(--amber2); }
+
+.arch-mcp-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--ink3);
+}
+
+.arch-logs {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  white-space: pre-wrap;
+  max-height: 130px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--dim);
+}
+
+.arch-unlock-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(8, 10, 16, 0.72);
+  display: grid;
+  place-items: center;
+  z-index: 90;
+  padding: 16px;
+}
+
+.arch-unlock-card {
+  width: min(440px, 100%);
+  padding: 18px;
+  border-radius: 14px;
+  background: var(--ink2);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+@media (max-width: 980px) {
+  .arch-workspace {
+    grid-template-columns: 1fr;
+  }
+  .arch-quick-grid {
+    grid-template-columns: 1fr;
+  }
+}

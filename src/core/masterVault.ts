@@ -8,7 +8,7 @@
  * - Neither the master password, the unwrapped CryptoKey, nor any story secret is ever persisted in plaintext;
  *   all decrypted state lives strictly in RAM and is wiped on lock, sign-out, or tab reload.
  */
-import { changePassword as rewrapVault, createVault, unlockVault, updateVault } from './vaultCrypto.ts';
+import { changePassword as rewrapVault, createVault, openVaultWithKey, unlockVault, updateVault } from './vaultCrypto.ts';
 import type { SecretKind } from './vaultCrypto.ts';
 import { parseEnvelope, serializeEnvelope, type VaultEnvelopeV2 } from './vaultEnvelope.ts';
 import { decideSync, type LocalPreset, type ServerPreset, type SyncResult } from './protectedPreset.ts';
@@ -161,8 +161,17 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
   let sessionKey: CryptoKey | null = null;
   let sessionEnv: VaultEnvelopeV2 | null = null;
   let sessionRing: MasterKeyring | null = null;
+  let sessionGen = 0;
   let writeChain: Promise<void> = Promise.resolve();
   let runningSync: Promise<SyncResult> | null = null;
+
+  function withCrossTabLock<T>(fn: () => Promise<T>): Promise<T> {
+    const locks = typeof navigator !== 'undefined' ? (navigator as Navigator & { locks?: { request<R>(name: string, cb: () => Promise<R>): Promise<R> } }).locks : undefined;
+    if (locks && typeof locks.request === 'function') {
+      return locks.request('sillynexus.masterVault.v1', fn);
+    }
+    return fn();
+  }
 
   function loadLocal(): LocalPreset {
     const s = getStorage();
@@ -217,24 +226,47 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
   }
 
   async function persistRing(mutate: (ring: MasterKeyring) => boolean): Promise<void> {
-    return serializeWrite(async () => {
-      if (!sessionKey || !sessionEnv || !sessionRing) throw new Error('Unlock the Master Vault first.');
+    return serializeWrite(() => withCrossTabLock(async () => {
+      const myGen = sessionGen;
+      const key = sessionKey;
+      const curEnv = sessionEnv;
+      let baseRing = sessionRing;
+      if (!key || !curEnv || !baseRing) throw new Error('Unlock the Master Vault first.');
+      const cur = loadLocal();
+      const storedEnv = parseMasterEnvelope(cur.envelope);
+      const env = storedEnv ?? curEnv;
+      // If another tab wrote a newer revision of the Master Vault, decrypt and merge onto it instead of overwriting its keys.
+      if (storedEnv && storedEnv.story.updatedAt > curEnv.story.updatedAt) {
+        try {
+          const reopened = await openVaultWithKey(storedEnv, key, false);
+          baseRing = parseKeyring(reopened.storyText);
+        } catch {
+          throw new Error('Master Vault was updated or rotated in another tab. Lock and unlock it to refresh.');
+        }
+      }
+      if (sessionGen !== myGen) throw new Error('Master Vault was locked while saving.');
       const nextRing: MasterKeyring = {
         version: 1,
-        stories: { ...sessionRing.stories },
-        presets: { ...sessionRing.presets },
+        stories: { ...baseRing.stories },
+        presets: { ...baseRing.presets },
       };
-      if (!mutate(nextRing)) return;
-      const cur = loadLocal();
-      const env = parseMasterEnvelope(cur.envelope) ?? sessionEnv;
+      if (!mutate(nextRing)) {
+        if (sessionGen === myGen && storedEnv && storedEnv.story.updatedAt > curEnv.story.updatedAt) {
+          sessionEnv = storedEnv;
+          sessionRing = baseRing;
+          emit();
+        }
+        return;
+      }
       const updatedAt = Math.max(now(), env.story.updatedAt + 1);
       const meta = { id: MASTER_VAULT_ID, title: MASTER_VAULT_TITLE, createdAt: env.story.createdAt, updatedAt };
-      const sealed = await updateVault(env, sessionKey, meta, JSON.stringify(nextRing));
+      const sealed = await updateVault(env, key, meta, JSON.stringify(nextRing));
+      if (sessionGen !== myGen) throw new Error('Master Vault was locked while saving.');
       sessionEnv = sealed as VaultEnvelopeV2;
       sessionRing = nextRing;
       saveLocal({ base: cur.base, envelope: serializeEnvelope(sealed), updatedAt, removed: false });
       void sync();
-    });
+    }));
   }
 
   function serverOf(code: number, json: Record<string, unknown>): ServerPreset | null {
@@ -263,15 +295,15 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
           return { ok: true, replaced };
         }
         if (d.action === 'clear') {
+          sessionGen++;
           sessionKey = null; sessionEnv = null; sessionRing = null;
           saveLocal(emptyLocal());
           return { ok: true, replaced };
         }
         if (d.action === 'take' && server.kind === 'some') {
-          // If the vault was already unlocked in this tab with the same data key, refresh our in-memory ring seamlessly.
           const nextEnv = parseMasterEnvelope(server.envelope);
           if (sessionKey && nextEnv) {
-            // Re-lock on external rotation or merge failure to avoid stale state.
+            sessionGen++;
             sessionKey = null; sessionEnv = null; sessionRing = null;
           }
           saveLocal({ envelope: server.envelope, updatedAt: server.updatedAt, base: server.updatedAt, removed: false });
@@ -309,6 +341,7 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
 
     async setup(password, recovery) {
       return serializeWrite(async () => {
+        const myGen = sessionGen;
         const prev = loadLocal();
         if (prev.envelope) throw new Error('A Master Vault already exists. Unlock it instead.');
         const ts = Math.max(now(), (prev.base ?? 0) + 1);
@@ -321,6 +354,7 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
           recovery,
           { kdf: MASTER_VAULT_KDF },
         );
+        if (sessionGen !== myGen) throw new Error('Master Vault setup was cancelled.');
         sessionKey = created.key;
         sessionEnv = created.envelope;
         sessionRing = ring;
@@ -331,10 +365,12 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
     },
 
     async unlock(secret, kind = 'password') {
+      const myGen = sessionGen;
       const local = loadLocal();
       const env = parseMasterEnvelope(local.envelope);
       if (!env) throw new Error('No Master Vault is set up on this device.');
       const res = await unlockVault(env, secret, kind);
+      if (sessionGen !== myGen) return;
       const ring = parseKeyring(res.storyText);
       sessionKey = res.key;
       sessionEnv = env;
@@ -343,6 +379,7 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
     },
 
     lock() {
+      sessionGen++;
       sessionKey = null;
       sessionEnv = null;
       sessionRing = null;
@@ -351,11 +388,13 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
 
     async changePassword(current, next, kind = 'password') {
       return serializeWrite(async () => {
+        const myGen = sessionGen;
         const local = loadLocal();
         const env = parseMasterEnvelope(local.envelope);
         if (!env) throw new Error('No Master Vault is set up.');
         const rewrapped = await rewrapVault(env, current, next, kind, MASTER_VAULT_KDF);
         const unlocked = await unlockVault(rewrapped, next, 'password');
+        if (sessionGen !== myGen) throw new Error('Master Vault was locked during password change.');
         const ring = parseKeyring(unlocked.storyText);
         sessionKey = unlocked.key;
         sessionEnv = rewrapped;
@@ -385,12 +424,12 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
     },
 
     getStorySecret(storyId) {
-      if (!sessionRing || !Object.hasOwn(sessionRing.stories, storyId)) return null;
+      if (!sessionKey || !sessionRing || !Object.hasOwn(sessionRing.stories, storyId)) return null;
       return sessionRing.stories[storyId]!;
     },
 
     hasStorySecret(storyId) {
-      return !!sessionRing && Object.hasOwn(sessionRing.stories, storyId);
+      return !!sessionKey && !!sessionRing && Object.hasOwn(sessionRing.stories, storyId);
     },
 
     async putPresetSecret(which, secret) {
@@ -405,10 +444,11 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
     },
 
     getPresetSecret(which) {
-      return sessionRing?.presets[which] ?? null;
+      return sessionKey && sessionRing ? (sessionRing.presets[which] ?? null) : null;
     },
 
     removeVault() {
+      sessionGen++;
       sessionKey = null;
       sessionEnv = null;
       sessionRing = null;
@@ -419,6 +459,7 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
     sync,
 
     clearLocal() {
+      sessionGen++;
       sessionKey = null;
       sessionEnv = null;
       sessionRing = null;

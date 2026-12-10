@@ -21,15 +21,29 @@ test('desktop: Master Vault + Story Studio + Custom Functions + Theater VN mode'
     await expect(page.getByText('Master Vault unlocked')).toBeVisible();
     await page.screenshot({ path: `${SHOTS}/01-library-master-vault.png`, animations: 'disabled' });
 
-    // 2. Open Story Studio, load a starter blueprint with RPG + Affinity pack, create in 1 click (no story password prompt!)
+    // 1.5 Verify ordered top-bar Settings & Changelog full pages (zero drawer outside narration!)
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await expect(page.getByTestId('settings-page')).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await page.getByRole('tab', { name: 'Updates & Privacy', exact: true }).click();
+    await page.getByRole('button', { name: /Open detailed Changelog/ }).click();
+    await expect(page.getByTestId('changelog-page')).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByText('v0.6.0').first()).toBeVisible();
+    await page.getByLabel('Filter changelog').fill('Story Architect');
+    await expect(page.getByText('AI Story Architect Agent inside Create Storyline')).toBeVisible();
+    await page.getByRole('button', { name: 'Library', exact: true }).click();
+
+    // 2. Open Create Storyline via Story Studio button (full page, no drawer!), load a blueprint with RPG + Affinity pack, create in 1 click
     await page.getByRole('button', { name: 'Story Studio' }).click();
-    const studioDlg = page.getByRole('dialog', { name: 'Story Studio' });
-    await expect(studioDlg.getByText('Starter blueprints')).toBeVisible();
-    await page.screenshot({ path: `${SHOTS}/02-story-studio-blueprints.png`, animations: 'disabled' });
-    await studioDlg.getByRole('button', { name: /Chronicles of the Rift/ }).click();
-    await studioDlg.getByLabel('Mechanics pack').selectOption('rpg_affinity');
-    await page.screenshot({ path: `${SHOTS}/03-story-studio-editor.png`, animations: 'disabled' });
-    await studioDlg.getByRole('button', { name: /Create & Play Story/ }).click();
+    await expect(page.getByTestId('storyline-creator')).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Templates / 1-Shot', exact: true }).click();
+    await page.getByRole('button', { name: /Chronicles of the Rift/ }).click();
+    await page.getByRole('tab', { name: 'Advanced', exact: true }).click();
+    await page.getByLabel('Starter mechanics pack').selectOption('rpg_affinity');
+    await page.getByRole('tab', { name: 'Save', exact: true }).click();
+    await page.getByRole('button', { name: /Save & Play Storyline/ }).first().click();
 
     // 3. Story opens directly with selectable openings + Protagonist HUD visible
     await expect(page.getByRole('heading', { name: 'Chronicles of the Rift' }).first()).toBeVisible({ timeout: 20_000 });
@@ -76,6 +90,16 @@ test('desktop: Master Vault + Story Studio + Custom Functions + Theater VN mode'
     await expect(page.getByText('Master Vault unlocked')).toBeVisible();
 
     await page.locator('[data-testid="story-list"] li').filter({ hasText: 'Chronicles of the Rift' }).getByRole('button', { name: 'Open', exact: true }).click();
+    await expect(page.locator('.turn .prose').first()).toContainText('Astral Harbor');
+
+    // 7. Lock vault again, then click Unlock directly on the story card using the Master Vault password (1-step unlock + open)
+    await page.getByRole('button', { name: 'Open stories' }).click();
+    await page.getByRole('button', { name: /Lock vault/ }).click();
+    await expect(page.getByText('Master Vault locked')).toBeVisible();
+    await page.locator('[data-testid="story-list"] li').filter({ hasText: 'Chronicles of the Rift' }).getByRole('button', { name: 'Unlock', exact: true }).click();
+    const directDlg = page.getByRole('dialog', { name: /Unlock “Chronicles of the Rift”/ });
+    await directDlg.getByLabel('Password', { exact: true }).fill('master-vault-aurora-2026');
+    await directDlg.getByRole('button', { name: 'Unlock', exact: true }).click();
     await expect(page.locator('.turn .prose').first()).toContainText('Astral Harbor');
     expect(errors).toEqual([]);
   } finally {

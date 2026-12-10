@@ -60,6 +60,28 @@ export function UploadButton({ label, onStored }: { label: string; onStored: (id
   );
 }
 
+/** Keyboard navigation helper for ARIA tablists (Left/Right/Home/End roving focus). */
+export function handleTablistKeyDown<T extends string>(
+  e: React.KeyboardEvent,
+  ids: readonly T[],
+  current: T,
+  onSelect: (id: T) => void,
+): void {
+  const idx = ids.indexOf(current);
+  if (idx < 0) return;
+  let nextIdx = -1;
+  if (e.key === 'ArrowRight') nextIdx = (idx + 1) % ids.length;
+  else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + ids.length) % ids.length;
+  else if (e.key === 'Home') nextIdx = 0;
+  else if (e.key === 'End') nextIdx = ids.length - 1;
+  if (nextIdx < 0) return;
+  e.preventDefault();
+  onSelect(ids[nextIdx]!);
+  const list = e.currentTarget.closest('[role="tablist"]');
+  const tabs = list ? [...list.querySelectorAll<HTMLElement>('[role="tab"]')] : [];
+  tabs[nextIdx]?.focus();
+}
+
 /**
  * A side panel (full-screen sheet on phones). Closing unmounts it at once: panels such as the gallery rely on
  * that to discard work still in flight, so there is deliberately no delayed exit animation.
@@ -78,7 +100,9 @@ export function Drawer({ title, onClose, children, wide, catalogue }: { title: s
           .filter((node) => node.offsetParent !== null);
         const first = nodes[0];
         const last = nodes[nodes.length - 1];
+        const inside = document.activeElement && ref.current.contains(document.activeElement);
         if (!first || !last) { e.preventDefault(); ref.current.focus(); }
+        else if (!inside) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
         else if (e.shiftKey && (document.activeElement === first || document.activeElement === ref.current)) { e.preventDefault(); last.focus(); }
         else if (!e.shiftKey && (document.activeElement === last || document.activeElement === ref.current)) { e.preventDefault(); first.focus(); }
       }
@@ -89,6 +113,11 @@ export function Drawer({ title, onClose, children, wide, catalogue }: { title: s
       prev?.focus?.();
     };
   }, []);
+  useEffect(() => {
+    if (ref.current && (!document.activeElement || !ref.current.contains(document.activeElement))) {
+      ref.current.focus();
+    }
+  }, [title]);
   return (
     <div className="drawer-scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`drawer${wide ? ' wide' : ''}${catalogue ? ' catalogue' : ''}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={ref}>

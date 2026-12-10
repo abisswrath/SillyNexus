@@ -95,14 +95,16 @@ export async function signIn(page: Page) {
 
 export async function connect(page: Page) {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  // Drawer panels load on demand: wait for the panel before deciding whether it has tabs.
+  // Wait for either the Home Settings page or the in-story Settings drawer tab.
   await expect(page.getByRole('tab', { name: 'Connection', exact: true }).or(page.getByLabel(/^Endpoint URL/)).first()).toBeVisible();
   if (await page.getByRole('tab', { name: 'Connection', exact: true }).count()) {
     await page.getByRole('tab', { name: 'Connection', exact: true }).click();
   }
   await page.getByLabel(/^Endpoint URL/).fill(`${PROVIDER}/v1`);
   await page.getByLabel(/^API key/).fill('synthetic-browser-key');
-  await page.getByRole('button', { name: /^Close (Connection|Story settings)$/ }).click();
+  const closeStory = page.getByRole('button', { name: /^Close (Connection|Story settings)$/ });
+  if (await closeStory.count()) await closeStory.click();
+  else await page.getByRole('button', { name: '‹ Back to Library', exact: true }).click();
 }
 
 /** Opens the library: the welcome screen when no story is open, otherwise the Stories panel. */

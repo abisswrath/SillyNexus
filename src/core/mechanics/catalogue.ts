@@ -66,9 +66,14 @@ const tools: Record<MechToolName, { description: string; parameters: Schema }> =
   update_journal: {
     description: 'Update the campaign journal when the situation, objectives or quests change. Omitted fields stay unchanged.',
     parameters: object({
-      situation: str('Current situation in a few sentences (replaces the previous one).'),
+      situation: str('Current situation in a few concise sentences (replaces the previous one; max 1000 characters).'),
       objectives: arr(str(), 'Full new list of current objectives.'),
-      quests: arr(object({ id: str('Existing quest id to update; omit to add a quest.'), title: str(), status: one(QUEST_STATUSES), progress: str() }, ['title', 'status'])),
+      quests: arr(object({
+        id: str('Existing quest id to update; omit to add a quest.'),
+        title: str('Quest title (required when adding a new quest; optional when updating an existing quest by id).'),
+        status: one(QUEST_STATUSES),
+        progress: str(),
+      }, ['status'])),
       reason: str(),
     }),
   },

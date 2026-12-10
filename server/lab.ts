@@ -228,6 +228,8 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 
 // ---- Capture of one generate call ------------------------------------------------------------
 
+const MAX_LAB_SENT_CHARS = 4 * 1024 * 1024;
+
 export interface LiveCapture {
   started: number;
   ttfb: number | null;
@@ -239,14 +241,27 @@ export interface LiveCapture {
   firstContent: number | null;
   timeline: CaptureInput['timeline'];
   sent: string[];
+  sentChars: number;
 }
 
 /** Records what the server sends to the client (the normalized outcome) without changing it. */
 export function startCapture(res: ServerResponse): LiveCapture {
-  const cap: LiveCapture = { started: Date.now(), ttfb: null, status: null, contentType: null, lines: [], rawBody: null, firstReasoning: null, firstContent: null, timeline: [], sent: [] };
+  const cap: LiveCapture = { started: Date.now(), ttfb: null, status: null, contentType: null, lines: [], rawBody: null, firstReasoning: null, firstContent: null, timeline: [], sent: [], sentChars: 0 };
   const w = res.write.bind(res) as (...a: unknown[]) => boolean;
   const e = res.end.bind(res) as (...a: unknown[]) => ServerResponse;
-  const keep = (c: unknown) => { if (typeof c === 'string') cap.sent.push(c); else if (c instanceof Uint8Array) cap.sent.push(Buffer.from(c).toString('utf8')); };
+  const keep = (c: unknown) => {
+    const chunk = typeof c === 'string' ? c : c instanceof Uint8Array ? Buffer.from(c).toString('utf8') : '';
+    if (!chunk) return;
+    // Always preserve the terminal result frame while keeping intermediate streaming deltas bounded in RAM.
+    if (chunk.includes('"type":"result"')) {
+      cap.sent.push(chunk.slice(0, MAX_LAB_SENT_CHARS));
+      return;
+    }
+    if (cap.sentChars >= MAX_LAB_SENT_CHARS) return;
+    const slice = chunk.slice(0, MAX_LAB_SENT_CHARS - cap.sentChars);
+    cap.sent.push(slice);
+    cap.sentChars += slice.length;
+  };
   res.write = ((c: unknown, ...r: unknown[]) => { keep(c); return w(c, ...r); }) as typeof res.write;
   res.end = ((c?: unknown, ...r: unknown[]) => { keep(c); return e(c, ...r); }) as typeof res.end;
   return cap;

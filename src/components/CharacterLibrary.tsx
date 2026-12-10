@@ -8,7 +8,7 @@ import {
 } from '../core/characterLibrary.ts';
 import { masterVault } from '../core/masterVault.ts';
 import { MasterVaultBanner } from './MasterVaultPanel.tsx';
-import { Field } from './common.tsx';
+import { Field, handleTablistKeyDown } from './common.tsx';
 import { Icon } from './icons.tsx';
 import './CharacterLibrary.css';
 
@@ -56,7 +56,7 @@ function MediaSlotSection({
   kind: 'fg' | 'bg' | 'ill';
   slots: CharacterMediaSlot[];
   lib: CharacterLibraryController;
-  onChange: (next: CharacterMediaSlot[]) => void;
+  onChange: (updater: (prev: CharacterMediaSlot[]) => CharacterMediaSlot[]) => void;
   vnMeter?: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -79,7 +79,7 @@ function MediaSlotSection({
       }
     }
     setBusy(false);
-    if (added.length) onChange([...slots, ...added]);
+    if (added.length) onChange((prev) => [...prev, ...added]);
   };
 
   const pct = Math.min(100, Math.round((slots.length / VN_READY_TARGET) * 100));
@@ -132,12 +132,15 @@ function MediaSlotSection({
                   value={s.label}
                   maxLength={80}
                   aria-label={`Label for ${s.label}`}
-                  onChange={(e) => onChange(slots.map((x, idx) => (idx === i ? { ...x, label: e.target.value } : x)))}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    onChange((prev) => prev.map((x, idx) => (idx === i ? { ...x, label: val } : x)));
+                  }}
                 />
                 <button
                   type="button"
                   className="ghost small-btn danger-text"
-                  onClick={() => onChange(slots.filter((_, idx) => idx !== i))}
+                  onClick={() => onChange((prev) => prev.filter((_, idx) => idx !== i))}
                 >
                   Remove
                 </button>
@@ -207,15 +210,15 @@ function CharacterEditor({
       </div>
 
       <div className="iz-tabs" role="tablist" aria-label="Character editor sections">
-        <button type="button" role="tab" aria-selected={tab === 'profile'} onClick={() => setTab('profile')}>
+        <button type="button" role="tab" aria-selected={tab === 'profile'} tabIndex={tab === 'profile' ? 0 : -1} onClick={() => setTab('profile')} onKeyDown={(e) => handleTablistKeyDown(e, ['profile', 'media', 'package'] as const, tab, setTab)}>
           <Icon kind="story" size={18} />
           <span>Profile</span>
         </button>
-        <button type="button" role="tab" aria-selected={tab === 'media'} onClick={() => setTab('media')}>
+        <button type="button" role="tab" aria-selected={tab === 'media'} tabIndex={tab === 'media' ? 0 : -1} onClick={() => setTab('media')} onKeyDown={(e) => handleTablistKeyDown(e, ['profile', 'media', 'package'] as const, tab, setTab)}>
           <Icon kind="scene" size={18} />
           <span>Media ({char.foregrounds.length + char.backgrounds.length + char.illustrations.length + (char.cover ? 1 : 0)})</span>
         </button>
-        <button type="button" role="tab" aria-selected={tab === 'package'} onClick={() => setTab('package')}>
+        <button type="button" role="tab" aria-selected={tab === 'package'} tabIndex={tab === 'package' ? 0 : -1} onClick={() => setTab('package')} onKeyDown={(e) => handleTablistKeyDown(e, ['profile', 'media', 'package'] as const, tab, setTab)}>
           <Icon kind="models" size={18} />
           <span>Package</span>
         </button>
@@ -337,7 +340,7 @@ function CharacterEditor({
             slots={char.foregrounds}
             lib={lib}
             vnMeter
-            onChange={(foregrounds) => setChar({ ...char, foregrounds })}
+            onChange={(updater) => setChar((cur) => ({ ...cur, foregrounds: updater(cur.foregrounds) }))}
           />
           <MediaSlotSection
             title="Backgrounds"
@@ -345,7 +348,7 @@ function CharacterEditor({
             kind="bg"
             slots={char.backgrounds}
             lib={lib}
-            onChange={(backgrounds) => setChar({ ...char, backgrounds })}
+            onChange={(updater) => setChar((cur) => ({ ...cur, backgrounds: updater(cur.backgrounds) }))}
           />
           <MediaSlotSection
             title="Illustrations"
@@ -353,7 +356,7 @@ function CharacterEditor({
             kind="ill"
             slots={char.illustrations}
             lib={lib}
-            onChange={(illustrations) => setChar({ ...char, illustrations })}
+            onChange={(updater) => setChar((cur) => ({ ...cur, illustrations: updater(cur.illustrations) }))}
           />
         </div>
       )}
@@ -402,8 +405,8 @@ export function CharacterLibraryPage({
   const importRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (master.unlocked) void lib.ensureUnlocked(remoteOn);
-  }, [master.unlocked, remoteOn, lib]);
+    void lib.ensureUnlocked(remoteOn);
+  }, [master.unlocked, master.configured, remoteOn, lib]);
 
   const downloadPkg = (id: string) => {
     const pkg = lib.exportPackage(id);
@@ -475,15 +478,31 @@ export function CharacterLibraryPage({
       {!master.unlocked && (
         <MasterVaultBanner secure={secure} busy={busy} onLockAll={onLockVault} showRecoveryKey={showRecoveryKey} />
       )}
-      {!master.unlocked && (
-        <p className="note">
-          Your Character Library and all sprites stay encrypted end-to-end inside your Master Vault. {master.configured ? 'Unlock your Master Vault above to browse, edit and link characters.' : 'Set up your Master Vault above to start building your reusable Character Library.'}
+      {!snap.unlocked && (
+        <div className="iz-card stack">
+          <p className="note">
+            {master.configured
+              ? 'Your Character Library is encrypted inside your Master Vault. Unlock your Master Vault above to browse, edit and link characters.'
+              : 'Keep reusable characters encrypted in your Master Vault (recommended for sync), or use the Character Library locally in this browser with no password.'}
+          </p>
+          {!master.configured && (
+            <div className="row tight wrap">
+              <button type="button" className="ghost" disabled={busy || snap.busy} onClick={() => void lib.enableLocalMode()}>
+                Use without encryption (this browser only)
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {snap.unlocked && snap.mode === 'local' && (
+        <p className="note" role="status">
+          Local mode (no password) — stored unencrypted in this browser only. If you set up a Master Vault above later, your characters and sprites will encrypt into it automatically.
         </p>
       )}
       {snap.error && <p className="warn" role="alert">{snap.error}</p>}
       {notice && <p className="note" role="status">{notice}</p>}
 
-      {master.unlocked && (
+      {snap.unlocked && (
         <>
           <div className="ch-filterbar">
             <div className="ch-pills" role="group" aria-label="Character type filter">

@@ -1,0 +1,84 @@
+/* Full-page Settings workspace (Home view — ordered section tabs, zero cramped drawer) */
+
+.settings-page {
+  width: min(1120px, 100%);
+  margin: 0 auto;
+  padding: 24px 20px 80px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.settings-page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.settings-page-head h2 {
+  font: 600 clamp(1.55rem, 3vw, 2.05rem)/1.15 var(--serif);
+  color: var(--paper);
+  margin: 0 0 4px;
+}
+
+.settings-page-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px;
+  border-radius: 14px;
+  background: var(--ink2);
+  border: 1px solid var(--line);
+}
+
+.settings-page-tabs button {
+  min-height: 38px;
+  padding: 7px 14px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dim);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.settings-page-tabs button:hover:not(:disabled) {
+  color: var(--paper);
+  background: rgb(255 255 255 / .06);
+}
+
+.settings-page-tabs button[aria-selected="true"] {
+  background: linear-gradient(135deg, rgb(134 99 224 / .36), rgb(184 152 255 / .22));
+  border-color: rgb(184 152 255 / .52);
+  color: #fff;
+}
+
+.settings-grid-2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.9fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.settings-grid-equal {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.settings-danger-card {
+  border-color: color-mix(in srgb, var(--danger, #e05d5d) 38%, var(--line));
+}
+
+@media (max-width: 860px) {
+  .settings-page { padding: 16px 12px 84px; }
+  .settings-grid-2,
+  .settings-grid-equal {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

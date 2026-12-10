@@ -2,7 +2,7 @@ import { MECH_TOOLS, type Mechanics, type MechReceipt } from '../types.ts';
 import { fold, isObj, type Obj } from './common.ts';
 import { MAX_ARGS_BYTES } from './ledger.ts';
 
-type Effect = { kind: string; who?: string; other?: string; name?: string; price?: number; qty?: number; currency?: string; ordinal?: number };
+type Effect = { kind: string; who?: string; other?: string; name?: string; status?: string; price?: number; qty?: number; currency?: string; ordinal?: number };
 const word = (v: unknown) => typeof v === 'string' && v.trim() ? fold(v) : undefined;
 const amount = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
 function party(m: Mechanics, ref: unknown) {
@@ -14,8 +14,18 @@ function argsOf(r: MechReceipt): Obj {
   try { const a: unknown = JSON.parse(r.args); return isObj(a) ? a : {}; }
   catch (e) { if (e instanceof SyntaxError) return {}; throw e; }
 }
-const matches = (wanted: Effect, settled: Effect) => wanted.kind === settled.kind &&
-  (['who', 'other', 'name', 'price', 'qty', 'currency', 'ordinal'] as const).every(k => wanted[k] === undefined || wanted[k] === settled[k]);
+const matches = (wanted: Effect, settled: Effect) => (
+  wanted.kind === settled.kind &&
+  (['who', 'other', 'name', 'status', 'price', 'qty', 'currency', 'ordinal'] as const).every(k => wanted[k] === undefined || wanted[k] === settled[k])
+) || (
+  // Archiving a non-deletable sheet (npc/monster/companion) is the exact repair requested by `not_deletable`.
+  wanted.kind === 'edit:delete' &&
+  settled.kind === 'edit:set_status' &&
+  settled.status === 'archived' &&
+  wanted.who !== undefined &&
+  wanted.who === settled.who &&
+  (wanted.ordinal === undefined || wanted.ordinal === settled.ordinal)
+);
 
 /** Express both spellings of a trade from the buyer's side, independent of aliases, provider IDs or reasons. */
 function effects(m: Mechanics, r: MechReceipt): Effect[] {
@@ -39,8 +49,20 @@ function effects(m: Mechanics, r: MechReceipt): Effect[] {
       name: word(o.name), qty: amount(o.qty ?? 1), price: amount(-Number(debit.amount)), currency: word(debit.name), ordinal }));
   }
   if (tool === 'edit_sheets' && rows.length) return rows.map(o => ({
-    kind: `edit:${word(o.op) ?? '?'}`, who: party(m, o.sheet), name: word(o.name), other: party(m, o.to), ordinal,
+    kind: `edit:${word(o.op) ?? '?'}`, who: party(m, o.sheet), name: word(o.name), status: word(o.status), other: party(m, o.to), ordinal,
   }));
+  if (tool === 'update_journal') {
+    const out: Effect[] = [];
+    if (a.situation !== undefined) out.push({ kind: 'update_journal:situation', ordinal });
+    if (a.objectives !== undefined) out.push({ kind: 'update_journal:objectives', ordinal });
+    if (Array.isArray(a.quests)) {
+      for (const q of a.quests) {
+        const qo = isObj(q) ? q : null;
+        out.push({ kind: 'update_journal:quest', name: word(qo?.id) ?? word(qo?.title), status: word(qo?.status), ordinal });
+      }
+    }
+    if (out.length) return out;
+  }
   return [{ kind: tool, name: word(tool === 'roll_dice' ? a.check : tool === 'create_sheet' ? a.name : undefined),
     who: party(m, a.sheet), ordinal }];
 }

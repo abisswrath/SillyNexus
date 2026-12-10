@@ -32,8 +32,8 @@ function Metric({ label, value, previous, title }: { label: string; value: strin
   </span>;
 }
 
-function RouteRow({ p, selected, model, limits, onPick }: {
-  p: ProviderOption; selected: boolean; model: string; limits: StoryLimits; onPick: () => void;
+function RouteRow({ p, selected, model, limits, onPick, readOnly = false }: {
+  p: ProviderOption; selected: boolean; model: string; limits: StoryLimits; onPick?: () => void; readOnly?: boolean;
 }) {
   const tier = routeTier(p);
   const warnings = providerWarnings(p, limits);
@@ -46,23 +46,25 @@ function RouteRow({ p, selected, model, limits, onPick }: {
     p.privacy.classification || p.privacy.training !== null || p.privacy.retainsPrompts !== null ? privacyLabel(p.privacy) : null,
     p.reasoningEfforts?.length ? `Reasoning: ${p.reasoningEfforts.join(', ')}` : null,
     p.cacheReadRate !== null ? `${(p.cacheReadRate * 100).toFixed(1)}% historical cache reads` : null].filter(Boolean).join(' · ');
+  const content = <>
+    <span className="pp-identity"><ModelBadge small id={p.id.split('/')[0]!} /><span><strong>{p.name}</strong>
+      <span className="pp-sub">{[p.quantization && p.quantization !== 'unknown' ? p.quantization.toUpperCase() : 'Precision unknown',
+        p.region?.code || p.region?.label].filter(Boolean).join(' · ')}</span>
+      {isOfficialProvider(p, model) && <span className="pp-tag">Official</span>}
+      {tier !== 'standard' && <span className="pp-tag">{tierName(tier)}</span>}
+      {!!p.discountPct && <span className="pp-tag">{p.discountPct}% off</span>}
+      {p.available === false && <span className="pp-sub">Unavailable</span>}
+    </span></span>
+    {rate('input', columns[1]!)}{rate('output', columns[2]!)}{rate('cacheRead', columns[3]!)}
+    <Metric label="First token" value={latency(p.ttftMs)} /><Metric label="Throughput" value={speed(p.tps)} />
+    <Metric label="Uptime" value={uptime(p.uptimePct)} title={p.uptimeHours ? `Window: ${p.uptimeHours * 60} minutes` : undefined} />
+    {info && <span className="pp-row-info">{info}</span>}
+    {warnings.length > 0 && <span className="pp-row-info pp-warn">{warnings.join(' · ')}</span>}
+  </>;
   return <li>
-    <button type="button" className={`pp-route${selected ? ' is-selected' : ''}`} aria-pressed={selected}
-      disabled={p.available === false} onClick={onPick}>
-      <span className="pp-identity"><ModelBadge small id={p.id.split('/')[0]!} /><span><strong>{p.name}</strong>
-        <span className="pp-sub">{[p.quantization && p.quantization !== 'unknown' ? p.quantization.toUpperCase() : 'Precision unknown',
-          p.region?.code || p.region?.label].filter(Boolean).join(' · ')}</span>
-        {isOfficialProvider(p, model) && <span className="pp-tag">Official</span>}
-        {tier !== 'standard' && <span className="pp-tag">{tierName(tier)}</span>}
-        {!!p.discountPct && <span className="pp-tag">{p.discountPct}% off</span>}
-        {p.available === false && <span className="pp-sub">Unavailable</span>}
-      </span></span>
-      {rate('input', columns[1]!)}{rate('output', columns[2]!)}{rate('cacheRead', columns[3]!)}
-      <Metric label="First token" value={latency(p.ttftMs)} /><Metric label="Throughput" value={speed(p.tps)} />
-      <Metric label="Uptime" value={uptime(p.uptimePct)} title={p.uptimeHours ? `Window: ${p.uptimeHours * 60} minutes` : undefined} />
-      {info && <span className="pp-row-info">{info}</span>}
-      {warnings.length > 0 && <span className="pp-row-info pp-warn">{warnings.join(' · ')}</span>}
-    </button>
+    {readOnly ? <div className="pp-route is-readonly">{content}</div>
+      : <button type="button" className={`pp-route${selected ? ' is-selected' : ''}`} aria-pressed={selected}
+          disabled={p.available === false} onClick={onPick}>{content}</button>}
   </li>;
 }
 
@@ -148,6 +150,7 @@ function ProviderMenu({ label, model, endpoint, choice, inherits, onChange, load
           <span>Output {formatPerM(data.auto.prices.output ?? descriptor?.outputPerM ?? null)}</span>
           <span>Cache read {formatPerM(data.auto.prices.cacheRead ?? descriptor?.cacheReadPerM ?? null)}</span>
           <span>First token {latency(data.auto.ttftMs)}</span><span>Throughput {speed(data.auto.tps)}</span>
+          {data.auto.cacheReadRate !== null && <span>Cache hits {(data.auto.cacheReadRate * 100).toFixed(0)}%</span>}
           {venice && <span>Uptime (24h) {uptime(data.auto.uptimePct)}</span>}
         </span>}
       </button>
@@ -171,7 +174,14 @@ function ProviderMenu({ label, model, endpoint, choice, inherits, onChange, load
           <RouteRow key={`${p.id}:${p.serviceTier ?? ''}`} p={p} model={model} limits={limits} selected={p.id === fixed?.id && (p.serviceTier ?? undefined) === fixed.serviceTier} onPick={() => pick(p)} />)}</ul>
         {!data.providers.length && <p className="hint">No interactive providers listed for this model.</p>}
       </>}
-      {data && !data.supportsProviderSelection && !venice && <p className="hint">This model does not offer a fixed provider.</p>}
+      {data && !data.supportsProviderSelection && !venice && <>
+        <p className="hint">This model does not offer a fixed provider — {service} routes requests automatically using Auto above.</p>
+        {data.providers.length > 0 && <>
+          <div className="pp-columns" aria-hidden="true">{columns.map(c => <span key={c}>{c}</span>)}</div>
+          <ul className="pp-list" aria-label="Auto upstream providers">{data.providers.map(p =>
+            <RouteRow key={p.id} p={p} model={model} limits={limits} selected={false} readOnly />)}</ul>
+        </>}
+      </>}
       {supported && <div className="pp-freshness"><span className="hint">{checked ? `Checked ${new Date(checked).toLocaleTimeString()}. ` : ''}
         {kind === 'openrouter' ? '30-minute endpoint statistics; latency and throughput may need a regular OpenRouter key.' :
           venice ? `Speed and median first token: last hour. ${data?.measuredAt ? `Source updated ${new Date(data.measuredAt).toLocaleString()}.` : ''}` : 'Recent provider measurements.'}

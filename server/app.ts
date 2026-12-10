@@ -23,7 +23,10 @@ import { OPENROUTER_CREDITS_ORIGIN, createCreditsClient } from './openrouterCred
 import { protectedPresetRoute } from './extraPrompt.ts';
 import { characterLibraryRoute } from './characterLibrary.ts';
 import { finishCapture, labRoute, labStoryExists, noteDelta, parseLabTag, startCapture } from './lab.ts';
+import { telemetryRoute } from './telemetry.ts';
 import { imageGenRoute } from './imageGen.ts';
+import { McpManager, mcpRoute } from './mcp.ts';
+import { isPrivateIp, webBrowserRoute } from './webBrowser.ts';
 import type { LabTag } from '../src/core/labTypes.ts';
 import { OPENROUTER_TAG, PROVIDER_ID, allowedServiceTier, providerErrorMessage, upstreamErrorCode } from '../src/core/providers.ts';
 import { once } from 'node:events';
@@ -92,6 +95,10 @@ export interface AppOptions {
   persistOpenRouterManagementKey?: (key: string | undefined) => Promise<void>;
   /** Test-only override of https://openrouter.ai for the credits lookup. */
   openRouterCreditsOrigin?: string;
+  /** Test-only override allowing loopback URLs in /api/web/* for local mock HTTP tests. */
+  allowWebLoopback?: boolean;
+  /** Opt-in: allow creating/scaffolding local stdio MCP servers from non-loopback authenticated clients. */
+  allowRemoteMcpStdio?: boolean;
   /** Test-only override of the NanoGPT origin used for the balance lookup. */
   balanceOrigin?: string;
   /** Test-only override of https://api.nano-gpt.com for the per-model provider list. */
@@ -382,19 +389,8 @@ const toolName = /^[A-Za-z0-9_-]{1,64}$/;
 
 function isPrivateOrLoopbackHost(hostname: string): boolean {
   const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (h === 'localhost' || h === '::1' || h === '0.0.0.0' || h === '::') return true;
-  if (h.endsWith('.localhost') || h.endsWith('.local')) return true;
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-  if (ipv4) {
-    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-    if (a === 127 || a === 10 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-  }
-  if (/^(?:fe80:|fc|fd|::ffff:127\.|::ffff:10\.|::ffff:192\.168\.|::ffff:169\.254\.)/.test(h)) return true;
-  return false;
+  if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.onion')) return true;
+  return isPrivateIp(h);
 }
 
 function remoteEndpointBlocked(req: IncomingMessage, targetUrl: string, opts: AppOptions): boolean {
@@ -709,8 +705,8 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
     const extras: Record<string, unknown> = {};
     if (j.x_nanogpt_pricing !== undefined) extras.x_nanogpt_pricing = j.x_nanogpt_pricing;
     if (costMarker) extras.x_openrouter = costMarker;
-    if (tools && (j.usage != null || j.x_nanogpt_pricing != null)) accounting = { usage: j.usage ?? null, providerExtras: extras };
-    if (tools && (j.error || choice?.finish_reason === 'error')) return fail(res, 502, 'upstream_error', 'The provider reported an error during generation.', {}, accounting);
+    if (j.usage != null || j.x_nanogpt_pricing != null) accounting = { usage: j.usage ?? null, providerExtras: extras };
+    if (j.error || choice?.finish_reason === 'error') return fail(res, 502, 'upstream_error', 'The provider reported an error during generation.', {}, accounting);
     const toolCalls = tools ? bufferedToolCalls(msg?.tool_calls) : [];
     const rawDetails = tools && Array.isArray(msg?.reasoning_details) && msg.reasoning_details.length ? msg.reasoning_details : undefined;
     const detailBytes = rawDetails ? Buffer.byteLength(JSON.stringify(rawDetails)) : 0;
@@ -729,7 +725,7 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
       const reported = accounting ?? (j.usage != null || j.x_nanogpt_pricing != null ? { usage: j.usage ?? null, providerExtras: extras } : undefined);
       return fail(res, 502, empty.code, empty.message, {}, reported);
     }
-    const runaway = checkComplete(content, null);
+    const runaway = checkComplete(content, rawReasoning || plainFull || null);
     if (runaway) return fail(res, 502, 'degenerate_output', DEGENERATE_MESSAGE, { detail: runaway }, accounting);
     send(res, 200, {
       ok: true,
@@ -1023,7 +1019,10 @@ export function createApp(opts: AppOptions = {}): Server {
     : null;
   const auth = opts.passphrase ? 'required' : 'none';
   const credits = createCreditsClient(() => opts.openRouterCreditsOrigin ?? OPENROUTER_CREDITS_ORIGIN, opts.upstreamTimeoutMs ?? 15_000);
-  return createHttp((req, res) => {
+  const mcp = new McpManager(opts.dataDir);
+  const isLocalAllowed = (req: IncomingMessage) => !!opts.passphrase || isLoopback(clientIp(req));
+  const isStdioAllowed = (req: IncomingMessage) => isLoopback(clientIp(req)) || (opts.allowRemoteMcpStdio === true && !!opts.passphrase);
+  const server = createHttp((req, res) => {
     void (async () => {
       try {
         if (!hostAllowed(req, opts)) return fail(res, 403, 'forbidden', 'Unexpected Host header.');
@@ -1073,6 +1072,28 @@ export function createApp(opts: AppOptions = {}): Server {
         if (path === '/api/server-key') return await serverKeyRoute(req, res, opts, store);
         if (path === '/api/update') return await updateRoute(req, res, opts);
         if (path === '/api/remote') return await remoteRoute(req, res, opts);
+        if (path.startsWith('/api/web/')) {
+          return await webBrowserRoute(req, res, path, {
+            send,
+            fail,
+            readAllowed: (r) => readAllowed(r, opts),
+            originAllowed: (r) => originAllowed(r, opts),
+            readBody,
+            isLocalAllowed,
+            allowLoopback: opts.allowWebLoopback,
+          });
+        }
+        if (path === '/api/mcp/servers' || path.startsWith('/api/mcp/')) {
+          return await mcpRoute(req, res, path, mcp, {
+            send,
+            fail,
+            readAllowed: (r) => readAllowed(r, opts),
+            originAllowed: (r) => originAllowed(r, opts),
+            readBody,
+            isLocalAllowed,
+            isStdioAllowed,
+          });
+        }
         if ((path === '/api/extra-prompt' || path === '/api/saved-protagonist' || path === '/api/master-vault') && opts.dataDir) {
           const dataDir = opts.dataDir;
           const presetId = path === '/api/extra-prompt' ? 'extra-prompt' : path === '/api/saved-protagonist' ? 'saved-protagonist' : 'master-vault';
@@ -1084,6 +1105,17 @@ export function createApp(opts: AppOptions = {}): Server {
         if (opts.dataDir && (path === '/api/lab' || path.startsWith('/api/lab/'))) {
           return await labRoute(req, res, path, { dataDir: opts.dataDir, send, fail, readBody, readAllowed: (r) => readAllowed(r, opts), originAllowed: (r) => originAllowed(r, opts) });
         }
+        if (opts.dataDir && path.startsWith('/api/telemetry/')) {
+          return await telemetryRoute(req, res, path, {
+            dataDir: opts.dataDir,
+            secrets: [opts.passphrase, opts.serverApiKey, opts.openRouterApiKey, opts.openRouterManagementKey, opts.customApiKey],
+            send,
+            fail,
+            readBody,
+            readAllowed: (r) => readAllowed(r, opts),
+            originAllowed: (r) => originAllowed(r, opts),
+          });
+        }
         if (store && (path === '/api/library' || path.startsWith('/api/library/'))) return await library(req, res, path, opts, store);
         if (path.startsWith('/api/')) return fail(res, 404, 'bad_request', 'Unknown API route.');
         if (req.method !== 'GET' && req.method !== 'HEAD') return fail(res, 405, 'bad_request', 'Method not allowed.');
@@ -1094,4 +1126,6 @@ export function createApp(opts: AppOptions = {}): Server {
       }
     })();
   });
+  server.on('close', () => { void mcp.close(); });
+  return server;
 }

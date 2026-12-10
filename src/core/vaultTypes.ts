@@ -193,7 +193,7 @@ export interface ImportOutcome {
   id: string;
   images: number;
   verified: true;
-  upload: 'done' | 'warning' | 'signed-out';
+  upload: 'done' | 'warning' | 'signed-out' | 'local-only';
   /** The server's reason when upload is 'warning'. */
   message?: string;
 }
@@ -279,6 +279,11 @@ export interface VaultController {
    * the current story stays open and this call fails with that save failure.
    */
   unlock(id: string, secret: string, kind?: 'password' | 'recovery'): Promise<VaultResult>;
+  /**
+   * Decrypts and reads a story strictly in memory without changing or locking the currently open story.
+   * Used by authorised local tools such as the Story Architect when reading a user-selected story.
+   */
+  peekStory(id: string, secret: string, kind?: 'password' | 'recovery'): Promise<VaultResult<Story>>;
   /** Saves pending changes, then drops the key, story, media and object URLs. On save failure the story stays open. */
   lock(): Promise<VaultResult>;
   /** Drops the open story immediately without saving (sign-out, auth loss, explicit discard). */

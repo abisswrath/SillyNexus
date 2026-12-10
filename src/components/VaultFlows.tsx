@@ -49,12 +49,15 @@ function Actions({ children }: { children: React.ReactNode }) {
   return <div className="row tight wrap vault-actions">{children}</div>;
 }
 
-export function UnlockDialog({ title, onSubmit, onClose, rememberLabel, rememberDefault = true }: {
+export function UnlockDialog({ title, intro, onSubmit, onClose, rememberLabel, rememberDefault = true, alternateLabel, onAlternate }: {
   title: string;
+  intro?: string;
   onSubmit: Submit<[string, 'password' | 'recovery', boolean]>;
   onClose: () => void;
   rememberLabel?: string;
   rememberDefault?: boolean;
+  alternateLabel?: string;
+  onAlternate?: () => void;
 }) {
   const [kind, setKind] = useState<'password' | 'recovery'>('password');
   const [secret, setSecret] = useState('');
@@ -74,6 +77,7 @@ export function UnlockDialog({ title, onSubmit, onClose, rememberLabel, remember
   return (
     <VaultDialog title={`Unlock “${title}”`} onClose={onClose}>
       <form className="stack" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+        {intro && <p className="note">{intro}</p>}
         <div className="field">
           <label className="label" htmlFor={`${id}-secret`}>{recovery ? 'Recovery key' : 'Password'}</label>
           <span className="secret-row">
@@ -89,6 +93,9 @@ export function UnlockDialog({ title, onSubmit, onClose, rememberLabel, remember
         )}
         {error && <p className="warn" role="alert">{error}</p>}
         <button type="button" className="link-button" onClick={() => { setKind(recovery ? 'password' : 'recovery'); setSecret(''); setError(null); }}>{recovery ? 'Use my password instead' : 'Use a recovery key instead'}</button>
+        {alternateLabel && onAlternate && (
+          <button type="button" className="link-button" onClick={onAlternate}>{alternateLabel}</button>
+        )}
         <Actions>
           <button type="submit" disabled={busy || !secret}>{busy ? 'Unlocking…' : 'Unlock'}</button>
           <button type="button" className="ghost" onClick={onClose}>Cancel</button>

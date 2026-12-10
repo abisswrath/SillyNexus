@@ -65,15 +65,16 @@ export function createCreditsClient(origin: () => string, timeoutMs = 15_000) {
         redirect: 'manual',
         signal: ac.signal,
       });
-      if (r.status >= 300 && r.status < 400) return fail(502, 'redirect_denied', 'OpenRouter answered with a redirect, which is not followed.');
-      if (r.status === 401) return fail(502, 'credential_rejected', 'OpenRouter rejected the management key (invalid or expired).');
-      if (r.status === 403) return fail(502, 'credential_forbidden', 'The management key does not have permission to read the account credits. Use an organization-scoped (not workspace-scoped) management key.');
+      if (r.status >= 300 && r.status < 400) { await r.body?.cancel().catch(() => undefined); return fail(502, 'redirect_denied', 'OpenRouter answered with a redirect, which is not followed.'); }
+      if (r.status === 401) { await r.body?.cancel().catch(() => undefined); return fail(502, 'credential_rejected', 'OpenRouter rejected the management key (invalid or expired).'); }
+      if (r.status === 403) { await r.body?.cancel().catch(() => undefined); return fail(502, 'credential_forbidden', 'The management key does not have permission to read the account credits. Use an organization-scoped (not workspace-scoped) management key.'); }
       if (r.status === 429) {
         const wait = Math.min(MAX_BACKOFF_S, Math.max(1, Number(r.headers.get('retry-after')) || DEFAULT_BACKOFF_S));
+        await r.body?.cancel().catch(() => undefined);
         blocked.set(key, Date.now() + wait * 1000);
         return fail(429, 'rate_limited', 'OpenRouter is limiting balance checks. Try again shortly.', wait);
       }
-      if (!r.ok) return fail(502, 'upstream_error', `OpenRouter could not return the balance (HTTP ${r.status}).`);
+      if (!r.ok) { await r.body?.cancel().catch(() => undefined); return fail(502, 'upstream_error', `OpenRouter could not return the balance (HTTP ${r.status}).`); }
       const text = await readCapped(r);
       if (text === null) return fail(502, 'bad_payload', 'OpenRouter returned an unexpectedly large balance response.');
       try {

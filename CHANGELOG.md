@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0 — Story Architect Agent, MCP Hub, Internal Browser & Ordered Workspace
+
+- **AI Story Architect Agent:** batch-optimized multi-tool creator inside **Create Storyline** that patches your live draft, imports from Character Library, reads existing stories (via Master Vault or local-only password prompt), and optionally adjusts app defaults while preserving KV prompt caching with high-water-mark compaction.
+- **MCP Hub & Local MCP Server Builder:** connect local `stdio` or remote `Streamable HTTP` MCP servers with lazy tool discovery, parallel batch calls, resource reads, and autonomous local Node.js MCP scaffolding gated behind local code review and secret entry.
+- **Internal Web Browser & Artwork Importer:** SSRF-protected web search, fast `@eN` HTML snapshots, optional Playwright JS rendering, CSP-safe same-origin image previews (`/api/web/image-preview`), and one-click Cover/Background/Foreground import.
+- **Ordered Top-Level Navigation & In-App Changelog:** dedicated full-page **Settings** (categorized into Connection, Play Style, Sync & Devices, Updates & Privacy) and searchable **Changelog** workspaces right in the top bar; slide-over sidebars now appear only while reading/playing a story.
+- **Live-Play & Mechanics Fixes:** `RunawayGuard` monitors reasoning/thinking streams to stop infinite thinking loops; Custom Functions support conditional `when: "always" | "roll_pass" | "roll_fail"` actions; `update_journal` accepts 1,000-char situations and optional `title` when updating by `id`; `set_status: archived` resolves `not_deletable`; chapter summary timeout raised to 5 minutes with `{{language}}` and unconstrained default output tokens.
+- **Security & Stability Audit Hardening:** IPv6 hex SSRF protection (`[::ffff:7f00:1]`, `[::ffff:a9fe:a9fe]`) + DNS-pinned outbound sockets, loopback-only `stdio`/scaffold guard, atomic `0o600` MCP config persistence, secret redaction in MCP logs, bounded upstream/telemetry/lab buffers, streamed telemetry downloads, and NFC ZIP duplicate rejection.
+
 ## 0.5.0 — better-paced stories, story language and character cards
 
 - **Better-paced narration.** The default storyteller prompt and narrative preferences were rewritten. The pace follows the story's own prompts; otherwise scenes linger on what matters, move briskly through routine, and stop where an important decision for the protagonist comes up. Replies don't reuse earlier lines, gestures or descriptions. Characters act from their own goals and limits. The tone follows the story: epic when the stakes call for it, never edgy by default. Content stays unfiltered. Stories that kept the previous default prompts get the new ones automatically; prompts you edited are left alone.

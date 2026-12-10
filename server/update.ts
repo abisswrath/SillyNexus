@@ -122,32 +122,48 @@ export function createUpdater(opts: UpdateOptions) {
     }
   }
 
-  /** Downloads with redirects followed by hand, only to GitHub hosts, with a size cap. */
+  /** Downloads with redirects followed by hand, only to GitHub hosts, with a timeout and size cap. */
   async function download(url: string, file: string): Promise<void> {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 180_000);
     let next = url;
-    for (let hop = 0; hop < 5; hop++) {
-      const u = new URL(next);
-      if (u.protocol !== 'https:' && !opts.apiOrigin) throw new Error('Refusing a non-HTTPS download.');
-      if (!ALLOWED_DOWNLOAD_HOSTS.has(u.hostname) && !opts.apiOrigin) throw new Error(`Refusing to download from ${u.hostname}.`);
-      const r = await doFetch(next, { headers: { 'user-agent': 'SillyNexus-updater' }, redirect: 'manual' });
-      if (r.status >= 300 && r.status < 400) {
-        const loc = r.headers.get('location');
-        if (!loc) throw new Error('A redirect had no location.');
-        next = new URL(loc, next).href;
-        continue;
+    try {
+      for (let hop = 0; hop < 5; hop++) {
+        const u = new URL(next);
+        if (u.protocol !== 'https:' && !opts.apiOrigin) throw new Error('Refusing a non-HTTPS download.');
+        if (!ALLOWED_DOWNLOAD_HOSTS.has(u.hostname) && !opts.apiOrigin) throw new Error(`Refusing to download from ${u.hostname}.`);
+        const r = await doFetch(next, { headers: { 'user-agent': 'SillyNexus-updater' }, redirect: 'manual', signal: ac.signal });
+        if (r.status >= 300 && r.status < 400) {
+          const loc = r.headers.get('location');
+          await r.body?.cancel().catch(() => undefined);
+          if (!loc) throw new Error('A redirect had no location.');
+          next = new URL(loc, next).href;
+          continue;
+        }
+        if (!r.ok || !r.body) {
+          await r.body?.cancel().catch(() => undefined);
+          throw new Error(`The download failed with HTTP ${r.status}.`);
+        }
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        const reader = r.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > MAX_DOWNLOAD) {
+            await reader.cancel().catch(() => undefined);
+            throw new Error('The download is larger than expected.');
+          }
+          chunks.push(value);
+        }
+        await writeFile(file, Buffer.concat(chunks));
+        return;
       }
-      if (!r.ok || !r.body) throw new Error(`The download failed with HTTP ${r.status}.`);
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      for await (const chunk of r.body as unknown as AsyncIterable<Uint8Array>) {
-        size += chunk.byteLength;
-        if (size > MAX_DOWNLOAD) throw new Error('The download is larger than expected.');
-        chunks.push(chunk);
-      }
-      await writeFile(file, Buffer.concat(chunks));
-      return;
+      throw new Error('Too many redirects.');
+    } finally {
+      clearTimeout(timer);
     }
-    throw new Error('Too many redirects.');
   }
 
   async function install(): Promise<{ ok: true; version: string; restarting: boolean } | UpdateFailure> {

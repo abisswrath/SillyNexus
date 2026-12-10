@@ -15,6 +15,7 @@ import type { ProviderResult } from '../core/providers.ts';
 import { ModelBadge } from './ModelBadge.tsx';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
 import { presetOf, styleOf } from '../core/playStyle.ts';
+import { levelToSlider, sliderToLevel, TELEMETRY_META, telemetryOf } from '../core/telemetryLog.ts';
 
 type Tab = 'overview' | 'visuals' | 'gallery' | 'interface' | 'history' | 'connection';
 type Section = 'prompts' | 'memory' | 'cast' | 'codex';
@@ -228,6 +229,52 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
               </div>
             </details>
             <MechanicsSection story={story} update={update} openSheets={onOpenSheets} />
+            {(() => {
+              const tel = telemetryOf(story);
+              const meta = TELEMETRY_META[tel.level];
+              const logged = story.telemetryLog?.length ?? 0;
+              const setTel = (patch: Partial<typeof tel>) => update((s) => ({ ...s, telemetry: { ...telemetryOf(s), ...patch } }));
+              return (
+                <details className="settings-section">
+                  <summary>
+                    <span>Telemetry &amp; message logging</span>
+                    <span className="section-detail">{meta.title}{logged > 0 ? ` · ${logged}` : ''}</span>
+                  </summary>
+                  <div className="settings-section-body stack">
+                    <Field label={`Logging level · ${meta.title}`} hint={meta.summary}>
+                      <input
+                        type="range"
+                        min={0}
+                        max={2}
+                        step={1}
+                        aria-label="Telemetry and message logging level"
+                        aria-valuetext={meta.title}
+                        value={levelToSlider(tel.level)}
+                        onChange={(e) => setTel({ level: sliderToLevel(Number(e.target.value)) })}
+                      />
+                    </Field>
+                    <div className="row tight" style={{ justifyContent: 'space-between', fontSize: '0.78rem', opacity: 0.8 }}>
+                      <span>0 · Off</span>
+                      <span>1 · Metrics</span>
+                      <span>2 · Full messages</span>
+                    </div>
+                    {tel.level !== 'off' && (
+                      <Toggle
+                        label="Also save JSONL file on local server (data/telemetry/)"
+                        checked={tel.persistToDisk}
+                        onChange={(persistToDisk) => setTel({ persistToDisk })}
+                        hint="Off by default so encrypted stories never write plaintext logs to server disk. Turn on when running model benchmarks or analyzing logs externally."
+                      />
+                    )}
+                    <div className="row tight wrap">
+                      <button type="button" className="ghost" onClick={onInspect}>
+                        Open Telemetry &amp; Inspector ({logged} logged) ›
+                      </button>
+                    </div>
+                  </div>
+                </details>
+              );
+            })()}
             {accordion('memory', 'Memory', `${story.chapters.length} chapter${story.chapters.length === 1 ? '' : 's'}`)}
             {accordion('cast', 'Protagonist & cast', `${story.cast.length} characters`)}
             {accordion('codex', 'Codex & lore', `${story.codex.length} entries`)}

@@ -12,7 +12,8 @@ import { characterLibrary } from '../core/characterLibrary.ts';
 import { fromBase64 } from '../core/media.ts';
 import { applyImport, applyPackage, endPackage, ImportSteps, importMessage, LinksList, newRun } from './ImportProgress.tsx';
 import type { RunState } from './ImportProgress.tsx';
-import { emptySecret, NewPasswordFields, secretValid, VaultDialog } from './VaultDialog.tsx';
+import { emptySecret, VaultDialog } from './VaultDialog.tsx';
+import { initialProtectionMode, ProtectionChoice, protectionReady, type ProtectionMode } from './ProtectionChoice.tsx';
 import './ImportPackageDialog.css';
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -35,15 +36,18 @@ interface Props {
   prepared?: PreparedImport;
   onClose: () => void;
   importStories: (input: ImportInput, opts?: ImportOptions) => Promise<VaultResult<ImportedVaults>>;
+  /** Optional passwordless local browser import. */
+  importLocal?: (stories: Story[], media: MediaExport[]) => Promise<VaultResult<ImportedVaults>>;
   onImported: (ids: number, recoveryKey?: string, result?: ImportedVaults) => void;
   /** Test lab: no password, no extra prompt; `importStories` stores readable lab stories. */
   lab?: boolean;
   /** When true, offers automatic 256-bit protection stored inside the unlocked Master Vault. */
   masterUnlocked?: boolean;
+  secure?: boolean;
 }
 
-/** Checks a story package (nothing is created), then imports it in one operation after the user chooses a password. */
-export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClose, importStories, onImported, lab = false, masterUnlocked = false }: Props) {
+/** Checks a story package (nothing is created), then imports it in one operation after the user chooses protection. */
+export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClose, importStories, importLocal, onImported, lab = false, masterUnlocked = false, secure = true }: Props) {
   const [run, setRun] = useState<RunState>(() => newRun(!prepared, lab));
   const [stage, setStage] = useState<'form' | 'import' | 'done'>('form');
   const [outcomes, setOutcomes] = useState<ImportedVaults | null>(null);
@@ -51,8 +55,9 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
     ok: true, stories: prepared.stories, media: prepared.media, warnings: prepared.warnings, links: [],
     stats: { images: prepared.media.length, optimizedImages: 0, originalBytes: 0, storedBytes: 0, limitBytes: 0, limitImages: 0 },
   } : null);
-  const [useMaster, setUseMaster] = useState(masterUnlocked && !lab);
-  const [importCastToLib, setImportCastToLib] = useState(masterUnlocked && !lab);
+  const [protectionMode, setProtectionMode] = useState<ProtectionMode>(() => initialProtectionMode(masterUnlocked && !lab));
+  const charLibReady = masterUnlocked || characterLibrary.getSnapshot().unlocked;
+  const [importCastToLib, setImportCastToLib] = useState(charLibReady && !lab);
   const [importedCharsCount, setImportedCharsCount] = useState(0);
   const [secret, setSecret] = useState({ ...emptySecret });
   const [extra, setExtra] = useState<ExtraChoice>(noExtra);
@@ -60,6 +65,15 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const id = useId();
+
+  useEffect(() => {
+    if (lab) return;
+    setProtectionMode((prev) => {
+      if (masterUnlocked && prev === 'password') return 'master';
+      if (!masterUnlocked && prev === 'master') return secure ? 'password' : 'local';
+      return prev;
+    });
+  }, [masterUnlocked, secure, lab]);
 
   useEffect(() => {
     if (!file) return;
@@ -107,23 +121,32 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
         return setError(x instanceof Error ? x.message : 'The saved protagonist could not be read.');
       }
     }
-    const useAuto = !lab && useMaster && masterUnlocked;
+    const useLocal = !lab && protectionMode === 'local' && !!importLocal;
+    const useAuto = !lab && !useLocal && protectionMode === 'master' && masterUnlocked;
     const password = useAuto ? generateStorySecret() : secret.password;
-    const r = await importStories(
-      { stories, media: result.media, password, recovery: useAuto ? false : secret.recovery },
-      { onProgress: (e) => setRun((s) => applyImport(s, e)) },
-    );
-    setBusy(false);
+    let r: VaultResult<ImportedVaults>;
+    try {
+      r = useLocal
+        ? await importLocal(stories, result.media)
+        : await importStories(
+            { stories, media: result.media, password, recovery: useAuto ? false : secret.recovery },
+            { onProgress: (e) => setRun((s) => applyImport(s, e)) },
+          );
+    } catch (err) {
+      r = { ok: false, code: 'io', message: err instanceof Error ? err.message : 'Import failed unexpectedly.' };
+    }
     if (!r.ok) {
+      setBusy(false);
       setRun((s) => (s.steps.some((x) => x.status === 'failed') ? s : { ...s, steps: s.steps.map((x) => (x.status === 'running' ? { ...x, status: 'failed' as const } : x)) }));
       return setError(r.message);
     }
+    let keyringFailed = false;
     if (useAuto) {
       for (const sid of r.value.ids) {
-        try { await masterVault.putStorySecret(sid, password, 'password'); } catch { /* non-fatal */ }
+        try { await masterVault.putStorySecret(sid, password, 'password'); } catch { keyringFailed = true; }
       }
     }
-    if (!lab && masterUnlocked && importCastToLib && result.stories.some((s) => s.cast.length > 0)) {
+    if (!lab && charLibReady && importCastToLib && result.stories.some((s) => s.cast.length > 0)) {
       try {
         const unlocked = await characterLibrary.ensureUnlocked(false);
         if (unlocked) {
@@ -143,8 +166,13 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
         }
       } catch { /* non-fatal */ }
     }
+    setBusy(false);
     setProtagonist(noProtagonist); setExtra(noExtra); setSecret({ ...emptySecret });
-    setOutcomes(r.value);
+    // If registering the auto-generated story key inside Master Vault failed, expose it in recoveryKey so the story is never orphaned!
+    const finalOutcomes: ImportedVaults = keyringFailed
+      ? { ...r.value, recoveryKey: password }
+      : r.value;
+    setOutcomes(finalOutcomes);
     setStage('done');
   };
 
@@ -201,22 +229,26 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
             </div>
             {!lab && <ExtraPromptOption value={extra} onChange={setExtra} />}
             {!lab && <ProtagonistOption value={protagonist} onChange={setProtagonist} many={result.stories.length > 1} />}
-            {!lab && masterUnlocked && (
-              <label className="switch">
-                <input type="checkbox" checked={useMaster} onChange={(e) => setUseMaster(e.target.checked)} />
-                <span>Protect automatically with Master Vault (unique 256-bit key)</span>
-              </label>
+            {!lab && (
+              <ProtectionChoice
+                mode={importLocal ? protectionMode : (protectionMode === 'local' ? (masterUnlocked ? 'master' : 'password') : protectionMode)}
+                onModeChange={setProtectionMode}
+                secret={secret}
+                onSecretChange={setSecret}
+                secure={secure}
+                showRecovery={false}
+                disabled={busy}
+              />
             )}
-            {!lab && masterUnlocked && result.stories.some((s) => s.cast.length > 0) && (
+            {!lab && charLibReady && result.stories.some((s) => s.cast.length > 0) && (
               <label className="switch">
                 <input type="checkbox" checked={importCastToLib} onChange={(e) => setImportCastToLib(e.target.checked)} />
                 <span>Also save cast ({result.stories.reduce((n, s) => n + s.cast.length, 0)}) &amp; linked sprites to Character Library</span>
               </label>
             )}
-            {!lab && !(useMaster && masterUnlocked) && <NewPasswordFields value={secret} onChange={setSecret} />}
             {error && <p className="warn" role="alert">{error}</p>}
             <div className="row tight wrap vault-actions">
-              <button type="submit" disabled={busy || (!lab && ((!(useMaster && masterUnlocked) && !secretValid(secret)) || (protagonist.on && !protagonist.password) || (extra.on && !extra.password)))}>{busy ? 'Importing…' : lab ? 'Import into lab' : 'Import and protect'}</button>
+              <button type="submit" disabled={busy || (!lab && (!protectionReady(importLocal ? protectionMode : (protectionMode === 'local' ? 'password' : protectionMode), masterUnlocked, secret) || (protagonist.on && !protagonist.password) || (extra.on && !extra.password)))}>{busy ? 'Importing…' : lab ? 'Import into lab' : protectionMode === 'local' && importLocal ? 'Import locally (no password)' : 'Import and protect'}</button>
               <button type="button" className="ghost" disabled={busy} onClick={onClose}>Cancel</button>
             </div>
           </form>

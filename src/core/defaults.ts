@@ -124,6 +124,11 @@ export const SN051_MECHANICS = [
 
 const SN052_RECOVERY = 'A confirmed result takes precedence over narration or chapter prose. The sheets are the current recorded baseline. If the recent story clearly shows a completed event whose sheet change was never recorded, and the current sheets and confirmed results still show it missing, apply only that outstanding change once now with the normal function, then continue from its result; do not replay, reroll or rewrite earlier turns. Change nothing that is already recorded, that failed on a world constraint, that a later change superseded, or whose amount is unclear.';
 
+/** Shipped DM prompt before the per-round/turn call-budget guidance was added, kept only to migrate an untouched copy. */
+export const SN052_MECHANICS_TOOLS = SN051_MECHANICS_TOOLS.replace('A confirmed result takes precedence over narration or chapter prose.', SN052_RECOVERY);
+
+const CALL_BUDGET_GUIDANCE = 'Batch related sheet edits into one edit_sheets call. Limits: at most 4 function calls per round and 8 per turn; prioritize state changes and rolls within that budget.';
+
 export const LEGACY_CONTROL = '## Narrative preferences\n{{perspective}}\n{{protagonistControl}}\n{{responseLength}}';
 /** Exact prior default used to upgrade only unedited narrative preferences. */
 export const SN046_CONTROL = `${LEGACY_CONTROL}\nTone: write with the feel of an anime or light novel. Give characters expressive, distinct voices: quick banter, teasing, visible reactions, comic timing and sincere emotion, with dramatic flair when the stakes peak. Let the tone move with events instead of holding one register: playful in everyday moments, tense in danger, tender in quiet ones, heavy in real loss, with lightness returning once the moment has passed.`;
@@ -150,6 +155,21 @@ export const SN060_CONTROL = [
 ].join('\n');
 export const SN060_REMINDER = 'For a direct out-of-character question, answer as the writer without advancing the scene. {{previousOverrun}}For narration: {{paragraphRange}} short prose paragraphs for this passage; stop by paragraph {{paragraphMax}}. Count separate dialogue paragraphs too. Stay with the chosen action and its immediate response; do not squeeze later events into a longer paragraph. End on a natural beat; never close by laying out the protagonist\'s options or asking what they do next.';
 
+/** Shipped in 0.5.0, kept only to upgrade untouched copies. */
+export const V050_CONTROL = [
+  '## Narrative preferences',
+  'Where these preferences differ from the general instructions above, these win, including the writing-mode rules about the user\'s character.',
+  '{{perspective}}',
+  '{{protagonistControl}}',
+  '{{responseLength}}',
+  'Tone: the premise and the moment set it, not a house style. Play everyday moments straight, let danger feel dangerous and quiet moments tender, and go big and epic when the stakes earn it. Darkness, cruelty and absurdity belong where the story leads there; do not make characters cynical, edgy or quippy by default.',
+  'Pace: when the story\'s own instructions or premise set a pace, follow them. Otherwise move at the speed of the scene: linger on what matters (a fight, a revelation, a first meeting, a confession), move briskly through routine and travel, and keep the story moving without racing ahead. Other characters pursue their own goals and the world can complicate things, so the story never stalls. A reply stops where an important decision for the protagonist comes up: an arrival can reveal a job offer, but accepting it is the user\'s call. Skip time or change scene when the user directs it or the current scene has run its course. More paragraphs mean more detail, not more plot.',
+  'Start with the scene, not a routine time/place heading, status panel or recap. Do not introduce a System into a world without one.',
+  SYSTEM_NOTICES,
+  'In a romantic or intimate scene, stay in the exchange across turns. Give the other character a gesture, line or reaction the user can answer. Do not sum up the whole encounter, escalate on the user\'s behalf or cut to the aftermath just because a reply ends. Follow an implicit exit such as pulling away, changing the subject or getting up to leave; no formal end command is needed.',
+].join('\n');
+export const V050_ADVANCE = '[Continue from this instant. For this turn you control the protagonist: choose one immediate action or line for them and show the response. Stay with the current exchange; leave what follows open.]';
+
 /**
  * Narrative preferences. The first line settles every overlap with the general instructions explicitly, so the model
  * never has two live rules about who writes the protagonist or how fast to move.
@@ -160,7 +180,7 @@ export const CONTROL_TEMPLATE = [
   '{{perspective}}',
   '{{protagonistControl}}',
   '{{responseLength}}',
-  'Tone: the premise and the moment set it, not a house style. Play everyday moments straight, let danger feel dangerous and quiet moments tender, and go big and epic when the stakes earn it. Darkness, cruelty and absurdity belong where the story leads there; do not make characters cynical, edgy or quippy by default.',
+  'Tone: the premise and the moment set it, not a house style. Make the story gripping, alive and genuinely satisfying for the user—welcome expressive voices, banter, comic timing, warmth, heartbreaking lows, earned plot twists and dramatic reversals, and go big and epic when the stakes earn it, embracing expressive anime or light-novel flair whenever the premise or scene invites it. Play everyday moments straight, let danger feel dangerous and quiet moments tender; darkness, cruelty and absurdity belong where the story leads there, and do not make characters cynical, edgy or quippy by default.',
   'Pace: when the story\'s own instructions or premise set a pace, follow them. Otherwise move at the speed of the scene: linger on what matters (a fight, a revelation, a first meeting, a confession), move briskly through routine and travel, and keep the story moving without racing ahead. Other characters pursue their own goals and the world can complicate things, so the story never stalls. A reply stops where an important decision for the protagonist comes up: an arrival can reveal a job offer, but accepting it is the user\'s call. Skip time or change scene when the user directs it or the current scene has run its course. More paragraphs mean more detail, not more plot.',
   'Start with the scene, not a routine time/place heading, status panel or recap. Do not introduce a System into a world without one.',
   SYSTEM_NOTICES,
@@ -218,7 +238,7 @@ export const DEFAULT_PROMPTS: Prompts = {
   control: CONTROL_TEMPLATE,
   reminder: 'For a direct out-of-character question, answer as the writer without advancing the scene. {{previousOverrun}}For narration: {{paragraphRange}} short prose paragraphs for this passage; stop by paragraph {{paragraphMax}}. Count separate dialogue paragraphs too. Stop where an important decision for the protagonist comes up; do not squeeze later events into a longer paragraph. Use fresh wording: no line, gesture or description from earlier replies. End on a natural beat; never close by laying out the protagonist\'s options or asking what they do next.',
   characters: '## Characters\nProfiles of the story\'s characters.\n{{profiles}}',
-  advance: '[Continue from this instant. For this turn you control the protagonist: choose one immediate action or line for them and show the response. Stay with the current exchange; leave what follows open.]',
+  advance: '[Continue the story from this instant. For this turn only, you play the protagonist freely in keeping with their profile, personality, voice and how the user has been playing them: narrate their actions, reactions, thoughts and full spoken dialogue in double quotes (never summarizing their speech or actions), make ordinary choices as the scene develops, and show how the world and other characters respond. Advance the scene naturally rather than stopping after a tiny beat; pause only when a genuinely important, consequential or hard-to-undo decision comes up for the user, ending on another character or the situation so the user can step in.]',
   continue: '[Extend the current reply from its last line. Add to this same moment without retelling it or taking the protagonist into a new decision. The paragraph budget is for the addition only.]',
   retry: '[Direction for this response: {{guidance}}]',
   mechanics: [
@@ -226,7 +246,7 @@ export const DEFAULT_PROMPTS: Prompts = {
     'The app keeps character sheets for this story: stats, resources, items, equipment, abilities and conditions. The sheets are the current recorded baseline, not a veto on what happens in the story. Give numbers and possessions in the narration only as the sheets and confirmed results state them.',
     '{{rules}}',
   ].join('\n'),
-  mechanicsTools: SN051_MECHANICS_TOOLS.replace('A confirmed result takes precedence over narration or chapter prose.', SN052_RECOVERY),
+  mechanicsTools: SN052_MECHANICS_TOOLS.replace('{{dice}}', `${CALL_BUDGET_GUIDANCE}\n{{dice}}`),
   diceDm: 'Dice: when the outcome of an action is genuinely uncertain and matters, call roll_dice with the check, notation and target fixed before the roll, then narrate the result. Otherwise decide the outcome yourself.',
   diceRules: 'Dice: roll whenever the campaign rules call for a check, taking the notation and target from the rules. Do not roll otherwise.',
   dicePlayer: 'Dice: do not roll on your own; call roll_dice only when the user asks for a roll.',
@@ -301,7 +321,7 @@ export const COMPRESSION_LABELS: Record<CompressionLevel, { label: string; hint:
 export const PROMPT_FOR_LEVEL: Record<CompressionLevel, 'summaryHigh' | 'summary' | 'summaryDetailed'> = { high: 'summaryHigh', medium: 'summary', detailed: 'summaryDetailed' };
 
 export function defaultMemory(): MemorySettings {
-  return { chapterTurns: 20, compression: 'medium', model: DEFAULT_SUMMARY_MODEL, maxTokens: '4096' };
+  return { chapterTurns: 20, compression: 'medium', model: DEFAULT_SUMMARY_MODEL, maxTokens: '' };
 }
 
 export const DEFAULT_MEDIA_PROMPT = [

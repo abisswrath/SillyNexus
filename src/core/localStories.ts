@@ -1,0 +1,514 @@
+/**
+ * Optional unencrypted local story store (this browser only).
+ *
+ * Lives in its own dedicated IndexedDB (`sillynexus-local-stories`), completely separate from
+ * `sillynexus-vault` (encrypted stories) and `sillynexus-characters` (character library), so
+ * encrypted vaults never share storage with plaintext data.
+ *
+ * Users who don't want passwords or a Master Vault can create, import, play and export stories
+ * locally with zero friction, and can encrypt any local story into their Master Vault or a
+ * password at any time.
+ */
+import type { Story } from './types.ts';
+import type { OpenStory, VaultResult } from './vaultTypes.ts';
+import type { VaultMediaItem } from './vaultEnvelope.ts';
+import { MAX_MEDIA_BYTES, sniffImage, toBase64 } from './media.ts';
+import { collectMediaRefs, hydrateStory, SAVE_FORMAT, SAVE_VERSION, type MediaExport } from './storage.ts';
+import { newId } from './ids.ts';
+
+const DB_NAME = 'sillynexus-local-stories';
+const DB_VERSION = 1;
+const STORY_STORE = 'stories';
+const MEDIA_STORE = 'media';
+
+export interface LocalStoryMeta {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  turns: number;
+  cover?: string;
+}
+
+export interface LocalStorySnapshot {
+  ready: boolean;
+  stories: LocalStoryMeta[];
+  open: OpenStory | null;
+}
+
+export interface LocalStoryBackend {
+  list(): Promise<LocalStoryMeta[]>;
+  getStory(id: string): Promise<Story | null>;
+  putStory(story: Story): Promise<void>;
+  deleteStory(id: string): Promise<void>;
+  getMedia(storyId: string, mediaId: string): Promise<{ type: string; bytes: Uint8Array } | null>;
+  listMedia(storyId: string): Promise<Array<{ id: string; type: string; bytes: Uint8Array }>>;
+  putMedia(storyId: string, mediaId: string, type: string, bytes: Uint8Array): Promise<void>;
+  deleteMedia(storyId: string, mediaIds?: string[]): Promise<void>;
+  clear(): Promise<void>;
+}
+
+const ok = <T>(value: T): VaultResult<T> => ({ ok: true, value });
+const err = (message: string, code: 'io' | 'invalid-input' | 'not-found' | 'locked' = 'io'): VaultResult<never> => ({ ok: false, code, message });
+
+function randomHex(bytes: number): string {
+  const a = new Uint8Array(bytes);
+  globalThis.crypto.getRandomValues(a);
+  return [...a].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function metaOf(story: Story): LocalStoryMeta {
+  return {
+    id: story.id,
+    title: story.title.slice(0, 200) || 'Untitled story',
+    createdAt: story.createdAt,
+    updatedAt: story.updatedAt,
+    turns: story.turns.length,
+    ...(story.cover ? { cover: story.cover } : {}),
+  };
+}
+
+export function createMemoryLocalStoryBackend(): LocalStoryBackend {
+  const stories = new Map<string, string>();
+  const media = new Map<string, { storyId: string; id: string; type: string; bytes: Uint8Array }>();
+  const key = (sid: string, mid: string) => `${sid}/${mid}`;
+  return {
+    async list() {
+      const out: LocalStoryMeta[] = [];
+      for (const raw of stories.values()) {
+        const s = hydrateStory(JSON.parse(raw));
+        if (s) out.push(metaOf(s));
+      }
+      return out.sort((a, b) => b.updatedAt - a.updatedAt);
+    },
+    async getStory(id) {
+      const raw = stories.get(id);
+      if (!raw) return null;
+      return hydrateStory(JSON.parse(raw));
+    },
+    async putStory(story) {
+      stories.set(story.id, JSON.stringify(story));
+    },
+    async deleteStory(id) {
+      stories.delete(id);
+      for (const [k, v] of media) if (v.storyId === id) media.delete(k);
+    },
+    async getMedia(storyId, mediaId) {
+      const m = media.get(key(storyId, mediaId));
+      return m ? { type: m.type, bytes: new Uint8Array(m.bytes) } : null;
+    },
+    async listMedia(storyId) {
+      const out: Array<{ id: string; type: string; bytes: Uint8Array }> = [];
+      for (const v of media.values()) if (v.storyId === storyId) out.push({ id: v.id, type: v.type, bytes: new Uint8Array(v.bytes) });
+      return out;
+    },
+    async putMedia(storyId, mediaId, type, bytes) {
+      media.set(key(storyId, mediaId), { storyId, id: mediaId, type, bytes: new Uint8Array(bytes) });
+    },
+    async deleteMedia(storyId, mediaIds) {
+      if (!mediaIds) {
+        for (const [k, v] of media) if (v.storyId === storyId) media.delete(k);
+        return;
+      }
+      for (const mid of mediaIds) media.delete(key(storyId, mid));
+    },
+    async clear() {
+      stories.clear();
+      media.clear();
+    },
+  };
+}
+
+function createIdbLocalStoryBackend(): LocalStoryBackend {
+  const openDb = () => new Promise<IDBDatabase>((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') return reject(new Error('Browser storage is unavailable.'));
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORY_STORE)) db.createObjectStore(STORY_STORE, { keyPath: 'id' });
+      if (!db.objectStoreNames.contains(MEDIA_STORE)) {
+        db.createObjectStore(MEDIA_STORE, { keyPath: 'key' }).createIndex('storyId', 'storyId');
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error('IndexedDB open failed.'));
+  });
+
+  async function run<T>(storeNames: string | string[], mode: IDBTransactionMode, fn: (tx: IDBTransaction, done: (v: T) => void) => void): Promise<T> {
+    const db = await openDb();
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        let value: T;
+        const tx = db.transaction(storeNames, mode);
+        tx.oncomplete = () => resolve(value);
+        tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed.'));
+        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted.'));
+        fn(tx, (v) => { value = v; });
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  type StoryRow = { id: string; meta: LocalStoryMeta; json: string };
+  type MediaRow = { key: string; storyId: string; id: string; type: string; bytes: Uint8Array };
+
+  return {
+    list: () => run<LocalStoryMeta[]>(STORY_STORE, 'readonly', (tx, done) => {
+      const out: LocalStoryMeta[] = [];
+      const cur = tx.objectStore(STORY_STORE).openCursor();
+      cur.onsuccess = () => {
+        const c = cur.result;
+        if (c) {
+          const row = c.value as StoryRow;
+          if (row?.meta) out.push(row.meta);
+          c.continue();
+        } else {
+          done(out.sort((a, b) => b.updatedAt - a.updatedAt));
+        }
+      };
+    }).catch(() => []),
+    getStory: (id) => run<Story | null>(STORY_STORE, 'readonly', (tx, done) => {
+      const g = tx.objectStore(STORY_STORE).get(id);
+      g.onsuccess = () => {
+        const row = g.result as StoryRow | undefined;
+        try { done(row?.json ? hydrateStory(JSON.parse(row.json)) : null); }
+        catch { done(null); }
+      };
+    }).catch(() => null),
+    putStory: (story) => run<void>(STORY_STORE, 'readwrite', (tx, done) => {
+      tx.objectStore(STORY_STORE).put({ id: story.id, meta: metaOf(story), json: JSON.stringify(story) } satisfies StoryRow);
+      done(undefined);
+    }),
+    deleteStory: (id) => run<void>([STORY_STORE, MEDIA_STORE], 'readwrite', (tx, done) => {
+      tx.objectStore(STORY_STORE).delete(id);
+      const cur = tx.objectStore(MEDIA_STORE).index('storyId').openCursor(IDBKeyRange.only(id));
+      cur.onsuccess = () => {
+        const c = cur.result;
+        if (c) { c.delete(); c.continue(); } else done(undefined);
+      };
+    }),
+    getMedia: (storyId, mediaId) => run<{ type: string; bytes: Uint8Array } | null>(MEDIA_STORE, 'readonly', (tx, done) => {
+      const g = tx.objectStore(MEDIA_STORE).get(`${storyId}/${mediaId}`);
+      g.onsuccess = () => {
+        const r = g.result as MediaRow | undefined;
+        done(r?.bytes instanceof Uint8Array ? { type: r.type, bytes: new Uint8Array(r.bytes) } : null);
+      };
+    }).catch(() => null),
+    listMedia: (storyId) => run<Array<{ id: string; type: string; bytes: Uint8Array }>>(MEDIA_STORE, 'readonly', (tx, done) => {
+      const out: Array<{ id: string; type: string; bytes: Uint8Array }> = [];
+      const cur = tx.objectStore(MEDIA_STORE).index('storyId').openCursor(IDBKeyRange.only(storyId));
+      cur.onsuccess = () => {
+        const c = cur.result;
+        if (c) {
+          const r = c.value as MediaRow;
+          if (r?.bytes instanceof Uint8Array) out.push({ id: r.id, type: r.type, bytes: new Uint8Array(r.bytes) });
+          c.continue();
+        } else done(out);
+      };
+    }).catch(() => []),
+    putMedia: (storyId, mediaId, type, bytes) => run<void>(MEDIA_STORE, 'readwrite', (tx, done) => {
+      tx.objectStore(MEDIA_STORE).put({ key: `${storyId}/${mediaId}`, storyId, id: mediaId, type, bytes: bytes.slice() } satisfies MediaRow);
+      done(undefined);
+    }),
+    deleteMedia: (storyId, mediaIds) => run<void>(MEDIA_STORE, 'readwrite', (tx, done) => {
+      const st = tx.objectStore(MEDIA_STORE);
+      if (mediaIds) {
+        for (const mid of mediaIds) st.delete(`${storyId}/${mid}`);
+        done(undefined);
+      } else {
+        const cur = st.index('storyId').openCursor(IDBKeyRange.only(storyId));
+        cur.onsuccess = () => { const c = cur.result; if (c) { c.delete(); c.continue(); } else done(undefined); };
+      }
+    }),
+    clear: () => run<void>([STORY_STORE, MEDIA_STORE], 'readwrite', (tx, done) => {
+      tx.objectStore(STORY_STORE).clear();
+      tx.objectStore(MEDIA_STORE).clear();
+      done(undefined);
+    }).catch(() => undefined),
+  };
+}
+
+export interface LocalStoryController {
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): LocalStorySnapshot;
+  start(): Promise<void>;
+  refresh(): Promise<void>;
+  create(story: Story, media?: readonly VaultMediaItem[], openNow?: boolean): Promise<VaultResult<string>>;
+  open(id: string): Promise<VaultResult>;
+  update(epoch: number, story: Story): VaultResult;
+  flush(): Promise<VaultResult>;
+  close(): Promise<VaultResult>;
+  putMedia(epoch: number, file: Blob): Promise<VaultResult<string>>;
+  releaseMedia(epoch: number, ids: Iterable<string>): VaultResult<number>;
+  mediaUrl(id: string): string | null;
+  coverUrl(storyId: string, coverId?: string): string | null;
+  duplicate(id: string): Promise<VaultResult<string>>;
+  readForMigration(id: string): Promise<VaultResult<{ story: Story; media: VaultMediaItem[] }>>;
+  exportReadable(id: string): Promise<VaultResult<{ name: string; blob: Blob }>>;
+  remove(id: string): Promise<VaultResult>;
+  clearDevice(): Promise<void>;
+}
+
+export function createLocalStoryController(opts: { backend?: LocalStoryBackend; saveDelayMs?: number } = {}): LocalStoryController {
+  const backend = opts.backend ?? createIdbLocalStoryBackend();
+  const saveDelay = opts.saveDelayMs ?? 600;
+  const listeners = new Set<() => void>();
+  let snap: LocalStorySnapshot = { ready: false, stories: [], open: null };
+  // Offset 2_000_000 keeps epochs distinct from vault (1..) and lab (1_000_000..).
+  let epoch = 2_000_000;
+  let dirty = false;
+  let saving: Promise<void> | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const urls = new Map<string, string>();
+  const coverUrls = new Map<string, string>();
+  let started = false;
+
+  const emit = () => { listeners.forEach((l) => l()); };
+  const set = (patch: Partial<LocalStorySnapshot>) => { snap = { ...snap, ...patch }; emit(); };
+  const patchOpen = (f: (o: OpenStory) => OpenStory) => { if (snap.open) set({ open: f(snap.open) }); };
+
+  function revokeOpenUrls() {
+    for (const u of urls.values()) { try { URL.revokeObjectURL(u); } catch { /* ignore */ } }
+    urls.clear();
+  }
+
+  function makeUrl(bytes: Uint8Array, type: string): string | null {
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return null;
+    try { return URL.createObjectURL(new Blob([bytes as BlobPart], { type })); }
+    catch { return null; }
+  }
+
+  async function refreshList() {
+    const stories = await backend.list();
+    // Hydrate shelf cover previews for local stories.
+    const live = new Set<string>();
+    for (const m of stories) {
+      if (!m.cover) continue;
+      const ck = `${m.id}/${m.cover}`;
+      live.add(ck);
+      if (!coverUrls.has(ck)) {
+        const blob = await backend.getMedia(m.id, m.cover);
+        if (blob) {
+          const u = makeUrl(blob.bytes, blob.type);
+          if (u) coverUrls.set(ck, u);
+        }
+      }
+    }
+    for (const [k, u] of [...coverUrls.entries()]) {
+      if (!live.has(k)) {
+        try { URL.revokeObjectURL(u); } catch { /* ignore */ }
+        coverUrls.delete(k);
+      }
+    }
+    set({ ready: true, stories });
+  }
+
+  async function save(): Promise<VaultResult> {
+    const o = snap.open;
+    if (!o) return ok(undefined);
+    if (saving) { await saving; return dirty ? save() : ok(undefined); }
+    if (!dirty) return ok(undefined);
+    dirty = false;
+    const at = o.epoch;
+    const toSave = o.story;
+    patchOpen((x) => ({ ...x, save: { ...x.save, state: 'saving' } }));
+    let outcome: VaultResult = ok(undefined);
+    saving = (async () => {
+      try {
+        await backend.putStory(toSave);
+        if (epoch !== at || !snap.open) return;
+        patchOpen((x) => ({ ...x, save: dirty ? { state: 'unsaved' } : { state: 'saved', savedAt: Date.now() } }));
+        await refreshList();
+      } catch (e) {
+        dirty = true;
+        const msg = e instanceof Error ? e.message : 'Could not save the local story.';
+        outcome = err(msg);
+        patchOpen((x) => ({ ...x, save: { state: 'failed', message: msg } }));
+      }
+    })();
+    try { await saving; } finally { saving = null; }
+    return outcome;
+  }
+
+  function schedule() {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => { timer = null; void save(); }, saveDelay);
+  }
+
+  const c: LocalStoryController = {
+    subscribe(l) { listeners.add(l); return () => { listeners.delete(l); }; },
+    getSnapshot: () => snap,
+    async start() {
+      if (started) return;
+      started = true;
+      await refreshList();
+    },
+    refresh: refreshList,
+
+    async create(story, media = [], openNow = true) {
+      if (openNow && snap.open) {
+        const r = await c.close();
+        if (!r.ok) return r;
+      }
+      try {
+        const clean: Story = { ...story, updatedAt: Date.now() };
+        for (const m of media) await backend.putMedia(clean.id, m.id, m.type, m.bytes);
+        await backend.putStory(clean);
+        await refreshList();
+        if (openNow) {
+          const opened = await c.open(clean.id);
+          if (!opened.ok) return opened;
+        }
+        return ok(clean.id);
+      } catch (e) {
+        return err(e instanceof Error ? e.message : 'Could not create the local story.');
+      }
+    },
+
+    async open(id) {
+      if (snap.open?.id === id) return ok(undefined);
+      if (snap.open) {
+        const r = await c.close();
+        if (!r.ok) return r;
+      }
+      const story = await backend.getStory(id);
+      if (!story) return err('That local story could not be found.', 'not-found');
+      revokeOpenUrls();
+      const blobs = await backend.listMedia(id);
+      for (const b of blobs) {
+        const u = makeUrl(b.bytes, b.type);
+        if (u) urls.set(b.id, u);
+      }
+      epoch++;
+      dirty = false;
+      set({ open: { id, epoch, story, save: { state: 'saved', savedAt: Date.now() }, newer: false, conflicts: [] } });
+      return ok(undefined);
+    },
+
+    update(at, story) {
+      if (!snap.open || snap.open.epoch !== at) return err('The local story is no longer open.', 'locked');
+      dirty = true;
+      set({ open: { ...snap.open, story, save: { state: 'unsaved' } } });
+      schedule();
+      return ok(undefined);
+    },
+
+    async flush() {
+      if (timer) { clearTimeout(timer); timer = null; }
+      return save();
+    },
+
+    async close() {
+      if (!snap.open) return ok(undefined);
+      // Loop flush until no new dirty edits arrived while writing, then bump epoch so concurrent updates are rejected cleanly.
+      while (dirty || saving) {
+        const r = await c.flush();
+        if (!r.ok) return r;
+      }
+      epoch++;
+      dirty = false;
+      revokeOpenUrls();
+      set({ open: null });
+      return ok(undefined);
+    },
+
+    async putMedia(at, file) {
+      const o = snap.open;
+      if (!o || o.epoch !== at) return err('The local story is no longer open.', 'locked');
+      if (file.size > MAX_MEDIA_BYTES) return err('Images must be 8 MB or smaller.', 'invalid-input');
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const kind = sniffImage(bytes);
+      if (!kind.ok) return err(kind.reason, 'invalid-input');
+      const id = randomHex(16);
+      await backend.putMedia(o.id, id, kind.type, bytes);
+      if (snap.open?.epoch !== at) return err('The local story is no longer open.', 'locked');
+      const u = makeUrl(bytes, kind.type);
+      if (u) urls.set(id, u);
+      return ok(id);
+    },
+
+    releaseMedia(at, ids) {
+      const o = snap.open;
+      if (!o || o.epoch !== at) return err('The local story is no longer open.', 'locked');
+      const refs = collectMediaRefs(o.story);
+      const drop: string[] = [];
+      for (const id of ids) {
+        if (refs.has(id)) continue;
+        drop.push(id);
+        const u = urls.get(id);
+        if (u) { try { URL.revokeObjectURL(u); } catch { /* ignore */ } urls.delete(id); }
+      }
+      if (drop.length) void backend.deleteMedia(o.id, drop);
+      return ok(drop.length);
+    },
+
+    mediaUrl(id) {
+      return urls.get(id) ?? null;
+    },
+
+    coverUrl(storyId, coverId) {
+      return coverId ? coverUrls.get(`${storyId}/${coverId}`) ?? null : null;
+    },
+
+    async duplicate(id) {
+      const src = snap.open?.id === id ? snap.open.story : await backend.getStory(id);
+      if (!src) return err('That local story could not be found.', 'not-found');
+      const media = await backend.listMedia(id);
+      const ts = Date.now();
+      const copy: Story = {
+        ...structuredClone(src),
+        id: newId('s'),
+        title: `${src.title} (copy)`.slice(0, 200),
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      return c.create(copy, media, false);
+    },
+
+    async readForMigration(id) {
+      if (snap.open?.id === id) {
+        const flushed = await c.flush();
+        if (!flushed.ok) return flushed;
+      }
+      const story = snap.open?.id === id ? snap.open.story : await backend.getStory(id);
+      if (!story) return err('That local story could not be found.', 'not-found');
+      const media = await backend.listMedia(id);
+      return ok({ story: structuredClone(story), media });
+    },
+
+    async exportReadable(id) {
+      const res = await c.readForMigration(id);
+      if (!res.ok) return res;
+      const { story, media } = res.value;
+      const exportedMedia: MediaExport[] = media.map((m) => ({ id: m.id, type: m.type, data: toBase64(m.bytes) }));
+      const doc = { format: SAVE_FORMAT, version: SAVE_VERSION, exportedAt: Date.now(), stories: [story], media: exportedMedia };
+      const slug = story.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'story';
+      return ok({ name: `${slug}.sillynexus.json`, blob: new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }) });
+    },
+
+    async remove(id) {
+      if (snap.open?.id === id) {
+        epoch++;
+        dirty = false;
+        revokeOpenUrls();
+        set({ open: null });
+      }
+      await backend.deleteStory(id);
+      await refreshList();
+      return ok(undefined);
+    },
+
+    async clearDevice() {
+      if (timer) { clearTimeout(timer); timer = null; }
+      epoch++;
+      dirty = false;
+      revokeOpenUrls();
+      for (const u of coverUrls.values()) { try { URL.revokeObjectURL(u); } catch { /* ignore */ } }
+      coverUrls.clear();
+      await backend.clear();
+      set({ open: null, stories: [] });
+    },
+  };
+  return c;
+}

@@ -79,7 +79,7 @@ function storedJournal(r: Obj): Journal {
     if (!title || !status) continue;
     seen.add(v.id); quests.push({ id: v.id, title, status, progress: str(v.progress, 300) });
   }
-  return { situation: str(r.situation, 600), objectives: list(r.objectives, LIMITS.objectives).map((v) => str(v, 160)).filter(Boolean),
+  return { situation: str(r.situation, 1000), objectives: list(r.objectives, LIMITS.objectives).map((v) => str(v, 160)).filter(Boolean),
     quests, rev: whole(r.rev, 0, 0, NUMBER_LIMIT) };
 }
 export function parseMechanics(raw: unknown, castIds: ReadonlySet<string> | readonly string[]): Mechanics | undefined {

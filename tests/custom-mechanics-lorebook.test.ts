@@ -125,6 +125,41 @@ describe('Custom Functions and Custom Data Stores', () => {
     expect(badRes.receipts[0]!.code).toBe('invalid_arguments');
   });
 
+  it('gates subsequent custom actions on the previous roll_dice outcome via when: roll_pass / roll_fail', () => {
+    const m = enabledMechanics();
+    m.customStores = [{
+      id: 'cs_board', name: 'Clues', kind: 'text', description: 'Board', includeInContext: true, text: '', rev: 0,
+    }];
+    m.customFunctions = [{
+      id: 'cf_investigate',
+      name: 'investigate_clue',
+      description: 'Roll and append clue only on pass, or mark fatigue on fail',
+      enabled: true,
+      parameters: [{ name: 'clue', type: 'string', description: 'Clue', required: true }],
+      actions: [
+        { kind: 'roll_dice', note: 'Investigate', value: '1d20+4', target: '12' },
+        { kind: 'text_append', when: 'roll_pass', storeId: 'cs_board', value: '- {{clue}}' },
+        { kind: 'sheet_condition_add', when: 'roll_fail', sheet: 'Lyra', field: 'Rattled', note: 'Missed lead' },
+      ],
+    }];
+
+    // Low roll: 2 + 4 = 6 vs 12 -> fails: clue MUST NOT be appended, fail-condition IS added.
+    const failRoll = executeCalls(m, [call('investigate_clue', { clue: 'Hidden key' })], {
+      receipts: [], round: 1, cast: [], settings: m.settings, rng: () => 2,
+    });
+    expect(failRoll.receipts[0]!.ok).toBe(true);
+    expect(failRoll.mechanics.customStores![0]!.text).toBe('');
+    expect(failRoll.mechanics.sheets[0]!.conditions.map((c) => c.name)).toEqual(['Rattled']);
+
+    // High roll: 14 + 4 = 18 vs 12 -> passes: clue IS appended, fail-condition is NOT added.
+    const passRoll = executeCalls(m, [call('investigate_clue', { clue: 'Hidden key' })], {
+      receipts: [], round: 1, cast: [], settings: m.settings, rng: () => 14,
+    });
+    expect(passRoll.receipts[0]!.ok).toBe(true);
+    expect(passRoll.mechanics.customStores![0]!.text).toBe('- Hidden key');
+    expect(passRoll.mechanics.sheets[0]!.conditions).toEqual([]);
+  });
+
   it('sends a keyword entry with the message that mentions it, without touching the cached prefix', () => {
     const story = createSampleStory(false);
     story.codex = [

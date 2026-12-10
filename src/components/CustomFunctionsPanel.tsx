@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type {
   CustomAction,
   CustomActionKind,
+  CustomActionWhen,
   CustomCellValue,
   CustomColumn,
   CustomColumnType,
@@ -482,6 +483,7 @@ function FunctionEditor({ m, fn, apply, onDelete }: {
             const matchingStores = neededKind ? stores.filter((s) => s.kind === neededKind) : stores;
             const pickedStore = stores.find((s) => s.id === a.storeId);
             const needsSheet = a.kind.startsWith('char_table_') || a.kind.startsWith('sheet_') || a.kind === 'roll_dice';
+            const hasPriorRoll = a.kind !== 'roll_dice' && fn.actions.slice(0, i).some((prev) => prev.kind === 'roll_dice');
             return (
               <div key={i} className="cf-row-box">
                 <Field label={`Action ${i + 1}`}>
@@ -489,6 +491,18 @@ function FunctionEditor({ m, fn, apply, onDelete }: {
                     {CUSTOM_ACTION_KINDS.map((k) => <option key={k} value={k}>{ACTION_KIND_LABELS[k]}</option>)}
                   </select>
                 </Field>
+                {hasPriorRoll && (
+                  <Field label="Run condition (based on previous roll)">
+                    <select value={a.when ?? 'always'} onChange={(e) => {
+                      const v = e.target.value as CustomActionWhen;
+                      patchAction(i, { when: v === 'always' ? undefined : v });
+                    }}>
+                      <option value="always">Always run</option>
+                      <option value="roll_pass">Only if previous roll succeeds</option>
+                      <option value="roll_fail">Only if previous roll fails</option>
+                    </select>
+                  </Field>
+                )}
                 {needsStore && (
                   <Field label="Target store">
                     <select value={a.storeId ?? ''} onChange={(e) => patchAction(i, { storeId: e.target.value || undefined })}>

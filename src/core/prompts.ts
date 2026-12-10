@@ -105,7 +105,7 @@ export function buildStateBlock(story: Story): string {
 
 const CAST_POINTER = '(see the character profiles in this message)';
 
-export function narrativePreferences(story: Story, autonomous = false): string {
+export function narrativePreferences(story: Story): string {
   const p = story.play ?? defaultPlay(false);
   const tense = p.tense ?? 'present';
   const perspectives = {
@@ -113,16 +113,17 @@ export function narrativePreferences(story: Story, autonomous = false): string {
     second: `Narrate in second person, ${tense} tense, addressing the protagonist as "you".`,
     third: `Narrate in third person, ${tense} tense. Refer to the protagonist by name, or by the pronouns the story establishes; never as "you".`,
   };
+  const continueOverride = ' On an explicit Continue turn, you temporarily play the protagonist freely for that turn only—narrating their actions, thoughts, full spoken dialogue in double quotes and ordinary choices true to their personality and established voice, pausing only at an important decision for the user.';
   const controls = {
-    directed: "Protagonist control: the user decides, you write. The user's message says what the protagonist does, says or means to do. Put it on the page in the chosen viewpoint, keeping their lines and intent, with the connective detail and passing feelings it naturally implies; then show how the world and the other characters respond. Add no choice, commitment or line of consequence the user did not give. Writing the directed actions and dialogue is your job here, so rules about never writing the user's character do not apply to them.",
-    free: "Protagonist control: you also play the protagonist. Put the user's directions and lines on the page, and fill in the rest in keeping with who they are: smaller actions, reactions, dialogue, thoughts and everyday choices. Important decisions stay with the user: accepting or refusing a commitment, choosing a side, trusting, fighting or falling for someone, and anything hard to undo. When the scene reaches one, bring it to that point and stop without choosing. End on another character or the world rather than on the protagonist's own reaction, so the user can step in.",
-    own: "Protagonist control: the user writes the protagonist. Their message is already part of the story exactly as written: do not retell, quote, paraphrase or summarize it. Continue from where it ends with how the world and the other characters respond, and never write the protagonist's actions, dialogue, thoughts or feelings. This replaces any instruction to bring the user's action onto the page.",
-    player: "Protagonist control: the user decides, and you write only what they state. Put the actions and lines the user gives on the page, briefly and without additions; add no other action, line, thought or feeling for the protagonist and do not prompt for one. Then show how the world and the other characters respond.",
+    directed: `Protagonist control: the user decides, you write. The user's message says what the protagonist does, says or means to do. Narrate those actions in full on the page and render their speech as direct spoken dialogue in double quotes—never summarize, paraphrase away or skip past what the user directed to jump straight to other characters reacting. Keep their lines and intent with the connective detail and passing feelings it naturally implies, then show how the world and the other characters respond. Add no major choice, commitment or line of consequence the user did not give. Writing the protagonist's directed actions and dialogue is your job here, so rules about never writing the user's character do not apply to them.${continueOverride}`,
+    free: "Protagonist control: you also play the protagonist. Put the user's directions and lines on the page in full—rendering their speech as direct spoken dialogue in double quotes rather than summarizing—and actively play the protagonist through the scene in keeping with who they are: actions, reactions, full spoken dialogue, thoughts and everyday choices. Important decisions stay with the user: accepting or refusing a commitment, choosing a side, trusting, fighting or falling for someone, and anything hard to undo. When the scene reaches one, bring it to that point and stop without choosing. End on another character or the world rather than on the protagonist's own reaction, so the user can step in.",
+    own: `Protagonist control: the user writes the protagonist. Their message is already part of the story exactly as written: do not retell, quote, paraphrase or summarize it. Continue from where it ends with how the world and the other characters respond, and never write the protagonist's actions, dialogue, thoughts or feelings. This replaces any instruction to bring the user's action onto the page.${continueOverride}`,
+    player: `Protagonist control: the user decides, and you write only what they state. Narrate the actions and write the lines the user gives as direct spoken dialogue on the page in full—never summarize them away or skip to reactions—briefly and without additions; add no other action, line, thought or feeling for the protagonist and do not prompt for one. Then show how the world and the other characters respond.${continueOverride}`,
   };
   const language = cleanLanguage(p.language);
   const preferences = render(story.prompts.control, {
     perspective: perspectives[p.perspective],
-    protagonistControl: controls[autonomous ? 'free' : p.protagonistControl],
+    protagonistControl: controls[p.protagonistControl],
     responseLength: `Narration length: write ${paragraphRange(p.responseLength)} paragraphs of new prose, separated by blank lines. On Continue count only the new passage. This budget is for narration, not reasoning, System notices or a direct OOC answer.`,
   }).trim();
   // Part of the cached system message: it changes only when the player changes the language.
@@ -137,10 +138,11 @@ Story language: write all narration, dialogue, System notices and OOC answers in
  * The cached prefix, in layers: System prompt (universal principles), Storyteller prompt (style), narrative
  * preferences, story context, current character profiles, pinned reference, chapter memory. Editing a profile
  * deliberately changes this prefix: sending an old profile alongside a correction is worse than a cache miss.
+ * Continue turns keep this prefix byte-identical so prompt caching never invalidates on Continue.
  */
-export function buildSystem(story: Story, autonomous = false): string {
+export function buildSystem(story: Story): string {
   const parts: string[] = [story.prompts.system.trim(), story.prompts.narrator.trim(), story.prompts.avoid.trim()];
-  parts.push(narrativePreferences(story, autonomous));
+  parts.push(narrativePreferences(story));
   parts.push(
     render(story.prompts.context, {
       title: story.title,
@@ -223,7 +225,7 @@ export function buildRequest(story: Story, settings: Settings, input: string | n
   }
   const autonomous = options.advance !== undefined;
   if (autonomous && !options.advance?.trim()) return { ok: false, reason: 'Set a Continue request in Custom prompts before using Continue.' };
-  const messages: ChatMessage[] = [{ role: 'system', content: buildSystem(story, autonomous) }];
+  const messages: ChatMessage[] = [{ role: 'system', content: buildSystem(story) }];
   const appendUser = (content: string) => {
     const previous = messages.at(-1);
     // A deleted reply leaves consecutive player inputs. Keep both without inventing an assistant turn.

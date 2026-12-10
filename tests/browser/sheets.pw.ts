@@ -120,7 +120,7 @@ test('recovers an omitted reward on the following turn after lengthy reasoning, 
   await proseNext(p, receiptBefore); await send(p, 'Look inside the drawer.');
   const inventory = (s: Story) => s.mechanics!.sheets.find(sheet => sheet.name === 'Ada')!.items;
   expect(inventory(await stored()).some(item => item.name === 'Brass token')).toBe(false);
-  const reasoning = 'The earlier discovery is established. Check which two tokens are not yet on the sheet. '.repeat(1400);
+  const reasoning = Array.from({ length: 1400 }, (_, i) => `Step ${i}: the earlier discovery is established; check item #${i + 1} so the two brass tokens are added once. `).join('');
   const op = { op: 'add_item', sheet: 'Ada', name: 'Brass token', qty: 2, source: 'loot' };
   const r = await p.request.post(`${PROVIDER}/__test/tool-reply`, { data: { content: '', reasoning, tool_calls: [sheetEdit('record-once', op)] } });
   expect(r.ok()).toBe(true);

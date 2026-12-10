@@ -354,6 +354,13 @@ describe('budgeted context, durable records and journal', () => {
     const changed = single(start.mechanics, 'update_journal', { quests: [{ id: q.id, title: q.title, status: 'done', progress: 'Reached shore' }] }).mechanics;
     expect(changed.journal!.objectives).toEqual(['Find shelter.']); expect(changed.journal!.rev).toBe(2);
     expect(renderSheetsBlock(changed, DEFAULT_PROMPTS).text).toContain('Reached shore');
+    // Updating an existing quest by id may omit title and keep the existing title; adding a new quest still requires title.
+    const noTitleUpdate = single(start.mechanics, 'update_journal', { situation: 's'.repeat(950), quests: [{ id: q.id, status: 'done', progress: 'Updated without repeating title' }] });
+    expect(noTitleUpdate.receipts[0]!.ok).toBe(true);
+    expect(noTitleUpdate.mechanics.journal!.situation).toHaveLength(950);
+    expect(noTitleUpdate.mechanics.journal!.quests[0]).toMatchObject({ id: q.id, title: 'Find the cove', status: 'done', progress: 'Updated without repeating title' });
+    expect(single(start.mechanics, 'update_journal', { situation: 's'.repeat(1001) }).receipts[0]!.code).toBe('invalid_arguments');
+    expect(single(start.mechanics, 'update_journal', { quests: [{ status: 'active', progress: 'No title' }] }).receipts[0]!.code).toBe('invalid_arguments');
     changed.settings.journal = false;
     expect(renderSheetsBlock(changed, DEFAULT_PROMPTS).text).not.toContain('Reached shore');
   });

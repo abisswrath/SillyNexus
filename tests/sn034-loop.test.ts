@@ -75,8 +75,8 @@ describe('mechanics request boundary', () => {
       control: SN046_CONTROL.replace('{{responseLength}}', 'Use a few readable paragraphs, usually three to five, with enough detail to enact the current beat.'),
       characters: SN051_CHARACTERS } };
     const oldBytes = JSON.stringify(bodyOf(original, 'Light the beacon.', config));
-    // 0.4.0 reworded the protagonist-control sentences and added the default "Writing to avoid" section, so this body changed once then.
-    expect(createHash('sha256').update(oldBytes).digest('hex')).toBe('c2a833361b4062ced7e3baafa2270e328bdc8359f6943d6ad7428e4d465872d2');
+    // Protagonist-control wording was updated (explicit full dialogue without summarizing + cache-safe Continue rule).
+    expect(createHash('sha256').update(oldBytes).digest('hex')).toBe('369ca7779d1478462c61e8fe65697448e20aa55d6e7052edc5cde723009155f7');
     const disabled = campaign().mechanics;
     disabled.settings.enabled = false;
     for (const s of [original, story]) {

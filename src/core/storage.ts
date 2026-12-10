@@ -6,8 +6,8 @@ import type {
 } from './types.ts';
 import { CODEX_CATEGORIES, COMPRESSION_LEVELS, MAX_CHAPTER_EVIDENCE, MAX_OPENINGS, MAX_POLICIES, OPENING_TITLE_MAX } from './types.ts';
 import type { DiceRollView, MemorySettings } from './types.ts';
-import { LEGACY_SUMMARY, SN029_CODEX, SN029_MEDIA_PROMPT, SN029_SYSTEM_PROMPT, SN030_PREV_STORYTELLER, SN030_PREV_SYSTEM, SN035_REMINDER, SN039_MECHANICS_RECORD, SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_CHARACTERS, SN051_MECHANICS, SN051_MECHANICS_TOOLS, defaultMemory } from './defaults.ts';
-import { DEFAULTS_VERSION, DEFAULT_MEDIA_MODEL, DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, LEGACY_CONTROL, LEGACY_MEDIA_PROMPT, LEGACY_MEDIA_TURN, LEGACY_NARRATOR, LEGACY_OPENING, LEGACY_REMINDER, SN006_NARRATOR, SN021_REMINDER, SN046_CONTROL, PRE_PACING_ADVANCE, PRE_PACING_CONTROL, PRE_PACING_EXTEND, PRE_PACING_REMINDER, PRE_PACING_STORYTELLER, SN060_CONTROL, SN060_REMINDER, SN060_STORYTELLER, DEV_STORYTELLER, defaultPlay, validPickerLimit } from './defaults.ts';
+import { LEGACY_SUMMARY, SN029_CODEX, SN029_MEDIA_PROMPT, SN029_SYSTEM_PROMPT, SN030_PREV_STORYTELLER, SN030_PREV_SYSTEM, SN035_REMINDER, SN039_MECHANICS_RECORD, SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_CHARACTERS, SN051_MECHANICS, SN051_MECHANICS_TOOLS, SN052_MECHANICS_TOOLS, defaultMemory } from './defaults.ts';
+import { DEFAULTS_VERSION, DEFAULT_MEDIA_MODEL, DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, LEGACY_CONTROL, LEGACY_MEDIA_PROMPT, LEGACY_MEDIA_TURN, LEGACY_NARRATOR, LEGACY_OPENING, LEGACY_REMINDER, SN006_NARRATOR, SN021_REMINDER, SN046_CONTROL, PRE_PACING_ADVANCE, PRE_PACING_CONTROL, PRE_PACING_EXTEND, PRE_PACING_REMINDER, PRE_PACING_STORYTELLER, SN060_CONTROL, SN060_REMINDER, SN060_STORYTELLER, DEV_STORYTELLER, V050_ADVANCE, V050_CONTROL, defaultPlay, validPickerLimit } from './defaults.ts';
 import { SCENERIES, TIMES } from './scene.ts';
 import { newId } from './ids.ts';
 import { GALLERY_LABEL_MAX, MAX_BACKGROUNDS, MAX_CAST, MAX_FOREGROUNDS, defaultRpg, emptySheet, slugify } from './factory.ts';
@@ -17,6 +17,7 @@ import { isReasoningEffort } from './reasoning.ts';
 import { allowedServiceTier, providerIdValid, providerKind } from './providers.ts';
 import { cleanLanguage, parsePlayStyle } from './playStyle.ts';
 import { cleanKeys, MAX_LORE_PER_TURN } from './lore.ts';
+import { parseTelemetryLog, parseTelemetrySettings } from './telemetryLog.ts';
 import { parseMechanics, remapIds } from './mechanics/parse.ts';
 import { MechanicsHistoryError } from './mechanics/ledger.ts';
 import { parseReceipts, parseRolls, remapReceipt, remapRoll } from './mechanics/records.ts';
@@ -117,12 +118,12 @@ function parsePrompts(v: unknown, version: number): Prompts {
   out.summary = upgradeLegacy(out.summary, LEGACY_SUMMARY, DEFAULT_PROMPTS.summary);
   out.reminder = upgradeLegacy(out.reminder, [LEGACY_REMINDER, SN021_REMINDER, SN035_REMINDER, PRE_PACING_REMINDER, SN060_REMINDER], DEFAULT_PROMPTS.reminder);
   out.opening = upgradeLegacy(out.opening, LEGACY_OPENING, DEFAULT_PROMPTS.opening);
-  out.control = upgradeLegacy(out.control, [LEGACY_CONTROL, SN046_CONTROL, PRE_PACING_CONTROL, SN060_CONTROL], DEFAULT_PROMPTS.control);
-  out.advance = upgradeLegacy(out.advance, PRE_PACING_ADVANCE, DEFAULT_PROMPTS.advance);
+  out.control = upgradeLegacy(out.control, [LEGACY_CONTROL, SN046_CONTROL, PRE_PACING_CONTROL, SN060_CONTROL, V050_CONTROL], DEFAULT_PROMPTS.control);
+  out.advance = upgradeLegacy(out.advance, [PRE_PACING_ADVANCE, V050_ADVANCE], DEFAULT_PROMPTS.advance);
   out.continue = upgradeLegacy(out.continue, PRE_PACING_EXTEND, DEFAULT_PROMPTS.continue);
   out.system = upgradeLegacy(out.system, [SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM], DEFAULT_PROMPTS.system);
   out.codex = upgradeLegacy(out.codex, SN029_CODEX, DEFAULT_PROMPTS.codex);
-  out.mechanicsTools = upgradeLegacy(out.mechanicsTools, [SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_MECHANICS_TOOLS], DEFAULT_PROMPTS.mechanicsTools);
+  out.mechanicsTools = upgradeLegacy(out.mechanicsTools, [SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_MECHANICS_TOOLS, SN052_MECHANICS_TOOLS], DEFAULT_PROMPTS.mechanicsTools);
   out.mechanics = upgradeLegacy(out.mechanics, SN051_MECHANICS, DEFAULT_PROMPTS.mechanics);
   out.characters = upgradeLegacy(out.characters, SN051_CHARACTERS, DEFAULT_PROMPTS.characters);
   out.mechanicsRecord = upgradeLegacy(out.mechanicsRecord, SN039_MECHANICS_RECORD, DEFAULT_PROMPTS.mechanicsRecord);
@@ -886,6 +887,8 @@ function readStory(raw: unknown, version: number): Story | null {
   const turns = parseTurns(r.turns);
   if (mintedIds) remapTurnMechanics(turns, mintedIds);
   const openings = parseOpenings(r.openings, cast);
+  const telemetry = parseTelemetrySettings(r.telemetry);
+  const telemetryLog = parseTelemetryLog(r.telemetryLog);
   const createdAt = nnum(r.createdAt) ?? now;
   migrateForegrounds(foregrounds, scene, cast, legacy, !Array.isArray(r.foregrounds));
   return {
@@ -911,6 +914,8 @@ function readStory(raw: unknown, version: number): Story | null {
     ...(keepIds && Array.isArray(r.codexBase) ? { codexBase: parseCodexBase(r.codexBase) } : {}),
     ...(openings ? { openings } : {}),
     ...(mechanics ? { mechanics } : {}),
+    ...(telemetry ? { telemetry } : {}),
+    ...(telemetryLog ? { telemetryLog } : {}),
     createdAt,
     updatedAt: nnum(r.updatedAt) ?? now,
   };

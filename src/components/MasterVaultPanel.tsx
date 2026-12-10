@@ -11,16 +11,21 @@ export function MasterVaultBanner({
   busy,
   onLockAll,
   showRecoveryKey,
+  localStoryCount = 0,
+  onProtectAllLocal,
 }: {
   vault?: MasterVaultController;
   secure: boolean;
   busy: boolean;
   onLockAll: () => Promise<void>;
   showRecoveryKey: (key: string, label: string) => void;
+  localStoryCount?: number;
+  onProtectAllLocal?: () => Promise<void>;
 }) {
   const snap = useSyncExternalStore(vault.subscribe, vault.getSnapshot);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [adopting, setAdopting] = useState(false);
   const disabled = !secure || busy;
 
   return (
@@ -38,10 +43,10 @@ export function MasterVaultBanner({
           </span>
           <p className="mv-sub">
             {!snap.configured
-              ? 'Protect every story with one master password. Each story stays individually encrypted (Argon2id + AES-256-GCM) inside your encrypted keyring.'
+              ? 'Optional: keep all encrypted stories and characters under one master password (Argon2id + AES-256-GCM). Or skip encryption entirely and save stories locally without passwords.'
               : snap.unlocked
-                ? 'Open linked stories in 1 click and create new stories with automatic 256-bit encryption keys. Everything re-locks when you close this tab or click Lock vault.'
-                : 'Unlock once to open all linked stories without typing individual passwords.'}
+                ? 'All vault stories open in 1 click with automatic 256-bit encryption keys. Everything re-locks when you close this tab or click Lock vault.'
+                : 'Unlock once (or click any locked story) to open your stories without individual passwords.'}
           </p>
           {notice && <p className="hint" role="status">{notice}</p>}
         </div>
@@ -52,6 +57,19 @@ export function MasterVaultBanner({
             <button type="button" disabled={disabled} onClick={() => setDialog('unlock')}>Unlock Master Vault</button>
           ) : (
             <>
+              {localStoryCount > 0 && onProtectAllLocal && (
+                <button
+                  type="button"
+                  disabled={disabled || adopting}
+                  onClick={() => {
+                    setAdopting(true);
+                    setNotice(null);
+                    void onProtectAllLocal().finally(() => setAdopting(false));
+                  }}
+                >
+                  {adopting ? 'Encrypting…' : `Encrypt ${localStoryCount} local ${localStoryCount === 1 ? 'story' : 'stories'} into Vault`}
+                </button>
+              )}
               <button type="button" className="ghost" disabled={busy} onClick={() => void onLockAll()}>🔒 Lock vault</button>
               <button type="button" className="ghost" disabled={disabled} onClick={() => setDialog('change')}>Change password</button>
               <button type="button" className="ghost danger" disabled={disabled} onClick={() => setDialog('remove')}>Disable…</button>

@@ -153,11 +153,13 @@ test('clear this browser: settings and local copies go, synced stories return lo
     await expect.poll(async () => { await syncNow(page); return (await scanServer(page, [title])).found.needle0?.length ?? 0; }, { timeout: 30_000 }).toBeGreaterThan(0);
     await lockStory(page, title);
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('tab', { name: 'Sync & Devices', exact: true }).click();
     await expect(page.getByText('Stories already uploaded to the server are not deleted there', { exact: false })).toBeVisible();
     page.once('dialog', (d) => d.accept());
     await page.getByRole('button', { name: 'Clear this browser…', exact: true }).click();
     await expect(page.getByText('This browser was cleared.', { exact: false })).toBeVisible();
     expect(await page.evaluate(() => localStorage.getItem('sillynexus.settings.v1') ?? '')).not.toContain(PROVIDER.replace('http://', ''));
+    await page.getByRole('button', { name: '‹ Back to Library', exact: true }).click();
     await expect.poll(async () => { await syncNow(page); return storyCard(page, title).count(); }, { timeout: 30_000 }).toBe(1);
     await unlockStory(page, title);
     await expect(page.locator('.turn .prose').first()).toContainText('must survive on the server');

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createSampleStory } from './fixtures.ts';
 import { continueLast, retryLast, selectSwipe } from '../src/core/actions.ts';
-import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, SN039_MECHANICS_RECORD, SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_CHARACTERS, SN051_MECHANICS, SN051_MECHANICS_TOOLS } from '../src/core/defaults.ts';
+import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, SN039_MECHANICS_RECORD, SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_CHARACTERS, SN051_MECHANICS, SN051_MECHANICS_TOOLS, SN052_MECHANICS_TOOLS } from '../src/core/defaults.ts';
 import { createSheet, defaultMechanics } from '../src/core/mechanics/index.ts';
 import { runTurn, type RunResult, type Transport } from '../src/core/runTurn.ts';
 import { hydrateStory } from '../src/core/storage.ts';
@@ -181,5 +181,24 @@ describe('trade request through the saved turn boundary', () => {
     expect(saved.turns[0]!.receipts!.map(r => r.code ?? 'ok')).toEqual(['ok', 'ok', 'duplicate']);
     expect(saved.turns[0]!.receipts!.at(-1)?.duplicateOf).toBe('2');
     expect(balance(saved)).toEqual([10, 18]); expect(qty(saved, 'Wick oil')).toEqual([2, 2]);
+  });
+  it('treats archiving the same sheet as a valid repair for not_deletable, but not archiving another sheet or wrong status', async () => {
+    const del = edit([{ op: 'delete', sheet: 'Odalys' }], 'del');
+    const archiveOk = edit([{ op: 'set_status', sheet: 'Odalys', status: 'archived' }], 'arch');
+    const rOk = await runTurn(quay(), settings, 'Odalys departs the harbor for good.', script([del], [archiveOk], 'Her launch vanishes into the fog.').transport);
+    expect(rOk.ok).toBe(true);
+    if (rOk.ok) expect(reopen(rOk.story).mechanics!.sheets[1]!.status).toBe('archived');
+
+    const wrongStatus = edit([{ op: 'set_status', sheet: 'Odalys', status: 'active' }], 'act');
+    const rBad = await runTurn(quay(), settings, 'Odalys departs.', script([del], [wrongStatus], 'She vanishes.').transport);
+    expect(rBad).toMatchObject({ ok: false, detail: 'unresolved_function' });
+  });
+  it('upgrades SN052 mechanicsTools to include per-round and per-turn call limits while keeping custom prompts', () => {
+    const s = quay();
+    s.prompts.mechanicsTools = SN052_MECHANICS_TOOLS;
+    expect(reopen(s).prompts.mechanicsTools).toBe(DEFAULT_PROMPTS.mechanicsTools);
+    expect(DEFAULT_PROMPTS.mechanicsTools).toContain('at most 4 function calls per round and 8 per turn');
+    s.prompts.mechanicsTools = SN052_MECHANICS_TOOLS + '\nCustom DM note.';
+    expect(reopen(s).prompts.mechanicsTools).toBe(s.prompts.mechanicsTools);
   });
 });

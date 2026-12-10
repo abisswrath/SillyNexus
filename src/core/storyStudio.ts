@@ -39,6 +39,8 @@ export interface StudioCharacterDraft {
   notes: string;
   isPlayer: boolean;
   hue: number;
+  /** Present when linked from Character Library so unlinking never deletes a manually authored character with the same name. */
+  sourceCharId?: string;
 }
 
 export interface StudioCodexDraft {
@@ -69,6 +71,8 @@ export interface StudioDraft {
   time: SceneTime;
   playStyle: PlayStyle;
   mechanicsPack: StudioMechanicsPack;
+  /** Optional full custom mechanics object (sheets, rules, customStores, customFunctions) authored by the Story Architect. */
+  customMechanics?: Mechanics;
   cast: StudioCharacterDraft[];
   codex: StudioCodexDraft[];
   openings: StudioOpeningDraft[];
@@ -441,7 +445,17 @@ export function buildStoryFromStudio(
     : undefined;
 
   let mechanics: Mechanics | undefined;
-  if (draft.mechanicsPack !== 'none') {
+  if (draft.customMechanics) {
+    mechanics = structuredClone(draft.customMechanics);
+    // Link any sheet created by Story Architect to its matching Story cast member so presence sync works cleanly.
+    const castByName = new Map(cast.map((c) => [c.name.trim().toLowerCase(), c]));
+    for (const sh of mechanics.sheets) {
+      if (!sh.castId) {
+        const match = castByName.get(sh.name.trim().toLowerCase());
+        if (match) sh.castId = match.id;
+      }
+    }
+  } else if (draft.mechanicsPack !== 'none') {
     let m = defaultMechanics();
     m.settings.enabled = true;
     m.settings.functions = draft.mechanicsPack !== 'sheets_only';

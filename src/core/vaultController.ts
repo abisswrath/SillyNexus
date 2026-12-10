@@ -1076,6 +1076,24 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
         }
       });
     },
+    async peekStory(id, secret, kind = 'password') {
+      const startGen = gen;
+      if (open && !open.closed && open.id === id) return ok(structuredClone(open.story));
+      if (!ID_RE.test(id)) return fail('not-found', 'Invalid story id.');
+      if (!snap.secure) return fail('insecure-context', 'Protected storage requires HTTPS or localhost.');
+      let rec: VaultRecord | null = null;
+      try { rec = await store.get(id); } catch { rec = null; }
+      if (gen !== startGen) return fail('locked', STALE_MSG);
+      if (!rec) return fail('not-found', 'That protected story is not stored on this device.');
+      const p = parseEnvelope(rec.envelope);
+      if (!p.ok) return fail('corrupt', 'The vault file is damaged.');
+      let u: UnlockResult;
+      try { u = await unlockVault(p.envelope, secret, kind); } catch (e) { return failFrom(e, 'wrong-password'); }
+      if (u.version === 1) zero(u.media);
+      if (gen !== startGen) return fail('locked', STALE_MSG);
+      const story = hydrateText(id, u.storyText);
+      return story ? ok(story) : fail('corrupt', 'The story inside this vault is damaged.');
+    },
     async lock() {
       // wait (bounded) for a running operation such as a sync instead of refusing; a stuck one yields `busy`
       if (running) {
@@ -1110,35 +1128,40 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
       publishOpen();
       return OK;
     },
-    async putMedia(epoch, file) {
+    putMedia(epoch, file) {
       const o = open;
-      if (!o || o.closed || o.epoch !== epoch) return fail('locked', 'This story is locked or was reopened.');
-      if (file.size > MAX_MEDIA_ITEM_BYTES) return fail('too-large', 'That image is too large (8 MB limit).');
-      let total = 0;
-      for (const m of o.index.values()) total += m.size;
-      if (o.index.size >= MAX_MEDIA_COUNT_V2 || total + file.size > MAX_MEDIA_TOTAL_BYTES_V2) return fail('too-large', 'This story has reached its image storage limit.');
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      if (open !== o || o.closed || o.epoch !== epoch) return fail('locked', 'This story is locked or was reopened.');
-      const t = sniffImage(bytes);
-      if (!t.ok) return fail('invalid-media', t.reason);
-      let id = randomHex(16);
-      while (o.index.has(id) || o.dead.has(id)) id = randomHex(16);
-      const item: VaultMediaItem = { id, type: t.type, bytes };
-      // only this image is sealed and stored now; the story part is re-sealed later by the debounced save
-      const blob = await sealMediaBlob(o.key, o.id, item);
-      if (open !== o || o.closed || o.epoch !== epoch) { zero([item]); return fail('locked', 'This story is locked or was reopened.'); }
-      const w = await store.putBlob(o.id, id, blob);
-      if (!w.ok) { zero([item]); return fromStore(w); }
-      if (open !== o || o.closed || o.epoch !== epoch) { zero([item]); await sweepBlobs(o.id, [id], null); return fail('locked', 'This story is locked or was reopened.'); }
-      o.media.set(id, item);
-      o.index.set(id, { type: item.type, size: bytes.length });
-      urlFor(o, item);
-      o.mediaDirty = true;
-      o.rev++;
-      o.save = { state: 'unsaved' };
-      scheduleSave(o);
-      publishOpen();
-      return ok(id);
+      if (!o || o.closed || o.epoch !== epoch) return Promise.resolve(fail('locked', 'This story is locked or was reopened.'));
+      // Serialize per-open-story media additions so concurrent uploads cannot both pass the image/byte ceiling.
+      const run = o.chain.then(async (): Promise<VaultResult<string>> => {
+        if (open !== o || o.closed || o.epoch !== epoch) return fail('locked', 'This story is locked or was reopened.');
+        if (file.size > MAX_MEDIA_ITEM_BYTES) return fail('too-large', 'That image is too large (8 MB limit).');
+        let total = 0;
+        for (const m of o.index.values()) total += m.size;
+        if (o.index.size >= MAX_MEDIA_COUNT_V2 || total + file.size > MAX_MEDIA_TOTAL_BYTES_V2) return fail('too-large', 'This story has reached its image storage limit.');
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (open !== o || o.closed || o.epoch !== epoch) return fail('locked', 'This story is locked or was reopened.');
+        const t = sniffImage(bytes);
+        if (!t.ok) return fail('invalid-media', t.reason);
+        let id = randomHex(16);
+        while (o.index.has(id) || o.dead.has(id)) id = randomHex(16);
+        const item: VaultMediaItem = { id, type: t.type, bytes };
+        const blob = await sealMediaBlob(o.key, o.id, item);
+        if (open !== o || o.closed || o.epoch !== epoch) { zero([item]); return fail('locked', 'This story is locked or was reopened.'); }
+        const w = await store.putBlob(o.id, id, blob);
+        if (!w.ok) { zero([item]); return fromStore(w); }
+        if (open !== o || o.closed || o.epoch !== epoch) { zero([item]); await sweepBlobs(o.id, [id], null); return fail('locked', 'This story is locked or was reopened.'); }
+        o.media.set(id, item);
+        o.index.set(id, { type: item.type, size: bytes.length });
+        urlFor(o, item);
+        o.mediaDirty = true;
+        o.rev++;
+        o.save = { state: 'unsaved' };
+        scheduleSave(o);
+        publishOpen();
+        return ok(id);
+      });
+      o.chain = run.catch(() => undefined);
+      return run;
     },
     releaseMedia(epoch, ids) {
       const o = open;

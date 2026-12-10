@@ -184,8 +184,13 @@ export const CUSTOM_ACTION_KINDS = [
 ] as const;
 export type CustomActionKind = (typeof CUSTOM_ACTION_KINDS)[number];
 
+export const CUSTOM_ACTION_WHEN = ['always', 'roll_pass', 'roll_fail'] as const;
+export type CustomActionWhen = (typeof CUSTOM_ACTION_WHEN)[number];
+
 export interface CustomAction {
   kind: CustomActionKind;
+  /** Optional execution gate based on the most recent roll_dice action in the same function. Defaults to 'always'. */
+  when?: CustomActionWhen;
   storeId?: string;
   sheet?: string;
   rowKey?: string;
@@ -799,6 +804,67 @@ export interface SpendLedger {
   summary: SpendBucket;
 }
 
+export type StoryLogLevel = 'off' | 'metrics' | 'full';
+
+export interface StoryTelemetrySettings {
+  level: StoryLogLevel;
+  /** Opt-in persistence of JSONL entries to local server disk (`data/telemetry/<storyId>.jsonl`). Default false. */
+  persistToDisk: boolean;
+  /** Ring buffer cap stored inside the story (default 200). */
+  maxEntries?: number;
+}
+
+export interface TelemetryRoundEntry {
+  round: number;
+  purpose: 'narration' | 'media' | 'summary';
+  model: string;
+  provider?: string | null;
+  serviceTier?: string | null;
+  ok: boolean;
+  finishReason?: string | null;
+  error?: string;
+  requestId?: string | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  reasoningTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+  cacheHitPct: number | null;
+  costUsd: number | null;
+  toolCalls?: Array<{ name: string; ok?: boolean }>;
+  /** Populated only when logging level is `'full'`. */
+  messages?: ChatMessage[];
+  tools?: string[];
+  toolsChars?: number;
+  reasoning?: string | null;
+  content?: string;
+  receipts?: Array<{ id: string; tool: string; ok: boolean; code?: string; lines: string[] }>;
+}
+
+export interface TelemetryEntry {
+  id: string;
+  at: number;
+  turnId?: string;
+  label: string;
+  kind: string;
+  level: Exclude<StoryLogLevel, 'off'>;
+  wallMs: number;
+  prefixHash: string | null;
+  firstDiff: string | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  reasoningTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+  cacheHitPct: number | null;
+  costUsd: number | null;
+  tokensPerSec: number | null;
+  rounds: TelemetryRoundEntry[];
+  /** Populated only when logging level is `'full'`. */
+  input?: string;
+  narration?: string;
+}
+
 export interface Story {
   id: string;
   title: string;
@@ -838,6 +904,10 @@ export interface Story {
    * chooser returns if the opening turn is removed.
    */
   openings?: AuthoredOpening[];
+  /** Optional per-story telemetry & message logging settings (off by default). */
+  telemetry?: StoryTelemetrySettings;
+  /** Bounded per-story telemetry log (stays encrypted inside encrypted vaults). */
+  telemetryLog?: TelemetryEntry[];
   createdAt: number;
   updatedAt: number;
 }
