@@ -27,11 +27,38 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.6.2',
+    headline: 'Apache 2.0, and local MCP commands stay on this computer',
+    summary:
+      'SillyNexus is now open source under the Apache License 2.0, with a contributing guide. Devices that reach SillyNexus through tailscale serve or another proxy can no longer add stdio MCP commands or build local MCP servers; 0.6.0 treated those requests as local.',
+    status: 'current',
+    highlights: [
+      'Open source under the Apache License 2.0',
+      'Proxied requests (Tailscale, cloudflared) count as remote for MCP',
+      'Remote HTTP MCP servers still work from every device',
+      'SILLYNEXUS_ALLOW_REMOTE_MCP remains the explicit opt-in',
+    ],
+    items: [
+      {
+        category: 'setup',
+        title: 'Open source under the Apache License 2.0',
+        detail: 'SillyNexus is now licensed under the Apache License 2.0 (LICENSE and NOTICE in the repository), with a CONTRIBUTING.md guide. Only the bundled model brand marks keep their own terms (MIT, LobeHub).',
+        tags: ['License'],
+      },
+      {
+        category: 'security',
+        title: 'Local MCP commands are only set up on this computer',
+        detail: 'tailscale serve and cloudflared connect to SillyNexus from 127.0.0.1, so 0.6.0 took every device signed in through them for this computer and let it add stdio MCP commands or build Node.js MCP scripts that run here. Requests carrying the forwarding headers these proxies add now count as remote. Open SillyNexus at localhost on the computer to manage local MCP commands; servers already set up keep working from your other devices.',
+        tags: ['MCP', 'Remote access'],
+      },
+    ],
+  },
+  {
     version: '0.6.1',
     headline: 'Public npm registry for every dependency',
     summary:
       'Installs and updates now download every dependency from the public npm registry with SHA-512 checks, instead of a corporate mirror that 0.6.0 had recorded for the new MCP packages.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'All 196 locked packages resolve to registry.npmjs.org',
       'SHA-512 integrity for every package (was SHA-1 for 105)',

@@ -11,6 +11,7 @@ import {
   clearedCookie,
   fetchSiteOk,
   hostMatches,
+  isDirectLocal,
   isLoopback,
   originMatches,
   readCookie,
@@ -1020,8 +1021,9 @@ export function createApp(opts: AppOptions = {}): Server {
   const auth = opts.passphrase ? 'required' : 'none';
   const credits = createCreditsClient(() => opts.openRouterCreditsOrigin ?? OPENROUTER_CREDITS_ORIGIN, opts.upstreamTimeoutMs ?? 15_000);
   const mcp = new McpManager(opts.dataDir);
-  const isLocalAllowed = (req: IncomingMessage) => !!opts.passphrase || isLoopback(clientIp(req));
-  const isStdioAllowed = (req: IncomingMessage) => isLoopback(clientIp(req)) || (opts.allowRemoteMcpStdio === true && !!opts.passphrase);
+  const isLocalAllowed = (req: IncomingMessage) => !!opts.passphrase || isDirectLocal(req);
+  // Running local commands needs a request made on this computer, not one forwarded by tailscale serve or another proxy.
+  const isStdioAllowed = (req: IncomingMessage) => isDirectLocal(req) || (opts.allowRemoteMcpStdio === true && !!opts.passphrase);
   const server = createHttp((req, res) => {
     void (async () => {
       try {

@@ -1,7 +1,8 @@
 {
   "name": "sillynexus",
   "private": true,
-  "version": "0.6.1",
+  "license": "Apache-2.0",
+  "version": "0.6.2",
   "description": "Local-first story theatre for director/protagonist roleplay with an OpenAI-compatible model.",
   "type": "module",
   "engines": {
