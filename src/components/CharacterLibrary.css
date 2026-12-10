@@ -1,4 +1,4 @@
-/* Global Characters Library & Full-Page Character Editor (Isekai Zero inspired) */
+/* Global Characters Library & Full-Page Character Editor */
 
 .ch-page {
   width: min(1140px, 100%);
@@ -164,7 +164,7 @@
 }
 .ch-card-foot button { flex: 1 1 auto; min-height: 36px; padding: 4px 10px; font-size: 0.8rem; }
 
-/* Full-Page Character Editor (Isekai Zero Create Character style) */
+/* Full-Page Character Editor */
 .ch-editor {
   width: min(920px, 100%);
   margin: 0 auto;

@@ -8,7 +8,7 @@
 
 ## 0.6.1 — public npm registry for every dependency
 
-- **Dependencies download from the public npm registry.** 0.6.0 recorded 90 packages in `package-lock.json` from a corporate npm mirror, so installs and updates depended on a server outside the project. All 196 entries now point to `registry.npmjs.org`. Each file was checked against the hashes npm publishes before the switch; package versions are unchanged.
+- **Dependencies download from the public npm registry.** 0.6.0 recorded 90 packages in `package-lock.json` from a private npm mirror, so installs and updates depended on a server outside the project. All 196 entries now point to `registry.npmjs.org`. Each file was checked against the hashes npm publishes before the switch; package versions are unchanged.
 - **Stronger integrity checks.** Every locked package is verified with SHA-512 (105 were only checked with SHA-1).
 - **Project `.npmrc`** pins the public registry, so a machine with a different global npm registry cannot write a private mirror into the lockfile again.
 - **Parallel browser tests** give each shard its own Playwright compile cache; a shared one could fail with `EPERM` on Windows.

@@ -57,7 +57,7 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
     version: '0.6.1',
     headline: 'Public npm registry for every dependency',
     summary:
-      'Installs and updates now download every dependency from the public npm registry with SHA-512 checks, instead of a corporate mirror that 0.6.0 had recorded for the new MCP packages.',
+      'Installs and updates now download every dependency from the public npm registry with SHA-512 checks, instead of a private mirror that 0.6.0 had recorded for the new MCP packages.',
     status: 'released',
     highlights: [
       'All 196 locked packages resolve to registry.npmjs.org',
@@ -68,7 +68,7 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
       {
         category: 'security',
         title: 'Dependencies download from the public npm registry',
-        detail: '0.6.0 recorded 90 packages from a corporate npm mirror, so installs and updates depended on a server outside the project. Every entry now points to registry.npmjs.org. Each file was checked against the hashes npm publishes before the switch; versions are unchanged.',
+        detail: '0.6.0 recorded 90 packages from a private npm mirror, so installs and updates depended on a server outside the project. Every entry now points to registry.npmjs.org. Each file was checked against the hashes npm publishes before the switch; versions are unchanged.',
         tags: ['Setup', 'Updates'],
       },
       {
