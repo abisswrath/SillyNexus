@@ -37,7 +37,8 @@ const results = await Promise.all(Array.from({ length: shards }, async (_, i) =>
   const log = join(tmpdir(), `sillynexus-shard-${i + 1}-of-${shards}-${process.pid}.log`);
   const code = await run(process.execPath, [cli, 'test', `--shard=${i + 1}/${shards}`, '--reporter=line', ...extra], {
     log,
-    env: { SN_TEST_PORT: String(basePort + i * 2), SN_TEST_PROVIDER_PORT: String(basePort + i * 2 + 1) },
+    // Each shard compiles tests into its own cache; a shared one collides on Windows (EPERM).
+    env: { SN_TEST_PORT: String(basePort + i * 2), SN_TEST_PROVIDER_PORT: String(basePort + i * 2 + 1), PWTEST_CACHE_DIR: join(tmpdir(), `sillynexus-pw-cache-${i + 1}`) },
   });
   console.log(`  shard ${i + 1}/${shards} finished (${code === 0 ? 'ok' : 'failures'}) · ${log}`);
   return { i, code, log };
