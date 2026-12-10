@@ -11,6 +11,8 @@ import {
   readMcpResource,
   requestGenerate,
   requestGenerateImage,
+  requestModelProviders,
+  requestModels,
   saveMcpServer,
   scaffoldMcpServer,
   webBrowseBatch,
@@ -27,6 +29,7 @@ import {
   runArchitectTurn,
   type ArchitectChatItem,
   type ArchitectMediaAddItem,
+  type ArchitectModelChoice,
   type ArchitectMediaSummary,
   type ArchitectPermissions,
   type ArchitectSettingsPatch,
@@ -36,7 +39,11 @@ import {
 import { validateEndpoint } from '../core/endpoint.ts';
 import { fromBase64, sniffImage } from '../core/media.ts';
 import { fmtUsd } from '../core/spend.ts';
-import { Field } from './common.tsx';
+import { Drawer, Field } from './common.tsx';
+import { Markdown } from './Markdown.tsx';
+import { ModelBadge } from './ModelBadge.tsx';
+import { ModelPicker } from './ModelPicker.tsx';
+import { reasoningProfile } from '../core/reasoning.ts';
 import './StoryArchitectPanel.css';
 
 interface PreviewThumb {
@@ -122,14 +129,18 @@ export function StoryArchitectPanel({
 }: StoryArchitectPanelProps) {
   const [sideTab, setSideTab] = useState<SideTab>('draft');
   const [perms, setPerms] = useState<ArchitectPermissions>({ ...DEFAULT_ARCHITECT_PERMISSIONS });
-  const [modelOverride, setModelOverride] = useState('');
-  const [providerOverride, setProviderOverride] = useState('');
+  const [modelChoice, setModelChoice] = useState<ArchitectModelChoice | null>(null);
+  const [pickingModel, setPickingModel] = useState(false);
+  const architectModel = modelChoice?.model || settings.model;
   const [reasoningOverride, setReasoningOverride] = useState('');
   const [chat, setChat] = useState<ArchitectChatItem[]>([]);
   const [history, setHistory] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [liveText, setLiveText] = useState('');
+  const [liveReasoning, setLiveReasoning] = useState('');
+  const [liveTool, setLiveTool] = useState('');
+  const reasoningLogRef = useRef('');
   const [liveTraces, setLiveTraces] = useState<ArchitectToolTrace[]>([]);
   const [undoStack, setUndoStack] = useState<StudioDraft[]>([]);
   const [totalCost, setTotalCost] = useState(0);
@@ -215,7 +226,7 @@ export function StoryArchitectPanel({
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [chat.length, liveTraces.length, liveText]);
+  }, [chat.length, liveTraces.length, liveText, liveReasoning]);
 
   const askLocalPassword = (id: string, title: string, error?: string): Promise<string | null> =>
     enqueuePrompt(() => new Promise((resolve) => {
@@ -274,6 +285,9 @@ export function StoryArchitectPanel({
     setChat((c) => [...c, { id: `u-${Date.now()}`, role: 'user', text, at: Date.now() }]);
     setBusy(true);
     setLiveText('');
+    setLiveReasoning('');
+    setLiveTool('');
+    reasoningLogRef.current = '';
     setLiveTraces([]);
     const ac = new AbortController();
     abortRef.current = ac;
@@ -281,8 +295,7 @@ export function StoryArchitectPanel({
     const res = await runArchitectTurn(text, history, {
       settings,
       endpoint: ep.url,
-      modelOverride: modelOverride.trim() || undefined,
-      providerOverride: providerOverride.trim() || undefined,
+      modelChoice: modelChoice ?? undefined,
       reasoningOverride: reasoningOverride.trim() || undefined,
       permissions: perms,
       mcpImageCache: mcpImageCacheRef.current,
@@ -351,13 +364,28 @@ export function StoryArchitectPanel({
         }
       },
       onTrace: (trace) => setLiveTraces((cur) => [...cur, trace]),
-      onRoundStart: () => setLiveText(''),
-      onStreamDelta: (d) => { if (d.content) setLiveText((cur) => cur + d.content); },
+      onRoundStart: () => {
+        // A new round starts a new paragraph of thinking; earlier rounds stay in the log.
+        if (reasoningLogRef.current && !reasoningLogRef.current.endsWith('\n\n')) reasoningLogRef.current += '\n\n';
+        setLiveText('');
+        setLiveTool('');
+      },
+      onStreamDelta: (d) => {
+        if (d.reasoning) {
+          reasoningLogRef.current += d.reasoning;
+          setLiveReasoning(reasoningLogRef.current);
+        }
+        if (d.content) setLiveText((cur) => cur + d.content);
+        if (d.tool) setLiveTool(d.tool.name);
+      },
     }, ac.signal);
 
     setBusy(false);
     setLiveText('');
+    setLiveReasoning('');
+    setLiveTool('');
     setLiveTraces([]);
+    const thoughts = reasoningLogRef.current.trim();
 
     if (JSON.stringify(snapshotBefore) !== JSON.stringify(draftRef.current)) {
       setUndoStack((s) => [...s.slice(-9), snapshotBefore]);
@@ -372,7 +400,7 @@ export function StoryArchitectPanel({
         id: `a-${Date.now()}`,
         role: 'assistant',
         text: res.reply,
-        reasoning: res.reasoning,
+        reasoning: thoughts || res.reasoning,
         traces: res.traces,
         stats: res.stats,
         at: Date.now(),
@@ -384,6 +412,7 @@ export function StoryArchitectPanel({
         id: `a-${Date.now()}`,
         role: 'assistant',
         text: '',
+        ...(thoughts ? { reasoning: thoughts } : {}),
         traces: res.traces,
         stats: res.stats,
         error: res.aborted ? 'Stopped.' : res.message,
@@ -533,26 +562,18 @@ export function StoryArchitectPanel({
         </div>
 
         <div className="arch-meta-bar">
-          <input
-            className="arch-model-input"
-            value={modelOverride}
-            onChange={(e) => setModelOverride(e.target.value)}
-            placeholder={`Model: ${settings.model || 'default'} (override)`}
-            aria-label="Architect model override"
-            title="Optional cheaper/faster model ID for Story Architect turns (e.g. z-ai/glm-5.3-flash-uncensored). Leave blank to use your default model."
-          />
-          <input
-            className="arch-model-input"
-            style={{ width: 120 }}
-            value={providerOverride}
-            onChange={(e) => setProviderOverride(e.target.value)}
-            placeholder="Provider (auto)"
-            aria-label="Architect provider override"
-            title="Optional upstream provider ID when using a model override (e.g. entrim, deepinfra)."
-          />
+          <button type="button" className="arch-model-card" onClick={() => setPickingModel(true)} disabled={busy}
+            title="Choose the model for Story Architect turns, with the same browser as narration. Leave it on your default model to use it here too.">
+            <ModelBadge small id={architectModel} />
+            <span><strong>{architectModel || 'No model selected'}</strong><span>{modelChoice ? `Architect model${modelChoice.provider ? ` · ${modelChoice.provider.name}` : ''}` : 'Default model · choose the Architect model'}</span></span>
+            <span aria-hidden="true">›</span>
+          </button>
+          {modelChoice && (
+            <button type="button" className="ghost small-btn" disabled={busy} onClick={() => setModelChoice(null)}>Use default model</button>
+          )}
           <select
             className="arch-model-input"
-            style={{ width: 112 }}
+            style={{ width: 168 }}
             value={reasoningOverride}
             onChange={(e) => setReasoningOverride(e.target.value)}
             aria-label="Architect reasoning effort"
@@ -614,27 +635,12 @@ export function StoryArchitectPanel({
 
             {chat.map((m) => (
               <div key={m.id} className={`arch-msg ${m.role}`}>
-                {m.traces && m.traces.length > 0 && (
-                  <div className="arch-traces">
-                    {m.traces.map((tr) => (
-                      <div key={tr.id} className={`arch-trace-item ${tr.ok ? 'ok' : 'fail'}`}>
-                        <span className="arch-trace-dot">{tr.ok ? '●' : '✕'}</span>
-                        <span className="arch-trace-tool">{tr.tool}</span>
-                        {tr.batchedCount > 1 && <span className="arch-trace-badge">×{tr.batchedCount} batch</span>}
-                        <span>{tr.summary}</span>
-                        <span className="hint">{tr.ms}ms</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {m.text && <div>{m.text}</div>}
+                {m.reasoning && <ReasoningDisclosure text={m.reasoning} />}
+                {m.traces && m.traces.length > 0 && <TraceList traces={m.traces} timed />}
+                {m.text && (m.role === 'assistant'
+                  ? <div className="prose arch-md"><Markdown text={m.text} /></div>
+                  : <div className="arch-user-text">{m.text}</div>)}
                 {m.error && <div className="arch-msg-err" role="alert">{m.error}</div>}
-                {m.reasoning && (
-                  <details style={{ marginTop: 6 }}>
-                    <summary className="hint">Reasoning</summary>
-                    <div className="arch-readable" style={{ marginTop: 4 }}>{m.reasoning}</div>
-                  </details>
-                )}
                 {m.stats && m.stats.rounds > 0 && (
                   <div className="arch-msg-stats">
                     {m.stats.rounds} round{m.stats.rounds === 1 ? '' : 's'}
@@ -647,20 +653,12 @@ export function StoryArchitectPanel({
             ))}
 
             {busy && (
-              <div className="arch-msg assistant">
-                {liveTraces.length > 0 && (
-                  <div className="arch-traces">
-                    {liveTraces.map((tr) => (
-                      <div key={tr.id} className={`arch-trace-item ${tr.ok ? 'ok' : 'fail'}`}>
-                        <span className="arch-trace-dot">{tr.ok ? '●' : '✕'}</span>
-                        <span className="arch-trace-tool">{tr.tool}</span>
-                        {tr.batchedCount > 1 && <span className="arch-trace-badge">×{tr.batchedCount} batch</span>}
-                        <span>{tr.summary}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                <div>{liveText || 'Thinking & executing batch tools…'}</div>
+              <div className="arch-msg assistant" aria-live="polite" aria-busy="true">
+                {liveReasoning && <ReasoningDisclosure text={liveReasoning} live={!liveText} />}
+                {liveTraces.length > 0 && <TraceList traces={liveTraces} />}
+                {liveText
+                  ? <div className="prose arch-md"><Markdown text={liveText} partial /></div>
+                  : <div className="arch-live-status" role="status"><span className="arch-live-dot" aria-hidden="true" />{liveTool ? `Calling ${liveTool}…` : liveReasoning ? 'Thinking…' : 'Waiting for the model…'}</div>}
               </div>
             )}
             <div ref={chatEndRef} />
@@ -690,6 +688,28 @@ export function StoryArchitectPanel({
               </div>
             </div>
           </form>
+          {pickingModel && (
+            <Drawer title="Story Architect model" catalogue onClose={() => setPickingModel(false)}>
+              <ModelPicker
+                key={settings.baseUrl}
+                endpoint={settings.baseUrl}
+                selected={architectModel}
+                provider={modelChoice ? modelChoice.provider ?? null : settings.provider}
+                load={(signal) => requestModels(settings.baseUrl, apiKey, signal)}
+                loadProviders={(id, signal) => requestModelProviders(settings.baseUrl, id, signal, apiKey)}
+                onSelect={(id, model, provider) => {
+                  // Keep the default model's own route and reasoning when it is picked again, like narration does.
+                  setModelChoice(id === settings.model && !provider && !modelChoice ? null : {
+                    model: id,
+                    ...(provider ? { provider } : {}),
+                    ...(id === settings.model && settings.reasoning ? { reasoning: settings.reasoning } : model ? { reasoning: reasoningProfile(model, settings.baseUrl) } : {}),
+                  });
+                  setPickingModel(false);
+                }}
+                onClose={() => setPickingModel(false)}
+              />
+            </Drawer>
+          )}
         </section>
 
         {/* RIGHT: Live Draft + Internal Browser + MCP Hub */}
@@ -1134,6 +1154,35 @@ export function StoryArchitectPanel({
           </form>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Reasoning above a reply, folded like the narrator's. While the model is still thinking it shows the live word count. */
+function ReasoningDisclosure({ text, live = false }: { text: string; live?: boolean }) {
+  const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+  return (
+    <details className="turn-disclosure reasoning arch-reasoning">
+      <summary>
+        <span aria-hidden="true">✧</span> {live ? 'Thinking' : 'Reasoning'} <span className="muted">· {words.toLocaleString('en-US')} words</span>
+      </summary>
+      <div className="reasoning-body">{text}</div>
+    </details>
+  );
+}
+
+function TraceList({ traces, timed = false }: { traces: ArchitectToolTrace[]; timed?: boolean }) {
+  return (
+    <div className="arch-traces">
+      {traces.map((tr) => (
+        <div key={tr.id} className={`arch-trace-item ${tr.ok ? 'ok' : 'fail'}`}>
+          <span className="arch-trace-dot">{tr.ok ? '●' : '✕'}</span>
+          <span className="arch-trace-tool">{tr.tool}</span>
+          {tr.batchedCount > 1 && <span className="arch-trace-badge">×{tr.batchedCount} batch</span>}
+          <span>{tr.summary}</span>
+          {timed && <span className="hint">{tr.ms}ms</span>}
+        </div>
+      ))}
     </div>
   );
 }
