@@ -27,11 +27,49 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.6.1',
+    headline: 'Public npm registry for every dependency',
+    summary:
+      'Installs and updates now download every dependency from the public npm registry with SHA-512 checks, instead of a corporate mirror that 0.6.0 had recorded for the new MCP packages.',
+    status: 'current',
+    highlights: [
+      'All 196 locked packages resolve to registry.npmjs.org',
+      'SHA-512 integrity for every package (was SHA-1 for 105)',
+      'Project .npmrc pins the public registry',
+    ],
+    items: [
+      {
+        category: 'security',
+        title: 'Dependencies download from the public npm registry',
+        detail: '0.6.0 recorded 90 packages from a corporate npm mirror, so installs and updates depended on a server outside the project. Every entry now points to registry.npmjs.org. Each file was checked against the hashes npm publishes before the switch; versions are unchanged.',
+        tags: ['Setup', 'Updates'],
+      },
+      {
+        category: 'security',
+        title: 'Stronger package integrity checks',
+        detail: 'Every locked package is now verified with SHA-512. 105 packages were only checked with SHA-1 before.',
+        tags: ['Setup'],
+      },
+      {
+        category: 'setup',
+        title: 'Project .npmrc pins the public registry',
+        detail: 'npm uses registry.npmjs.org in this project even on a machine whose global npm points elsewhere, so the lockfile cannot pick up a private mirror again.',
+        tags: ['Setup'],
+      },
+      {
+        category: 'setup',
+        title: 'Parallel browser tests no longer collide on Windows',
+        detail: 'Each shard of npm run test:browser:parallel compiles tests into its own cache. A shared cache could fail with EPERM and make a whole shard fail at once.',
+        tags: ['Tests'],
+      },
+    ],
+  },
+  {
     version: '0.6.0',
     headline: 'Story Architect Agent, MCP Hub, Internal Browser & Ordered Workspace',
     summary:
       'Adds a batch-optimized AI Story Architect with MCP server integration (including autonomous local MCP scaffolding) and an internal SSRF-safe web browser, reorganizes Home into dedicated top-level pages (reserving sidebars strictly for active gameplay), and ships 7 live-play fixes plus 27 exhaustive audit fixes.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'AI Story Architect Agent with live draft patching & prompt-cache preservation',
       'MCP Hub (stdio + Streamable HTTP) + Local MCP Server Builder',
