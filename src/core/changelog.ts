@@ -27,11 +27,44 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.7.0',
+    headline: 'A Story Architect you can watch think',
+    summary:
+      'The Story Architect streams its replies and reasoning live, shows the reasoning folded above each reply, renders real Markdown, and picks its model with the same browser as narration.',
+    status: 'current',
+    highlights: [
+      'Replies and reasoning stream live',
+      'Reasoning folds above each reply',
+      'Choose the Architect model with the model browser',
+      'Replies render real Markdown',
+    ],
+    items: [
+      {
+        category: 'feature',
+        title: 'Live replies and reasoning',
+        detail: 'The Story Architect streams its answer and its reasoning as the model writes them. While it thinks or calls a tool, a status line says so. The reasoning then folds above the reply with a word count, like narration, and keeps every round of a turn that used tools.',
+        tags: ['Story Architect'],
+      },
+      {
+        category: 'feature',
+        title: 'Choose the Architect model with the model browser',
+        detail: 'The free-text model and provider fields are replaced by the same model browser narration uses, with filters, favorites and provider routes. Use default model goes back to the model in Settings.',
+        tags: ['Story Architect', 'Models'],
+      },
+      {
+        category: 'improvement',
+        title: 'Replies render Markdown',
+        detail: 'Architect replies show headings, lists, bold, italics and chips like the reader, instead of the raw ** and # marks.',
+        tags: ['Story Architect'],
+      },
+    ],
+  },
+  {
     version: '0.6.2',
     headline: 'Local MCP commands stay on this computer',
     summary:
       'Devices that reach SillyNexus through tailscale serve or another proxy can no longer add stdio MCP commands or build local MCP servers; 0.6.0 treated those requests as local. The repository also has a new contributing guide.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Proxied requests (Tailscale, cloudflared) count as remote for MCP',
       'Remote HTTP MCP servers still work from every device',

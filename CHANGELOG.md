@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0 — a Story Architect you can watch think
+
+- **Live replies.** The Story Architect streams its answer as it writes it. While the model thinks or calls a tool, a status line says so ("Thinking…", "Calling web_search…") instead of a fixed "Thinking & executing batch tools…".
+- **Reasoning above the reply.** The model's reasoning streams live and then folds above its reply, with a word count, like narration. Turns that call tools keep the reasoning from every round, not only the last one.
+- **Choose the Architect model with the model browser.** The free-text model and provider fields are replaced by the same browser narration uses, with filters, favorites and provider routes. **Use default model** goes back to the model in Settings.
+- **Real Markdown.** Architect replies render headings, lists, bold, italics and chips like the reader, instead of showing `**` and `#` as text.
+
 ## 0.6.2 — local MCP commands stay on this computer
 
 - **New `CONTRIBUTING.md`** with the project's principles, setup, checks, code guidelines and how to report bugs and security issues.

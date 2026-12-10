@@ -62,6 +62,26 @@
   padding: 5px 9px;
 }
 
+/* The Architect model, chosen with the same model browser as narration. */
+.arch-model-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(360px, 100%);
+  min-height: 40px;
+  padding: 5px 12px 5px 6px;
+  border: 1px solid #bb75cf;
+  border-radius: 10px;
+  background: #1a102c;
+  color: var(--paper);
+  text-align: left;
+}
+.arch-model-card:hover:not(:disabled) { background: #2e1d40; border-color: #eaa0df; }
+.arch-model-card > span:not([aria-hidden]) { flex: 1; min-width: 0; }
+.arch-model-card strong { display: block; font-size: 0.8rem; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.arch-model-card span > span { display: block; font-size: 0.7rem; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.arch-model-card > span[aria-hidden] { color: var(--dim); }
+
 .arch-meter {
   font-size: 0.78rem;
   color: var(--amber2);
@@ -188,9 +208,27 @@
   border: 1px solid var(--line);
   line-height: 1.5;
   font-size: 0.9rem;
-  white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
+
+.arch-user-text { white-space: pre-wrap; }
+
+/* Replies use the reader's Markdown, sized for the chat column. */
+.arch-md.prose { max-width: none; font: 400 0.92rem/1.62 var(--sans); }
+.arch-md.prose p:last-child,
+.arch-md.prose .md-list:last-child { margin-bottom: 0; }
+.arch-md.prose .md-h { margin: 1em 0 0.45em; }
+.arch-md.prose .md-h:first-child { margin-top: 0; }
+.arch-md.prose .md-list { margin-bottom: 0.8em; }
+.arch-md.prose .md-panel { margin: 0.8em 0; }
+
+.arch-msg .arch-reasoning { margin: 0 0 8px; }
+.arch-msg .arch-reasoning .reasoning-body { max-height: 32vh; font-size: 0.82rem; }
+
+.arch-live-status { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 0.84rem; }
+.arch-live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); animation: arch-pulse 1.2s ease-in-out infinite; }
+@keyframes arch-pulse { 0%, 100% { opacity: 0.3; transform: scale(0.8); } 50% { opacity: 1; transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { .arch-live-dot { animation: none; } }
 
 .arch-msg.user {
   align-self: flex-end;

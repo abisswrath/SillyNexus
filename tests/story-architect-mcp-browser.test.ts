@@ -514,7 +514,7 @@ describe('Story Architect agent batch engine, vault peekStory & cache stability'
     expect(calledServerId).toBe('srv_real_id');
 
     // 5. Changelog filtering finds security, highlight, and version entries cleanly
-    expect(CHANGELOG_RELEASES[0]?.version).toBe('0.6.2');
+    expect(CHANGELOG_RELEASES[0]?.version).toBe('0.7.0');
     const secOnly = filterChangelog(CHANGELOG_RELEASES, '', 'security');
     expect(secOnly.length).toBeGreaterThanOrEqual(2);
     expect(secOnly.every((r) => r.items.every((i) => i.category === 'security'))).toBe(true);

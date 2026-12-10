@@ -9,6 +9,8 @@ import type {
   Mechanics,
   PlayStyle,
   PresentationSettings,
+  ProviderChoice,
+  ReasoningPreference,
   Scenery,
   SceneTime,
   Settings,
@@ -112,9 +114,18 @@ export interface ArchitectSettingsPatch {
   presentation?: Partial<PresentationSettings>;
 }
 
+/** A model chosen for the Architect in the shared model browser, with its route and reasoning profile. */
+export interface ArchitectModelChoice {
+  model: string;
+  provider?: ProviderChoice;
+  reasoning?: ReasoningPreference;
+}
+
 export interface ArchitectDeps {
   settings: Settings;
   endpoint: string;
+  /** The model picked in the model browser; it takes precedence over modelOverride. */
+  modelChoice?: ArchitectModelChoice;
   modelOverride?: string;
   /** Optional provider ID (e.g. "entrim", "deepinfra") when using modelOverride. */
   providerOverride?: string;
@@ -845,7 +856,8 @@ export async function runArchitectTurn(
   deps: ArchitectDeps,
   signal: AbortSignal,
 ): Promise<ArchitectTurnResult | ArchitectTurnError> {
-  const model = (deps.modelOverride?.trim() || deps.settings.model.trim());
+  const chosen = deps.modelChoice?.model.trim() ? deps.modelChoice : undefined;
+  const model = (chosen?.model.trim() || deps.modelOverride?.trim() || deps.settings.model.trim());
   if (!model) {
     return {
       ok: false,
@@ -858,7 +870,9 @@ export async function runArchitectTurn(
 
   const mcpServers = deps.getMcpServers();
   const tools = buildArchitectTools(deps.permissions, mcpServers);
-  const effectiveProvider = deps.providerOverride?.trim()
+  const effectiveProvider = chosen
+    ? chosen.provider
+    : deps.providerOverride?.trim()
     ? providerChoice(deps.providerOverride.trim(), deps.providerOverride.trim(), model, deps.endpoint)
     : deps.modelOverride?.trim() ? undefined : deps.settings.provider;
   const effectiveReasoning = deps.reasoningOverride?.trim()
@@ -867,6 +881,7 @@ export async function runArchitectTurn(
       : isReasoningEffort(deps.reasoningOverride.trim())
         ? { mode: 'on' as const, effort: deps.reasoningOverride.trim() as 'low' | 'medium' | 'high' | 'max', model, endpoint: deps.endpoint, supported: true, efforts: ['low', 'medium', 'high', 'max'] as const }
         : undefined)
+    : chosen ? chosen.reasoning
     : deps.modelOverride?.trim() ? undefined : deps.settings.reasoning;
   const routing = providerParameter(effectiveProvider, model, deps.endpoint, tools);
   const reasoning = reasoningParameters(effectiveReasoning ? { ...effectiveReasoning, efforts: effectiveReasoning.efforts ? [...effectiveReasoning.efforts] : null } : undefined, model, deps.endpoint);
