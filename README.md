@@ -1,21 +1,35 @@
-﻿# SillyNexus
+# SillyNexus
 
-A local AI roleplay app for one player. Write what your character does, or what should happen next, and an AI narrator continues the story. Play the way you like: direct the scene, write your own character's posts while the AI plays the world, issue text-adventure commands or co-write a novel, in first, second or third person.
+**Interactive fiction with an AI narrator, on your own PC.** You say what your character does; the narrator answers with the world, the cast and the next scene, with backgrounds and character art beside the text. Your stories stay on your computer, every prompt is yours to read and edit, and every reply shows what it cost.
 
-![The reader: narration on the left, the scene on the right, the composer at the bottom](docs/images/reader.jpg)
+[![Latest release](https://img.shields.io/github/v/release/abisswrath/SillyNexus?label=release)](https://github.com/abisswrath/SillyNexus/releases/latest)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
-- **Runs on your own PC.** The app is a small local server plus a web page. Your stories never leave your computer except as the text sent to the AI provider you choose.
-- **Bring your own AI.** Works with [NanoGPT](https://nano-gpt.com), [OpenRouter](https://openrouter.ai), a model on your own PC (Ollama, LM Studio, KoboldCpp, llama.cpp…) or any OpenAI-compatible API. The first start walks you through connecting it. You pay the provider directly; the app shows the cost of every reply when the provider reports it.
-- **Your play style.** Presets for director play, classic roleplay, text adventures, co-written novels and first person, or fine-tune perspective, tense, who writes your character and reply length, per story.
-- **Updates itself.** The app tells you when a new release is out and installs it with one click.
-- **Stories are encrypted — with optional Master Vault.** Each story has its own independent Argon2id + AES-256-GCM encryption; enable the optional **Master Vault** to unlock your entire library with one master password while keeping every story and keyring encrypted at rest and during sync.
-- **Integrated Story Studio.** Launch from 0-token starter blueprints or draft a complete story (premise, cast, keyword lorebook, selectable openings, art prompts and optional on-demand BYOK artwork) with your configured AI.
-- **Scenes with art & Theater VN mode.** Keep the clean one-background, one-foreground stage in classic Reader mode or switch to **Theater VN** mode with glassmorphic narration, atmospheric lighting, Focus header and full-screen scene preview.
-- **Everything is editable — including Custom Functions.** Narrator prompts, reminders, cast, keyword-triggered lorebook (codex), character sheets, dice, and a declarative **Custom Functions & Tables** creator (standalone tables, character-attached tables and text blocks, opt-in with zero cost when disabled). **Inspect request** shows exactly what is sent.
-- **Shareable story packages.** Import and export `.zip` stories with their images.
-- **Use it from your phone** (optional): turn it on in Settings and scan a QR code, at home over Wi‑Fi or anywhere through Tailscale.
+![A story in the reader: narration on the left, the current scene with a character on the right, the composer at the bottom](docs/images/reader.jpg)
 
-The interface is in English.
+## Why SillyNexus
+
+- **Scene-first storytelling.** Stories are scenes, not chat logs. Each one has a background, the character on stage, a time of day and a cast, and the reader shows them next to the prose. Switch to **Theater** mode for a visual-novel layout, or open the full scene on its own.
+- **Play your way.** Direct the scene, write your own character's lines while the AI plays everyone else, type text-adventure commands or co-write a novel. Pick first, second or third person, past or present tense, and how long each reply should be, per story.
+- **Nothing hidden.** Narrator prompts, reminders, the cast, the lorebook (codex) and the play rules are all plain text you can edit. **Inspect request** shows each request exactly as it was sent to the AI.
+- **Cost you can see.** Context size, cache use and the price of each reply and session sit in the header, straight from the provider. When the provider does not report something, the app says so instead of guessing.
+- **Private by default.** The app is a small server on your PC. Stories are encrypted with Argon2id + AES-256-GCM, each with its own password, or all together under an optional **Master Vault**. Only the text of the open story goes to the AI you chose.
+- **Any AI you like.** [NanoGPT](https://nano-gpt.com), [OpenRouter](https://openrouter.ai), a model on your own PC (Ollama, LM Studio, KoboldCpp, llama.cpp…) or any OpenAI-compatible API. You pay the provider directly, or nothing at all with a local model.
+
+![The library: three stories with their covers, a Continue reading card and the Story Studio button](docs/images/library.jpg)
+
+## What's inside
+
+- **Story Studio:** start from free, ready-made blueprints, or let your AI draft a complete story with premise, cast, keyword lorebook, several openings and art prompts.
+- **Story packages:** import and export stories as `.zip` files with all their images. In the library, **Writing resources → Write a story with another AI** gives any AI chat the guide, the schema and an example, so it can write a story you import in one step.
+- **Character sheets, dice and Custom Functions:** optional sheets, dice rolls with targets and a creator for your own tables and text blocks. They cost nothing when they are off.
+- **A model browser:** search models by price, context size, reasoning and creator, keep favorites and compare providers.
+- **Updates itself:** the app tells you when a release is out and installs it with one click.
+- **On your phone, too:** turn on remote access in Settings and scan a QR code, at home over Wi‑Fi or anywhere through Tailscale. The reader is built for phones, with the scene one tap away.
+
+<p align="center"><img src="docs/images/phone.jpg" width="560" alt="The same story on a phone: the narration with the scene behind it, and the scene opened full screen"></p>
+
+The interface is in English. The screenshots show a demo story; its art is not bundled with the app.
 
 ## Quick start (Windows)
 
