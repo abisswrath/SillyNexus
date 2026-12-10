@@ -14,7 +14,7 @@ import type { SpendRequest } from './spend.ts';
 import { formatPerM } from './models.ts';
 import type { ModelDescriptor } from './models.ts';
 
-export const SUMMARY_TIMEOUT_MS = 120_000;
+export const SUMMARY_TIMEOUT_MS = 300_000;
 
 /** Half-open turn range [from, to), zero-based like Chapter.fromTurn/toTurn. */
 export interface Block { from: number; to: number }
@@ -105,6 +105,7 @@ export function buildChapterRequest(story: Story, block: Block, previousChapter:
     toTurn: String(block.to),
     maxWords: String(maxWordsFor(m)),
     previousChapter: previous || '(none)',
+    language: story.play?.language?.trim() || 'English',
     turns: [summaryTurnsText(story, block.from, block.to), evidence?.narrationConflicts].filter(Boolean).join('\n\n'),
   });
   const body: ChatBody = { model, messages: [{ role: 'user', content }], ...reasoning.params, ...routing.params };

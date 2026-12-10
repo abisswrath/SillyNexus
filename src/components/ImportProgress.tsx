@@ -114,6 +114,9 @@ export function importMessage(r: ImportedVaults): string {
   if (o.some((x) => x.upload === 'warning')) {
     return `${head}; the server upload did not finish${o.find((x) => x.message)?.message ? ` (${o.find((x) => x.message)?.message})` : ''}. The ${n === 1 ? 'story is' : 'stories are'} safe on this device.`;
   }
+  if (o.length > 0 && o.every((x) => x.upload === 'local-only')) {
+    return `${head}; stored locally in this browser only (not encrypted and not synced to the server).`;
+  }
   if (o.length > 0 && o.every((x) => x.upload === 'signed-out')) return `${head}; not signed in, so it will sync when you sign in.`;
   if (o.length > 0) return `${head}; synced to the server.`;
   return `Imported ${n} stor${n === 1 ? 'y' : 'ies'}.`;

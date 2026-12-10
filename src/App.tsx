@@ -18,12 +18,16 @@ import { canUndo, runTurn, undoLast } from './core/runTurn.ts';
 import type { LiveFunctionActivity, RunOptions, RunRequest, RunResult, Transport } from './core/runTurn.ts';
 import { applySpend, emptySession, fmtUsd, ledgerTotal, sessionAdd, usdOf } from './core/spend.ts';
 import type { SessionSpend, SpendKind, SpendRequest } from './core/spend.ts';
-import { setMediaSink } from './core/media.ts';
+import { setMediaSink, fromBase64 } from './core/media.ts';
 import type { MediaSink } from './core/media.ts';
 import { createVaultController } from './core/vaultController.ts';
 import { generateStorySecret, masterVault } from './core/masterVault.ts';
 import { characterLibrary } from './core/characterLibrary.ts';
 import { createLabController } from './core/labController.ts';
+import { createLocalStoryController } from './core/localStories.ts';
+import { appendTelemetryEntry, buildTelemetryEntry, telemetryOf } from './core/telemetryLog.ts';
+import type { VaultMediaItem } from './core/vaultEnvelope.ts';
+import type { ProtectionMode } from './components/ProtectionChoice.tsx';
 import { actionEvent, changedKeys, commitEvent, errorEvent, LAB_BADGE_TIP, LAB_STALE_NOTE, roundEvents, turnStartEvent } from './core/labTypes.ts';
 import type { VaultEntry, VaultResult, VaultSnapshot } from './core/vaultTypes.ts';
 import * as api from './api.ts';
@@ -52,14 +56,15 @@ import { StoriesPanel } from './components/StoriesPanel.tsx';
 import { UpdateNotice, UpdatesCard, useReleaseCheck } from './components/Updates.tsx';
 import { UpdateBanner, useAppUpdate } from './components/UpdateBanner.tsx';
 import type { LastSent } from './components/InspectorPanel.tsx';
-import { HomeModels } from './components/HomeModels.tsx';
 import { reasoningProfile } from './core/reasoning.ts';
 import { useReadingScroll } from './components/useReadingScroll.ts';
-import { CharacterLibraryPage, CodexPanel, ConnectWizard, GalleryPanel, InspectorPanel, MemoryPanel, ModelPicker, PromptsPanel, SettingsPanel, SheetsPanel, StorySettings, StoryStudio, StorylineCreator, preloadPanels } from './components/lazyPanels.ts';
+import type { ArchitectSettingsPatch, ArchitectStoryCatalogItem } from './core/storyArchitect.ts';
+import type { SettingsSection } from './components/SettingsPanel.tsx';
+import { ChangelogPage, CharacterLibraryPage, CodexPanel, ConnectWizard, GalleryPanel, HomeModels, InspectorPanel, MemoryPanel, ModelPicker, PromptsPanel, SettingsPanel, SheetsPanel, StorySettings, StoryStudio, StorylineCreator, preloadPanels } from './components/lazyPanels.ts';
 import { Icon } from './components/icons.tsx';
 
 type Panel = 'menu' | 'models' | 'visuals' | 'cast' | 'gallery' | 'prompts' | 'codex' | 'memory' | 'inspector' | 'settings' | 'stories' | 'sheets' | 'studio';
-type HomeTab = 'library' | 'characters' | 'create' | 'models';
+type HomeTab = 'library' | 'characters' | 'create' | 'models' | 'settings' | 'changelog';
 interface PendingReply { index: number; turn: Turn; storyId: string; key: string; streaming: boolean; round?: number; activity?: LiveFunctionActivity }
 
 function blankStory(title: string, premise: string, opening: string, media: boolean, endpoint?: string, style: PlayStyle = DEFAULT_PLAY_STYLE, protagonist = ''): Story {
@@ -125,6 +130,8 @@ const labCtl = createLabController({
   getStory: api.getLabStory, putStory: api.putLabStory, putMedia: api.putLabMedia,
   mediaUrl: api.labMediaUrl, log: (id, events) => api.postLabLog(id, 'ui', events),
 });
+/** Optional unencrypted local stories stored strictly in this browser. */
+const localCtl = createLocalStoryController();
 /** Installed before anything renders: no image is ever written to, or read from, the legacy plaintext store. */
 const closedSink: MediaSink = { put: async () => ({ ok: false, reason: 'Unlock a story before adding images.' }), url: () => null };
 setMediaSink(closedSink);
@@ -139,10 +146,14 @@ export default function App() {
   const labSnap = useSyncExternalStore(labCtl.subscribe, labCtl.getSnapshot);
   const labRef = useRef(labSnap);
   labRef.current = labSnap;
+  const localSnap = useSyncExternalStore(localCtl.subscribe, localCtl.getSnapshot);
+  const localRef = useRef(localSnap);
+  localRef.current = localSnap;
   const labOpen = labSnap.open !== null;
-  /** The store behind the open story: the lab when a lab story is open, otherwise the protected library. */
-  const store = () => (labRef.current.open ? labCtl : controller);
-  const openNow = () => labRef.current.open ?? snapRef.current.open;
+  const localOpen = localSnap.open !== null;
+  /** The store behind the open story: lab, optional local unencrypted, or the encrypted vault. */
+  const store = () => (labRef.current.open ? labCtl : localRef.current.open ? localCtl : controller);
+  const openNow = () => labRef.current.open ?? localRef.current.open ?? snapRef.current.open;
   /** Records events in the open lab story's log; a no-op for protected stories. */
   const labNote = (...events: Parameters<typeof labCtl.note>[0][]) => {
     if (labRef.current.open) for (const e of events) labCtl.note(e);
@@ -199,6 +210,7 @@ export default function App() {
     abortRef.current?.abort();
     masterVault.lock();
     if (labRef.current.open) await labCtl.close();
+    if (localRef.current.open) await localCtl.close();
     const until = Date.now() + 10_000;
     while (controller.getSnapshot().busy && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
     if (!controller.getSnapshot().open) return;
@@ -219,6 +231,7 @@ export default function App() {
       void dropOpenStory('You were signed out');
     });
     void controller.start();
+    void localCtl.start();
     void refreshHealth();
     preloadPanels();
     return () => setUnauthorizedHandler(null);
@@ -228,11 +241,11 @@ export default function App() {
     const signedIn = () => snapRef.current.remote === 'on' || snapRef.current.remote === 'offline';
     const visibility = () => {
       // leaving the tab: store the open story, then upload any change still waiting for its automatic sync
-      if (document.visibilityState === 'hidden') { void controller.flush().then(() => controller.syncPending()); void labCtl.flush(); void labCtl.flushLog(); }
+      if (document.visibilityState === 'hidden') { void controller.flush().then(() => controller.syncPending()); void localCtl.flush(); void labCtl.flush(); void labCtl.flushLog(); }
       else if (labRef.current.open) void labCtl.check();
       else if (signedIn()) { void controller.sync(); void masterVault.sync(); }
     };
-    const hide = () => void controller.flush();
+    const hide = () => { void controller.flush(); void localCtl.flush(); };
     const online = () => { if (signedIn()) { void controller.sync(); void masterVault.sync(); } };
     document.addEventListener('visibilitychange', visibility);
     window.addEventListener('pagehide', hide);
@@ -259,6 +272,14 @@ export default function App() {
   const { state: orBalance, refresh: refreshOrBalance, afterSpend: orAfterSpend } = useOpenRouterBalance(orBalanceOn, mgmtRevision);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [homeTab, setHomeTab] = useState<HomeTab>('library');
+  const [creatorMounted, setCreatorMounted] = useState(false);
+  const [creatorResetKey, setCreatorResetKey] = useState(0);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('connection');
+  const openHomeTab = (next: HomeTab, section?: SettingsSection) => {
+    if (next === 'create') setCreatorMounted(true);
+    if (next === 'settings' && section) setSettingsSection(section);
+    setHomeTab(next);
+  };
   const [session, setSession] = useState<SessionSpend>(emptySession);
   const [sceneMode, setSceneMode] = useState(false);
   // Hiding the narration (display: none) resets its scroll position; keep it across scene mode.
@@ -287,7 +308,7 @@ export default function App() {
   const composerRef = useRef<ComposerHandle>(null);
   const toast = useToasts();
 
-  const open = labSnap.open ?? snap.open;
+  const open = labSnap.open ?? localSnap.open ?? snap.open;
   const epoch = open?.epoch ?? -1;
   const story = open?.story ?? NO_STORY;
   const sheetsOn = mechanicsOn(story);
@@ -410,8 +431,9 @@ export default function App() {
     };
   }, []);
 
-  const setSettings = useCallback((s: Settings) => {
+  const setSettings = useCallback((nextOrFn: Settings | ((prev: Settings) => Settings)) => {
     setSettingsState((prev) => {
+      const s = typeof nextOrFn === 'function' ? nextOrFn(prev) : nextOrFn;
       const keys = changedKeys(prev, s).filter((k) => k !== 'apiKey');
       if (keys.length && labRef.current.open) labCtl.note(actionEvent('settings', { changed: Object.fromEntries(keys.map((k) => [k, (s as unknown as Record<string, unknown>)[k]])) }));
       return s;
@@ -511,14 +533,56 @@ export default function App() {
     setSession((s) => sessionAdd(s, requests, inFlight));
     updateStory((s) => applySpend(s, requests, inFlight, kind));
   };
-  /** Commits a successful generation with its spend folded into the same write. */
-  const commitWithSpend = (base: Story, res: { story: Story; requests: RunRequest[] }, at: number, rev: number) => {
-    if (commitGeneration(base, applySpend(res.story, res.requests), at, rev)) {
+  /** Commits a successful generation with its spend and optional telemetry log folded into the same write. */
+  const commitWithSpend = (
+    base: Story,
+    res: { story: Story; turn?: Turn; requests: RunRequest[] },
+    at: number,
+    rev: number,
+    tel?: { label: string; kind: string; input: string | null; started: number },
+  ) => {
+    let next = applySpend(res.story, res.requests);
+    let telEntry: ReturnType<typeof buildTelemetryEntry> | null = null;
+    const cfg = telemetryOf(base);
+    if (tel && cfg.level !== 'off' && res.requests.length) {
+      telEntry = buildTelemetryEntry({
+        label: tel.label,
+        kind: tel.kind,
+        level: cfg.level,
+        turnId: res.turn?.id,
+        input: tel.input,
+        narration: res.turn?.narration,
+        requests: res.requests,
+        wallMs: Date.now() - tel.started,
+        prefixHash: res.turn?.prefixHash ?? null,
+        firstDiff: res.turn?.firstDiff ?? null,
+      });
+      next = appendTelemetryEntry(next, telEntry);
+    }
+    if (commitGeneration(base, next, at, rev)) {
       setSession((s) => sessionAdd(s, res.requests));
+      if (telEntry && cfg.persistToDisk && reachable) void api.postStoryTelemetry(base.id, telEntry);
       return true;
     }
     recordSpendOutside(at, res.requests);
     return false;
+  };
+  /** Records a failed or stopped exchange into the per-story telemetry log when enabled. */
+  const recordTelemetryFailure = (base: Story, at: number, label: string, kind: string, input: string | null, requests: RunRequest[], started: number) => {
+    const cfg = telemetryOf(base);
+    if (cfg.level === 'off' || !requests.length || !stillOpen(at)) return;
+    const entry = buildTelemetryEntry({
+      label: `${label} (failed)`,
+      kind,
+      level: cfg.level,
+      input,
+      requests,
+      wallMs: Date.now() - started,
+      prefixHash: null,
+      firstDiff: null,
+    });
+    updateStory((s) => appendTelemetryEntry(s, entry));
+    if (cfg.persistToDisk && reachable) void api.postStoryTelemetry(base.id, entry);
   };
 
   /** Runs a turn on `base` (defaults to the current story). The story only changes if the turn completes. */
@@ -566,11 +630,12 @@ export default function App() {
     if (!res.ok) {
       discardPreview();
       recordSpendOutside(at, res.requests);
+      recordTelemetryFailure(base, at, label, kind, advance ? base.prompts.advance : input, res.requests, started);
       setError(turnErrorText(res));
       setStatus('The turn failed. Nothing was added to the story.');
       return;
     }
-    const okRun = commitWithSpend(base, res, at, rev);
+    const okRun = commitWithSpend(base, res, at, rev, { label, kind, input: advance ? base.prompts.advance : input, started });
     logRun(preview.turnId, res, started, okRun);
     if (!okRun) return;
     if (attached) setPlayerRolls([]);
@@ -625,11 +690,12 @@ export default function App() {
     if (!res.ok) {
       discardPreview();
       recordSpendOutside(at, res.requests);
+      recordTelemetryFailure(base, at, label, selected.kind, selected.input, res.requests, started);
       setError(turnErrorText(res));
       toast.push(`${label} failed: ${res.message}`, 'error');
       return;
     }
-    const okRun = commitWithSpend(base, res, at, rev);
+    const okRun = commitWithSpend(base, res, at, rev, { label, kind: selected.kind, input: selected.input, started });
     logRun(preview.turnId, res, started, okRun);
     if (!okRun) return;
     prevBodies.current.set(base.id, res.lastBody);
@@ -787,6 +853,7 @@ export default function App() {
     abortRef.current?.abort();
     masterVault.clearLocal();
     await characterLibrary.clearLocal();
+    await localCtl.clearDevice();
     const r = await vault.clearDevice();
     localStorage.removeItem(SETTINGS_KEY);
     setApiKey('');
@@ -811,6 +878,7 @@ export default function App() {
   const lockAllVault = async () => {
     abortRef.current?.abort();
     if (labRef.current.open) await labCtl.close();
+    if (localRef.current.open) await localCtl.close();
     if (snapRef.current.open) {
       const r = await controller.lock();
       if (!r.ok) {
@@ -824,7 +892,7 @@ export default function App() {
   };
   const reloadNewer = async () => {
     abortRef.current?.abort();
-    const r = await (labRef.current.open ? labCtl.reloadOpen() : vault.reloadOpen());
+    const r = await (labRef.current.open ? labCtl.reloadOpen() : localRef.current.open ? localCtl.open(localRef.current.open.id) : vault.reloadOpen());
     if (!r.ok) setStale(`The newer version could not be opened because this tab has changes that are not saved. ${r.message}`);
   };
   /** Drops the unsaved changes and asks for the password again, so the latest stored version opens. */
@@ -833,6 +901,7 @@ export default function App() {
     const target = { id: open.id, title: open.story.title };
     abortRef.current?.abort();
     if (labRef.current.open) { const id = open.id; await labCtl.close(); setStale(null); await labCtl.open(id); return; }
+    if (localRef.current.open) { const id = open.id; await localCtl.close(); setStale(null); await localCtl.open(id); return; }
     controller.discard();
     if (snapRef.current.remote === 'on' || snapRef.current.remote === 'offline') await controller.sync();
     setReopen(target);
@@ -911,7 +980,64 @@ export default function App() {
     setPanel('gallery');
   };
   const panelTitle = panel === 'studio' ? 'Story Studio' : panel === 'sheets' ? 'Sheets' : panel === 'stories' ? 'Stories' : panel === 'models' ? 'Models' : panel === 'inspector' ? 'Request inspector' : open ? 'Story settings' : 'Connection';
-  const connection = <SettingsPanel updatesCard={<UpdatesCard rc={releases} version={appVersion} />} settings={settings} setSettings={setSettings} apiKey={apiKey} setApiKey={setApiKey} serverKey={serverKey} setServerKey={setServerKey} openRouterKey={openRouterKey} customKeyUrl={customKeyUrl} setCustomKeyUrl={setCustomKeyUrl} setOpenRouterKey={setOpenRouterKey} balance={balance} onRefreshBalance={() => refreshBalance(true)} openRouterManagementKey={openRouterManagementKey} setOpenRouterManagementKey={setOpenRouterManagementKey} orBalance={orBalance} onRefreshOrBalance={() => refreshOrBalance(true)} onManagementKeyChanged={() => setMgmtRevision((n) => n + 1)} clearData={clearData} sync={syncView} onSyncNow={() => { void controller.sync(); void masterVault.sync(); }} onLogout={() => void signOut()} loadModels={loadModels} loadProviders={loadProviders} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} />;
+  const settingsPanelProps = {
+    updatesCard: <UpdatesCard rc={releases} version={appVersion} />,
+    settings, setSettings, apiKey, setApiKey, serverKey, setServerKey, openRouterKey, customKeyUrl, setCustomKeyUrl, setOpenRouterKey,
+    balance, onRefreshBalance: () => refreshBalance(true),
+    openRouterManagementKey, setOpenRouterManagementKey, orBalance, onRefreshOrBalance: () => refreshOrBalance(true),
+    onManagementKeyChanged: () => setMgmtRevision((n) => n + 1),
+    clearData, sync: syncView,
+    onSyncNow: () => { void controller.sync(); void masterVault.sync(); },
+    onLogout: () => void signOut(),
+    loadModels, loadProviders,
+    catalog: catalog?.endpoint === settings.baseUrl ? catalog.value : undefined,
+  };
+  const connection = <SettingsPanel {...settingsPanelProps} />;
+  const createStoryWithProtection = async (
+    builtStory: Story,
+    vaultMedia: VaultMediaItem[],
+    protection: { mode: ProtectionMode; password?: string; recovery?: boolean },
+  ): Promise<string | null> => {
+    if (labRef.current.open) await labCtl.close();
+    if (protection.mode === 'local') {
+      if (snapRef.current.open) {
+        abortRef.current?.abort();
+        const locked = await controller.lock();
+        if (!locked.ok) return `The open encrypted story could not be locked first — ${locked.message}`;
+      }
+      const r = await localCtl.create(builtStory, vaultMedia, true);
+      if (!r.ok) return r.message;
+      setPanel(null);
+      setCreatorMounted(false);
+      setCreatorResetKey((k) => k + 1);
+      setHomeTab('library');
+      return null;
+    }
+    if (localRef.current.open) await localCtl.close();
+    const autoMaster = protection.mode === 'master' && masterSnap.unlocked;
+    const password = autoMaster ? generateStorySecret() : (protection.password ?? '');
+    const r = await vault.create({ story: builtStory, media: vaultMedia, password, recovery: autoMaster ? false : !!protection.recovery, open: true });
+    if (!r.ok) return r.message;
+    let keyringFailed = false;
+    if (autoMaster) {
+      try {
+        await masterVault.putStorySecret(r.value.id, password, 'password');
+      } catch {
+        keyringFailed = true;
+      }
+    }
+    setPanel(null);
+    setCreatorMounted(false);
+    setCreatorResetKey((k) => k + 1);
+    setHomeTab('library');
+    if (keyringFailed) {
+      setRecoveryShown({ key: password, label: `Could not register this key in your Master Vault. Save this password to unlock “${builtStory.title}”!` });
+      toast.push('Master Vault keyring save failed — save the shown story password now.', 'error');
+    } else if (r.value.recoveryKey) {
+      setRecoveryShown({ key: r.value.recoveryKey, label: `It unlocks “${builtStory.title}”.` });
+    }
+    return null;
+  };
   const studioPanel = (
     <StoryStudio
       settings={settings}
@@ -919,38 +1045,62 @@ export default function App() {
       hasKey={keyReady(settings.baseUrl.trim())}
       defaultPlayStyle={settings.playStyle ?? DEFAULT_PLAY_STYLE}
       masterUnlocked={masterSnap.unlocked}
-      disabled={!snap.secure || busy}
+      secure={snap.secure}
+      disabled={busy}
       onClose={() => setPanel(null)}
-      onCreate={async (builtStory, vaultMedia, manualPw, recovery) => {
-        if (labRef.current.open) await labCtl.close();
-        const autoMaster = manualPw === null && masterSnap.unlocked;
-        const password = autoMaster ? generateStorySecret() : (manualPw ?? '');
-        const r = await vault.create({ story: builtStory, media: vaultMedia, password, recovery: autoMaster ? false : recovery, open: true });
-        if (!r.ok) return r.message;
-        if (autoMaster) {
-          try { await masterVault.putStorySecret(r.value.id, password, 'password'); } catch { /* non-fatal */ }
-        }
-        setPanel(null);
-        if (r.value.recoveryKey) setRecoveryShown({ key: r.value.recoveryKey, label: `It unlocks “${builtStory.title}”.` });
-        return null;
-      }}
+      onCreate={createStoryWithProtection}
     />
   );
   const storiesProps = { snap, controller: vault, endpoint: settings.baseUrl,
+    localSnap,
+    localController: localCtl,
     buildStory: (title: string, premise: string, opening: string, media: boolean, style?: PlayStyle, protagonist?: string) => blankStory(title, premise, opening, media, settings.baseUrl, style ?? settings.playStyle ?? DEFAULT_PLAY_STYLE, protagonist),
     playStyle: settings.playStyle ?? DEFAULT_PLAY_STYLE,
     intro: <>
       <UpdateNotice rc={releases} />
       {setup === 'pending' && reachable && !serverKey && !openRouterKey && !customKeyUrl && <Suspense fallback={null}><ConnectWizard settings={settings} setSettings={setSettings} setApiKey={setApiKey} onSavedKey={() => void refreshHealth()} onDone={finishSetup} /></Suspense>}
     </>,
-    onOpenStudio: () => setPanel('studio'),
+    onOpenStudio: () => { if (open) setPanel('studio'); else openHomeTab('create'); },
     onLockVault: lockAllVault,
-    onOpened: () => { if (labRef.current.open) void labCtl.close(); setPanel(null); }, onOpenLab: async (id: string) => {
+    onOpened: () => {
+      if (labRef.current.open) void labCtl.close();
+      if (snapRef.current.open && localRef.current.open) void localCtl.close();
+      setPanel(null);
+    },
+    onOpenLocal: async (id: string) => {
+      if (snapRef.current.open) {
+        abortRef.current?.abort();
+        const locked = await controller.lock();
+        if (!locked.ok) { toast.push(`The protected story could not be locked first — ${locked.message}`, 'error'); return; }
+      }
+      if (labRef.current.open) await labCtl.close();
+      const r = await localCtl.open(id);
+      if (r.ok) setPanel(null); else toast.push(`The local story could not be opened — ${r.message}`, 'error');
+    },
+    onCreateLocal: (builtStory: Story, media: readonly VaultMediaItem[] = []) => createStoryWithProtection(builtStory, [...media], { mode: 'local' }),
+    onImportLocal: async (stories: Story[], media: import('./core/storage.ts').MediaExport[]) => {
+      const ids: string[] = [];
+      const outcomes: NonNullable<import('./core/vaultTypes.ts').ImportedVaults['outcomes']> = [];
+      const items: VaultMediaItem[] = [];
+      for (const m of media) {
+        const bytes = fromBase64(m.data);
+        if (bytes) items.push({ id: m.id, type: m.type, bytes });
+      }
+      for (const s of stories) {
+        const r = await localCtl.create(s, items, false);
+        if (!r.ok) return { ok: false as const, code: r.code, message: r.message };
+        ids.push(r.value);
+        outcomes.push({ id: r.value, images: items.length, verified: true, upload: 'local-only' });
+      }
+      return { ok: true as const, value: { ids, outcomes } };
+    },
+    onOpenLab: async (id: string) => {
     if (snap.open) {
       abortRef.current?.abort();
       const locked = await controller.lock();
       if (!locked.ok) { toast.push(`The protected story could not be locked first — ${locked.message}`, 'error'); return; }
     }
+    if (localRef.current.open) await localCtl.close();
     const r = await labCtl.open(id);
     if (r.ok) setPanel(null); else toast.push(`The lab story could not be opened — ${r.message}`, 'error');
   }, showRecoveryKey: (key: string, label: string) => setRecoveryShown({ key, label }), busy };
@@ -963,7 +1113,7 @@ export default function App() {
           effort: modelTarget === 'summary' ? memoryOf(story).reasoning?.effort ?? '' : modelTarget === 'media' ? '' : story.play?.reasoning?.effort ?? '' }}
         selected={modelTarget === 'summary' ? memoryOf(story).model : modelTarget === 'media' ? story.play?.media.model || story.play?.model || settings.model : story.play?.model || settings.model} load={loadModels} onSelect={selectModel} onClose={() => setPanel(modelsReturnPanel)} />
     : panel === 'stories' ? history : panel === 'inspector'
-    ? <InspectorPanel story={story} settings={settings} hasKey={keyReady(settings.baseUrl.trim())} draft={composerRef.current?.getDraft() ?? ''} playerRolls={diceSettings ? playerRolls : undefined} lastSent={lastSent} session={session} prevBody={prevBodies.current.get(story.id) ?? null} />
+    ? <InspectorPanel story={story} update={updateStory} settings={settings} hasKey={keyReady(settings.baseUrl.trim())} draft={composerRef.current?.getDraft() ?? ''} playerRolls={diceSettings ? playerRolls : undefined} lastSent={lastSent} session={session} prevBody={prevBodies.current.get(story.id) ?? null} />
     : panel === 'sheets' && open ? <SheetsPanel story={story} initial={sheetDestination} apply={(edit) => savePlayerEdit(applyPlayerSheetEdit(story, edit))} />
     : !open ? connection : <StorySettings
       key={panel}
@@ -990,30 +1140,18 @@ export default function App() {
   if (auth === 'login') return <LoginScreen onSignedIn={() => void refreshHealth()} />;
 
   if (!open) {
-    const createStoryFromCreator = async (builtStory: Story, vaultMedia: import('./core/vaultEnvelope.ts').VaultMediaItem[], manualPw: string | null, recovery: boolean) => {
-      if (labRef.current.open) await labCtl.close();
-      const autoMaster = manualPw === null && masterSnap.unlocked;
-      const password = autoMaster ? generateStorySecret() : (manualPw ?? '');
-      const r = await vault.create({ story: builtStory, media: vaultMedia, password, recovery: autoMaster ? false : recovery, open: true });
-      if (!r.ok) return r.message;
-      if (autoMaster) {
-        try { await masterVault.putStorySecret(r.value.id, password, 'password'); } catch { /* non-fatal */ }
-      }
-      setPanel(null);
-      setHomeTab('library');
-      if (r.value.recoveryKey) setRecoveryShown({ key: r.value.recoveryKey, label: `It unlocks “${builtStory.title}”.` });
-      return null;
-    };
-    const navItems: { id: HomeTab; label: string; shortLabel: string; icon: 'story' | 'users' | 'studio' | 'models' }[] = [
+    const navItems: { id: HomeTab; label: string; shortLabel: string; icon: 'story' | 'users' | 'studio' | 'models' | 'settings' | 'changelog' }[] = [
       { id: 'library', label: 'Library', shortLabel: 'Library', icon: 'story' },
       { id: 'characters', label: 'Characters', shortLabel: 'Chars', icon: 'users' },
       { id: 'create', label: 'Create Storyline', shortLabel: 'Create', icon: 'studio' },
       { id: 'models', label: 'Models', shortLabel: 'Models', icon: 'models' },
+      { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: 'settings' },
+      { id: 'changelog', label: 'Changelog', shortLabel: 'Changes', icon: 'changelog' },
     ];
     return (
       <div className="app app-shell-home">
         <header className="bar home-bar">
-          <button type="button" className="brand-btn" onClick={() => setHomeTab('library')}>
+          <button type="button" className="brand-btn" onClick={() => openHomeTab('library')}>
             <span className="brand-mark" aria-hidden="true">✦</span>
             <h1>SillyNexus</h1>
           </button>
@@ -1023,26 +1161,25 @@ export default function App() {
                 key={item.id}
                 type="button"
                 aria-current={homeTab === item.id ? 'page' : undefined}
-                onClick={() => setHomeTab(item.id)}
+                onClick={() => openHomeTab(item.id)}
               >
                 <Icon kind={item.icon} size={16} />
                 <span>{item.label}</span>
               </button>
             ))}
           </nav>
-          <div className="bar-right">
-            {balance.enabled && <BalancePill state={balance} onRefresh={() => refreshBalance(true)} />}
-            {orBalance.enabled && <BalancePill state={orBalance} openRouter onRefresh={() => refreshOrBalance(true)} />}
-            <nav className="tabs" aria-label="Panels">
-              <button type="button" className="tab" aria-haspopup="dialog" aria-expanded={panel === 'settings'} onClick={() => setPanel('settings')}>Settings</button>
-            </nav>
-          </div>
+          {(balance.enabled || orBalance.enabled) && (
+            <div className="bar-right">
+              {balance.enabled && <BalancePill state={balance} onRefresh={() => refreshBalance(true)} />}
+              {orBalance.enabled && <BalancePill state={orBalance} openRouter onRefresh={() => refreshOrBalance(true)} />}
+            </div>
+          )}
         </header>
         {updateReady && <UpdateBanner busy={busy} beforeReload={() => controller.flush()} />}
+        {vaultNotice && <p className="note vault-notice" role="status">{vaultNotice}</p>}
         <div className="home-main">
           {homeTab === 'library' && (
             <main className="welcome">
-              {vaultNotice && <p className="note" role="status">{vaultNotice}</p>}
               <StoriesPanel {...storiesProps} />
             </main>
           )}
@@ -1059,29 +1196,123 @@ export default function App() {
               </Suspense>
             </main>
           )}
-          {homeTab === 'create' && (
-            <main>
+          {(creatorMounted || homeTab === 'create') && (
+            <main hidden={homeTab !== 'create'}>
               <Suspense fallback={<p className="note" role="status">Loading…</p>}>
               <StorylineCreator
+                key={creatorResetKey}
                 settings={settings}
                 apiKey={apiKey}
                 hasKey={keyReady(settings.baseUrl.trim())}
                 defaultPlayStyle={settings.playStyle ?? DEFAULT_PLAY_STYLE}
                 masterUnlocked={masterSnap.unlocked}
+                secure={snap.secure}
                 remoteOn={snap.remote === 'on'}
-                disabled={!snap.secure || busy}
-                onCreate={createStoryFromCreator}
-                onCancel={() => setHomeTab('library')}
+                disabled={busy}
+                existingStories={[
+                  ...localSnap.stories.map((ls): ArchitectStoryCatalogItem => ({
+                    id: ls.id, title: ls.title, storage: 'local', turns: ls.turns, updatedAt: ls.updatedAt, inMasterVault: false,
+                  })),
+                  ...snap.library.map((vs): ArchitectStoryCatalogItem => ({
+                    id: vs.id, title: vs.title, storage: snap.open?.id === vs.id ? 'open' : 'vault', updatedAt: vs.updatedAt, inMasterVault: masterSnap.unlocked && masterVault.hasStorySecret(vs.id),
+                  })),
+                ]}
+                onReadExistingStory={async (id, password) => {
+                  if (snap.open?.id === id) return { ok: true, story: structuredClone(snap.open.story) };
+                  if (localSnap.stories.some((ls) => ls.id === id)) {
+                    const r = await localCtl.readForMigration(id);
+                    return r.ok ? { ok: true, story: r.value.story } : { ok: false, reason: r.message };
+                  }
+                  const vs = snap.library.find((x) => x.id === id);
+                  if (!vs) return { ok: false, reason: `No story found with id "${id}".` };
+                  // 1) Try Master Vault keyring silently when unlocked
+                  if (masterSnap.unlocked) {
+                    const entry = masterVault.getStorySecret(id);
+                    if (entry) {
+                      const r = await controller.peekStory(id, entry.secret, entry.kind);
+                      if (r.ok) return { ok: true, story: r.value };
+                    }
+                  }
+                  // 2) Try user-provided local password (never sent to the LLM)
+                  if (password) {
+                    if (masterSnap.configured && !masterSnap.unlocked) {
+                      try {
+                        await masterVault.unlock(password);
+                        const entry = masterVault.getStorySecret(id);
+                        if (entry) {
+                          const r = await controller.peekStory(id, entry.secret, entry.kind);
+                          if (r.ok) return { ok: true, story: r.value };
+                        }
+                      } catch { /* try as standalone story password below */ }
+                    }
+                    const direct = await controller.peekStory(id, password, 'password');
+                    if (direct.ok) return { ok: true, story: direct.value };
+                    const rec = await controller.peekStory(id, password, 'recovery');
+                    if (rec.ok) return { ok: true, story: rec.value };
+                    return { ok: false, needsPassword: true, title: vs.title, reason: direct.message || 'Wrong password.' };
+                  }
+                  return { ok: false, needsPassword: true, title: vs.title, reason: 'This story is encrypted; user password is required locally.' };
+                }}
+                onPatchSettings={async (patch: ArchitectSettingsPatch) => {
+                  const applied: string[] = [];
+                  if (typeof patch.model === 'string' && patch.model.trim()) applied.push(`model=${patch.model.trim().slice(0, 200)}`);
+                  if (typeof patch.historyLimit === 'number' && Number.isInteger(patch.historyLimit) && patch.historyLimit >= 0) applied.push(`historyLimit=${patch.historyLimit}`);
+                  if (typeof patch.includeUsage === 'boolean') applied.push(`includeUsage=${patch.includeUsage}`);
+                  if (patch.playStyle) applied.push('playStyle');
+                  if (patch.presentation) applied.push('presentation');
+                  if (!applied.length) return { ok: false, reason: 'No valid settings fields were provided.' };
+                  // Functional updater ensures two patches emitted in the same Architect turn compose without clobbering each other.
+                  setSettings((cur) => {
+                    const next: Settings = { ...cur };
+                    if (typeof patch.model === 'string' && patch.model.trim()) {
+                      const m = patch.model.trim().slice(0, 200);
+                      next.model = m;
+                      if (next.provider?.model !== m) next.provider = undefined;
+                      if (next.reasoning?.model !== m) next.reasoning = undefined;
+                    }
+                    if (typeof patch.historyLimit === 'number' && Number.isInteger(patch.historyLimit) && patch.historyLimit >= 0) next.historyLimit = patch.historyLimit;
+                    if (typeof patch.includeUsage === 'boolean') next.includeUsage = patch.includeUsage;
+                    if (patch.playStyle) next.playStyle = { ...(cur.playStyle ?? DEFAULT_PLAY_STYLE), ...patch.playStyle };
+                    if (patch.presentation) next.presentation = { ...DEFAULT_PRESENTATION, ...cur.presentation, ...patch.presentation };
+                    return next;
+                  });
+                  toast.push(`Story Architect updated settings: ${applied.join(', ')}`, 'ok');
+                  return { ok: true, applied };
+                }}
+                onCreate={createStoryWithProtection}
+                onCancel={() => openHomeTab('library')}
               />
               </Suspense>
             </main>
           )}
           {homeTab === 'models' && (
-            <HomeModels settings={settings} apiKey={apiKey} apply={next => {
-              if (next.baseUrl !== settings.baseUrl) setApiKey('');
-              setSettings(next);
-              toast.push(`Default: ${next.model} · ${next.provider?.name ?? 'Auto'}${next.provider?.serviceTier ? ` · ${next.provider.serviceTier}` : ''}`, 'ok');
-            }} />
+            <Suspense fallback={<p className="note" role="status">Loading…</p>}>
+              <HomeModels settings={settings} apiKey={apiKey} apply={next => {
+                if (next.baseUrl !== settings.baseUrl) setApiKey('');
+                setSettings(next);
+                toast.push(`Default: ${next.model} · ${next.provider?.name ?? 'Auto'}${next.provider?.serviceTier ? ` · ${next.provider.serviceTier}` : ''}`, 'ok');
+              }} />
+            </Suspense>
+          )}
+          {homeTab === 'settings' && (
+            <main>
+              <Suspense fallback={<p className="note" role="status">Loading…</p>}>
+                <SettingsPanel
+                  {...settingsPanelProps}
+                  pageMode
+                  initialSection={settingsSection}
+                  onOpenChangelog={() => openHomeTab('changelog')}
+                  onBackToLibrary={() => openHomeTab('library')}
+                />
+              </Suspense>
+            </main>
+          )}
+          {homeTab === 'changelog' && (
+            <main>
+              <Suspense fallback={<p className="note" role="status">Loading…</p>}>
+                <ChangelogPage appVersion={appVersion} onOpenSettings={() => openHomeTab('settings', 'updates')} />
+              </Suspense>
+            </main>
           )}
         </div>
         <nav className="mobile-nav" aria-label="Mobile workspace navigation">
@@ -1090,7 +1321,7 @@ export default function App() {
               key={item.id}
               type="button"
               aria-current={homeTab === item.id ? 'page' : undefined}
-              onClick={() => setHomeTab(item.id)}
+              onClick={() => openHomeTab(item.id)}
             >
               <Icon kind={item.icon} size={20} />
               <span>{item.shortLabel}</span>
@@ -1098,11 +1329,6 @@ export default function App() {
           ))}
         </nav>
         <div className="sr" role="status" aria-live="polite">{status}</div>
-        {(panel === 'settings' || panel === 'studio') && (
-          <Drawer title={panelTitle} wide={panel === 'studio'} onClose={() => setPanel(null)}>
-            {suspended}
-          </Drawer>
-        )}
         {recoveryShown && <RecoveryKeyDialog recoveryKey={recoveryShown.key} label={recoveryShown.label} onDone={() => setRecoveryShown(null)} />}
         {!recoveryShown && reopenDialog}
         <Toasts toasts={toast.toasts} onDismiss={toast.dismiss} />
@@ -1119,12 +1345,13 @@ export default function App() {
     >
       <a className="skip" href="#draft">Skip to the director input</a>
       <header className="bar reader-bar">
-        <button type="button" className="ghost library-back" aria-label="Open stories" title="Stories" disabled={busy} onClick={() => { if (labOpen) void labCtl.close(); setPanel('stories'); }}>‹</button>
+        <button type="button" className="ghost library-back" aria-label="Open stories" title="Stories" disabled={busy} onClick={() => { if (labOpen) void labCtl.close(); if (localOpen) void localCtl.close(); setPanel('stories'); }}>‹</button>
         <h1 className="reader-title" title={story.title}>{story.title}</h1>
         {labOpen && <span className="lab-badge" title={LAB_BADGE_TIP}>LAB</span>}
+        {localOpen && <span className="lab-badge" title="Stored locally in this browser without encryption. Open Stories to encrypt it into your Master Vault or with a password anytime.">LOCAL</span>}
         <HeaderMeter story={story} session={session} balance={balance.enabled ? balance : null} orBalance={orBalance.enabled ? orBalance : null} onOpen={() => { setPanel('inspector'); refreshBalance(); refreshOrBalance(); }} />
         <SaveIndicator save={open.save} onRetry={() => void store().flush()} />
-        {!labOpen && <button type="button" className="ghost lock-open" aria-label="Lock story" title="Lock story" disabled={busy} onClick={() => void lockStory()}><span aria-hidden="true">🔒</span><span className="lock-text"> Lock</span></button>}
+        {!labOpen && !localOpen && <button type="button" className="ghost lock-open" aria-label="Lock story" title="Lock story" disabled={busy} onClick={() => void lockStory()}><span aria-hidden="true">🔒</span><span className="lock-text"> Lock</span></button>}
         <button
           type="button"
           className="ghost layout-toggle"

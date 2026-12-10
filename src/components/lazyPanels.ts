@@ -17,6 +17,8 @@ const loaders = {
   StoryStudio: () => import('./StoryStudio.tsx').then((m) => m.StoryStudio),
   StorylineCreator: () => import('./StorylineCreator.tsx').then((m) => m.StorylineCreator),
   CharacterLibraryPage: () => import('./CharacterLibrary.tsx').then((m) => m.CharacterLibraryPage),
+  HomeModels: () => import('./HomeModels.tsx').then((m) => m.HomeModels),
+  ChangelogPage: () => import('./ChangelogPage.tsx').then((m) => m.ChangelogPage),
 };
 
 function lazyNamed<T extends ComponentType<any>>(load: () => Promise<T>) {
@@ -36,6 +38,8 @@ export const ConnectWizard = lazyNamed(loaders.ConnectWizard);
 export const StoryStudio = lazyNamed(loaders.StoryStudio);
 export const StorylineCreator = lazyNamed(loaders.StorylineCreator);
 export const CharacterLibraryPage = lazyNamed(loaders.CharacterLibraryPage);
+export const HomeModels = lazyNamed(loaders.HomeModels);
+export const ChangelogPage = lazyNamed(loaders.ChangelogPage);
 
 let preloaded = false;
 /** Fetches every panel in the background, once, when the browser is idle. A failure is retried on first use. */

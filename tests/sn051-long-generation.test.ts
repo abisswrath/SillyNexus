@@ -13,6 +13,18 @@ const base = { model: 'm', messages: [{ role: 'user', content: 'Go' }] };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const sse = (delta: Record<string, unknown>, finish: string | null = null) => `data: ${JSON.stringify({ model: 'm', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
 const loop = 'Wait, let me reconsider the whole plan again and check the scene once more before I answer the player';
+const WORDS = ['harbor', 'lantern', 'compass', 'vault', 'ledger', 'tide', 'cable', 'signal', 'bridge', 'watch', 'cipher', 'quay'];
+/** Generates long, non-repetitive, punctuated reasoning of at least `minChars` to test display/replay bounds without triggering runaway detection. */
+function variedReasoning(minChars: number): string {
+  const parts: string[] = [];
+  let len = 0;
+  for (let i = 0; len < minChars; i++) {
+    const line = `Step ${i}: check ${WORDS[i % WORDS.length]} near ${WORDS[(i * 7 + 3) % WORDS.length]} (${i * 19 + 5}) before deciding. `;
+    parts.push(line);
+    len += line.length;
+  }
+  return parts.join('');
+}
 
 async function listen(server: Server) {
   server.listen(0, '127.0.0.1');
@@ -116,12 +128,12 @@ describe('SN-051T opt-in watchdog stays available and truthful', () => {
   });
 });
 
-describe('SN-051T long and repetitive reasoning', () => {
-  it('shows circling reasoning up to the display budget, marks the rest, and still returns the answer', async () => {
-    const piece = (loop + ' ').repeat(100);
+describe('SN-051T long reasoning vs degenerate reasoning loops', () => {
+  it('shows long varied reasoning up to the display budget, marks the rest, and still returns the answer', async () => {
+    const longThought = variedReasoning(MAX_DISPLAY_REASONING_CHARS + 120_000);
     await run((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      for (let i = 0; i < 40; i++) res.write(sse({ reasoning: piece })); // ~400k chars, repeated and unpunctuated stretches
+      for (let i = 0; i < longThought.length; i += 10_000) res.write(sse({ reasoning: longThought.slice(i, i + 10_000) }));
       res.write(sse({ content: 'The door opens.' }, 'stop'));
       res.end('data: [DONE]\n\n');
     }, {}, async (send) => {
@@ -131,15 +143,29 @@ describe('SN-051T long and repetitive reasoning', () => {
       expect(r.content).toBe('The door opens.');
       expect(r.reasoning.length).toBeLessThan(MAX_DISPLAY_REASONING_CHARS + 300);
       expect(r.reasoning).toContain('Further reasoning text was not kept');
-      expect(r.reasoning.startsWith('Wait, let me')).toBe(true);
+      expect(r.reasoning.startsWith('Step 0:')).toBe(true);
       expect(f.filter((x) => x.type === 'delta' && x.delta?.reasoning).map((x) => x.delta!.reasoning!).join('')).toBe(r.reasoning);
     });
   });
-  it('accepts the final answer even after many megabytes of repetitive reasoning with functions enabled', async () => {
-    const piece = (loop + ' ').repeat(500);
+  it('cuts genuinely repetitive circling reasoning loops early to protect token spend', async () => {
+    const piece = (loop + ' ').repeat(100);
     await run((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      for (let n = 0; n < 180; n++) res.write(sse({ reasoning: piece }));
+      for (let i = 0; i < 40; i++) res.write(sse({ reasoning: piece }));
+      res.write(sse({ content: 'The door opens.' }, 'stop'));
+      res.end('data: [DONE]\n\n');
+    }, {}, async (send) => {
+      const r = result(await frames(await send({ ...base, stream: true })));
+      expect(r.ok).toBe(false);
+      expect(r.error.code).toBe('degenerate_output');
+      expect(r.error.detail).toMatch(/the reasoning/);
+    });
+  });
+  it('accepts the final answer even after many megabytes of long varied reasoning with functions enabled', async () => {
+    const huge = variedReasoning(9_000_000);
+    await run((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      for (let i = 0; i < huge.length; i += 100_000) res.write(sse({ reasoning: huge.slice(i, i + 100_000) }));
       res.end(sse({ content: 'The signal returns.' }, 'stop') + 'data: [DONE]\n\n');
     }, {}, async (send) => {
       const r = result(await frames(await send({ ...base, stream: true, tools: [tool] })));
@@ -149,7 +175,7 @@ describe('SN-051T long and repetitive reasoning', () => {
     });
   });
   it('tool rounds: display reasoning is bounded, the exact plain replay and opaque details are kept whole', async () => {
-    const plain = 'p'.repeat(MAX_DISPLAY_REASONING_CHARS + 50_000);
+    const plain = variedReasoning(MAX_DISPLAY_REASONING_CHARS + 50_000);
     const signature = 's'.repeat(1_500_000);
     await run((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -178,8 +204,8 @@ describe('SN-051T long and repetitive reasoning', () => {
       expect(result(await frames(await send({ ...base, stream: true, tools: [tool] }))).error.code).toBe('protocol_error');
     });
   });
-  it('buffered reply with long readable reasoning is not rejected and compressed bodies work', async () => {
-    const plain = 'r'.repeat(MAX_DISPLAY_REASONING_CHARS + 10);
+  it('buffered reply with long varied readable reasoning is not rejected and compressed bodies work', async () => {
+    const plain = variedReasoning(MAX_DISPLAY_REASONING_CHARS + 500);
     const payload = JSON.stringify({ choices: [{ message: { content: 'Fine.', reasoning_content: plain, tool_calls: [] }, finish_reason: 'stop' }], usage: { prompt_tokens: 1 } });
     await run((_req, res) => { res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip' }); res.end(gzipSync(payload)); }, {}, async (send) => {
       const j = await (await send({ ...base, tools: [tool] })).json() as Record<string, any>;

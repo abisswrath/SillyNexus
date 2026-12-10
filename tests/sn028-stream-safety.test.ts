@@ -64,6 +64,7 @@ async function listen(server: Server) {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 const chunk = (content: string) => `data: ${JSON.stringify({ model: 'm', choices: [{ index: 0, delta: { content }, finish_reason: null }] })}\n\n`;
+const reasoningChunk = (reasoning: string) => `data: ${JSON.stringify({ model: 'm', choices: [{ index: 0, delta: { reasoning }, finish_reason: null }] })}\n\n`;
 const body: ChatBody = { model: 'mock-model', messages: [{ role: 'user', content: 'Hello' }], stream: true };
 
 async function withUpstream(handler: Parameters<typeof createServer>[1], test: (send: (b: ChatBody) => Promise<Response>) => Promise<void>) {
@@ -119,6 +120,60 @@ describe('proxy runaway handling', () => {
       expect(response.status).toBe(502);
       const json = await response.json() as { error: { code: string } };
       expect(json.error.code).toBe('degenerate_output');
+    });
+  });
+  it('stops a streamed runaway inside reasoning early, reports degenerate_output and closes upstream', async () => {
+    let closed!: () => void;
+    const upstreamClosed = new Promise<void>((resolve) => { closed = resolve; });
+    let sent = 0;
+    await withUpstream((req, res) => {
+      req.resume();
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.once('close', closed);
+      const timer = setInterval(() => {
+        if (res.destroyed) { clearInterval(timer); return; }
+        res.write(reasoningChunk(salad(200)));
+        sent += 200;
+        if (sent >= 200_000) { clearInterval(timer); res.end('data: [DONE]\n\n'); }
+      }, 1);
+    }, async (send) => {
+      const response = await send(body);
+      const raw = await response.text();
+      const frames = raw.trim().split('\n').map((l) => JSON.parse(l) as GenerateFrame);
+      const last = frames.at(-1)!;
+      expect(last.type).toBe('result');
+      if (last.type !== 'result' || last.response.ok) throw new Error('Expected a failure frame');
+      expect(last.response.error.code).toBe('degenerate_output');
+      expect(last.response.error.detail).toMatch(/the reasoning/);
+      await Promise.race([upstreamClosed, new Promise((_, rej) => setTimeout(() => rej(new Error('upstream not closed')), 2000))]);
+      expect(sent).toBeLessThan(30_000);
+    });
+  });
+  it('rejects a non-streamed reasoning loop with HTTP 502 while allowing long varied reasoning', async () => {
+    const repeated = 'I should check the tavern door and count the guards on the bridge while remembering the seal and the ledger from the harbour master before drafting the dialogue. '.repeat(6);
+    await withUpstream((req, res) => {
+      req.resume();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: 'A clean short reply.', reasoning: repeated }, finish_reason: 'stop' }] }));
+    }, async (send) => {
+      const response = await send({ ...body, stream: false });
+      expect(response.status).toBe(502);
+      const json = await response.json() as { error: { code: string; detail?: string } };
+      expect(json.error.code).toBe('degenerate_output');
+      expect(json.error.detail).toMatch(/the reasoning/);
+    });
+    await withUpstream((req, res) => {
+      req.resume();
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(reasoningChunk(prose(12_000)));
+      res.write(chunk('Normal reply after long varied reasoning.'));
+      res.end('data: [DONE]\n\n');
+    }, async (send) => {
+      const response = await send(body);
+      const raw = await response.text();
+      const frames = raw.trim().split('\n').map((l) => JSON.parse(l) as GenerateFrame);
+      const last = frames.at(-1)!;
+      expect(last.type === 'result' && last.response.ok).toBe(true);
     });
   });
 });

@@ -153,7 +153,11 @@ export async function readStoryPackage(file: Blob, opts: PackageOptions = {}): P
 
   onProgress?.({ phase: 'validate', done: 0, total: 1 });
   const byName = new Map<string, ZipEntry>();
-  for (const e of files) byName.set(nfc(e.name), e);
+  for (const e of files) {
+    const k = nfc(e.name);
+    if (byName.has(k)) return fail(NOT_A_PACKAGE, [`The archive contains duplicate file names after Unicode normalization: "${e.name}".`]);
+    byName.set(k, e);
+  }
   const refs: ImagePath[] = collectImagePaths(doc);
   const slots = describeLinks(doc, refs);
   const problems = new Map<string, string>();

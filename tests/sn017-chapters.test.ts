@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createSampleStory } from './fixtures.ts';
 import { DEFAULT_PROMPTS, LEGACY_SUMMARY, RESERVED_TURNS, defaultMemory } from '../src/core/defaults.ts';
-import { buildChapterRequest, clampChapterTurns, freezeChapters, historyLimitWarning, packageBlocks, planBlocks, summaryModelCost } from '../src/core/chapters.ts';
+import { SUMMARY_TIMEOUT_MS, buildChapterRequest, clampChapterTurns, freezeChapters, historyLimitWarning, packageBlocks, planBlocks, summaryModelCost } from '../src/core/chapters.ts';
 import { parseModel } from '../src/core/models.ts';
 import { parseStory } from '../src/core/storage.ts';
 import { applySpend, ledgerTotal } from '../src/core/spend.ts';
@@ -81,18 +81,28 @@ describe('SN-017 summary model cost', () => {
 });
 
 describe('SN-017 request', () => {
-  it('uses the summary model, no reasoning, no tools, no provider or cache fields', () => {
+  it('uses the summary model, omits max_tokens by default for thinking models, and honours an explicit cap', () => {
     const s = mk(40);
     const r = buildChapterRequest(s, { from: 0, to: 20 }, '', 'https://nano-gpt.com/api/v1', true);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.body.model).toBe('z-ai/glm-5.3-uncensored');
-    expect(r.body.max_tokens).toBe(4096);
+    expect(r.body.max_tokens).toBeUndefined();
+    const capped = buildChapterRequest(mk(40, { maxTokens: '4096' }), { from: 0, to: 20 }, '', 'https://nano-gpt.com/api/v1', true);
+    expect(capped.ok && capped.body.max_tokens).toBe(4096);
+    expect(SUMMARY_TIMEOUT_MS).toBeGreaterThanOrEqual(300_000);
     const raw = JSON.stringify(r.body);
     expect(raw).not.toMatch(/tools|reasoning|provider|cache/i);
     expect(r.body.messages).toHaveLength(1);
     expect(raw).toContain('input 0');
     expect(raw).not.toContain('input 20');
+  });
+  it('exposes {{language}} to custom chapter summary templates', () => {
+    const s = mk(40);
+    s.play = { ...s.play!, language: 'Spanish (Spain)' };
+    s.prompts = { ...s.prompts, summary: 'Write in {{language}}: {{turns}}' };
+    const r = buildChapterRequest(s, { from: 0, to: 20 }, '', 'https://nano-gpt.com/api/v1', true);
+    expect(r.ok && String(r.body.messages[0]!.content)).toContain('Write in Spanish (Spain):');
   });
   it('renders each level, the word budget and the previous chapter', () => {
     for (const compression of ['high', 'medium', 'detailed'] as const) {

@@ -7,6 +7,8 @@ import { buildRequest, estimateTokens, firstDiff, prefixHash } from '../core/pro
 import { validateEndpoint } from '../core/endpoint.ts';
 import { normalizeUsage } from '../core/usage.ts';
 import type { RunRequest } from '../core/runTurn.ts';
+import { levelToSlider, sliderToLevel, summarizeTelemetry, TELEMETRY_META, telemetryOf, telemetryToJsonl, telemetryToMarkdown } from '../core/telemetryLog.ts';
+import { deleteStoryTelemetry, telemetryLogUrl } from '../api.ts';
 import { hasModelRequests } from './stats.ts';
 import { Field } from './common.tsx';
 
@@ -163,7 +165,115 @@ function SavedRounds({ turn }: { turn: Turn }) {
   </>;
 }
 
-export function InspectorPanel({ story, settings, hasKey, draft, playerRolls, lastSent, prevBody, session }: { story: Story; settings: Settings; hasKey: boolean; draft: string; playerRolls?: readonly DiceResult[]; lastSent: LastSent | null; prevBody: ChatBody | null; session: SessionSpend }) {
+function downloadText(name: string, content: string, mime: string) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function TelemetrySection({ story, update }: { story: Story; update?: (f: (s: Story) => Story) => void }) {
+  const cfg = telemetryOf(story);
+  const meta = TELEMETRY_META[cfg.level];
+  const entries = story.telemetryLog ?? [];
+  const summary = summarizeTelemetry(entries);
+  const slug = story.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || story.id;
+  const setCfg = (patch: Partial<typeof cfg>) => update?.((s) => ({ ...s, telemetry: { ...telemetryOf(s), ...patch } }));
+
+  return (
+    <section className="stack card" aria-label="Telemetry and message logging">
+      <h3>Telemetry &amp; message logging</h3>
+      {update && (
+        <>
+          <Field label={`Logging level · ${meta.title}`} hint={meta.summary}>
+            <input
+              type="range"
+              min={0}
+              max={2}
+              step={1}
+              aria-label="Story telemetry logging level"
+              aria-valuetext={meta.title}
+              value={levelToSlider(cfg.level)}
+              onChange={(e) => setCfg({ level: sliderToLevel(Number(e.target.value)) })}
+            />
+          </Field>
+          <div className="row tight" style={{ justifyContent: 'space-between', fontSize: '0.78rem', opacity: 0.8 }}>
+            <span>0 · Off</span>
+            <span>1 · Metrics</span>
+            <span>2 · Full messages</span>
+          </div>
+          {cfg.level !== 'off' && (
+            <label className="switch">
+              <span>Also save JSONL file on local server (<code>data/telemetry/</code>)</span>
+              <input
+                type="checkbox"
+                role="switch"
+                checked={cfg.persistToDisk}
+                onChange={(e) => setCfg({ persistToDisk: e.target.checked })}
+              />
+            </label>
+          )}
+        </>
+      )}
+      {entries.length > 0 ? (
+        <>
+          <table className="usage">
+            <tbody>
+              <tr><th>Logged exchanges</th><td>{summary.entries} ({summary.requests} requests)</td></tr>
+              <tr><th>Weighted cache hit</th><td>{summary.avgCacheHitPct !== null ? `${summary.avgCacheHitPct}%` : 'unknown'}</td></tr>
+              <tr><th>Prefix hash changes</th><td>{summary.prefixChanges}</td></tr>
+              <tr><th>Avg latency / speed</th><td>{summary.avgWallMs !== null ? `${(summary.avgWallMs / 1000).toFixed(2)} s` : '—'} · {summary.avgTokensPerSec !== null ? `${summary.avgTokensPerSec} tok/s` : '—'}</td></tr>
+              <tr><th>Tool calls</th><td>{summary.toolCallsTotal} ({summary.toolCallsOk} ok{summary.toolCallsFailed ? `, ${summary.toolCallsFailed} failed` : ''})</td></tr>
+              <tr><th>Logged cost (USD)</th><td>{summary.totalCostUsd !== null ? fmtUsd(summary.totalCostUsd) : 'unknown'}</td></tr>
+            </tbody>
+          </table>
+          <div className="row tight wrap">
+            <button type="button" className="ghost small-btn" onClick={() => downloadText(`${slug}.telemetry.jsonl`, telemetryToJsonl(entries), 'application/x-ndjson')}>Export JSONL</button>
+            <button type="button" className="ghost small-btn" onClick={() => downloadText(`${slug}.telemetry.md`, telemetryToMarkdown(story, entries), 'text/markdown')}>Export Markdown report</button>
+            {cfg.persistToDisk && (
+              <a className="ghost small-btn button" href={telemetryLogUrl(story.id)} download={`${story.id}.telemetry.jsonl`}>Server JSONL</a>
+            )}
+            {update && (
+              <button
+                type="button"
+                className="ghost small-btn danger-text"
+                onClick={() => {
+                  update((s) => ({ ...s, telemetryLog: [] }));
+                  if (cfg.persistToDisk) void deleteStoryTelemetry(story.id);
+                }}
+              >
+                Clear log
+              </button>
+            )}
+          </div>
+          <details>
+            <summary>Logged exchanges ({entries.length})</summary>
+            <div className="stack tight" style={{ marginTop: 8 }}>
+              {[...entries].reverse().slice(0, 30).map((e) => {
+                const primary = e.rounds.find((r) => r.purpose !== 'media') ?? e.rounds[0];
+                return (
+                  <details key={e.id} className="mech-saved-receipt">
+                    <summary>
+                      {e.label} · {primary?.model ?? '—'} · {e.cacheHitPct !== null ? `cache ${e.cacheHitPct}%` : 'cache —'} · {(e.wallMs / 1000).toFixed(2)}s{e.tokensPerSec ? ` · ${e.tokensPerSec} tok/s` : ''}{e.costUsd !== null ? ` · ${fmtUsd(e.costUsd)}` : ''}
+                    </summary>
+                    <pre>{JSON.stringify(e, null, 2)}</pre>
+                  </details>
+                );
+              })}
+            </div>
+          </details>
+        </>
+      ) : (
+        <p className="hint">{cfg.level === 'off' ? 'Move the slider to Metrics or Full messages to record per-turn telemetry.' : 'No logged turns yet. Send a message or Continue to record telemetry.'}</p>
+      )}
+    </section>
+  );
+}
+
+export function InspectorPanel({ story, update, settings, hasKey, draft, playerRolls, lastSent, prevBody, session }: { story: Story; update?: (f: (s: Story) => Story) => void; settings: Settings; hasKey: boolean; draft: string; playerRolls?: readonly DiceResult[]; lastSent: LastSent | null; prevBody: ChatBody | null; session: SessionSpend }) {
   const ep = validateEndpoint(settings.baseUrl);
   const built = buildRequest(story, settings, draft.trim() || '(your next director input)', { playerRolls });
   const [picked, setPicked] = useState('');
@@ -171,6 +281,7 @@ export function InspectorPanel({ story, settings, hasKey, draft, playerRolls, la
   const saved = story.turns.find((t) => t.id === picked) ?? latest;
   return (
     <div className="stack">
+      <TelemetrySection story={story} update={update} />
       <Spending story={story} session={session} />
       <section className="stack">
         <h3>Next request (preview)</h3>

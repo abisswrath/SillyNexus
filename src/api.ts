@@ -158,7 +158,14 @@ export interface Health {
 
 export async function fetchHealth(): Promise<Health> {
   try {
-    const json = (await (await call('/api/health')).json()) as { serverKey?: unknown; openRouterKey?: unknown; customKeyUrl?: unknown; version?: unknown; updates?: unknown; openRouterManagementKey?: unknown; remote?: unknown; auth?: unknown; session?: unknown };
+    const res = await call('/api/health');
+    if (!res.ok) {
+      return { reachable: false, remote: false, serverKey: false, openRouterKey: false, customKeyUrl: null, version: null, updates: false, openRouterManagementKey: false, authRequired: res.status === 401 || res.status === 403, session: false };
+    }
+    const json = (await res.json()) as { ok?: unknown; serverKey?: unknown; openRouterKey?: unknown; customKeyUrl?: unknown; version?: unknown; updates?: unknown; openRouterManagementKey?: unknown; remote?: unknown; auth?: unknown; session?: unknown };
+    if (json.ok === false) {
+      return { reachable: false, remote: false, serverKey: false, openRouterKey: false, customKeyUrl: null, version: null, updates: false, openRouterManagementKey: false, authRequired: false, session: false };
+    }
     const authRequired = json.auth === 'required';
     return { reachable: true, remote: json.remote !== false, serverKey: json.serverKey === true, openRouterKey: json.openRouterKey === true, customKeyUrl: typeof json.customKeyUrl === 'string' ? json.customKeyUrl : null, version: typeof json.version === 'string' ? json.version : null, updates: json.updates === true, openRouterManagementKey: json.openRouterManagementKey === true, authRequired, session: authRequired ? json.session === true : true };
   } catch {
@@ -438,6 +445,26 @@ export async function putLabMedia(id: string, mediaId: string, bytes: Uint8Array
 export const labMediaUrl = (id: string, mediaId: string) => `${labUrl(id)}/media/${encodeURIComponent(mediaId)}`;
 export const labTranscriptUrl = (id: string) => `${labUrl(id)}/transcript`;
 export const labLogUrl = (id: string) => `${labUrl(id)}/log`;
+export const telemetryLogUrl = (storyId: string) => `/api/telemetry/${encodeURIComponent(storyId)}`;
+
+/** Appends one telemetry entry to the local server JSONL file (only called when opt-in persistToDisk is enabled). */
+export async function postStoryTelemetry(storyId: string, entry: unknown): Promise<boolean> {
+  try {
+    const res = await call(telemetryLogUrl(storyId), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(entry) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteStoryTelemetry(storyId: string): Promise<boolean> {
+  try {
+    const res = await call(telemetryLogUrl(storyId), { method: 'DELETE' });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
 
 /** Best effort: failures are swallowed so logging never blocks play. */
 export async function postLabLog(id: string, source: 'ui' | 'cli', events: LabEvent[]): Promise<boolean> {
@@ -446,6 +473,295 @@ export async function postLabLog(id: string, source: 'ui' | 'cli', events: LabEv
     return res.ok;
   } catch {
     return false;
+  }
+}
+
+// ---- Story Architect: Internal Web Browser & MCP Hub ---------------------------------------------
+
+export interface WebSearchHit {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
+export interface WebSearchOutcome {
+  ok: boolean;
+  query: string;
+  engine?: string;
+  results?: WebSearchHit[];
+  error?: string;
+}
+
+export interface WebBrowserImage {
+  url: string;
+  alt: string;
+  width?: number;
+  height?: number;
+  source: 'og' | 'img' | 'link';
+}
+
+export interface WebBrowserPage {
+  ok: boolean;
+  url: string;
+  title?: string;
+  description?: string;
+  status?: number;
+  engine?: 'fast' | 'playwright';
+  renderedJs?: boolean;
+  jsFallbackReason?: string;
+  headings?: string[];
+  links?: Array<{ ref: string; text: string; url: string }>;
+  images?: WebBrowserImage[];
+  text?: string;
+  agentSnapshot?: string;
+  screenshotBase64?: string;
+  error?: string;
+}
+
+export interface WebFetchedImage {
+  ok: boolean;
+  url: string;
+  type?: string;
+  bytes?: number;
+  base64?: string;
+  error?: string;
+}
+
+export async function webSearchBatch(queries: string[], maxResults = 6, signal?: AbortSignal): Promise<{ ok: true; results: WebSearchOutcome[] } | { ok: false; message: string }> {
+  try {
+    const res = await call('/api/web/search', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ queries, maxResults }),
+      signal,
+    });
+    const j = (await res.json()) as { ok?: boolean; results?: WebSearchOutcome[]; error?: { message?: string } };
+    if (res.ok && j.ok && Array.isArray(j.results)) return { ok: true, results: j.results };
+    return { ok: false, message: j.error?.message ?? 'Web search failed.' };
+  } catch (e) {
+    return { ok: false, message: signal?.aborted ? 'Search cancelled.' : (e instanceof Error ? e.message : 'Could not reach server.') };
+  }
+}
+
+export async function webBrowseBatch(urls: string[], opts: { renderJs?: boolean; maxChars?: number; signal?: AbortSignal } = {}): Promise<{ ok: true; pages: WebBrowserPage[] } | { ok: false; message: string }> {
+  try {
+    const res = await call('/api/web/browse', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ urls, renderJs: opts.renderJs === true, ...(opts.maxChars ? { maxChars: opts.maxChars } : {}) }),
+      signal: opts.signal,
+    });
+    const j = (await res.json()) as { ok?: boolean; pages?: WebBrowserPage[]; error?: { message?: string } };
+    if (res.ok && j.ok && Array.isArray(j.pages)) return { ok: true, pages: j.pages };
+    return { ok: false, message: j.error?.message ?? 'Could not open URL.' };
+  } catch (e) {
+    return { ok: false, message: opts.signal?.aborted ? 'Browse cancelled.' : (e instanceof Error ? e.message : 'Could not reach server.') };
+  }
+}
+
+export const webImagePreviewUrl = (url: string) => `/api/web/image-preview?url=${encodeURIComponent(url)}`;
+
+export async function webFetchImagesBatch(urls: string[], signal?: AbortSignal): Promise<{ ok: true; images: WebFetchedImage[] } | { ok: false; message: string }> {
+  try {
+    const res = await call('/api/web/fetch-image', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ urls }),
+      signal,
+    });
+    const j = (await res.json()) as { ok?: boolean; images?: WebFetchedImage[]; error?: { message?: string } };
+    if (res.ok && j.ok && Array.isArray(j.images)) return { ok: true, images: j.images };
+    return { ok: false, message: j.error?.message ?? 'Could not fetch image.' };
+  } catch (e) {
+    return { ok: false, message: signal?.aborted ? 'Image download cancelled.' : (e instanceof Error ? e.message : 'Could not reach server.') };
+  }
+}
+
+export interface ClientMcpTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface ClientMcpResource {
+  uri: string;
+  name: string;
+  description: string;
+  mimeType?: string;
+}
+
+export interface ClientMcpServer {
+  id: string;
+  name: string;
+  transport: 'stdio' | 'http';
+  enabled: boolean;
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  envKeys?: string[];
+  url?: string;
+  hasBearerToken?: boolean;
+  headerKeys?: string[];
+  status: 'disconnected' | 'connecting' | 'connected' | 'error';
+  error?: string;
+  tools: ClientMcpTool[];
+  resources: ClientMcpResource[];
+  prompts: Array<{ name: string; description: string }>;
+  logs: string[];
+}
+
+export interface SaveMcpServerInput {
+  id?: string;
+  name: string;
+  transport: 'stdio' | 'http';
+  enabled?: boolean;
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  url?: string;
+  bearerToken?: string;
+  headers?: Record<string, string>;
+}
+
+export async function listMcpServers(): Promise<{ ok: true; servers: ClientMcpServer[] } | { ok: false; message: string }> {
+  try {
+    const res = await call('/api/mcp/servers');
+    const j = (await res.json()) as { ok?: boolean; servers?: ClientMcpServer[]; error?: { message?: string } };
+    if (res.ok && j.ok && Array.isArray(j.servers)) return { ok: true, servers: j.servers };
+    return { ok: false, message: j.error?.message ?? 'Could not load MCP servers.' };
+  } catch {
+    return { ok: false, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+export async function saveMcpServer(input: SaveMcpServerInput): Promise<{ ok: true; server: ClientMcpServer; servers: ClientMcpServer[] } | { ok: false; message: string }> {
+  try {
+    const res = await call('/api/mcp/servers', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const j = (await res.json()) as { ok?: boolean; server?: ClientMcpServer; servers?: ClientMcpServer[]; error?: { message?: string } };
+    if (res.ok && j.ok && j.server && Array.isArray(j.servers)) return { ok: true, server: j.server, servers: j.servers };
+    return { ok: false, message: j.error?.message ?? 'Could not save MCP server.' };
+  } catch {
+    return { ok: false, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+export async function deleteMcpServer(id: string): Promise<{ ok: true; servers: ClientMcpServer[] } | { ok: false; message: string }> {
+  try {
+    const res = await call(`/api/mcp/servers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const j = (await res.json()) as { ok?: boolean; servers?: ClientMcpServer[]; error?: { message?: string } };
+    if (res.ok && j.ok && Array.isArray(j.servers)) return { ok: true, servers: j.servers };
+    return { ok: false, message: j.error?.message ?? 'Could not remove MCP server.' };
+  } catch {
+    return { ok: false, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+export async function connectMcpServer(id: string): Promise<{ ok: true; server: ClientMcpServer; servers: ClientMcpServer[] } | { ok: false; message: string }> {
+  try {
+    const res = await call(`/api/mcp/servers/${encodeURIComponent(id)}/connect`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    const j = (await res.json()) as { ok?: boolean; server?: ClientMcpServer; servers?: ClientMcpServer[]; error?: { message?: string } };
+    if (res.ok && j.ok && j.server && Array.isArray(j.servers)) return { ok: true, server: j.server, servers: j.servers };
+    return { ok: false, message: j.error?.message ?? 'Could not connect to MCP server.' };
+  } catch {
+    return { ok: false, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+export async function disconnectMcpServer(id: string): Promise<{ ok: true; servers: ClientMcpServer[] } | { ok: false; message: string }> {
+  try {
+    const res = await call(`/api/mcp/servers/${encodeURIComponent(id)}/disconnect`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    const j = (await res.json()) as { ok?: boolean; servers?: ClientMcpServer[]; error?: { message?: string } };
+    if (res.ok && j.ok && Array.isArray(j.servers)) return { ok: true, servers: j.servers };
+    return { ok: false, message: j.error?.message ?? 'Could not disconnect MCP server.' };
+  } catch {
+    return { ok: false, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+export interface McpBatchCallResult {
+  ok: boolean;
+  serverId?: string;
+  tool?: string;
+  text?: string;
+  images?: Array<{ type: string; base64: string }>;
+  isError?: boolean;
+  error?: string;
+}
+
+export async function callMcpBatch(
+  calls: Array<{ serverId: string; tool: string; args?: Record<string, unknown> }>,
+  signal?: AbortSignal,
+): Promise<{ ok: true; results: McpBatchCallResult[] } | { ok: false; message: string }> {
+  try {
+    const res = await call('/api/mcp/call', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ calls }),
+      signal,
+    });
+    const j = (await res.json()) as { ok?: boolean; results?: McpBatchCallResult[]; error?: { message?: string } };
+    if (res.ok && j.ok && Array.isArray(j.results)) return { ok: true, results: j.results };
+    return { ok: false, message: j.error?.message ?? 'MCP tool call failed.' };
+  } catch (e) {
+    return { ok: false, message: signal?.aborted ? 'MCP call cancelled.' : (e instanceof Error ? e.message : 'Could not reach server.') };
+  }
+}
+
+export interface ScaffoldMcpToolInput {
+  name: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+  handlerCode: string;
+}
+
+export interface ScaffoldMcpRequest {
+  name: string;
+  description?: string;
+  tools: ScaffoldMcpToolInput[];
+  env?: Record<string, string>;
+}
+
+export async function scaffoldMcpServer(
+  input: ScaffoldMcpRequest,
+): Promise<{ ok: true; server: ClientMcpServer; servers: ClientMcpServer[]; scriptPath: string } | { ok: false; message: string }> {
+  try {
+    const res = await call('/api/mcp/scaffold', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const j = (await res.json()) as { ok?: boolean; server?: ClientMcpServer; servers?: ClientMcpServer[]; scriptPath?: string; error?: { message?: string } };
+    if (res.ok && j.ok && j.server && Array.isArray(j.servers)) {
+      return { ok: true, server: j.server, servers: j.servers, scriptPath: j.scriptPath ?? '' };
+    }
+    return { ok: false, message: j.error?.message ?? 'Could not build local MCP server.' };
+  } catch {
+    return { ok: false, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+export async function readMcpResource(
+  serverId: string,
+  uri: string,
+  signal?: AbortSignal,
+): Promise<{ ok: true; text?: string; image?: { type: string; base64: string } } | { ok: false; message: string }> {
+  try {
+    const res = await call('/api/mcp/read-resource', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ serverId, uri }),
+      signal,
+    });
+    const j = (await res.json()) as { ok?: boolean; text?: string; image?: { type: string; base64: string }; error?: { message?: string } };
+    if (res.ok && j.ok) return { ok: true, ...(j.text !== undefined ? { text: j.text } : {}), ...(j.image ? { image: j.image } : {}) };
+    return { ok: false, message: j.error?.message ?? 'Could not read MCP resource.' };
+  } catch (e) {
+    return { ok: false, message: signal?.aborted ? 'Resource read cancelled.' : (e instanceof Error ? e.message : 'Could not reach server.') };
   }
 }
 

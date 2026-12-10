@@ -29,8 +29,8 @@ describe('play styles', () => {
     expect(text).toContain('already part of the story exactly as written');
     expect(text).toContain('do not retell, quote, paraphrase or summarize it');
     expect(text).toContain('never write the protagonist\'s actions, dialogue, thoughts or feelings.');
-    // Continue hands the protagonist to the narrator for that one turn, whatever the style.
-    expect(narrativePreferences(withStyle({ protagonistControl: 'own' }), true)).toContain('you also play the protagonist');
+    // The stable system prompt states the Continue exception without mutating messages[0] on Continue turns.
+    expect(text).toContain('On an explicit Continue turn, you temporarily play the protagonist');
   });
 
   it('labels the player character to match the viewpoint', () => {

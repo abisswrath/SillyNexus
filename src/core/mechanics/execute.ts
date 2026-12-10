@@ -32,16 +32,18 @@ interface Outcome {
 function journal(m: Mechanics, a: Obj, env: EditEnvironment): Outcome {
   const j = m.journal ??= { situation: '', objectives: [], quests: [], rev: 0 };
   if (a.situation === undefined && a.objectives === undefined && a.quests === undefined) fail('invalid_arguments', 'Supply situation, objectives or quests');
-  if (a.situation !== undefined) j.situation = text(a.situation, 'situation', 600, true);
+  if (a.situation !== undefined) j.situation = text(a.situation, 'situation', 1000, true);
   if (a.objectives !== undefined) j.objectives = entries(a.objectives, 'objectives', LIMITS.objectives).map((v) => text(v, 'objective', 160));
   if (a.quests !== undefined) for (const raw of entries(a.quests, 'quests', LIMITS.quests)) {
-    const v = obj(raw, 'quest'), title = text(v.title, 'title', 80), status = choice(v.status, 'quest status', QUEST_STATUSES);
+    const v = obj(raw, 'quest'), status = choice(v.status, 'quest status', QUEST_STATUSES);
     const progress = v.progress === undefined ? undefined : text(v.progress, 'progress', 300, true);
     if (v.id !== undefined) {
       const q = j.quests.find((q) => q.id === v.id);
       if (!q) fail('unknown_quest', `No quest has id ${text(v.id, 'quest id', 64)}`);
+      const title = v.title === undefined ? q.title : text(v.title, 'title', 80);
       Object.assign(q, { title, status, ...(progress !== undefined ? { progress } : {}) });
     } else {
+      const title = text(v.title, 'title', 80);
       limit(j.quests.length + 1, LIMITS.quests, 'quests');
       j.quests.push({ id: mint('q', new Set(j.quests.map((q) => q.id)), env.rng), title, status, progress: progress ?? '' });
     }

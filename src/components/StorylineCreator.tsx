@@ -22,13 +22,16 @@ import { optimizeImage, optimizeUploadsEnabled } from '../core/imageOptimize.ts'
 import { fmtUsd } from '../core/spend.ts';
 import { normalizeUsage } from '../core/usage.ts';
 import type { VaultMediaItem } from '../core/vaultEnvelope.ts';
-import { Field } from './common.tsx';
+import { Field, handleTablistKeyDown } from './common.tsx';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
-import { emptySecret, NewPasswordFields, secretValid } from './VaultDialog.tsx';
+import { emptySecret } from './VaultDialog.tsx';
+import { initialProtectionMode, ProtectionChoice, protectionReady, type ProtectionMode } from './ProtectionChoice.tsx';
 import { Icon } from './icons.tsx';
+import { StoryArchitectPanel } from './StoryArchitectPanel.tsx';
+import type { ArchitectMediaAddItem, ArchitectSettingsPatch, ArchitectStoryCatalogItem } from '../core/storyArchitect.ts';
 import './StorylineCreator.css';
 
-type CreatorTab = 'story' | 'media' | 'casts' | 'advanced' | 'save';
+type CreatorTab = 'architect' | 'story' | 'media' | 'casts' | 'advanced' | 'save';
 
 interface StagedAsset {
   id: string;
@@ -46,9 +49,13 @@ export interface StorylineCreatorProps {
   hasKey: boolean;
   defaultPlayStyle: PlayStyle;
   masterUnlocked: boolean;
+  secure?: boolean;
   remoteOn: boolean;
   disabled: boolean;
-  onCreate: (story: Story, media: VaultMediaItem[], password: string | null, recovery: boolean) => Promise<string | null>;
+  existingStories?: ArchitectStoryCatalogItem[];
+  onReadExistingStory?: (id: string, password?: string) => Promise<{ ok: true; story: Story } | { ok: false; needsPassword?: boolean; title?: string; reason: string }>;
+  onPatchSettings?: (patch: ArchitectSettingsPatch) => Promise<{ ok: true; applied: string[] } | { ok: false; reason: string }>;
+  onCreate: (story: Story, media: VaultMediaItem[], protection: { mode: ProtectionMode; password?: string; recovery?: boolean }) => Promise<string | null>;
   onCancel?: () => void;
 }
 
@@ -99,14 +106,18 @@ export function StorylineCreator({
   hasKey,
   defaultPlayStyle,
   masterUnlocked,
+  secure = true,
   remoteOn,
   disabled,
+  existingStories = [],
+  onReadExistingStory,
+  onPatchSettings,
   onCreate,
   onCancel,
 }: StorylineCreatorProps) {
   const [tab, setTab] = useState<CreatorTab>('story');
   const [draft, setDraft] = useState<StudioDraft>(() => emptyDraft(defaultPlayStyle ?? DEFAULT_PLAY_STYLE));
-  const [language, setLanguage] = useState('English');
+  const [language, setLanguage] = useState(() => defaultPlayStyle?.language || 'English');
   const [advancedStoryMode, setAdvancedStoryMode] = useState(false);
   const [previewPremise, setPreviewPremise] = useState(false);
   const [openingIdx, setOpeningIdx] = useState(0);
@@ -144,29 +155,45 @@ export function StorylineCreator({
   const master = useSyncExternalStore(masterVault.subscribe, masterVault.getSnapshot);
   const libSnap = useSyncExternalStore(characterLibrary.subscribe, characterLibrary.getSnapshot);
   const [linkedCharIds, setLinkedCharIds] = useState<string[]>([]);
+  const linkedIdsRef = useRef<string[]>([]);
+  linkedIdsRef.current = linkedCharIds;
+  const mountedRef = useRef(true);
+  const imgAbortRef = useRef<AbortController | null>(null);
 
   // Protection & Save
-  const [useMaster, setUseMaster] = useState(masterUnlocked);
+  const [protectionMode, setProtectionMode] = useState<ProtectionMode>(() => initialProtectionMode(masterUnlocked));
   const [secret, setSecret] = useState({ ...emptySecret });
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
-  useEffect(() => { setUseMaster(masterUnlocked); }, [masterUnlocked]);
   useEffect(() => {
-    if (master.unlocked) void characterLibrary.ensureUnlocked(remoteOn);
-  }, [master.unlocked, remoteOn]);
+    setProtectionMode((prev) => {
+      if (masterUnlocked && prev === 'password') return 'master';
+      if (!masterUnlocked && prev === 'master') return secure ? 'password' : 'local';
+      return prev;
+    });
+  }, [masterUnlocked, secure]);
+  useEffect(() => {
+    void characterLibrary.ensureUnlocked(remoteOn);
+  }, [master.unlocked, master.configured, remoteOn]);
 
   const urlsRef = useRef<string[]>([]);
   useEffect(() => {
     urlsRef.current = [...(cover ? [cover.url] : []), ...backgrounds.map((b) => b.url), ...foregrounds.map((f) => f.url)];
   }, [cover, backgrounds, foregrounds]);
-  useEffect(() => () => {
-    abortRef.current?.abort();
-    for (const u of urlsRef.current) URL.revokeObjectURL(u);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      imgAbortRef.current?.abort();
+      for (const u of urlsRef.current) URL.revokeObjectURL(u);
+    };
   }, []);
 
   const loadBlueprint = (bp: (typeof STUDIO_BLUEPRINTS)[number]) => {
     setDraft(structuredClone(bp.draft));
+    if (bp.draft.playStyle.language && LANGUAGES.includes(bp.draft.playStyle.language)) setLanguage(bp.draft.playStyle.language);
     setOpeningIdx(0);
     setGenError(null);
     setAiOpen(false);
@@ -185,14 +212,15 @@ export function StorylineCreator({
     setGenError(null);
     setGenCost(null);
     const res = await requestGenerate(ep.url, apiKey, built.body, ac.signal);
+    if (!mountedRef.current) return;
     setGenerating(false);
     if ('aborted' in res) return;
     if (!res.ok) { setGenError(res.error.message); return; }
     const usage = normalizeUsage(res.usage, res.providerExtras);
     if (usage?.costUsd !== null && usage?.costUsd !== undefined) setGenCost(fmtUsd(usage.costUsd));
-    const parsed = parseStudioDraft(res.content, concept);
+    const parsed = parseStudioDraft(res.content, { ...concept, language });
     if (!parsed.ok) { setGenError(parsed.message); return; }
-    setDraft(parsed.draft);
+    setDraft({ ...parsed.draft, playStyle: { ...parsed.draft.playStyle, language } });
     setOpeningIdx(0);
     setAiOpen(false);
   };
@@ -204,10 +232,10 @@ export function StorylineCreator({
     for (const file of list) {
       const label = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'Artwork';
       const asset = await blobToAsset(file, label);
-      if (typeof asset === 'string') { setArtError(asset); continue; }
+      if (typeof asset === 'string') { if (mountedRef.current) setArtError(asset); continue; }
+      if (!mountedRef.current) { URL.revokeObjectURL(asset.url); return; }
       if (slot === 'cover') {
-        if (cover) URL.revokeObjectURL(cover.url);
-        setCover(asset);
+        setCover((prev) => { if (prev) URL.revokeObjectURL(prev.url); return asset; });
         break;
       } else if (slot === 'bg') {
         setBackgrounds((cur) => [...cur, asset]);
@@ -221,26 +249,33 @@ export function StorylineCreator({
     const ep = validateEndpoint(settings.baseUrl);
     if (!ep.ok) { setArtError(ep.reason); return; }
     if (!imgModel.trim()) { setArtError('Enter an image model ID first (e.g. flux-schnell or demo-image-gen).'); return; }
+    imgAbortRef.current?.abort();
+    const ac = new AbortController();
+    imgAbortRef.current = ac;
     setArtError(null);
     setImgBusy(prompt);
     const r = await requestGenerateImage(ep.url, apiKey, imgModel.trim(), prompt, '1024x1536');
+    if (!mountedRef.current || ac.signal.aborted) return;
     setImgBusy(null);
     if (!r.ok) { setArtError(r.message); return; }
     const bytes = fromBase64(r.data);
     if (!bytes) { setArtError('Could not decode generated image.'); return; }
     const asset = await blobToAsset(new Blob([bytes as BlobPart], { type: r.type }), label);
-    if (typeof asset === 'string') { setArtError(asset); return; }
+    if (typeof asset === 'string') { if (mountedRef.current) setArtError(asset); return; }
+    if (!mountedRef.current || ac.signal.aborted) { URL.revokeObjectURL(asset.url); return; }
     if (slot === 'cover') {
-      if (cover) URL.revokeObjectURL(cover.url);
-      setCover(asset);
+      setCover((prev) => { if (prev) URL.revokeObjectURL(prev.url); return asset; });
     } else if (slot === 'bg') setBackgrounds((cur) => [...cur, asset]);
     else setForegrounds((cur) => [...cur, asset]);
   };
 
   const toggleLinkCharacter = async (lc: LibraryCharacter) => {
-    if (linkedCharIds.includes(lc.id)) {
-      setLinkedCharIds((ids) => ids.filter((x) => x !== lc.id));
-      setDraft((d) => ({ ...d, cast: d.cast.filter((c) => c.name.toLowerCase() !== lc.name.toLowerCase()) }));
+    if (linkedIdsRef.current.includes(lc.id)) {
+      const nextIds = linkedIdsRef.current.filter((x) => x !== lc.id);
+      linkedIdsRef.current = nextIds;
+      setLinkedCharIds(nextIds);
+      // Remove ONLY cast entries linked from this library character — never delete manually authored characters with the same name.
+      setDraft((d) => ({ ...d, cast: d.cast.filter((c) => c.sourceCharId !== lc.id) }));
       setForegrounds((fgs) => {
         for (const f of fgs) if (f.sourceCharId === lc.id) URL.revokeObjectURL(f.url);
         return fgs.filter((f) => f.sourceCharId !== lc.id);
@@ -252,7 +287,9 @@ export function StorylineCreator({
       return;
     }
 
-    setLinkedCharIds((ids) => [...ids, lc.id]);
+    const nextIds = [...linkedIdsRef.current, lc.id];
+    linkedIdsRef.current = nextIds;
+    setLinkedCharIds(nextIds);
     const notes = [lc.description, lc.notes].filter(Boolean).join('\n\n').slice(0, 4000);
     setDraft((d) => ({
       ...d,
@@ -266,6 +303,7 @@ export function StorylineCreator({
           notes,
           isPlayer: lc.isPersona,
           hue: lc.hue,
+          sourceCharId: lc.id,
         },
       ],
     }));
@@ -278,8 +316,6 @@ export function StorylineCreator({
       const asset = await blobToAsset(new Blob([raw.bytes as BlobPart], { type: raw.type }), fg.label, lc.name, lc.id);
       if (typeof asset !== 'string') newFgs.push(asset);
     }
-    if (newFgs.length) setForegrounds((cur) => [...cur, ...newFgs]);
-
     const newBgs: StagedAsset[] = [];
     for (const bg of lc.backgrounds) {
       const raw = characterLibrary.getImageBytes(bg.media);
@@ -287,7 +323,95 @@ export function StorylineCreator({
       const asset = await blobToAsset(new Blob([raw.bytes as BlobPart], { type: raw.type }), bg.label, undefined, lc.id);
       if (typeof asset !== 'string') newBgs.push(asset);
     }
+    // Discard late assets if user unlinked the character or left the page mid-load.
+    if (!mountedRef.current || !linkedIdsRef.current.includes(lc.id)) {
+      for (const a of [...newFgs, ...newBgs]) URL.revokeObjectURL(a.url);
+      return;
+    }
+    if (newFgs.length) setForegrounds((cur) => [...cur, ...newFgs]);
     if (newBgs.length) setBackgrounds((cur) => [...cur, ...newBgs]);
+  };
+
+  const addArchitectMedia = async (items: ArchitectMediaAddItem[]): Promise<string[]> => {
+    const added: string[] = [];
+    for (const item of items) {
+      const asset = await blobToAsset(new Blob([item.bytes as BlobPart], { type: item.type }), item.label, item.character);
+      if (typeof asset === 'string') continue;
+      if (item.slot === 'cover') {
+        setCover((prev) => { if (prev) URL.revokeObjectURL(prev.url); return asset; });
+      } else if (item.slot === 'background') {
+        setBackgrounds((cur) => [...cur, asset]);
+      } else {
+        setForegrounds((cur) => [...cur, asset]);
+      }
+      added.push(`${item.slot}:${asset.label}`);
+    }
+    return added;
+  };
+
+  const importLibraryByRef = async (namesOrIds: string[]): Promise<{ imported: string[]; missing: string[] }> => {
+    const imported: string[] = [];
+    const missing: string[] = [];
+    const toLink: LibraryCharacter[] = [];
+    const nextLinked = new Set(linkedIdsRef.current);
+    for (const ref of namesOrIds) {
+      const q = ref.trim().toLowerCase();
+      const found = libSnap.characters.find((c) => c.id.toLowerCase() === q || c.name.trim().toLowerCase() === q);
+      if (!found) { missing.push(ref); continue; }
+      if (!nextLinked.has(found.id)) {
+        nextLinked.add(found.id);
+        toLink.push(found);
+      }
+      if (!imported.includes(found.name)) imported.push(found.name);
+    }
+    if (toLink.length > 0) {
+      linkedIdsRef.current = [...nextLinked];
+      setLinkedCharIds([...nextLinked]);
+      setDraft((d) => {
+        let cast = [...d.cast];
+        for (const lc of toLink) {
+          const notes = [lc.description, lc.notes].filter(Boolean).join('\n\n').slice(0, 4000);
+          if (lc.isPersona) cast = cast.map((x) => ({ ...x, isPlayer: false }));
+          const idx = cast.findIndex((x) => x.name.trim().toLowerCase() === lc.name.trim().toLowerCase());
+          const entry = {
+            name: lc.name,
+            role: lc.role,
+            appearance: lc.appearance,
+            personality: lc.personality,
+            notes,
+            isPlayer: lc.isPersona,
+            hue: lc.hue,
+            sourceCharId: lc.id,
+          };
+          if (idx >= 0) cast[idx] = entry;
+          else cast.push(entry);
+        }
+        return { ...d, cast };
+      });
+      const newFgs: StagedAsset[] = [];
+      const newBgs: StagedAsset[] = [];
+      for (const lc of toLink) {
+        for (const fg of lc.foregrounds) {
+          const raw = characterLibrary.getImageBytes(fg.media);
+          if (!raw) continue;
+          const asset = await blobToAsset(new Blob([raw.bytes as BlobPart], { type: raw.type }), fg.label, lc.name, lc.id);
+          if (typeof asset !== 'string') newFgs.push(asset);
+        }
+        for (const bg of lc.backgrounds) {
+          const raw = characterLibrary.getImageBytes(bg.media);
+          if (!raw) continue;
+          const asset = await blobToAsset(new Blob([raw.bytes as BlobPart], { type: raw.type }), bg.label, undefined, lc.id);
+          if (typeof asset !== 'string') newBgs.push(asset);
+        }
+      }
+      if (!mountedRef.current) {
+        for (const a of [...newFgs, ...newBgs]) URL.revokeObjectURL(a.url);
+        return { imported, missing };
+      }
+      if (newFgs.length) setForegrounds((cur) => [...cur, ...newFgs]);
+      if (newBgs.length) setBackgrounds((cur) => [...cur, ...newBgs]);
+    }
+    return { imported, missing };
   };
 
   const submitStory = async () => {
@@ -314,7 +438,10 @@ export function StorylineCreator({
       ...backgrounds.map((b) => ({ id: b.id, type: b.type, bytes: b.bytes })),
       ...foregrounds.map((f) => ({ id: f.id, type: f.type, bytes: f.bytes })),
     ];
-    const err = await onCreate(story, vaultMedia, useMaster && masterUnlocked ? null : secret.password, useMaster && masterUnlocked ? false : secret.recovery);
+    const err = await onCreate(story, vaultMedia, {
+      mode: protectionMode,
+      ...(protectionMode === 'password' ? { password: secret.password, recovery: secret.recovery } : {}),
+    });
     setCreating(false);
     if (err) setCreateError(err);
   };
@@ -341,10 +468,11 @@ export function StorylineCreator({
   ];
   const readinessPct = Math.round((readinessChecks.filter((x) => x.done).length / readinessChecks.length) * 100);
   const canCreate = !disabled && !creating && !!draft.title.trim() && !!draft.premise.trim()
-    && ((useMaster && masterUnlocked) || secretValid(secret));
+    && protectionReady(protectionMode, masterUnlocked, secret);
 
   const tabs: { id: CreatorTab; label: string; icon: 'story' | 'scene' | 'users' | 'settings' | 'studio' }[] = [
     { id: 'story', label: 'Story', icon: 'story' },
+    { id: 'architect', label: 'AI Architect', icon: 'studio' },
     { id: 'media', label: `Media (${backgrounds.length + foregrounds.length + (cover ? 1 : 0)})`, icon: 'scene' },
     { id: 'casts', label: `Casts (${draft.cast.length})`, icon: 'users' },
     { id: 'advanced', label: 'Advanced', icon: 'settings' },
@@ -357,18 +485,57 @@ export function StorylineCreator({
       <div className="sc-head">
         <div>
           <h2>Create Storyline</h2>
-          <p className="hint">Craft your visual novel or RPG storyline in a spacious workspace — every word and sprite is encrypted before saving.</p>
+          <p className="hint">
+            {protectionMode === 'local'
+              ? 'Craft your visual novel or RPG storyline in a spacious workspace — currently set to local browser storage (unencrypted; you can switch to Master Vault or password encryption in Save).'
+              : 'Craft your visual novel or RPG storyline in a spacious workspace — every word and sprite is encrypted before saving.'}
+          </p>
         </div>
         {onCancel && <button type="button" className="ghost" onClick={onCancel}>‹ Back to Library</button>}
       </div>
 
       <div className="iz-tabs" role="tablist" aria-label="Create Storyline sections">
         {tabs.map((t) => (
-          <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)}>
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            aria-selected={tab === t.id}
+            tabIndex={tab === t.id ? 0 : -1}
+            onClick={() => setTab(t.id)}
+            onKeyDown={(e) => handleTablistKeyDown(e, tabs.map((x) => x.id), tab, setTab)}
+          >
             <Icon kind={t.icon} size={18} />
             <span>{t.label}</span>
           </button>
         ))}
+      </div>
+
+      {/* TAB: AI ARCHITECT AGENT — kept mounted across tab switches so chat history, undo stack, browser & MCP state persist */}
+      <div hidden={tab !== 'architect'}>
+        <StoryArchitectPanel
+          settings={settings}
+          apiKey={apiKey}
+          hasKey={hasKey}
+          draft={draft}
+          onDraftChange={(next) => {
+            setDraft(next);
+            if (next.playStyle.language && next.playStyle.language !== language) setLanguage(next.playStyle.language);
+          }}
+          coverThumb={cover ? { label: cover.label, url: cover.url } : null}
+          backgroundThumbs={backgrounds.map((b) => ({ label: b.label, url: b.url }))}
+          foregroundThumbs={foregrounds.map((f) => ({ label: f.label, url: f.url, character: f.character }))}
+          onAddMedia={addArchitectMedia}
+          onImportLibraryCharacters={importLibraryByRef}
+          libraryCharacters={libSnap.characters}
+          existingStories={existingStories}
+          onReadExistingStory={onReadExistingStory ?? (async () => ({ ok: false, reason: 'Existing story access is unavailable here.' }))}
+          onPatchSettings={onPatchSettings}
+          imageModel={imgModel}
+          onImageModelChange={setImgModel}
+          onGoToSave={() => setTab('save')}
+          onOpenManualTab={(target) => setTab(target)}
+        />
       </div>
 
       {/* TAB 1: STORY */}
@@ -378,11 +545,14 @@ export function StorylineCreator({
             <div className="sc-banner-head">
               <div>
                 <strong>AI Story Architect &amp; 0-Token Blueprints</strong>
-                <p className="hint">Start from an instant starter template or let your connected AI generate premise, cast, lorebook &amp; openings.</p>
+                <p className="hint">Chat with the batch-optimized Story Architect Agent (with MCP Hub &amp; Internal Browser), or load an instant starter template.</p>
               </div>
-              <button type="button" className="ghost" onClick={() => setAiOpen((v) => !v)}>
-                {aiOpen ? 'Hide Architect' : '✦ Templates & AI Architect'}
-              </button>
+              <div className="row tight wrap">
+                <button type="button" className="primary small-btn" onClick={() => setTab('architect')}>✦ Open AI Architect Agent</button>
+                <button type="button" className="ghost" onClick={() => setAiOpen((v) => !v)}>
+                  {aiOpen ? 'Hide Templates' : 'Templates / 1-Shot'}
+                </button>
+              </div>
             </div>
             {aiOpen && (
               <div className="stack">
@@ -426,12 +596,26 @@ export function StorylineCreator({
                 <input maxLength={200} placeholder="e.g. City of Fallen Lanterns" value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
               </Field>
               <Field label="Language">
-                <select value={language} onChange={(e) => setLanguage(e.target.value)}>
+                <select
+                  value={language}
+                  onChange={(e) => {
+                    const lang = e.target.value;
+                    setLanguage(lang);
+                    setDraft((d) => ({ ...d, playStyle: { ...d.playStyle, language: lang } }));
+                  }}
+                >
                   {LANGUAGES.map((l) => <option key={l} value={l}>{l}</option>)}
                 </select>
               </Field>
             </div>
-            <PlayStyleEditor label="Perspective & Roleplay Style" value={draft.playStyle} onChange={(playStyle) => setDraft({ ...draft, playStyle })} />
+            <PlayStyleEditor
+              label="Perspective & Roleplay Style"
+              value={draft.playStyle}
+              onChange={(playStyle) => {
+                setDraft({ ...draft, playStyle });
+                if (playStyle.language && LANGUAGES.includes(playStyle.language)) setLanguage(playStyle.language);
+              }}
+            />
             <div className="iz-row-head">
               <div>
                 <h3>Premise &amp; Storyline World *</h3>
@@ -695,14 +879,14 @@ export function StorylineCreator({
               <div>
                 <h3>Link Characters from Character Library</h3>
                 <p className="hint">
-                  {master.unlocked
+                  {libSnap.unlocked
                     ? 'Click any character below to attach their profile, sprites and backgrounds straight to this storyline.'
-                    : 'Unlock your Master Vault on the Library or Characters tab to link reusable characters.'}
+                    : 'Open the Characters tab (with Master Vault or local mode) to link reusable characters.'}
                 </p>
               </div>
               <span className="tag">{npcLib.length} available</span>
             </div>
-            {master.unlocked && npcLib.length > 0 && (
+            {libSnap.unlocked && npcLib.length > 0 && (
               <div className="sc-cast-pick-grid">
                 {npcLib.map((lc) => {
                   const linked = linkedCharIds.includes(lc.id);
@@ -720,7 +904,7 @@ export function StorylineCreator({
                 })}
               </div>
             )}
-            {master.unlocked && personaLib.length > 0 && (
+            {libSnap.unlocked && personaLib.length > 0 && (
               <>
                 <h4>Player Personas</h4>
                 <div className="sc-cast-pick-grid">
@@ -801,13 +985,26 @@ export function StorylineCreator({
               Leave off for pure, low-cost narrative roleplay. Turn on a starter pack only if you want structured tables or custom AI functions — you can add or edit custom functions &amp; tables any time inside the story.
             </p>
             <Field label="Starter mechanics pack">
-              <select value={draft.mechanicsPack} onChange={(e) => setDraft({ ...draft, mechanicsPack: e.target.value as StudioMechanicsPack })}>
+              <select
+                value={draft.mechanicsPack}
+                onChange={(e) => setDraft({ ...draft, mechanicsPack: e.target.value as StudioMechanicsPack, customMechanics: undefined })}
+              >
                 <option value="none">Off — Pure roleplay (0 extra tokens)</option>
                 <option value="sheets_only">Character Sheets only (Stats, Inventory, Skills)</option>
                 <option value="rpg_affinity">RPG + Relationships &amp; Quests (Sheets + Custom Functions)</option>
                 <option value="investigation">Investigation &amp; Clues (Evidence Board + Suspicion tracker)</option>
               </select>
             </Field>
+            {draft.customMechanics && (
+              <div className="row between wrap" style={{ padding: '8px 12px', borderRadius: 8, background: 'var(--ink3)', border: '1px solid var(--line)' }}>
+                <span className="hint">
+                  Custom mechanics authored by AI Architect: <strong>{draft.customMechanics.sheets.length}</strong> sheet{draft.customMechanics.sheets.length === 1 ? '' : 's'}, <strong>{draft.customMechanics.customStores?.length ?? 0}</strong> table/note store{(draft.customMechanics.customStores?.length ?? 0) === 1 ? '' : 's'}, <strong>{draft.customMechanics.customFunctions?.length ?? 0}</strong> custom function{(draft.customMechanics.customFunctions?.length ?? 0) === 1 ? '' : 's'}. (Overrides starter pack above.)
+                </span>
+                <button type="button" className="ghost small-btn danger-text" onClick={() => setDraft({ ...draft, customMechanics: undefined })}>
+                  Clear custom mechanics
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="iz-card">
@@ -892,21 +1089,22 @@ export function StorylineCreator({
           </div>
 
           <div className="iz-card">
-            <h3>End-to-End Encryption</h3>
-            {masterUnlocked && (
-              <label className="switch">
-                <input type="checkbox" checked={useMaster} onChange={(e) => setUseMaster(e.target.checked)} />
-                <span>Protect automatically with Master Vault (unique 256-bit key)</span>
-              </label>
-            )}
-            {!(useMaster && masterUnlocked) && <NewPasswordFields value={secret} onChange={setSecret} showRecovery />}
+            <h3>Storage &amp; Protection</h3>
+            <ProtectionChoice
+              mode={protectionMode}
+              onModeChange={setProtectionMode}
+              secret={secret}
+              onSecretChange={setSecret}
+              secure={secure}
+              disabled={creating}
+            />
             {createError && <p className="warn" role="alert">{createError}</p>}
             {(!draft.title.trim() || !draft.premise.trim()) && (
               <p className="hint">Add a Title and Premise on the Story tab to enable Save &amp; Play.</p>
             )}
             <div className="row tight wrap">
               <button type="button" disabled={!canCreate} onClick={() => void submitStory()}>
-                {creating ? 'Encrypting & creating…' : '✦ Save & Play Storyline'}
+                {creating ? (protectionMode === 'local' ? 'Saving…' : 'Encrypting & creating…') : '✦ Save & Play Storyline'}
               </button>
             </div>
           </div>

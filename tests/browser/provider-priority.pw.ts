@@ -125,7 +125,7 @@ test('story roles share the ordering without changing inherited or exact endpoin
   await defaults.locator('.pp-card').click();
   await rows(defaults).getByText(/^FP8$/i).click();
   await expect.poll(() => savedTag(page)).toBe('north/zone-2/fp8');
-  await page.getByRole('button', { name: 'Close Connection', exact: true }).click();
+  await page.getByRole('button', { name: '‹ Back to Library', exact: true }).click();
 
   const title = uniqueMarker('ProviderPriority');
   await page.getByTestId('lab-title').fill(title);

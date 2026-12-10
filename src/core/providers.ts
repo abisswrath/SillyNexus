@@ -189,10 +189,11 @@ export const MAX_PROVIDERS = 100;
 
 /** Reduces NanoGPT's provider list to known, bounded fields. Anything absent or malformed becomes null. */
 export function parseProviderDiscovery(json: unknown): ProviderDiscovery | null {
-  if (!isObj(json) || !Array.isArray(json.providers)) return null;
+  if (!isObj(json) || (!Array.isArray(json.providers) && typeof json.supportsProviderSelection !== 'boolean')) return null;
+  const rawList = Array.isArray(json.providers) ? json.providers : Array.isArray(json.providerDetails) ? json.providerDetails : [];
   const seen = new Set<string>();
   const providers: ProviderOption[] = [];
-  for (const raw of json.providers) {
+  for (const raw of rawList) {
     if (providers.length >= MAX_PROVIDERS) break;
     if (!isObj(raw) || typeof raw.provider !== 'string' || !PROVIDER_ID.test(raw.provider) || seen.has(raw.provider)) continue;
     if (raw.serviceTier === 'batch' || raw.service_tier === 'batch') continue;
@@ -228,9 +229,12 @@ export function parseProviderDiscovery(json: unknown): ProviderDiscovery | null 
       tokenizer: typeof tokenizer === 'string' && TOKENIZER.has(tokenizer) ? tokenizer as ProviderOption['tokenizer'] : null,
     });
   }
+  const defEff = isObj(json.defaultEffectivePricing) && json.defaultEffectivePricing.currency === 'USD'
+    && json.defaultEffectivePricing.unit === 'per_1k_tokens' && isObj(json.defaultEffectivePricing.effective_price)
+    ? json.defaultEffectivePricing.effective_price : null;
   return {
-    supportsProviderSelection: json.supportsProviderSelection === true,
-    auto: { prices: prices(json.defaultPrice), tps: num(json.autoTps), ttftMs: num(json.autoTtftMs), cacheReadRate: ratio(json.autoCacheReadRate) },
+    supportsProviderSelection: json.supportsProviderSelection === true && Array.isArray(json.providers),
+    auto: { prices: prices(defEff ?? json.defaultPrice), tps: num(json.autoTps), ttftMs: num(json.autoTtftMs), cacheReadRate: ratio(json.autoCacheReadRate) },
     providers,
   };
 }

@@ -173,6 +173,48 @@ describe('discovery parsing', () => {
     expect(sortProviders(d.providers, 'price')[0]!.id).toBe('slow-quant');
     expect(parseProviderDiscovery({ nope: 1 })).toBeNull();
   });
+  it('accepts NanoGPT auto-only responses without a providers array (with or without providerDetails)', () => {
+    const autoOnly = parseProviderDiscovery({
+      canonicalId: 'z-ai/glm-5.3-abliterated',
+      supportsProviderSelection: false,
+      message: 'This model does not support provider selection',
+      defaultPrice: { inputPer1kTokens: 0.0005, outputPer1kTokens: 0.002 },
+      defaultEffectivePricing: {
+        currency: 'USD',
+        unit: 'per_1k_tokens',
+        effective_price: { inputPer1kTokens: 0.000429, outputPer1kTokens: 0.001452, cacheReadInputPer1kTokens: 0.000165 },
+      },
+      autoTps: 149.8,
+      autoTtftMs: 8487,
+      autoCacheReadRate: 0.8941,
+      providerDetails: [],
+    })!;
+    expect(autoOnly).not.toBeNull();
+    expect(autoOnly.supportsProviderSelection).toBe(false);
+    expect(autoOnly.providers).toEqual([]);
+    expect(autoOnly.auto.prices).toEqual({ input: 0.429, output: 1.452, cacheRead: 0.165 });
+    expect(autoOnly.auto.tps).toBe(149.8);
+    expect(autoOnly.auto.ttftMs).toBe(8487);
+    expect(autoOnly.auto.cacheReadRate).toBe(0.8941);
+
+    const withDetails = parseProviderDiscovery({
+      canonicalId: 'meta/muse-wonder',
+      supportsProviderSelection: false,
+      providerDetails: [
+        { provider: 'meta', available: true, pricing: { inputPer1kTokens: 0.004, outputPer1kTokens: 0.02, cacheReadInputPer1kTokens: 0.0002 }, maxInputTokens: 1048576, privacy: { classification: 'no_training', retainsPrompts: true, training: false }, region: { code: 'US', label: 'United States' } },
+      ],
+      defaultPrice: { inputPer1kTokens: 0.004, outputPer1kTokens: 0.02 },
+      autoTps: 326.7,
+    })!;
+    expect(withDetails.supportsProviderSelection).toBe(false);
+    expect(withDetails.providers).toHaveLength(1);
+    expect(withDetails.providers[0]).toMatchObject({ id: 'meta', name: 'meta', prices: { input: 4, output: 20, cacheRead: 0.2 }, maxInputTokens: 1048576 });
+
+    const minimal = parseProviderDiscovery({ canonicalId: 'x/y', supportsProviderSelection: false, message: 'This model does not support provider selection' })!;
+    expect(minimal).not.toBeNull();
+    expect(minimal.supportsProviderSelection).toBe(false);
+    expect(minimal.providers).toEqual([]);
+  });
   it('maps provider error codes', () => {
     expect(upstreamErrorCode(JSON.stringify({ error: { code: 'provider_selected' } }))).toBe('provider_selected');
     expect(upstreamErrorCode('not json')).toBeNull();

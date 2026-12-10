@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { continueLast, retryLast, selectSwipe } from '../src/core/actions.ts';
 import { DEFAULT_PROMPTS, DEFAULT_SETTINGS } from '../src/core/defaults.ts';
 import { createSheet, defaultMechanics } from '../src/core/mechanics/index.ts';
-import { buildRequest, summaryTurnsText } from '../src/core/prompts.ts';
+import { buildRequest, firstDiff, prefixHash, summaryTurnsText } from '../src/core/prompts.ts';
 import { runTurn, undoLast, type RunResult, type Transport } from '../src/core/runTurn.ts';
 import { hydrateStory } from '../src/core/storage.ts';
 import type { ChatBody, GenerateOk, Story } from '../src/core/types.ts';
@@ -30,20 +30,24 @@ function script(...responses: GenerateOk[]) {
 }
 
 describe('composer Continue vs inline Extend', () => {
-  it.each(['directed', 'player', 'free'] as const)('starts a new passage with protagonist control for this request only (%s)', async (control) => {
+  it.each(['directed', 'player', 'own', 'free'] as const)('starts a new passage with protagonist control via the volatile turn message without mutating the cached system prefix (%s)', async (control) => {
     const s = createSampleStory();
     s.play = { ...s.play!, protagonistControl: control, perspective: 'third', responseLength: 'long' };
     s.prompts.turn = 'Spoken input: {{input}}';
     const prior = structuredClone(s.turns[0]);
+    const beforeNormal = buildRequest(s, settings, 'I inspect the door.');
+    if (!beforeNormal.ok) throw Error(beforeNormal.reason);
     const mock = script(reply('Ada winds the clock.'));
     const r = completed(await runTurn(s, settings, 'UNSENT DRAFT', mock.transport, { advance: true }));
     expect(mock.bodies).toHaveLength(1);
     const b = mock.bodies[0]!;
-    expect(b.messages[0]?.content).toContain('you also play the protagonist');
-    expect(b.messages[0]?.content).not.toContain('the user decides, you write');
+    // Critical prompt-cache invariant: Continue NEVER changes messages[0] or prefixHash!
+    expect(b.messages[0]).toEqual(beforeNormal.body.messages[0]);
+    expect(prefixHash(b)).toBe(prefixHash(beforeNormal.body));
     expect(b.messages[0]?.content).toContain('Narrate in third person');
     expect(b.messages[0]?.content).toContain('6–8 paragraphs');
     expect(b.messages.at(-1)?.content).toContain(DEFAULT_PROMPTS.advance);
+    expect(b.messages.at(-1)?.content).toContain('you play the protagonist freely');
     expect(b.messages.at(-2)).toEqual({ role: 'assistant', content: prior!.narration });
     expect(JSON.stringify(b)).not.toContain('UNSENT DRAFT');
     expect(b).not.toHaveProperty('tools');
@@ -54,7 +58,10 @@ describe('composer Continue vs inline Extend', () => {
     expect(r.story.play).toEqual(s.play);
     const next = buildRequest(r.story, settings, 'I open the case.');
     if (!next.ok) throw Error(next.reason);
-    expect(next.body.messages[0]?.content?.includes('you also play the protagonist')).toBe(control === 'free');
+    // Next normal turn STILL keeps the exact same system prompt and prefixHash (append-only cache!).
+    expect(next.body.messages[0]).toEqual(b.messages[0]);
+    expect(prefixHash(next.body)).toBe(prefixHash(b));
+    expect(firstDiff(b, next.body)).not.toContain('messages[0]');
     expect(next.body.messages.at(-3)).toEqual({ role: 'user', content: DEFAULT_PROMPTS.advance });
     expect(next.body.messages.at(-1)?.content).toContain('Spoken input: I open the case.');
     expect(undoLast(r.story)?.turns).toEqual(s.turns);
@@ -72,7 +79,7 @@ describe('composer Continue vs inline Extend', () => {
     const retry = completed(await retryLast(restored, settings, mock.transport));
     expect(mock.bodies[0]!.messages.at(-1)?.content).toContain('[Take the next step as the protagonist.]');
     expect(mock.bodies[0]!.messages.at(-1)?.content).not.toContain('[A later revision.]');
-    expect(mock.bodies[0]!.messages[0]?.content).toContain('you also play the protagonist');
+    expect(mock.bodies[0]!.messages[0]?.content).toContain('On an explicit Continue turn');
     expect(retry.story.turns).toHaveLength(2);
     expect(retry.turn.id).toBe(r.turn.id);
     expect(selectSwipe(retry.story, 1, 0)?.turns[1]!.narration).toBe('A new passage.');

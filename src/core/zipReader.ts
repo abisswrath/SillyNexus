@@ -150,8 +150,9 @@ export async function openZip(blob: Blob): Promise<ZipArchive> {
       if (!found) throw new ZipError('The ZIP64 data of an entry is missing.');
     }
     const directory = name.endsWith('/');
-    if (seen.has(name)) throw new ZipError(`The archive lists “${label}” more than once.`);
-    seen.add(name);
+    const normName = name.normalize('NFC');
+    if (seen.has(normName)) throw new ZipError(`The archive lists “${label}” more than once.`);
+    seen.add(normName);
     if (offset + 30 > cdOffset || offset + 30 + csize > cdOffset) throw new ZipError(`“${label}” has an invalid archive offset.`);
     if (!directory) {
       if (usize > ZIP_MAX_ENTRY_BYTES) throw new ZipError(`“${label}” is larger than ${ZIP_MAX_ENTRY_BYTES / 1048576} MB.`);

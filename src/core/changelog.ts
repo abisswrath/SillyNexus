@@ -1,0 +1,395 @@
+export type ChangelogCategory = 'feature' | 'improvement' | 'security' | 'fix' | 'setup';
+
+export interface ChangelogItem {
+  category: ChangelogCategory;
+  title: string;
+  detail: string;
+  /** Optional area tags shown as subtle pills (e.g. "Story Architect", "MCP", "Vault"). */
+  tags?: string[];
+}
+
+export interface ChangelogRelease {
+  version: string;
+  headline: string;
+  summary: string;
+  status: 'current' | 'released';
+  highlights: string[];
+  items: ChangelogItem[];
+}
+
+export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: string }> = {
+  feature: { label: 'Feature', tone: 'feature' },
+  improvement: { label: 'Improvement', tone: 'improvement' },
+  security: { label: 'Security', tone: 'security' },
+  fix: { label: 'Fix', tone: 'fix' },
+  setup: { label: 'Setup & Tooling', tone: 'setup' },
+};
+
+export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
+  {
+    version: '0.6.0',
+    headline: 'Story Architect Agent, MCP Hub, Internal Browser & Ordered Workspace',
+    summary:
+      'Adds a batch-optimized AI Story Architect with MCP server integration (including autonomous local MCP scaffolding) and an internal SSRF-safe web browser, reorganizes Home into dedicated top-level pages (reserving sidebars strictly for active gameplay), and ships 7 live-play fixes plus 27 exhaustive audit fixes.',
+    status: 'current',
+    highlights: [
+      'AI Story Architect Agent with live draft patching & prompt-cache preservation',
+      'MCP Hub (stdio + Streamable HTTP) + Local MCP Server Builder',
+      'SSRF-hardened Internal Web Browser & CSP-safe image importer',
+      'Dedicated top-bar Settings & Changelog pages — sidebar only during narration',
+      'Runaway reasoning guard, conditional Custom Functions & 27 audit fixes',
+    ],
+    items: [
+      {
+        category: 'feature',
+        title: 'AI Story Architect Agent inside Create Storyline',
+        detail:
+          'Conversational batch-oriented agent that understands every SillyNexus field, patches your live draft atomically (premise, cast, lorebook, openings, art prompts, custom mechanics), imports reusable characters from Character Library, reads existing stories (silently via unlocked Master Vault or local-only password dialog), and adjusts default app settings when explicitly permitted.',
+        tags: ['Story Architect', 'Create Storyline'],
+      },
+      {
+        category: 'feature',
+        title: 'MCP Hub & Autonomous Local MCP Server Builder',
+        detail:
+          'Connect local stdio or remote Streamable HTTP MCP servers with progressive lazy tool discovery, parallel batch tool calls, and resource reading. Both you and the Story Architect (with explicit local code-review and secret-entry approval before running) can scaffold zero-dependency local Node.js stdio MCP servers to bridge external story/art galleries.',
+        tags: ['MCP', 'Story Architect'],
+      },
+      {
+        category: 'feature',
+        title: 'Internal Web Browser & Artwork Importer',
+        detail:
+          'Search the web (DuckDuckGo + Bing RSS), browse pages with fast HTML @eN snapshots or optional headless Chromium JS rendering, preview page images via same-origin CSP-safe proxy, and import any image straight into Cover, Backgrounds, or Foregrounds in one click.',
+        tags: ['Browser', 'Media'],
+      },
+      {
+        category: 'feature',
+        title: 'Ordered Top-Bar Navigation & Detailed Changelog',
+        detail:
+          'Moved Settings and a new searchable Changelog into dedicated full-page top-bar workspaces outside gameplay. Settings is cleanly organized into categorized sections (Connection, Play Style, Sync & Devices, Updates & Privacy) instead of a cramped drawer. Slide-over sidebars now appear only while reading/playing a story.',
+        tags: ['Navigation', 'Settings', 'Changelog'],
+      },
+      {
+        category: 'feature',
+        title: 'Conditional Custom Function Actions & Wider Receipts',
+        detail:
+          'Custom Functions now support per-action when gating ("always", "roll_pass", "roll_fail") so a single custom dice function can branch outcomes cleanly. text_append mechanical receipts widened to 160 characters for clearer narration feedback.',
+        tags: ['Custom Functions', 'Mechanics'],
+      },
+      {
+        category: 'improvement',
+        title: 'High-Water-Mark History Compaction & Persistent MCP Image Cache',
+        detail:
+          'Story Architect keeps its static system prefix untouched and compacts older tool outputs only when uncompacted payloads pass 40 KB, preserving ~95%+ KV prompt caching across multi-turn sessions. Images fetched through MCP persist in an LRU cache across turns.',
+        tags: ['Prompt Caching', 'Story Architect'],
+      },
+      {
+        category: 'improvement',
+        title: 'Journal, Memory Summary & Mechanics Prompt Refinements',
+        detail:
+          'Raised update_journal situation cap from 600 to 1,000 characters and made quests[].title optional when updating by existing id. Chapter summary defaults now leave max output tokens unconstrained, raise the summary timeout to 5 minutes, expose {{language}}, and document the 4/round (8/turn) mechanics call cap.',
+        tags: ['Memory', 'Sheets', 'Prompts'],
+      },
+      {
+        category: 'improvement',
+        title: 'Bounded In-Story Telemetry Storage',
+        detail:
+          'Per-story telemetry logs now keep full message payloads for the 20 newest turns (under 4 MB) inside Story JSON while preserving all numeric metrics and tool receipts for older turns, preventing vault sync 413 overflows while disk JSONL retains complete logs.',
+        tags: ['Telemetry', 'Vault'],
+      },
+      {
+        category: 'security',
+        title: 'IPv6 Hex SSRF Protection & DNS-Pinned Web Sockets',
+        detail:
+          'Hardened SSRF checks in both server/webBrowser.ts and server/app.ts to block WHATWG hex IPv4-mapped IPv6 forms (such as [::ffff:7f00:1] and [::ffff:a9fe:a9fe]), NAT64, ULA, CGNAT, and multicast ranges, and pinned outbound HTTP/HTTPS requests to the validated DNS IP to eliminate DNS-rebinding TOCTOU windows.',
+        tags: ['Security', 'SSRF'],
+      },
+      {
+        category: 'security',
+        title: 'Loopback Guard, 0o600 Secrets & Log Redaction for MCP',
+        detail:
+          'Creating or scaffolding stdio MCP servers is now restricted to loopback clients by default (opt-in via SILLYNEXUS_ALLOW_REMOTE_MCP). MCP config writes atomically with 0o600 permissions, stderr/error logs automatically redact bearer tokens, custom headers, and env secrets, and scaffolded handlers pass vm.Script syntax validation before writing to disk.',
+        tags: ['Security', 'MCP'],
+      },
+      {
+        category: 'security',
+        title: 'Bounded Upstream Reads & NFC ZIP Collision Defense',
+        detail:
+          'Added strict byte caps on /api/generate-image responses (14 MB), Test Lab capture buffers (4 MB), and updater downloads (with 3-minute timeout and stream cancellation); streamed /api/telemetry/:id downloads via createReadStream; and rejected NFC-equivalent duplicate filenames in ZIP story packages.',
+        tags: ['Security', 'Stability'],
+      },
+      {
+        category: 'fix',
+        title: 'Runaway Guard Now Monitors Reasoning / Thinking Streams',
+        detail:
+          'Wired RunawayGuard to inspect live reasoning/thinking tokens as well as content deltas so models trapped in infinite thinking loops are stopped promptly instead of burning minutes and credits.',
+        tags: ['Streaming', 'Cost Safety'],
+      },
+      {
+        category: 'fix',
+        title: 'UI State Persistence, Cast Linking & Race Condition Fixes',
+        detail:
+          'Kept StoryArchitectPanel mounted across Create Storyline tab switches so chat, undo history, browser pages, and permissions persist; fixed Character Library batch import race; auto-linked customMechanics sheets to matching cast IDs; cleared stale provider/reasoning when Architect patches the default model; and fixed ImportPackageDialog busy reset on errors.',
+        tags: ['UI', 'Create Storyline'],
+      },
+    ],
+  },
+  {
+    version: '0.5.0',
+    headline: 'Better-Paced Stories, Story Language & SillyTavern Cards',
+    summary:
+      'Rewrote the default narration prompts for tighter pacing and protagonist agency, added per-story language and once-per-trigger codex keywords, SillyTavern V1–V3 card import, mobile PWA installability, and faster lazy-loaded startup.',
+    status: 'released',
+    highlights: [
+      'Rewritten narration & writing-to-avoid default prompts',
+      'Story language selector & once-per-trigger keyword codex',
+      'SillyTavern PNG/JSON character card import (V1–V3)',
+      'Installable PWA on phones & desktops + lazy-loaded panels',
+    ],
+    items: [
+      {
+        category: 'improvement',
+        title: 'Better-Paced Default Narration & Writing-to-Avoid Prompt',
+        detail:
+          'Scenes linger on important beats, breeze past routine, stop at meaningful protagonist decisions, and avoid reusing prior lines or stock AI fiction clichés. Stories on unmodified defaults upgrade automatically while edited prompts stay untouched.',
+        tags: ['Prompts', 'Narration'],
+      },
+      {
+        category: 'improvement',
+        title: 'Clearer Protagonist Control & Story Language',
+        detail:
+          'Each protagonist control mode now clearly defines who decides and writes the protagonist and takes precedence over general prose rules. Added Story language under Play style.',
+        tags: ['Play Style'],
+      },
+      {
+        category: 'feature',
+        title: 'SillyTavern Character Card Importer (V1–V3)',
+        detail:
+          'Import PNG or JSON SillyTavern character cards directly as stories, including alternate greetings and embedded character lorebooks.',
+        tags: ['Import', 'Characters'],
+      },
+      {
+        category: 'improvement',
+        title: 'Keyword Codex Entries Sent Once & Unpinned Fallback Fix',
+        detail:
+          'Keyword-triggered codex entries inject once alongside the turn that mentions them instead of re-sending on every turn, and unrevealed secrets stay hidden. Create Storyline lorebook entries without keywords now save as pinned.',
+        tags: ['Codex', 'Prompt Caching'],
+      },
+      {
+        category: 'feature',
+        title: 'Installable PWA & On-Demand Panel Loading',
+        detail:
+          'Add SillyNexus to your phone or desktop home screen. Drawer panels, Character Library, Create Storyline, and Argon2 load on demand for a smaller initial bundle.',
+        tags: ['PWA', 'Performance'],
+      },
+      {
+        category: 'fix',
+        title: 'Mobile Scene Scroll Position & Cleaner Settings Checks',
+        detail:
+          'Returning from View scene on phones preserves your reading scroll position, and Settings no longer queries remote-access setup on servers that do not expose it.',
+        tags: ['Mobile', 'Fix'],
+      },
+      {
+        category: 'setup',
+        title: 'Vite 8, Vitest 5, TypeScript 7 & Parallel Browser Suite',
+        detail:
+          'Upgraded the build and test toolchain and added npm run test:browser:parallel for sharded Playwright runs.',
+        tags: ['Toolchain'],
+      },
+    ],
+  },
+  {
+    version: '0.4.0',
+    headline: 'Master Vault, Character Library, Story Studio & Custom Functions',
+    summary:
+      'Introduced the single-password encrypted Master Vault, reusable encrypted Character Library, Create Storyline & Story Studio, opt-in Custom Functions & Custom Tables, Theater Visual Novel layout, and model-first provider routing.',
+    status: 'released',
+    highlights: [
+      'Master Vault single-password encrypted keyring (Argon2id + AES-256-GCM)',
+      'Reusable Encrypted Character Library & Create Storyline workspace',
+      'Opt-in Custom Functions, Custom Tables & 0-token sandbox tester',
+      'Theater Visual Novel mode, Protagonist HUD & model-first routing',
+    ],
+    items: [
+      {
+        category: 'feature',
+        title: 'Master Vault Encrypted Keyring',
+        detail:
+          'Unlock once per session to open linked stories in one click, auto-protect new and imported stories with unique 256-bit per-story keys, rotate the master password, or lock the entire vault from RAM.',
+        tags: ['Vault', 'Encryption'],
+      },
+      {
+        category: 'feature',
+        title: 'Encrypted Character Library',
+        detail:
+          'Store reusable characters, player personas, and sprite/background bundles encrypted inside your vault and link them into any storyline with one click.',
+        tags: ['Characters', 'Vault'],
+      },
+      {
+        category: 'feature',
+        title: 'Custom Functions & Custom Tables Creator',
+        detail:
+          '100% opt-in declarative DM functions with typed parameters, multi-step atomic actions across standalone tables, character-attached tables, text blocks, character sheets, and dice, plus starter presets and a 0-token live test sandbox.',
+        tags: ['Custom Functions', 'Sheets'],
+      },
+      {
+        category: 'feature',
+        title: 'Story Studio, Create Storyline & Manual BYOK Art Generation',
+        detail:
+          'Zero-token starter blueprints, 1-shot AI drafting, tabbed Create Storyline workspace (Story, Media, Casts, Advanced, Save), and optional on-demand /api/generate-image support.',
+        tags: ['Create Storyline', 'Media'],
+      },
+      {
+        category: 'improvement',
+        title: 'Theater VN Layout, Model-First Routing & USD Pricing',
+        detail:
+          'Added Theater VN layout with glassmorphic reading column, Protagonist HUD, inline mechanical outcome chips, isolated Composer rendering, USD cost formatting, and model-first route/tier selection.',
+        tags: ['UI', 'Models'],
+      },
+      {
+        category: 'security',
+        title: 'Server & Archive Hardening',
+        detail:
+          'Added symlink-safe lstat file reads, selective login RateLimiter eviction, atomic fsynced .env.local writes, remote SSRF checks, stricter ZIP validation, and vault sync flush hardening.',
+        tags: ['Security'],
+      },
+    ],
+  },
+  {
+    version: '0.3.0',
+    headline: 'Play From Your Phone & Other Devices',
+    summary:
+      'Added guided multi-device setup directly from Settings with HTTPS LAN certificates, Tailscale Serve integration, QR codes, and encrypted cross-device library sync.',
+    status: 'released',
+    highlights: [
+      'Guided phone & tablet setup with QR codes',
+      'Local HTTPS certificates for Wi-Fi LAN play',
+      'One-step Tailscale Serve integration',
+    ],
+    items: [
+      {
+        category: 'feature',
+        title: 'Guided Remote Access & QR Code Pairing',
+        detail:
+          'Configure an access passphrase, enable Wi-Fi LAN HTTPS and/or Tailscale Serve from Settings without editing config files, and scan QR codes to open SillyNexus on your phone.',
+        tags: ['Remote Access', 'Mobile'],
+      },
+      {
+        category: 'setup',
+        title: 'Automatic Local HTTPS & Tailscale Detection',
+        detail:
+          'Filters out virtual adapters (WSL, Hyper-V, VPNs), generates self-signed LAN HTTPS certificates so WebCrypto encryption works on phones, and adds SILLYNEXUS_LAN / SILLYNEXUS_TAILSCALE_HOST configuration.',
+        tags: ['Setup', 'HTTPS'],
+      },
+    ],
+  },
+  {
+    version: '0.2.0',
+    headline: 'Play Styles, Any AI Provider & Self-Update',
+    summary:
+      'Added five customizable play-style presets including "You write your character", support for NanoGPT, OpenRouter, and local/custom OpenAI-compatible servers, and built-in GitHub release updates.',
+    status: 'released',
+    highlights: [
+      '5 play-style presets + tense & protagonist control options',
+      'Connect Wizard for NanoGPT, OpenRouter, Ollama, LM Studio & custom endpoints',
+      'Built-in GitHub release check and one-click Windows self-updater',
+    ],
+    items: [
+      {
+        category: 'feature',
+        title: 'Play Style Presets & Co-Written Control',
+        detail:
+          'Added Director, Classic roleplay, Text adventure, Co-written novel, and First person presets, plus present/past tense and "You write your character" mode.',
+        tags: ['Play Style'],
+      },
+      {
+        category: 'feature',
+        title: 'Universal OpenAI-Compatible Provider Support',
+        detail:
+          'Added first-run Connect your AI wizard with NanoGPT, OpenRouter, local servers (Ollama, LM Studio, KoboldCpp, llama.cpp), and scoped server-side custom keys.',
+        tags: ['Providers', 'Models'],
+      },
+      {
+        category: 'feature',
+        title: 'Release Checker & Self-Updater',
+        detail:
+          'Automatic GitHub release checks through the local server with library update notice and one-click Install and restart on Windows launcher installations.',
+        tags: ['Updates'],
+      },
+    ],
+  },
+  {
+    version: '0.1.0',
+    headline: 'Initial Local-First Story Theatre',
+    summary:
+      'First shared release of SillyNexus: end-to-end client-side encrypted story theatre with layered Visual Novel scenes, streaming narration, character sheets, chapter summaries, and prompt cost inspection.',
+    status: 'released',
+    highlights: [
+      'Client-side Argon2id + AES-256-GCM story encryption with recovery keys',
+      'Streaming reader with layered background + character foreground scenes',
+      'Character sheets, DM functions, chapter compression & Request Inspector',
+    ],
+    items: [
+      {
+        category: 'feature',
+        title: 'Narration-First Theatre & Layered Scenes',
+        detail:
+          'Streaming replies with gradual reveal, readable reasoning, Continue, OOC directions, Undo, Retry with guidance, alternatives, 1 background + 1 transparent foreground scene composition, and optional AI media picker.',
+        tags: ['Play', 'Media'],
+      },
+      {
+        category: 'feature',
+        title: 'Encrypted Story Vault & Portable Story Packages',
+        detail:
+          'Per-story Argon2id + AES-256-GCM encryption, recovery keys, encrypted exports, .zip/.json Story Packages with multiple openings, cast, codex, and prompts, plus password-protected protagonist and extra prompt presets.',
+        tags: ['Vault', 'Packages'],
+      },
+      {
+        category: 'feature',
+        title: 'Sheets, Dice, Chapter Summaries & Request Inspector',
+        detail:
+          'Optional character sheets with DM functions and Mechanical outcomes per turn, manual chapter compression for long stories, exact provider-reported token/cost meters, and a full Request Inspector.',
+        tags: ['Mechanics', 'Inspector'],
+      },
+      {
+        category: 'setup',
+        title: 'One-Click Windows Launcher',
+        detail:
+          'Start SillyNexus.bat handles Node.js setup, dependency installation, desktop shortcut creation, and optional remote access.',
+        tags: ['Setup'],
+      },
+    ],
+  },
+];
+
+export const LATEST_CHANGELOG_VERSION = CHANGELOG_RELEASES[0]!.version;
+
+/** Pure filter helper for the Changelog page: filters releases & items by search query and optional category. */
+export function filterChangelog(
+  releases: readonly ChangelogRelease[],
+  query: string,
+  category: ChangelogCategory | 'all' = 'all',
+): ChangelogRelease[] {
+  const q = query.trim().toLowerCase();
+  const out: ChangelogRelease[] = [];
+  for (const rel of releases) {
+    const releaseMatchesQuery =
+      !q ||
+      rel.version.toLowerCase().includes(q) ||
+      rel.headline.toLowerCase().includes(q) ||
+      rel.summary.toLowerCase().includes(q) ||
+      rel.highlights.some((h) => h.toLowerCase().includes(q));
+    const items = rel.items.filter((item) => {
+      if (category !== 'all' && item.category !== category) return false;
+      if (!q || releaseMatchesQuery) return true;
+      return (
+        item.title.toLowerCase().includes(q) ||
+        item.detail.toLowerCase().includes(q) ||
+        (item.tags?.some((t) => t.toLowerCase().includes(q)) ?? false)
+      );
+    });
+    if (items.length > 0) {
+      out.push({ ...rel, items });
+    }
+  }
+  return out;
+}

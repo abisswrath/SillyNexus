@@ -20,6 +20,32 @@ export interface ImageGenKit {
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const SIZES = new Set(['512x512', '512x768', '768x1024', '1024x1024', '1024x1536', '1536x1024']);
+/** Cap raw JSON response (~12 MB base64 for 8 MB binary image + envelope overhead). */
+const MAX_IMAGE_RESPONSE_BYTES = 14 * 1024 * 1024;
+const MAX_B64_CHARS = Math.ceil((MAX_MEDIA_BYTES * 4) / 3) + 16;
+
+async function readCappedText(res: Response, maxBytes: number): Promise<string | null> {
+  const declared = Number(res.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
 
 export async function imageGenRoute(req: IncomingMessage, res: ServerResponse, kit: ImageGenKit): Promise<void> {
   if (req.method !== 'POST') return kit.fail(res, 405, 'bad_request', 'Use POST.');
@@ -64,11 +90,15 @@ export async function imageGenRoute(req: IncomingMessage, res: ServerResponse, k
       body: JSON.stringify({ model, prompt, n: 1, size, response_format: 'b64_json' }),
     });
     if (up.status >= 300 && up.status < 400) {
+      await up.body?.cancel().catch(() => undefined);
       return kit.fail(res, 502, 'redirect_blocked', 'The image provider redirected the request; redirects are blocked.');
     }
-    const text = await up.text();
+    const text = await readCappedText(up, MAX_IMAGE_RESPONSE_BYTES);
+    if (text === null) {
+      return kit.fail(res, 502, 'too_large', 'Image provider response exceeded the 14 MB safety limit.');
+    }
     if (!up.ok) {
-      return kit.fail(res, 502, 'upstream_error', `Image provider returned HTTP ${up.status}: ${text.slice(0, 240)}`);
+      return kit.fail(res, 502, 'upstream_error', `Image provider returned HTTP ${up.status}.`);
     }
     let json: unknown;
     try { json = JSON.parse(text); } catch { return kit.fail(res, 502, 'bad_upstream_response', 'Image provider returned non-JSON.'); }
@@ -77,6 +107,7 @@ export async function imageGenRoute(req: IncomingMessage, res: ServerResponse, k
     if (!b64) {
       return kit.fail(res, 502, 'bad_upstream_response', 'Image provider did not return base64 image data (b64_json).');
     }
+    if (b64.length > MAX_B64_CHARS) return kit.fail(res, 502, 'too_large', 'Generated image exceeds 8 MB.');
     const bytes = new Uint8Array(Buffer.from(b64, 'base64'));
     if (bytes.length > MAX_MEDIA_BYTES) return kit.fail(res, 502, 'too_large', 'Generated image exceeds 8 MB.');
     const kind = sniffImage(bytes);

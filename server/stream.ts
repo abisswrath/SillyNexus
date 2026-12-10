@@ -24,7 +24,7 @@ async function* sseEvents(stream: ReadableStream<Uint8Array>): AsyncGenerator<st
       length = 0;
     } else if (line.startsWith('data:')) {
       const data = line.slice(5).replace(/^ /, '');
-      length += data.length;
+      length += Buffer.byteLength(data, 'utf8') + (lines.length ? 1 : 0);
       if (length > MAX_EVENT_BYTES) throw new Error('A streaming event exceeded the size limit.');
       lines.push(data);
     }
@@ -101,14 +101,13 @@ export async function consumeCompletionStream(
     try { chunk = JSON.parse(data); } catch { throw new CompletionProtocolError('The provider sent a malformed streaming event.'); }
     if (!object(chunk)) throw new CompletionProtocolError('The provider sent an invalid streaming event.');
     if (typeof chunk.model === 'string') model = chunk.model.slice(0, 200);
-    if (chunk.usage != null) usage = calls ? reportedFields(usage, chunk.usage) : chunk.usage;
-    if (chunk.x_nanogpt_pricing !== undefined) providerExtras.x_nanogpt_pricing = calls
-      ? reportedFields(providerExtras.x_nanogpt_pricing, chunk.x_nanogpt_pricing) : chunk.x_nanogpt_pricing;
+    if (chunk.usage != null) usage = reportedFields(usage, chunk.usage);
+    if (chunk.x_nanogpt_pricing !== undefined) providerExtras.x_nanogpt_pricing = reportedFields(providerExtras.x_nanogpt_pricing, chunk.x_nanogpt_pricing);
     if (options?.onAccounting && (chunk.usage != null || chunk.x_nanogpt_pricing != null)) {
       await options.onAccounting({ usage, providerExtras: { ...providerExtras } });
     }
     const choice = Array.isArray(chunk.choices) ? chunk.choices.find((v) => object(v) && (v.index === 0 || v.index === undefined)) : null;
-    if (chunk.error || (calls && object(choice) && choice.finish_reason === 'error')) {
+    if (chunk.error || (object(choice) && choice.finish_reason === 'error')) {
       throw new CompletionStreamError('upstream_error', 'The provider reported an error during generation. The partial reply was not saved.');
     }
     if (!object(choice)) continue;
@@ -137,7 +136,7 @@ export async function consumeCompletionStream(
     }
     content += text;
     if (content.length > MAX_CONTENT_CHARS) throw new Error('The generated text exceeded the supported size limit.');
-    const runaway = text ? guard.feed('content', text) : null;
+    const runaway = (text ? guard.feed('content', text) : null) ?? (thinking ? guard.feed('reasoning', thinking) : null);
     if (runaway) throw new DegenerateOutputError(runaway);
     let shown = '';
     if (thinking) {

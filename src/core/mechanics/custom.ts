@@ -168,6 +168,7 @@ function parseAction(raw: unknown): CustomAction | null {
   if (!kind) return null;
   const action: CustomAction = { kind };
   if (typeof raw.storeId === 'string' && raw.storeId.trim()) action.storeId = raw.storeId.trim().slice(0, 64);
+  if (raw.when === 'roll_pass' || raw.when === 'roll_fail') action.when = raw.when;
   if (typeof raw.sheet === 'string' && raw.sheet.trim()) action.sheet = raw.sheet.trim().slice(0, 120);
   if (typeof raw.rowKey === 'string' && raw.rowKey.trim()) action.rowKey = raw.rowKey.trim().slice(0, 160);
   if (typeof raw.field === 'string' && raw.field.trim()) action.field = raw.field.trim().slice(0, 120);
@@ -369,7 +370,13 @@ export function executeCustomFunction(
     entry.changes.push(change);
   };
 
+  let lastRoll: DiceResult | undefined;
   for (const action of fn.actions) {
+    if (action.when && action.when !== 'always') {
+      if (!lastRoll || lastRoll.success === null) continue;
+      if (action.when === 'roll_pass' && !lastRoll.success) continue;
+      if (action.when === 'roll_fail' && lastRoll.success) continue;
+    }
     switch (action.kind) {
       case 'table_upsert':
       case 'char_table_upsert': {
@@ -510,7 +517,7 @@ export function executeCustomFunction(
         store.text = after;
         store.rev++;
         recordChange(store.id, store.name, { field: 'text', before: before || null, after: after || null });
-        lines.push(`${store.name}: ${action.kind === 'text_clear' ? 'cleared' : action.kind === 'text_append' ? `appended "${(resolveString(action.value, args) ?? '').trim().slice(0, 80)}"` : 'updated'}`);
+        lines.push(`${store.name}: ${action.kind === 'text_clear' ? 'cleared' : action.kind === 'text_append' ? `appended "${(resolveString(action.value, args) ?? '').trim().slice(0, 160)}"` : 'updated'}`);
         break;
       }
 
@@ -637,6 +644,7 @@ export function executeCustomFunction(
         const sheetId = sheetRef?.trim() ? resolveSheet(m, sheetRef).id : undefined;
         const roll = draw({ check, notation, ...(target !== undefined ? { target } : {}), ...(sheetId ? { sheetId } : {}) }, m.settings, env.rng);
         rolls.push(roll);
+        lastRoll = roll;
         lines.push(`${roll.check}: ${diceLine(roll)}`);
         break;
       }

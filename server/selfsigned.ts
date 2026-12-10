@@ -42,7 +42,8 @@ export interface SelfSigned { key: string; cert: string; fingerprint: string; no
 export function createSelfSigned(names: readonly string[], now = new Date()): SelfSigned {
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const serial = randomBytes(16);
-  serial[0]! &= 0x7f;
+  // Guarantee a positive, minimal DER INTEGER (0x01..0x7f in byte 0 avoids OpenSSL 3 illegal-padding errors).
+  serial[0] = (serial[0]! & 0x7f) | 0x01;
   const algorithm = seq(oid('1.2.840.10045.4.3.2')); // ecdsa-with-SHA256
   const name = seq(tlv(0x31, seq(oid('2.5.4.3'), utf8('SillyNexus on this computer'))));
   const from = new Date(now.getTime() - 24 * 60 * 60 * 1000);

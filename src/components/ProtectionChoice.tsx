@@ -1,0 +1,106 @@
+import { useState, useSyncExternalStore } from 'react';
+import { masterVault } from '../core/masterVault.ts';
+import { NewPasswordFields, secretValid, type NewSecret } from './VaultDialog.tsx';
+import { UnlockDialog } from './VaultFlows.tsx';
+
+export type SecretDraft = NewSecret & { confirm: string };
+export type ProtectionMode = 'master' | 'password' | 'local';
+
+export function initialProtectionMode(masterUnlocked: boolean): ProtectionMode {
+  return masterUnlocked ? 'master' : 'password';
+}
+
+export function protectionReady(mode: ProtectionMode, masterUnlocked: boolean, secret: SecretDraft): boolean {
+  if (mode === 'local') return true;
+  if (mode === 'master') return masterUnlocked;
+  return secretValid(secret);
+}
+
+/**
+ * Shared optional-encryption selector for creating or importing stories:
+ * - Master Vault (default when unlocked, or unlock inline when configured & locked)
+ * - Individual password (optional encrypted story without Master Vault)
+ * - No encryption / local only (optional passwordless browser storage)
+ */
+export function ProtectionChoice({
+  mode,
+  onModeChange,
+  secret,
+  onSecretChange,
+  secure = true,
+  showRecovery = true,
+  disabled = false,
+}: {
+  mode: ProtectionMode;
+  onModeChange: (m: ProtectionMode) => void;
+  secret: SecretDraft;
+  onSecretChange: (s: SecretDraft) => void;
+  secure?: boolean;
+  showRecovery?: boolean;
+  disabled?: boolean;
+}) {
+  const master = useSyncExternalStore(masterVault.subscribe, masterVault.getSnapshot);
+  const [unlocking, setUnlocking] = useState(false);
+
+  return (
+    <div className="stack tight">
+      <fieldset className="choice-field" disabled={disabled}>
+        <legend>Story protection (optional)</legend>
+        <div className="choice-options">
+          {secure && master.unlocked && (
+            <label className={mode === 'master' ? 'selected' : ''}>
+              <input type="radio" checked={mode === 'master'} onChange={() => onModeChange('master')} />
+              Master Vault (recommended)
+            </label>
+          )}
+          <label className={mode === 'local' ? 'selected' : ''}>
+            <input type="radio" checked={mode === 'local'} onChange={() => onModeChange('local')} />
+            No encryption (local only)
+          </label>
+          <label className={mode === 'password' ? 'selected' : ''}>
+            <input type="radio" checked={mode === 'password'} disabled={!secure} onChange={() => onModeChange('password')} />
+            Story password
+          </label>
+        </div>
+      </fieldset>
+
+      {secure && master.configured && !master.unlocked && (
+        <div className="row tight wrap" style={{ alignItems: 'center' }}>
+          <span className="hint" style={{ flex: '1 1 200px' }}>
+            Your Master Vault is locked. Unlock it to keep all stories under one vault.
+          </span>
+          <button type="button" className="ghost small-btn" disabled={disabled} onClick={() => setUnlocking(true)}>
+            Unlock Master Vault…
+          </button>
+        </div>
+      )}
+
+      {mode === 'master' && master.unlocked && (
+        <p className="hint">Encrypted with a unique 256-bit key saved inside your Master Vault. Opens in 1 click while the vault is unlocked.</p>
+      )}
+      {mode === 'local' && (
+        <p className="hint">Stored unencrypted in this browser only (no password needed, does not sync to the server). You can encrypt it into your Master Vault or with a password anytime from the Library.</p>
+      )}
+      {mode === 'password' && (
+        <NewPasswordFields value={secret} onChange={onSecretChange} showRecovery={showRecovery} />
+      )}
+
+      {unlocking && (
+        <UnlockDialog
+          title="Master Vault"
+          onClose={() => setUnlocking(false)}
+          onSubmit={async (sec, kind) => {
+            try {
+              await masterVault.unlock(sec, kind);
+              setUnlocking(false);
+              onModeChange('master');
+              return null;
+            } catch (e) {
+              return e instanceof Error ? e.message : 'Could not unlock the Master Vault.';
+            }
+          }}
+        />
+      )}
+    </div>
+  );
+}

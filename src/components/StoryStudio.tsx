@@ -20,10 +20,10 @@ import { optimizeImage, optimizeUploadsEnabled } from '../core/imageOptimize.ts'
 import { fmtUsd } from '../core/spend.ts';
 import { normalizeUsage } from '../core/usage.ts';
 import type { VaultMediaItem } from '../core/vaultEnvelope.ts';
-import { newId } from '../core/ids.ts';
 import { Field } from './common.tsx';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
-import { emptySecret, NewPasswordFields, secretValid } from './VaultDialog.tsx';
+import { emptySecret } from './VaultDialog.tsx';
+import { initialProtectionMode, ProtectionChoice, protectionReady, type ProtectionMode } from './ProtectionChoice.tsx';
 import './StoryStudio.css';
 
 interface StudioAsset {
@@ -41,12 +41,19 @@ export interface StoryStudioProps {
   hasKey: boolean;
   defaultPlayStyle: PlayStyle;
   masterUnlocked: boolean;
+  secure?: boolean;
   disabled: boolean;
-  onCreate: (story: Story, media: VaultMediaItem[], password: string | null, recovery: boolean) => Promise<string | null>;
+  onCreate: (story: Story, media: VaultMediaItem[], protection: { mode: ProtectionMode; password?: string; recovery?: boolean }) => Promise<string | null>;
   onClose: () => void;
 }
 
 type StudioTab = 'core' | 'cast' | 'codex' | 'openings' | 'art';
+
+function randomHex32(): string {
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  return [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
 
 async function fileToAsset(file: Blob, label: string, character?: string): Promise<StudioAsset | string> {
   const opt = await optimizeImage(file, { enabled: optimizeUploadsEnabled() });
@@ -54,7 +61,7 @@ async function fileToAsset(file: Blob, label: string, character?: string): Promi
   if (!sniff.ok) return sniff.reason;
   const blob = new Blob([opt.bytes as BlobPart], { type: sniff.type });
   return {
-    id: newId('img').replace(/[^0-9a-f]/g, '').padEnd(32, '0').slice(0, 32),
+    id: randomHex32(),
     label: label.slice(0, 80) || 'Image',
     ...(character ? { character } : {}),
     type: sniff.type,
@@ -63,18 +70,13 @@ async function fileToAsset(file: Blob, label: string, character?: string): Promi
   };
 }
 
-function randomHex32(): string {
-  const b = new Uint8Array(16);
-  crypto.getRandomValues(b);
-  return [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
-}
-
 export function StoryStudio({
   settings,
   apiKey,
   hasKey,
   defaultPlayStyle,
   masterUnlocked,
+  secure = true,
   disabled,
   onCreate,
   onClose,
@@ -106,14 +108,22 @@ export function StoryStudio({
   const [copiedPrompt, setCopiedPrompt] = useState<string | null>(null);
 
   // Protection & creation
-  const [useMaster, setUseMaster] = useState(masterUnlocked);
+  const [protectionMode, setProtectionMode] = useState<ProtectionMode>(() => initialProtectionMode(masterUnlocked));
   const [secret, setSecret] = useState({ ...emptySecret });
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
-  useEffect(() => { setUseMaster(masterUnlocked); }, [masterUnlocked]);
+  useEffect(() => {
+    setProtectionMode((prev) => {
+      if (masterUnlocked && prev === 'password') return 'master';
+      if (!masterUnlocked && prev === 'master') return secure ? 'password' : 'local';
+      return prev;
+    });
+  }, [masterUnlocked, secure]);
 
   const urlsRef = useRef<string[]>([]);
+  const mountedRef = useRef(true);
+  const imgAbortRef = useRef<AbortController | null>(null);
   useEffect(() => {
     urlsRef.current = [
       ...(cover ? [cover.url] : []),
@@ -121,9 +131,14 @@ export function StoryStudio({
       ...foregrounds.map((f) => f.url),
     ];
   }, [cover, backgrounds, foregrounds]);
-  useEffect(() => () => {
-    abortRef.current?.abort();
-    for (const u of urlsRef.current) URL.revokeObjectURL(u);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      imgAbortRef.current?.abort();
+      for (const u of urlsRef.current) URL.revokeObjectURL(u);
+    };
   }, []);
 
   const loadBlueprint = (bp: (typeof STUDIO_BLUEPRINTS)[number]) => {
@@ -164,11 +179,11 @@ export function StoryStudio({
     setArtError(null);
     const cleanName = (label || file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ')).trim() || 'Artwork';
     const res = await fileToAsset(file, cleanName);
-    if (typeof res === 'string') { setArtError(res); return; }
+    if (typeof res === 'string') { if (mountedRef.current) setArtError(res); return; }
+    if (!mountedRef.current) { URL.revokeObjectURL(res.url); return; }
     res.id = randomHex32();
     if (slot === 'cover') {
-      if (cover) URL.revokeObjectURL(cover.url);
-      setCover(res);
+      setCover((prev) => { if (prev) URL.revokeObjectURL(prev.url); return res; });
     } else if (slot === 'bg') {
       setBackgrounds((cur) => [...cur, res]);
     } else {
@@ -180,20 +195,24 @@ export function StoryStudio({
     const ep = validateEndpoint(settings.baseUrl);
     if (!ep.ok) { setArtError(ep.reason); return; }
     if (!imgModel.trim()) { setArtError('Enter an image model ID first (for example flux-schnell or gpt-image-1).'); return; }
+    imgAbortRef.current?.abort();
+    const ac = new AbortController();
+    imgAbortRef.current = ac;
     setArtError(null);
     setImgBusy(prompt);
     const r = await requestGenerateImage(ep.url, apiKey, imgModel.trim(), prompt, '1024x1536');
+    if (!mountedRef.current || ac.signal.aborted) return;
     setImgBusy(null);
     if (!r.ok) { setArtError(r.message); return; }
     const bytes = fromBase64(r.data);
     if (!bytes) { setArtError('Could not decode generated image.'); return; }
     const blob = new Blob([bytes as BlobPart], { type: r.type });
     const asset = await fileToAsset(blob, label);
-    if (typeof asset === 'string') { setArtError(asset); return; }
+    if (typeof asset === 'string') { if (mountedRef.current) setArtError(asset); return; }
+    if (!mountedRef.current || ac.signal.aborted) { URL.revokeObjectURL(asset.url); return; }
     asset.id = randomHex32();
     if (slot === 'cover') {
-      if (cover) URL.revokeObjectURL(cover.url);
-      setCover(asset);
+      setCover((prev) => { if (prev) URL.revokeObjectURL(prev.url); return asset; });
     } else if (slot === 'bg') setBackgrounds((cur) => [...cur, asset]);
     else setForegrounds((cur) => [...cur, asset]);
   };
@@ -217,13 +236,16 @@ export function StoryStudio({
       ...backgrounds.map((b) => ({ id: b.id, type: b.type, bytes: b.bytes })),
       ...foregrounds.map((f) => ({ id: f.id, type: f.type, bytes: f.bytes })),
     ];
-    const err = await onCreate(story, vaultMedia, useMaster && masterUnlocked ? null : secret.password, useMaster && masterUnlocked ? false : secret.recovery);
+    const err = await onCreate(story, vaultMedia, {
+      mode: protectionMode,
+      ...(protectionMode === 'password' ? { password: secret.password, recovery: secret.recovery } : {}),
+    });
     setCreating(false);
     if (err) setCreateError(err);
   };
 
   const canCreate = !disabled && !creating && !!draft?.title.trim() && !!draft?.premise.trim()
-    && ((useMaster && masterUnlocked) || secretValid(secret));
+    && protectionReady(protectionMode, masterUnlocked, secret);
 
   if (step === 'concept' || !draft) {
     return (
@@ -560,17 +582,18 @@ export function StoryStudio({
       )}
 
       <div className="studio-footer">
-        {masterUnlocked ? (
-          <label className="switch">
-            <input type="checkbox" checked={useMaster} onChange={(e) => setUseMaster(e.target.checked)} />
-            <span>Protect automatically with Master Vault (unique 256-bit key)</span>
-          </label>
-        ) : null}
-        {!(useMaster && masterUnlocked) && <NewPasswordFields value={secret} onChange={setSecret} showRecovery />}
+        <ProtectionChoice
+          mode={protectionMode}
+          onModeChange={setProtectionMode}
+          secret={secret}
+          onSecretChange={setSecret}
+          secure={secure}
+          disabled={creating}
+        />
         {createError && <p className="warn" role="alert">{createError}</p>}
         <div className="row tight wrap">
           <button type="button" disabled={!canCreate} onClick={() => void submitStory()}>
-            {creating ? 'Encrypting & creating…' : '✦ Create & Play Story'}
+            {creating ? (protectionMode === 'local' ? 'Creating…' : 'Encrypting & creating…') : '✦ Create & Play Story'}
           </button>
           <button type="button" className="ghost" disabled={creating} onClick={onClose}>Cancel</button>
         </div>

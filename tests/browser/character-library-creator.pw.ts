@@ -71,6 +71,17 @@ test('desktop & mobile: Characters Library + 5-tab Create Storyline linking + Mo
     await expect(page.getByText('Foregrounds (Character Sprites)')).toBeVisible();
     await expect(page.locator('input[value="Lyra smile"]')).toBeVisible();
 
+    // Verify the integrated AI Story Architect workspace (Live Draft + Internal Browser + MCP Hub + Local MCP Builder)
+    await page.getByRole('tab', { name: 'AI Architect' }).click();
+    await expect(page.getByRole('heading', { name: 'Story Architect Agent' })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Architect workspace panel' })).toContainText('Astral Lanterns');
+    await expect(page.getByRole('region', { name: 'Architect workspace panel' })).toContainText('Lyra Vance');
+    await page.getByRole('tab', { name: /^Browser/ }).click();
+    await expect(page.getByLabel('Internal browser URL or search')).toBeVisible();
+    await page.getByRole('tab', { name: /^MCP Hub/ }).click();
+    await page.getByRole('button', { name: '+ Build Local MCP' }).click();
+    await expect(page.getByText('Local MCP Server Builder')).toBeVisible();
+
     await page.getByRole('tab', { name: 'Save', exact: true }).click();
     await expect(page.getByText('Token Summary')).toBeVisible();
     await expect(page.getByText('Visual Novel Readiness')).toBeVisible();

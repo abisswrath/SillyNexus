@@ -132,7 +132,7 @@ function JournalEditor({ m, apply }: { m: Mechanics; apply: Apply }) {
     <summary><span>Campaign journal</span><span className="section-detail">{active} active {active === 1 ? 'quest' : 'quests'}</span></summary>
     <div className="settings-section-body stack">
       <p className="hint">Keep the current situation, objectives and quest progress here. Replace details as they change.</p>
-      <LiveField label="Current situation" rows={3} limit={600} value={j.situation} change={(s) => patch({ situation: s.trim() })} />
+      <LiveField label="Current situation" rows={3} limit={1000} value={j.situation} change={(s) => patch({ situation: s.trim() })} />
       <LiveField label="Objectives (one per line)" rows={3} value={j.objectives.join('\n')} change={(value) => {
         const objectives = value.split('\n').map((v) => v.trim()).filter(Boolean);
         if (objectives.length > LIMITS.objectives || objectives.some((v) => v.length > 160)) return `Use up to ${LIMITS.objectives} objectives of 160 characters each.`;
