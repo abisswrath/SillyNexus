@@ -490,7 +490,7 @@ export class McpManager {
 
   private async openSession(srv: McpServerConfig): Promise<ActiveSession> {
     this.statuses.set(srv.id, { status: 'connecting', tools: [], resources: [], prompts: [] });
-    const client = new Client({ name: 'sillynexus', version: '0.6.2' }, { capabilities: {} });
+    const client = new Client({ name: 'sillynexus', version: '0.7.0' }, { capabilities: {} });
     try {
       let transport: StdioClientTransport | StreamableHTTPClientTransport;
       if (srv.transport === 'stdio') {
