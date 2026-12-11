@@ -47,6 +47,8 @@ export interface StoriesProps {
   onOpenLocal?: (id: string) => void;
   onCreateLocal?: (story: Story, media?: readonly VaultMediaItem[]) => Promise<string | null>;
   onImportLocal?: (stories: Story[], media: MediaExport[]) => Promise<VaultResult<ImportedVaults>>;
+  /** Optional: preselect password encryption for new and imported stories (off by default). */
+  encryptByDefault?: boolean;
   /** Opens the integrated Story Studio. */
   onOpenStudio?: () => void;
   /** Locks any open story and wipes the Master Vault from RAM. */
@@ -64,6 +66,7 @@ type Dialog =
   | { kind: 'delete'; entry: VaultEntry }
   | { kind: 'delete-local'; entry: LocalStoryMeta }
   | { kind: 'encrypt-local'; entry: LocalStoryMeta }
+  | { kind: 'decrypt-vault'; entry: VaultEntry }
   | { kind: 'readable'; entry: VaultEntry }
   | { kind: 'package'; file?: File; prepared?: PreparedImport }
   | { kind: 'migrate'; ids: string[] }
@@ -88,7 +91,7 @@ export function StoriesPanel(p: StoriesProps) {
   const [media, setMedia] = useState(true);
   const [style, setStyle] = useState<PlayStyle>(p.playStyle ?? DEFAULT_PLAY_STYLE);
   const [hero, setHero] = useState('');
-  const [protectionMode, setProtectionMode] = useState<ProtectionMode>(() => initialProtectionMode(master.unlocked));
+  const [protectionMode, setProtectionMode] = useState<ProtectionMode>(() => initialProtectionMode(master.unlocked, p.encryptByDefault));
   const [secret, setSecret] = useState({ ...emptySecret });
   const [creating, setCreating] = useState(false);
   const [openingId, setOpeningId] = useState<string | null>(null);
@@ -105,11 +108,11 @@ export function StoriesPanel(p: StoriesProps) {
   const newPanel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     setProtectionMode((prev) => {
-      if (master.unlocked && prev === 'password') return 'master';
-      if (!master.unlocked && prev === 'master') return 'password';
+      if (master.unlocked && prev !== 'master') return 'master';
+      if (!master.unlocked && prev === 'master') return p.encryptByDefault ? 'password' : 'local';
       return prev;
     });
-  }, [master.unlocked]);
+  }, [master.unlocked, p.encryptByDefault]);
   const disabled = !snap.secure || p.busy;
   const localStories = p.localSnap?.stories ?? [];
   const localOpen = p.localSnap?.open ?? null;
@@ -251,7 +254,47 @@ export function StoriesPanel(p: StoriesProps) {
       if (errMsg) { setMsg(errMsg); return; }
       moved++;
     }
-    if (moved > 0) setMsg(`Encrypted ${moved} local ${moved === 1 ? 'story' : 'stories'} into your Master Vault.`);
+    if (moved > 0) setMsg(`Encrypted ${moved} ${moved === 1 ? 'story' : 'stories'} into your Master Vault.`);
+  };
+
+  /** Migrates an encrypted vault story (and all its images) to passwordless server-synced storage, then removes the encrypted copy. */
+  const decryptVaultStory = async (entry: VaultEntry, secretText?: string, kind: 'password' | 'recovery' = 'password'): Promise<string | null> => {
+    if (!p.localController) return 'Passwordless storage is unavailable.';
+    const isCurrentlyOpen = open?.id === entry.id;
+    const saved = !secretText && master.unlocked ? masterVault.getStorySecret(entry.id) : null;
+    const exported = await c.exportForMigration(entry.id, secretText ?? saved?.secret, secretText ? kind : (saved?.kind ?? 'password'));
+    if (!exported.ok) return exported.message;
+    const { story, media: mediaItems } = exported.value;
+    if (isCurrentlyOpen) {
+      const locked = await c.lock();
+      if (!locked.ok) return locked.message;
+    }
+    const created = await p.localController.create(story, mediaItems, false);
+    if (!created.ok) return created.message;
+    const removed = await c.remove(entry.id);
+    if (!removed.ok) {
+      setMsg(`“${entry.title}” was copied to passwordless storage, but removing the old encrypted copy failed: ${removed.message}`);
+      return null;
+    }
+    if (master.unlocked && masterVault.hasStorySecret(entry.id)) {
+      try { await masterVault.removeStorySecret(entry.id); } catch { /* non-fatal */ }
+    }
+    setMsg(`“${entry.title}” no longer requires a password${p.localSnap?.remote ? ' and is synced to your server' : ''}.`);
+    return null;
+  };
+
+  const decryptAllMasterStories = async (): Promise<string | null> => {
+    if (!master.unlocked || !p.localController) return 'Unlock your Master Vault first.';
+    const linked = snap.library.filter((s) => masterVault.hasStorySecret(s.id));
+    if (!linked.length) return 'No linked Master Vault stories to convert.';
+    let moved = 0;
+    for (const entry of linked) {
+      const errMsg = await decryptVaultStory(entry);
+      if (errMsg) return `Converted ${moved} of ${linked.length} stories before an error on “${entry.title}”: ${errMsg}`;
+      moved++;
+    }
+    setMsg(`Converted ${moved} encrypted ${moved === 1 ? 'story' : 'stories'} to passwordless storage.`);
+    return null;
   };
 
   const duplicateOpenEncrypted = async () => {
@@ -314,6 +357,7 @@ export function StoriesPanel(p: StoriesProps) {
         secret={secret}
         onSecretChange={setSecret}
         secure={snap.secure}
+        remoteOn={remoteOn || !!p.localSnap?.remote}
         showRecovery
         disabled={p.busy || creating}
       />
@@ -373,6 +417,7 @@ export function StoriesPanel(p: StoriesProps) {
           busy={p.busy}
           localStoryCount={localStories.length}
           onProtectAllLocal={p.localController ? protectAllLocalIntoMaster : undefined}
+          onDecryptAllVault={p.localController ? decryptAllMasterStories : undefined}
           onLockAll={p.onLockVault ?? (async () => { masterVault.lock(); })}
           showRecoveryKey={p.showRecoveryKey}
         />
@@ -419,8 +464,13 @@ export function StoriesPanel(p: StoriesProps) {
       {firstRun && formReady && !newOpen && (
         <section className="library-invite" aria-labelledby="library-invite-title">
           <h3 id="library-invite-title">Start your first story</h3>
-          <p>Every story is encrypted with a password you choose before it is stored or synced. While a story is open, each reply still sends its context to your model provider.</p>
-          <button type="button" aria-expanded={false} aria-controls="library-new" disabled={disabled} onClick={toggleNew}>New story</button>
+          <p>Create a story in one click with no password required — synced automatically to your SillyNexus server across devices. Optional AES-256-GCM encryption and Master Vault are always available whenever you want them.</p>
+          <div className="row tight wrap">
+            <button type="button" aria-expanded={false} aria-controls="library-new" disabled={p.busy} onClick={toggleNew}>New story</button>
+            {p.onOpenStudio && (
+              <button type="button" className="ghost" disabled={p.busy} onClick={p.onOpenStudio}>Open Story Creator</button>
+            )}
+          </div>
         </section>
       )}
       {formReady && <div id="library-new" ref={newPanel} className="library-new" hidden={!showForm}>{form}</div>}
@@ -483,12 +533,13 @@ export function StoriesPanel(p: StoriesProps) {
         </section>
       )}
       {shownLocal.length > 0 && p.localController && p.onOpenLocal && (
-        <section className="library-shelf-wrap" aria-label="Local stories (no password)" data-testid="local-story-list">
-          <h3 className="library-section-title">Local stories (no password)</h3>
+        <section className="library-shelf-wrap" aria-label="Stories" data-testid="local-story-list">
+          {shown.length > 0 && <h3 className="library-section-title">Stories</h3>}
           <ul className="library-shelf">
             {shownLocal.map((ls) => {
               const isOpen = localOpen?.id === ls.id;
               const coverImg = p.localController?.coverUrl(ls.id, ls.cover);
+              const synced = ls.stored === 'both';
               return (
                 <li key={ls.id} className={`library-book ${isOpen ? 'active' : ''}`}>
                   <div className="library-jacket" aria-hidden="true" onClick={hitPrimary}>
@@ -501,8 +552,8 @@ export function StoriesPanel(p: StoriesProps) {
                   </div>
                   <div className="story-meta library-meta">
                     <strong className="library-book-title" title={ls.title}>{ls.title}</strong>
-                    <span className="library-state">{isOpen ? 'Open · Local' : 'Local · No password'}</span>
-                    <span className="library-sub">This browser only · {ls.turns} {ls.turns === 1 ? 'turn' : 'turns'}</span>
+                    <span className="library-state">{isOpen ? 'Open' : 'Ready · No password'}</span>
+                    <span className="library-sub">{synced ? 'This device and server · synced' : 'This device only'} · {ls.turns} {ls.turns === 1 ? 'turn' : 'turns'}</span>
                     <span className="library-sub" title={`Created ${date(ls.createdAt)}`}>Updated {date(ls.updatedAt)}</span>
                   </div>
                   <div className="library-actions">
@@ -540,6 +591,7 @@ export function StoriesPanel(p: StoriesProps) {
         </section>
       )}
       <section className="library-shelf-wrap" aria-label="Protected stories">
+        {shownLocal.length > 0 && shown.length > 0 && <h3 className="library-section-title">Encrypted stories</h3>}
         {firstRun && <p className="library-empty">Your first story will appear here as a jacket.</p>}
         {needle && shown.length === 0 && shownLocal.length === 0 && <p className="library-empty" role="status">No story title matches “{query.trim()}”.</p>}
         <ul className="library-shelf" data-testid="story-list">
@@ -570,6 +622,7 @@ export function StoriesPanel(p: StoriesProps) {
                     <div className="library-secondary">
                       {isOpen && <button type="button" className="ghost" disabled={disabled} onClick={() => void duplicateOpenEncrypted()}>Duplicate</button>}
                       {isOpen && <button type="button" className="ghost" disabled={disabled} onClick={() => setDialog({ kind: 'password' })}>Change password</button>}
+                      {p.localController && <button type="button" className="ghost" disabled={disabled} onClick={() => setDialog({ kind: 'decrypt-vault', entry: s })}>Remove password…</button>}
                       <button type="button" className="ghost" disabled={disabled} onClick={() => void exportOne(s.id)}>Export</button>
                       {!isOpen && <button type="button" className="ghost danger" disabled={disabled} onClick={() => setDialog({ kind: 'delete', entry: s })}>Delete…</button>}
                     </div>
@@ -645,6 +698,43 @@ export function StoriesPanel(p: StoriesProps) {
           }}
         />
       )}
+      {dialog?.kind === 'decrypt-vault' && (() => {
+        const canDirect = open?.id === dialog.entry.id || (master.unlocked && masterVault.hasStorySecret(dialog.entry.id));
+        if (canDirect) {
+          return (
+            <ConfirmDialog
+              title={`Remove password from “${dialog.entry.title}”?`}
+              confirmLabel="Remove password"
+              body={
+                <div className="stack">
+                  <p>
+                    This decrypts “{dialog.entry.title}” and all of its images, saves it as a regular passwordless story{p.localSnap?.remote ? ' synced to your SillyNexus server' : ''}, and deletes the old encrypted vault copy.
+                  </p>
+                  <p className="hint">You can re-encrypt it anytime from Library → More.</p>
+                </div>
+              }
+              onClose={close}
+              onConfirm={async () => {
+                const errMsg = await decryptVaultStory(dialog.entry);
+                if (!errMsg) close();
+                return errMsg;
+              }}
+            />
+          );
+        }
+        return (
+          <UnlockDialog
+            title={`Remove password from “${dialog.entry.title}”`}
+            intro="Enter this story’s current password (or recovery key) once to decrypt it and convert it to passwordless storage."
+            onClose={close}
+            onSubmit={async (secretText, kind) => {
+              const errMsg = await decryptVaultStory(dialog.entry, secretText, kind);
+              if (!errMsg) close();
+              return errMsg;
+            }}
+          />
+        );
+      })()}
       {dialog?.kind === 'delete-local' && (
         <ConfirmDialog
           title={`Delete local story “${dialog.entry.title}”?`}
@@ -755,6 +845,8 @@ export function StoriesPanel(p: StoriesProps) {
           file={dialog.file}
           prepared={dialog.prepared}
           masterUnlocked={master.unlocked}
+          encryptByDefault={p.encryptByDefault}
+          remoteOn={remoteOn || !!p.localSnap?.remote}
           secure={snap.secure}
           onClose={close}
           importStories={(input, opts) => c.importStories(input, opts)}

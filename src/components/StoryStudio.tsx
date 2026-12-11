@@ -108,18 +108,18 @@ export function StoryStudio({
   const [copiedPrompt, setCopiedPrompt] = useState<string | null>(null);
 
   // Protection & creation
-  const [protectionMode, setProtectionMode] = useState<ProtectionMode>(() => initialProtectionMode(masterUnlocked));
+  const [protectionMode, setProtectionMode] = useState<ProtectionMode>(() => initialProtectionMode(masterUnlocked, settings.encryptByDefault));
   const [secret, setSecret] = useState({ ...emptySecret });
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
   useEffect(() => {
     setProtectionMode((prev) => {
-      if (masterUnlocked && prev === 'password') return 'master';
-      if (!masterUnlocked && prev === 'master') return secure ? 'password' : 'local';
+      if (masterUnlocked && prev !== 'master') return 'master';
+      if (!masterUnlocked && prev === 'master') return settings.encryptByDefault && secure ? 'password' : 'local';
       return prev;
     });
-  }, [masterUnlocked, secure]);
+  }, [masterUnlocked, settings.encryptByDefault, secure]);
 
   const urlsRef = useRef<string[]>([]);
   const mountedRef = useRef(true);

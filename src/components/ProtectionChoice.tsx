@@ -6,8 +6,9 @@ import { UnlockDialog } from './VaultFlows.tsx';
 export type SecretDraft = NewSecret & { confirm: string };
 export type ProtectionMode = 'master' | 'password' | 'local';
 
-export function initialProtectionMode(masterUnlocked: boolean): ProtectionMode {
-  return masterUnlocked ? 'master' : 'password';
+export function initialProtectionMode(masterUnlocked: boolean, encryptByDefault = false): ProtectionMode {
+  if (masterUnlocked) return 'master';
+  return encryptByDefault ? 'password' : 'local';
 }
 
 export function protectionReady(mode: ProtectionMode, masterUnlocked: boolean, secret: SecretDraft): boolean {
@@ -18,9 +19,9 @@ export function protectionReady(mode: ProtectionMode, masterUnlocked: boolean, s
 
 /**
  * Shared optional-encryption selector for creating or importing stories:
+ * - No password (default — opens in 1 click, synced to server for multi-device play)
  * - Master Vault (default when unlocked, or unlock inline when configured & locked)
- * - Individual password (optional encrypted story without Master Vault)
- * - No encryption / local only (optional passwordless browser storage)
+ * - Story password (optional per-story AES-256-GCM encryption)
  */
 export function ProtectionChoice({
   mode,
@@ -28,6 +29,7 @@ export function ProtectionChoice({
   secret,
   onSecretChange,
   secure = true,
+  remoteOn = true,
   showRecovery = true,
   disabled = false,
 }: {
@@ -36,6 +38,7 @@ export function ProtectionChoice({
   secret: SecretDraft;
   onSecretChange: (s: SecretDraft) => void;
   secure?: boolean;
+  remoteOn?: boolean;
   showRecovery?: boolean;
   disabled?: boolean;
 }) {
@@ -44,19 +47,19 @@ export function ProtectionChoice({
 
   return (
     <div className="stack tight">
-      <fieldset className="choice-field" disabled={disabled}>
+      <fieldset className="choice-field protection-choice" disabled={disabled}>
         <legend>Story protection (optional)</legend>
         <div className="choice-options">
+          <label className={mode === 'local' ? 'selected' : ''}>
+            <input type="radio" checked={mode === 'local'} onChange={() => onModeChange('local')} />
+            No password{remoteOn ? ' (synced)' : ''}
+          </label>
           {secure && master.unlocked && (
             <label className={mode === 'master' ? 'selected' : ''}>
               <input type="radio" checked={mode === 'master'} onChange={() => onModeChange('master')} />
-              Master Vault (recommended)
+              Master Vault
             </label>
           )}
-          <label className={mode === 'local' ? 'selected' : ''}>
-            <input type="radio" checked={mode === 'local'} onChange={() => onModeChange('local')} />
-            No encryption (local only)
-          </label>
           <label className={mode === 'password' ? 'selected' : ''}>
             <input type="radio" checked={mode === 'password'} disabled={!secure} onChange={() => onModeChange('password')} />
             Story password
@@ -67,7 +70,7 @@ export function ProtectionChoice({
       {secure && master.configured && !master.unlocked && (
         <div className="row tight wrap" style={{ alignItems: 'center' }}>
           <span className="hint" style={{ flex: '1 1 200px' }}>
-            Your Master Vault is locked. Unlock it to keep all stories under one vault.
+            Your Master Vault is locked. Unlock it to save under one vault password.
           </span>
           <button type="button" className="ghost small-btn" disabled={disabled} onClick={() => setUnlocking(true)}>
             Unlock Master Vault…
@@ -79,7 +82,11 @@ export function ProtectionChoice({
         <p className="hint">Encrypted with a unique 256-bit key saved inside your Master Vault. Opens in 1 click while the vault is unlocked.</p>
       )}
       {mode === 'local' && (
-        <p className="hint">Stored unencrypted in this browser only (no password needed, does not sync to the server). You can encrypt it into your Master Vault or with a password anytime from the Library.</p>
+        <p className="hint">
+          {remoteOn
+            ? 'No password needed — saved on this device and synced to your SillyNexus server so all your devices see it. You can encrypt it anytime from Library → More.'
+            : 'No password needed — saved in this browser and synced once connected to your SillyNexus server. You can encrypt it anytime from Library → More.'}
+        </p>
       )}
       {mode === 'password' && (
         <NewPasswordFields value={secret} onChange={onSecretChange} showRecovery={showRecovery} />

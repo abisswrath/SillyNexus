@@ -12,6 +12,7 @@
  */
 import type { Background, Character, Foreground, Story } from './types.ts';
 import type { MediaExport, StorageLike } from './storage.ts';
+import * as api from '../api.ts';
 import {
   createVault,
   newMediaId,
@@ -501,7 +502,8 @@ export function createCharacterLibrary(opts: {
         return m ? [{ id, type: m.type }] : [];
       });
       // Commit metadata FIRST so a failed write never destroys blobs referenced by the previous snapshot.
-      await localStore.putPlain?.({ characters: structuredClone(characters), mediaIndex, updatedAt: ts });
+      const snapshotData = { characters: structuredClone(characters), mediaIndex, updatedAt: ts };
+      await localStore.putPlain?.(snapshotData);
       plainUpdatedAt = ts;
       for (const oldId of obsoleteIds) {
         const u = objectUrls.get(oldId);
@@ -512,6 +514,21 @@ export function createCharacterLibrary(opts: {
         await localStore.deleteBlob(`plain/${oldId}`).catch(() => undefined);
       }
       emit();
+      if (remoteEnabled) {
+        void (async () => {
+          try {
+            const ids = mediaIndex.map((m) => m.id);
+            if (ids.length) {
+              const missing = await api.missingPlainCharMedia(ids);
+              for (const mid of missing) {
+                const m = plainMedia.get(mid);
+                if (m) await api.putPlainCharMedia(mid, m.type, m.bytes);
+              }
+            }
+            await api.putPlainCharacters(snapshotData);
+          } catch { /* offline: stays saved locally */ }
+        })();
+      }
       return;
     }
     if (!sessionKey || !sessionEnv) throw new Error('Unlock Master Vault first.');
@@ -565,12 +582,27 @@ export function createCharacterLibrary(opts: {
 
   async function enableLocalInner(): Promise<boolean> {
     if (mv.getSnapshot().unlocked) return ensureUnlockedInner(remoteEnabled);
-    if (localPlainMode) return true;
+    if (localPlainMode && !remoteEnabled) return true;
     busy = true;
     error = null;
     emit();
     try {
-      const saved = await localStore.getPlain?.();
+      let saved = await localStore.getPlain?.() ?? null;
+      if (remoteEnabled) {
+        const rem = await api.getPlainCharacters().catch(() => ({ ok: false as const }));
+        if (rem.ok && rem.data && (!saved || rem.data.updatedAt > saved.updatedAt)) {
+          const parsedChars = parseCharacters(JSON.stringify({ characters: rem.data.characters }));
+          for (const item of rem.data.mediaIndex) {
+            if (!MEDIA_ID_RE.test(item.id)) continue;
+            if (!(await localStore.getBlob(`plain/${item.id}`))) {
+              const img = await api.getPlainCharMedia(item.id);
+              if (img) await localStore.putBlob(`plain/${item.id}`, img.bytes);
+            }
+          }
+          saved = { characters: parsedChars, mediaIndex: rem.data.mediaIndex, updatedAt: rem.data.updatedAt };
+          await localStore.putPlain?.(saved);
+        }
+      }
       revokeAllUrls();
       characters = saved ? parseCharacters(JSON.stringify({ characters: saved.characters })) : [];
       plainUpdatedAt = saved?.updatedAt ?? now();
@@ -635,7 +667,8 @@ export function createCharacterLibrary(opts: {
     remoteEnabled = remoteOn;
     const mvSnap = mv.getSnapshot();
     if (!mvSnap.unlocked) {
-      if (!mvSnap.configured && (localPlainMode || (await localStore.getPlain?.()))) {
+      // When no Master Vault is configured, open passwordless Character Library automatically (with server sync when connected).
+      if (!mvSnap.configured) {
         return enableLocalInner();
       }
       lockInner();

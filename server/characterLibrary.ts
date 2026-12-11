@@ -17,6 +17,7 @@ import {
   parseEnvelope,
   type VaultEnvelopeV2,
 } from '../src/core/vaultEnvelope.ts';
+import { sniffImage } from '../src/core/media.ts';
 
 export const CHAR_LIBRARY_ID = 'character-library';
 export const CHAR_LIBRARY_TITLE = 'Character library';
@@ -195,4 +196,121 @@ export async function characterLibraryRoute(req: IncomingMessage, res: ServerRes
   }
 
   return kit.fail(res, 404, 'bad_request', 'Unknown character library route.');
+}
+
+/**
+ * Passwordless Character Library server store (`/api/plain-characters` & `/api/plain-characters/media/:mediaId`).
+ * Stored under `<dataDir>/plain-characters/` so users without a Master Vault can still share reusable characters
+ * and sprites across devices seamlessly.
+ */
+const PLAIN_CHAR_DIR = 'plain-characters';
+const PLAIN_CHAR_FILE = 'current.json';
+const MAX_PLAIN_CHARS_BYTES = 16 * 1024 * 1024;
+
+export async function plainCharacterLibraryRoute(req: IncomingMessage, res: ServerResponse, path: string, kit: CharLibraryKit): Promise<void> {
+  const dir = join(kit.dataDir, PLAIN_CHAR_DIR);
+  const mdir = join(dir, 'media');
+  const method = req.method ?? 'GET';
+  const rest = path.slice('/api/plain-characters'.length).split('/').filter(Boolean);
+
+  if (rest.length === 0) {
+    if (method === 'GET') {
+      if (!kit.readAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+      return void await serial(async () => {
+        try {
+          const p = join(dir, PLAIN_CHAR_FILE);
+          const st = await lstat(p);
+          if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_PLAIN_CHARS_BYTES) return kit.send(res, 200, { ok: true, data: null });
+          const data = JSON.parse(await readFile(p, 'utf8')) as { characters?: unknown; mediaIndex?: unknown; updatedAt?: unknown };
+          if (!Array.isArray(data.characters) || typeof data.updatedAt !== 'number') return kit.send(res, 200, { ok: true, data: null });
+          return kit.send(res, 200, { ok: true, data });
+        } catch {
+          return kit.send(res, 200, { ok: true, data: null });
+        }
+      });
+    }
+    if (method !== 'PUT') return kit.fail(res, 405, 'bad_request', 'Use GET or PUT.');
+    if (!kit.originAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+    if (ctOf(req) !== 'application/json') return kit.fail(res, 415, 'unsupported_media_type', 'Content-Type must be application/json.');
+    const raw = await kit.readBody(req, MAX_PLAIN_CHARS_BYTES);
+    if (raw === null) return kit.fail(res, 413, 'payload_too_large', 'Character library exceeds server limit.');
+    let body: { characters?: unknown; mediaIndex?: unknown; updatedAt?: unknown };
+    try {
+      const v: unknown = JSON.parse(raw);
+      if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error();
+      body = v as typeof body;
+    } catch {
+      return kit.fail(res, 400, 'bad_request', 'Invalid JSON.');
+    }
+    if (!Array.isArray(body.characters) || typeof body.updatedAt !== 'number' || !Number.isFinite(body.updatedAt)) {
+      return kit.fail(res, 400, 'bad_request', 'Invalid character library payload.');
+    }
+    const mediaIndex = Array.isArray(body.mediaIndex)
+      ? body.mediaIndex.filter((x): x is { id: string; type: string } => !!x && typeof x === 'object' && MEDIA_ID_RE.test(String((x as { id?: unknown }).id ?? '')) && typeof (x as { type?: unknown }).type === 'string')
+      : [];
+    return void await serial(async () => {
+      const payload = JSON.stringify({ characters: body.characters, mediaIndex, updatedAt: body.updatedAt });
+      await atomicWrite(dir, PLAIN_CHAR_FILE, payload);
+      const keep = new Set(mediaIndex.map((m) => m.id));
+      try {
+        for (const f of await readdir(mdir)) {
+          const mid = f.replace(/\.bin$/, '');
+          if (MEDIA_ID_RE.test(mid) && !keep.has(mid)) await unlink(join(mdir, f)).catch(() => undefined);
+        }
+      } catch { /* no media dir yet */ }
+      return kit.send(res, 200, { ok: true, updatedAt: body.updatedAt });
+    });
+  }
+
+  if (rest[0] === 'media' && rest.length === 2) {
+    const mid = rest[1]!;
+    if (mid === 'missing') {
+      if (method !== 'POST') return kit.fail(res, 405, 'bad_request', 'Use POST.');
+      if (!kit.originAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+      const text = await kit.readBody(req, 256 * 1024);
+      if (text === null) return kit.fail(res, 413, 'payload_too_large', 'Request is too large.');
+      let ids: string[] = [];
+      try {
+        const j = JSON.parse(text) as { ids?: unknown };
+        if (Array.isArray(j.ids)) ids = j.ids.filter((x): x is string => typeof x === 'string' && MEDIA_ID_RE.test(x)).slice(0, MAX_MEDIA_COUNT_V2);
+      } catch {
+        return kit.fail(res, 400, 'bad_request', 'Invalid JSON.');
+      }
+      return void await serial(async () => {
+        let existing = new Set<string>();
+        try { existing = new Set((await readdir(mdir)).map((f) => f.replace(/\.bin$/, ''))); } catch { /* none */ }
+        return kit.send(res, 200, { ok: true, missing: ids.filter((id) => !existing.has(id)) });
+      });
+    }
+    if (!MEDIA_ID_RE.test(mid)) return kit.fail(res, 400, 'invalid_id', 'Invalid media id.');
+    const file = join(mdir, `${mid}.bin`);
+    if (method === 'GET') {
+      if (!kit.readAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+      return void await serial(async () => {
+        try {
+          const st = await lstat(file);
+          if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_MEDIA_ITEM_BYTES) return kit.fail(res, 404, 'not_found', 'Image not found.');
+          const bytes = await readFile(file);
+          const sn = sniffImage(new Uint8Array(bytes));
+          if (!sn.ok) return kit.fail(res, 500, 'corrupt', 'Stored image is damaged.');
+          res.writeHead(200, { 'content-type': sn.type, 'content-length': bytes.length, 'cache-control': 'private, max-age=31536000, immutable', 'x-content-type-options': 'nosniff' });
+          res.end(bytes);
+        } catch {
+          return kit.fail(res, 404, 'not_found', 'Image not found.');
+        }
+      });
+    }
+    if (method !== 'PUT') return kit.fail(res, 405, 'bad_request', 'Use GET or PUT.');
+    if (!kit.originAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+    const bytes = await readBuffer(req, MAX_MEDIA_ITEM_BYTES);
+    if (bytes === null) return kit.fail(res, 413, 'payload_too_large', 'Image exceeds 8 MB limit.');
+    const sn = sniffImage(new Uint8Array(bytes));
+    if (!sn.ok) return kit.fail(res, 400, 'invalid_media', sn.reason);
+    return void await serial(async () => {
+      await atomicWrite(mdir, `${mid}.bin`, bytes);
+      return kit.send(res, 200, { ok: true, id: mid, type: sn.type });
+    });
+  }
+
+  return kit.fail(res, 404, 'bad_request', 'Unknown plain character library route.');
 }

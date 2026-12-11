@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { ProviderChoice, Settings } from '../core/types.ts';
 import type { Catalog } from '../core/models.ts';
 import { NANOGPT_BASE_URL, OPENROUTER_BASE_URL, isOpenRouter, localKeyApplies, validateEndpoint } from '../core/endpoint.ts';
-import { DEFAULT_SETTINGS } from '../core/defaults.ts';
-import { requestModelProviders, requestModels, saveServerKey } from '../api.ts';
+import { DEFAULT_PRESENTATION, DEFAULT_SETTINGS } from '../core/defaults.ts';
+import { applyRemote, fetchHealth, requestModelProviders, requestModels, saveServerKey } from '../api.ts';
 import { ModelPicker } from './ModelPicker.tsx';
 import type { ServerKeyProvider } from '../api.ts';
 import { Field } from './common.tsx';
@@ -51,10 +51,17 @@ export function ConnectWizard({ settings, setSettings, setApiKey, onSavedKey, on
   const [browsing, setBrowsing] = useState(false);
   const [route, setRoute] = useState<ProviderChoice | null | undefined>();
   const [model, setModel] = useState('');
+  const [encryptByDefault, setEncryptByDefault] = useState(false);
+  const [serverPassEnabled, setServerPassEnabled] = useState(false);
+  const [serverPass, setServerPass] = useState('');
+  const [canConfigServerPass, setCanConfigServerPass] = useState(false);
   const [status, setStatus] = useState<{ busy: boolean; text: string; warn?: boolean }>({ busy: false, text: '' });
   const abort = useRef<AbortController | null>(null);
   const ep = validateEndpoint(baseUrl);
-  useEffect(() => () => abort.current?.abort(), []);
+  useEffect(() => {
+    void fetchHealth().then((h) => { if (h.reachable && h.remote) setCanConfigServerPass(true); });
+    return () => abort.current?.abort();
+  }, []);
 
   const resetEndpoint = (url: string) => {
     abort.current?.abort(); setBaseUrl(url); setKey(''); setCatalog(null); setBrowsing(false); setRoute(undefined);
@@ -85,6 +92,9 @@ export function ConnectWizard({ settings, setSettings, setApiKey, onSavedKey, on
 
   const finish = async () => {
     if (!ep.ok || !choice || !model.trim()) return;
+    if (serverPassEnabled && serverPass.trim().length < 12) {
+      return setStatus({ busy: false, text: 'Server access passphrase must be at least 12 characters.', warn: true });
+    }
     const preset: Settings['preset'] = isOpenRouter(ep.url) ? 'openrouter' : localKeyApplies(ep.url) ? 'nanogpt' : 'custom';
     if (key.trim() && remember) {
       setStatus({ busy: true, text: 'Saving the key on this computer…' });
@@ -93,7 +103,13 @@ export function ConnectWizard({ settings, setSettings, setApiKey, onSavedKey, on
       onSavedKey();
       setApiKey('');
     } else setApiKey(key.trim());
+    if (canConfigServerPass && serverPassEnabled && serverPass.trim()) {
+      setStatus({ busy: true, text: 'Saving server access passphrase…' });
+      const sr = await applyRemote({ passphrase: serverPass.trim(), noAuth: false });
+      if (!sr.ok) return setStatus({ busy: false, text: sr.message, warn: true });
+    }
     const nano = preset === 'nanogpt' && model.trim() === DEFAULT_SETTINGS.model;
+    const isLocalModel = choice.id === 'local';
     setSettings({
       ...settings,
       preset,
@@ -103,6 +119,10 @@ export function ConnectWizard({ settings, setSettings, setApiKey, onSavedKey, on
       provider: route === null ? undefined : route ?? (nano ? DEFAULT_SETTINGS.provider : undefined),
       reasoning: nano ? DEFAULT_SETTINGS.reasoning : undefined,
       includeUsage: preset !== 'custom',
+      encryptByDefault,
+      ...(isLocalModel
+        ? { presentation: { ...DEFAULT_PRESENTATION, ...settings.presentation, showCost: false } }
+        : {}),
     });
     onDone();
   };
@@ -153,8 +173,32 @@ export function ConnectWizard({ settings, setSettings, setApiKey, onSavedKey, on
           <Field label="Model" hint="Type the exact model ID, or test the connection to compare models and providers.">
             <input value={model} spellCheck={false} onChange={(e) => { setModel(e.target.value); setRoute(undefined); }} placeholder={choice.keyless ? 'for example llama3.1:8b' : ''} />
           </Field>
+          {choice.id === 'local' && (
+            <p className="hint">Local model selected: dollar cost ($) indicators will be hidden automatically (you can re-enable them anytime in Settings).</p>
+          )}
+          <fieldset className="stack remote-way">
+            <legend>Passwords &amp; privacy (optional — off by default)</legend>
+            <label className="switch">
+              <input type="checkbox" checked={encryptByDefault} onChange={(e) => setEncryptByDefault(e.target.checked)} />
+              <span>Encrypt new stories with a password by default</span>
+            </label>
+            <p className="hint">Leave off for instant 1-click stories synced across your devices. You can encrypt or remove passwords from any story later.</p>
+            {canConfigServerPass && (
+              <>
+                <label className="switch">
+                  <input type="checkbox" checked={serverPassEnabled} onChange={(e) => setServerPassEnabled(e.target.checked)} />
+                  <span>Require a server login password</span>
+                </label>
+                {serverPassEnabled && (
+                  <Field label="Server access passphrase" hint="At least 12 characters. You can change or remove it anytime in Settings → Sync & Devices.">
+                    <input type="password" autoComplete="new-password" spellCheck={false} value={serverPass} onChange={(e) => setServerPass(e.target.value)} />
+                  </Field>
+                )}
+              </>
+            )}
+          </fieldset>
           <div className="row">
-            <button type="button" disabled={!ep.ok || !model.trim() || status.busy || browsing} onClick={() => void finish()}>Use this connection</button>
+            <button type="button" disabled={!ep.ok || !model.trim() || status.busy || browsing || (serverPassEnabled && serverPass.trim().length < 12)} onClick={() => void finish()}>Use this connection</button>
             <button type="button" className="ghost" onClick={onDone}>Set up later</button>
           </div>
         </div>

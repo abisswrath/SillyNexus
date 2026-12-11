@@ -284,6 +284,11 @@ export interface VaultController {
    * Used by authorised local tools such as the Story Architect when reading a user-selected story.
    */
   peekStory(id: string, secret: string, kind?: 'password' | 'recovery'): Promise<VaultResult<Story>>;
+  /**
+   * Decrypts a story together with all of its images so it can be migrated to passwordless storage.
+   * Does not modify or delete the encrypted vault record itself.
+   */
+  exportForMigration(id: string, secret?: string, kind?: 'password' | 'recovery'): Promise<VaultResult<{ story: Story; media: VaultMediaItem[] }>>;
   /** Saves pending changes, then drops the key, story, media and object URLs. On save failure the story stays open. */
   lock(): Promise<VaultResult>;
   /** Drops the open story immediately without saving (sign-out, auth loss, explicit discard). */

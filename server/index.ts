@@ -80,6 +80,7 @@ async function main(): Promise<void> {
     persistOpenRouterManagementKey: (k) => writeEnvKey('.env.local', 'OPENROUTER_MANAGEMENT_KEY', k),
     allowedHosts: cfg.allowedHosts,
     passphrase: cfg.passphrase,
+    noAuth: cfg.noAuth,
     dataDir: cfg.dataDir,
     allowRemoteMcpStdio: /^(1|true|yes|on)$/i.test(loadLocal('SILLYNEXUS_ALLOW_REMOTE_MCP') ?? ''),
     persistServerKey: (k) => writeEnvKey('.env.local', 'NANOGPT_API_KEY', k),
@@ -108,13 +109,14 @@ async function main(): Promise<void> {
     if (!addresses.length) console.log('Home network access is on, but this computer has no home-network address right now.');
   }
   const tailscaleBin = findTailscale();
-  const ENV_NAMES = ['SILLYNEXUS_PASSPHRASE', 'SILLYNEXUS_LAN', 'SILLYNEXUS_LAN_PORT', 'SILLYNEXUS_TAILSCALE_HOST', 'SILLYNEXUS_HOST', 'SILLYNEXUS_ALLOWED_HOSTS'];
+  const ENV_NAMES = ['SILLYNEXUS_PASSPHRASE', 'SILLYNEXUS_NO_AUTH', 'SILLYNEXUS_LAN', 'SILLYNEXUS_LAN_PORT', 'SILLYNEXUS_TAILSCALE_HOST', 'SILLYNEXUS_HOST', 'SILLYNEXUS_ALLOWED_HOSTS'];
   opts.remote = createRemoteControl({
     appPort: port,
     bindHost: host,
     manualHosts: parseAllowedHosts(loadLocal('SILLYNEXUS_ALLOWED_HOSTS')),
     running: { lanPort: cfg.lanPort, tailscaleHost: cfg.tailscaleHost },
     passphraseSet: !!cfg.passphrase,
+    noAuth: cfg.noAuth,
     launcher,
     lanCertAddresses: lan?.addresses ?? [],
     lanFingerprint: lan?.fingerprint ?? null,
@@ -132,7 +134,7 @@ async function main(): Promise<void> {
   if (customApiKey && customBaseUrl) console.log(`Key for ${customBaseUrl} loaded from the local environment (never sent to the browser).`);
   console.log(`Library sync folder: ${cfg.dataDir}`);
   if (cfg.allowedHosts.length) console.log(`Extra allowed hosts: ${cfg.allowedHosts.join(', ')}`);
-  console.log(cfg.passphrase ? 'Passphrase login is required.' : 'No login (local-only mode).');
+  console.log(cfg.passphrase ? 'Passphrase login is required.' : cfg.noAuth ? 'No login (passwordless mode enabled for private network).' : 'No login (local-only mode).');
   const app = createApp(opts);
   let vite: { close(): Promise<void> } | null = null;
   if (dev) {

@@ -30,6 +30,20 @@ function isLoopbackHost(host: string): boolean {
   return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
 }
 
+/** True when `url` points to a local or home-LAN model server (Ollama, LM Studio, llama.cpp, KoboldCpp, etc.). */
+export function isLocalModelEndpoint(url: string): boolean {
+  try {
+    const h = new URL(url.trim()).hostname.toLowerCase();
+    if (isLoopbackHost(h) || h === '0.0.0.0' || h.endsWith('.local') || h.endsWith('.localhost')) return true;
+    const m = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(h);
+    if (!m) return false;
+    const [a, b] = [Number(m[1]), Number(m[2])];
+    return a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+  } catch {
+    return false;
+  }
+}
+
 export function validateEndpoint(raw: string): EndpointResult {
   const text = raw.trim();
   if (!text) return { ok: false, reason: 'Enter an endpoint URL.' };

@@ -105,6 +105,7 @@ test('locked jackets: visible after import and reload, a new browser must open o
     if (cover) entries.push(['art/cover.png', cover]);
     await p.locator(ACCEPT).setInputFiles({ name: 'synthetic-shelf.zip', mimeType: 'application/zip', buffer: zip(entries) });
     const dialog = packageDialog(p);
+    await dialog.getByLabel('Story password', { exact: true }).check();
     await dialog.getByLabel('Password', { exact: true }).fill(PASSWORD);
     await dialog.getByLabel('Confirm password', { exact: true }).fill(PASSWORD);
     await dialog.getByRole('button', { name: 'Import and protect', exact: true }).click();
@@ -216,6 +217,7 @@ test('native art proportions: 87 synthetic images pass; a landscape backdrop sti
 });
 
 async function importWithPassword(page: Page, dialog: Locator, shot: string, links: number) {
+  await dialog.getByLabel('Story password', { exact: true }).check();
   await dialog.getByLabel('Password', { exact: true }).fill(PASSWORD);
   await dialog.getByLabel('Confirm password', { exact: true }).fill(PASSWORD);
   await dialog.getByRole('button', { name: 'Import and protect', exact: true }).click();
@@ -360,6 +362,7 @@ for (const [name, viewport] of VIEWPORTS) {
       const dialog = packageDialog(page);
       await page.locator(ACCEPT).setInputFiles({ name: 'warn.zip', mimeType: 'application/zip', buffer: syntheticPackage(title, 2, 2) });
       await expect(dialog.getByTestId('package-summary')).toBeVisible({ timeout: 60_000 });
+      await dialog.getByLabel('Story password', { exact: true }).check();
       await dialog.getByLabel('Password', { exact: true }).fill(PASSWORD);
       await dialog.getByLabel('Confirm password', { exact: true }).fill(PASSWORD);
       await dialog.getByRole('button', { name: 'Import and protect', exact: true }).click();
@@ -443,6 +446,7 @@ test('desktop: a package import can add the protected extra storyteller prompt',
     const dialog = packageDialog(page);
     await expect(dialog.getByTestId('package-summary')).toBeVisible({ timeout: 60_000 });
     await dialog.getByLabel('Add my extra storyteller prompt').check();
+    await dialog.getByLabel('Story password', { exact: true }).check();
     await dialog.getByLabel('Password', { exact: true }).fill(PASSWORD);
     await dialog.getByLabel('Confirm password', { exact: true }).fill(PASSWORD);
 

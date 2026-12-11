@@ -3,7 +3,7 @@ import { masterVault, type MasterVaultController } from '../core/masterVault.ts'
 import { ChangePasswordDialog, ConfirmDialog, SetPasswordDialog, UnlockDialog } from './VaultFlows.tsx';
 import './MasterVault.css';
 
-type Dialog = 'setup' | 'unlock' | 'change' | 'remove' | null;
+type Dialog = 'setup' | 'unlock' | 'change' | 'remove' | 'decrypt-all' | null;
 
 export function MasterVaultBanner({
   vault = masterVault,
@@ -13,6 +13,7 @@ export function MasterVaultBanner({
   showRecoveryKey,
   localStoryCount = 0,
   onProtectAllLocal,
+  onDecryptAllVault,
 }: {
   vault?: MasterVaultController;
   secure: boolean;
@@ -21,6 +22,7 @@ export function MasterVaultBanner({
   showRecoveryKey: (key: string, label: string) => void;
   localStoryCount?: number;
   onProtectAllLocal?: () => Promise<void>;
+  onDecryptAllVault?: () => Promise<string | null>;
 }) {
   const snap = useSyncExternalStore(vault.subscribe, vault.getSnapshot);
   const [dialog, setDialog] = useState<Dialog>(null);
@@ -30,12 +32,12 @@ export function MasterVaultBanner({
 
   return (
     <>
-      <section className={`mv-banner${snap.unlocked ? ' unlocked' : ''}`} aria-label="Master Vault">
+      <section className={`mv-banner${snap.unlocked ? ' unlocked' : ''}${!snap.configured ? ' mv-compact' : ''}`} aria-label="Master Vault">
         <div className="mv-info">
           <span className="mv-title">
             <span className="mv-dot" aria-hidden="true" />
             {!snap.configured
-              ? 'Master Vault (optional)'
+              ? 'Optional encryption (Master Vault)'
               : snap.unlocked
                 ? 'Master Vault unlocked'
                 : 'Master Vault locked'}
@@ -43,10 +45,10 @@ export function MasterVaultBanner({
           </span>
           <p className="mv-sub">
             {!snap.configured
-              ? 'Optional: keep all encrypted stories and characters under one master password (Argon2id + AES-256-GCM). Or skip encryption entirely and save stories locally without passwords.'
+              ? 'Stories work without passwords by default and sync to your server. Set up Master Vault only if you want end-to-end AES-256-GCM encryption under one password.'
               : snap.unlocked
-                ? 'All vault stories open in 1 click with automatic 256-bit encryption keys. Everything re-locks when you close this tab or click Lock vault.'
-                : 'Unlock once (or click any locked story) to open your stories without individual passwords.'}
+                ? 'Vault stories open in 1 click with automatic 256-bit keys. Re-locks when you close this tab or click Lock vault.'
+                : 'Unlock once (or click any locked story) to open your encrypted stories without individual passwords.'}
           </p>
           {notice && <p className="hint" role="status">{notice}</p>}
         </div>
@@ -67,7 +69,12 @@ export function MasterVaultBanner({
                     void onProtectAllLocal().finally(() => setAdopting(false));
                   }}
                 >
-                  {adopting ? 'Encrypting…' : `Encrypt ${localStoryCount} local ${localStoryCount === 1 ? 'story' : 'stories'} into Vault`}
+                  {adopting ? 'Encrypting…' : `Encrypt ${localStoryCount} ${localStoryCount === 1 ? 'story' : 'stories'} into Vault`}
+                </button>
+              )}
+              {snap.storyCount > 0 && onDecryptAllVault && (
+                <button type="button" className="ghost" disabled={disabled || adopting} onClick={() => setDialog('decrypt-all')}>
+                  Convert vault stories to passwordless…
                 </button>
               )}
               <button type="button" className="ghost" disabled={busy} onClick={() => void onLockAll()}>🔒 Lock vault</button>
@@ -128,6 +135,30 @@ export function MasterVaultBanner({
             } catch (e) {
               return e instanceof Error ? e.message : 'Could not change the Master Vault password.';
             }
+          }}
+        />
+      )}
+
+      {dialog === 'decrypt-all' && onDecryptAllVault && (
+        <ConfirmDialog
+          title="Convert all Master Vault stories to passwordless?"
+          confirmLabel="Convert to passwordless"
+          body={
+            <div className="stack">
+              <p>
+                Every encrypted story linked to your Master Vault (along with all its images) will be decrypted, saved as a regular passwordless story synced to your server, and its encrypted copy will be removed.
+              </p>
+              <p className="hint">Stories will open in 1 click on all your devices without any password. You can re-encrypt any story later from Library → More.</p>
+            </div>
+          }
+          onClose={() => setDialog(null)}
+          onConfirm={async () => {
+            const err = await onDecryptAllVault();
+            if (!err) {
+              setDialog(null);
+              setNotice('Converted linked vault stories to passwordless storage.');
+            }
+            return err;
           }}
         />
       )}

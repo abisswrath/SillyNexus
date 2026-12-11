@@ -846,6 +846,8 @@ export function parsePresentation(v: unknown): PresentationSettings {
     ...(r.layout === 'theater' || r.layout === 'reader' ? { layout: r.layout } : {}),
     ...(typeof r.focusHeader === 'boolean' ? { focusHeader: r.focusHeader } : {}),
     ...(typeof r.showHud === 'boolean' ? { showHud: r.showHud } : {}),
+    ...(typeof r.showCost === 'boolean' ? { showCost: r.showCost } : {}),
+    ...(typeof r.showContextMeter === 'boolean' ? { showContextMeter: r.showContextMeter } : {}),
   };
 }
 
@@ -1174,6 +1176,7 @@ export function loadSettings(storage: StorageLike): Settings {
       includeUsage: typeof r.includeUsage === 'boolean' ? r.includeUsage : preset !== 'custom',
       presentation: parsePresentation(r.presentation),
       ...(r.playStyle ? { playStyle: parsePlayStyle(r.playStyle) } : {}),
+      ...(typeof r.encryptByDefault === 'boolean' ? { encryptByDefault: r.encryptByDefault } : {}),
     };
   } catch {
     return { ...DEFAULT_SETTINGS };

@@ -59,6 +59,7 @@ for (const [platform, width, height] of [['desktop', 1440, 900], ['mobile', 390,
       await f.getByLabel('AI background & foreground picker').uncheck();
       await expect(f.getByLabel('Use my saved protagonist')).not.toBeChecked();
       await f.getByLabel('Use my saved protagonist').check(); await f.getByLabel('Protagonist password').fill('incorrect fixture password');
+      await f.getByLabel('Story password', { exact: true }).check();
       await f.getByLabel('Password', { exact: true }).fill(PASSWORD); await f.getByLabel('Confirm password', { exact: true }).fill(PASSWORD);
       await f.getByRole('button', { name: 'Create story' }).click();
       await expect(f.getByRole('alert')).toBeVisible(); await expect(storyCard(p, title)).toHaveCount(0);
@@ -80,6 +81,7 @@ for (const [platform, width, height] of [['desktop', 1440, 900], ['mobile', 390,
       // Earlier tests on this server may have imported the same example package already.
       const existing = await storyCard(p, importedTitle).count();
       await d.getByLabel('Use my saved protagonist').check();
+      await d.getByLabel('Story password', { exact: true }).check();
       await d.getByLabel('Password', { exact: true }).fill(PASSWORD); await d.getByLabel('Confirm password', { exact: true }).fill(PASSWORD);
       await d.getByLabel('Protagonist password').fill('incorrect fixture password'); await d.getByRole('button', { name: 'Import and protect' }).click();
       await expect(d.getByRole('alert')).toBeVisible(); await expect(storyCard(p, importedTitle)).toHaveCount(existing);

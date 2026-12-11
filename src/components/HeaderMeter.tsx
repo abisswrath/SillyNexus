@@ -37,7 +37,24 @@ export function BalancePill({ state, onRefresh, openRouter = false }: { state: B
 }
 
 /** Compact spend and context readout; opens the request inspector. */
-export function HeaderMeter({ story, session = emptySession(), balance = null, orBalance = null, onOpen }: { story: Story; session?: SessionSpend; balance?: BalanceState | null; orBalance?: OpenRouterBalanceState | null; onOpen: () => void }) {
+export function HeaderMeter({
+  story,
+  session = emptySession(),
+  balance = null,
+  orBalance = null,
+  showCost = true,
+  showContextMeter = true,
+  onOpen,
+}: {
+  story: Story;
+  session?: SessionSpend;
+  balance?: BalanceState | null;
+  orBalance?: OpenRouterBalanceState | null;
+  showCost?: boolean;
+  showContextMeter?: boolean;
+  onOpen: () => void;
+}) {
+  if (!showCost && !showContextMeter) return null;
   const last = [...story.turns].reverse().find(hasModelRequests);
   const s = last ? statsOf(last) : null;
   const total = ledgerTotal(story.spend);
@@ -45,13 +62,19 @@ export function HeaderMeter({ story, session = emptySession(), balance = null, o
   const sessionCost = fmtTotal(session);
   const totalCost = fmtTotal(total);
   const title = [
-    'Costs are in US dollars. Unreported costs are unknown.',
-    `Last reply: ${lastCost}`,
-    `This session: ${sessionCost} (this tab since the story was opened)`,
-    `Story total: ${totalCost}${total.unknown ? ` (${total.unknown} of ${total.requests} requests had no reported cost)` : ''}`,
-    `Context: prompt ${fmtTokens(s?.contextTokens ?? null)} tokens, cache ${fmtPct(s?.cacheRatio ?? null)}`,
-    ...(balance ? [balanceTitle(balance)] : []),
-    ...(orBalance ? [openRouterBalanceTitle(orBalance)] : []),
+    ...(showCost
+      ? [
+          'Costs are in US dollars. Unreported costs are unknown.',
+          `Last reply: ${lastCost}`,
+          `This session: ${sessionCost} (this tab since the story was opened)`,
+          `Story total: ${totalCost}${total.unknown ? ` (${total.unknown} of ${total.requests} requests had no reported cost)` : ''}`,
+        ]
+      : []),
+    ...(showContextMeter
+      ? [`Context: prompt ${fmtTokens(s?.contextTokens ?? null)} tokens, cache ${fmtPct(s?.cacheRatio ?? null)}`]
+      : []),
+    ...(showCost && balance ? [balanceTitle(balance)] : []),
+    ...(showCost && orBalance ? [openRouterBalanceTitle(orBalance)] : []),
     'Click to open the request inspector.',
   ].join('\n');
   const cell = (label: string, value: string, cls = '') => (
@@ -61,21 +84,33 @@ export function HeaderMeter({ story, session = emptySession(), balance = null, o
     </span>
   );
   return (
-    <button type="button" className="meter" onClick={onOpen} title={title} aria-label={`Usage. ${title.replace(/\n\s*/g, ' ')}`}>
-      {cell('ctx', fmtTokens(s?.contextTokens ?? null), 'm-opt')}
-      {cell('cache', fmtPct(s?.cacheRatio ?? null), 'm-opt')}
-      {cell('last', lastCost, 'm-last')}
-      {cell('session', sessionCost, 'm-session')}
-      <span className="m-cell m-total">
-        <span className="m-l"><Glyph /> total</span>
-        <span className="m-v">{compactValue(totalCost)}</span>
-      </span>
-      <span className="m-cell m-combo">
-        <span className="m-l">session · <Glyph /> total</span>
-        <span className="m-v">{compactValue(sessionCost)} · <b>{compactValue(totalCost)}</b></span>
-      </span>
-      {balance && <BalanceCell state={balance} />}
-      {orBalance && <BalanceCell state={orBalance} openRouter />}
+    <button
+      type="button"
+      className={`meter${!showCost ? ' meter-ctx-only' : ''}`}
+      data-cost={showCost ? 'on' : 'off'}
+      data-context={showContextMeter ? 'on' : 'off'}
+      onClick={onOpen}
+      title={title}
+      aria-label={`Usage. ${title.replace(/\n\s*/g, ' ')}`}
+    >
+      {showContextMeter && cell('ctx', fmtTokens(s?.contextTokens ?? null), 'm-opt')}
+      {showContextMeter && cell('cache', fmtPct(s?.cacheRatio ?? null), 'm-opt')}
+      {showCost && cell('last', lastCost, 'm-last')}
+      {showCost && cell('session', sessionCost, 'm-session')}
+      {showCost && (
+        <span className="m-cell m-total">
+          <span className="m-l"><Glyph /> total</span>
+          <span className="m-v">{compactValue(totalCost)}</span>
+        </span>
+      )}
+      {showCost && (
+        <span className="m-cell m-combo">
+          <span className="m-l">session · <Glyph /> total</span>
+          <span className="m-v">{compactValue(sessionCost)} · <b>{compactValue(totalCost)}</b></span>
+        </span>
+      )}
+      {showCost && balance && <BalanceCell state={balance} />}
+      {showCost && orBalance && <BalanceCell state={orBalance} openRouter />}
     </button>
   );
 }

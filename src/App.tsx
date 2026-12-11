@@ -7,7 +7,7 @@ import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, defaultPlay } 
 import { liveFrom } from './core/prompts.ts';
 import { freezeChapters, memoryOf, packageBlocks, planBlocks } from './core/chapters.ts';
 import type { Block, RunResult as PackageResult } from './core/chapters.ts';
-import { isOpenRouter, localKeyApplies, validateEndpoint } from './core/endpoint.ts';
+import { isLocalModelEndpoint, isOpenRouter, localKeyApplies, validateEndpoint } from './core/endpoint.ts';
 import { newId } from './core/ids.ts';
 import { authoredOpening, defaultRpg, newCharacter } from './core/factory.ts';
 import { DEFAULT_PLAY_STYLE, emptyStoryHint } from './core/playStyle.ts';
@@ -201,6 +201,7 @@ export default function App() {
     setServerUpdates(h.updates);
     const signedIn = h.reachable && (!h.authRequired || h.session);
     controller.setRemote(!!signedIn);
+    localCtl.setRemote(!!signedIn);
     if (signedIn) void masterVault.sync();
     setAuth(h.reachable && h.authRequired && !h.session ? 'login' : 'ready');
   }, []);
@@ -243,10 +244,10 @@ export default function App() {
       // leaving the tab: store the open story, then upload any change still waiting for its automatic sync
       if (document.visibilityState === 'hidden') { void controller.flush().then(() => controller.syncPending()); void localCtl.flush(); void labCtl.flush(); void labCtl.flushLog(); }
       else if (labRef.current.open) void labCtl.check();
-      else if (signedIn()) { void controller.sync(); void masterVault.sync(); }
+      else if (signedIn()) { void controller.sync(); void localCtl.sync(); void masterVault.sync(); }
     };
     const hide = () => { void controller.flush(); void localCtl.flush(); };
-    const online = () => { if (signedIn()) { void controller.sync(); void masterVault.sync(); } };
+    const online = () => { if (signedIn()) { void controller.sync(); void localCtl.sync(); void masterVault.sync(); } };
     document.addEventListener('visibilitychange', visibility);
     window.addEventListener('pagehide', hide);
     window.addEventListener('online', online);
@@ -987,7 +988,7 @@ export default function App() {
     openRouterManagementKey, setOpenRouterManagementKey, orBalance, onRefreshOrBalance: () => refreshOrBalance(true),
     onManagementKeyChanged: () => setMgmtRevision((n) => n + 1),
     clearData, sync: syncView,
-    onSyncNow: () => { void controller.sync(); void masterVault.sync(); },
+    onSyncNow: () => { void controller.sync(); void localCtl.sync(); void masterVault.sync(); },
     onLogout: () => void signOut(),
     loadModels, loadProviders,
     catalog: catalog?.endpoint === settings.baseUrl ? catalog.value : undefined,
@@ -1054,6 +1055,7 @@ export default function App() {
   const storiesProps = { snap, controller: vault, endpoint: settings.baseUrl,
     localSnap,
     localController: localCtl,
+    encryptByDefault: settings.encryptByDefault === true,
     buildStory: (title: string, premise: string, opening: string, media: boolean, style?: PlayStyle, protagonist?: string) => blankStory(title, premise, opening, media, settings.baseUrl, style ?? settings.playStyle ?? DEFAULT_PLAY_STYLE, protagonist),
     playStyle: settings.playStyle ?? DEFAULT_PLAY_STYLE,
     intro: <>
@@ -1090,7 +1092,7 @@ export default function App() {
         const r = await localCtl.create(s, items, false);
         if (!r.ok) return { ok: false as const, code: r.code, message: r.message };
         ids.push(r.value);
-        outcomes.push({ id: r.value, images: items.length, verified: true, upload: 'local-only' });
+        outcomes.push({ id: r.value, images: items.length, verified: true, upload: localRef.current.remote ? 'done' : 'local-only' });
       }
       return { ok: true as const, value: { ids, outcomes } };
     },
@@ -1168,7 +1170,7 @@ export default function App() {
               </button>
             ))}
           </nav>
-          {(balance.enabled || orBalance.enabled) && (
+          {presentation.showCost !== false && (balance.enabled || orBalance.enabled) && (
             <div className="bar-right">
               {balance.enabled && <BalancePill state={balance} onRefresh={() => refreshBalance(true)} />}
               {orBalance.enabled && <BalancePill state={orBalance} openRouter onRefresh={() => refreshOrBalance(true)} />}
@@ -1336,6 +1338,12 @@ export default function App() {
     );
   }
 
+  const onLocalEndpoint = isLocalModelEndpoint(settings.baseUrl);
+  const hasReportedCost = ledgerTotal(story.spend).usd > 0 || session.usd > 0 || balance.enabled || orBalance.enabled
+    || story.turns.some((t) => t.rounds.some((r) => typeof r.usage?.costUsd === 'number'));
+  const showHeaderCost = presentation.showCost !== false && (!onLocalEndpoint || hasReportedCost);
+  const showHeaderContext = presentation.showContextMeter !== false;
+
   return (
     <div
       className="app reader"
@@ -1348,8 +1356,16 @@ export default function App() {
         <button type="button" className="ghost library-back" aria-label="Open stories" title="Stories" disabled={busy} onClick={() => { if (labOpen) void labCtl.close(); if (localOpen) void localCtl.close(); setPanel('stories'); }}>‹</button>
         <h1 className="reader-title" title={story.title}>{story.title}</h1>
         {labOpen && <span className="lab-badge" title={LAB_BADGE_TIP}>LAB</span>}
-        {localOpen && <span className="lab-badge" title="Stored locally in this browser without encryption. Open Stories to encrypt it into your Master Vault or with a password anytime.">LOCAL</span>}
-        <HeaderMeter story={story} session={session} balance={balance.enabled ? balance : null} orBalance={orBalance.enabled ? orBalance : null} onOpen={() => { setPanel('inspector'); refreshBalance(); refreshOrBalance(); }} />
+        {localOpen && !localSnap.remote && <span className="lab-badge" title="Stored locally in this browser (offline). Syncs automatically when connected to your SillyNexus server.">LOCAL</span>}
+        <HeaderMeter
+          story={story}
+          session={session}
+          balance={showHeaderCost && balance.enabled ? balance : null}
+          orBalance={showHeaderCost && orBalance.enabled ? orBalance : null}
+          showCost={showHeaderCost}
+          showContextMeter={showHeaderContext}
+          onOpen={() => { setPanel('inspector'); refreshBalance(); refreshOrBalance(); }}
+        />
         <SaveIndicator save={open.save} onRetry={() => void store().flush()} />
         {!labOpen && !localOpen && <button type="button" className="ghost lock-open" aria-label="Lock story" title="Lock story" disabled={busy} onClick={() => void lockStory()}><span aria-hidden="true">🔒</span><span className="lock-text"> Lock</span></button>}
         <button
