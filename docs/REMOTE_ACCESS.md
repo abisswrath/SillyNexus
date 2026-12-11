@@ -11,8 +11,8 @@ By default only the computer that runs SillyNexus can open it, and there is no l
 
 Whichever you choose:
 
-- **Other devices sign in with an access passphrase** (12+ characters) that you choose in that card. After the restart, the computer that runs SillyNexus asks for it too.
-- **Stories stay on the computer that runs SillyNexus.** Each device keeps encrypted copies and syncs them through it. Each protected story still needs its own password on every device.
+- **Login passphrase is optional.** In **Settings → Sync & Devices → Play on your phone or other devices** (or during first start), choose either **No password (instant open)** for private networks you control (such as your personal Tailscale tailnet or trusted home Wi‑Fi, written as `SILLYNEXUS_NO_AUTH=on`) or **Require access passphrase** (12+ characters). When running without a passphrase, host-level admin actions (`/api/remote`, `/api/server-key`, `/api/update`) and local `stdio` MCP management remain locked to direct `localhost` on the host computer.
+- **Stories stay on the computer that runs SillyNexus.** Passwordless stories and characters sync automatically across all your devices; encrypted stories sync strictly as ciphertext and still require their password (or Master Vault) on each device.
 - **API keys stay on that computer.** Save your key on the server (**Settings → Connection → Save key on server**) so that every device can play without typing it.
 
 ## At home (same Wi‑Fi)
@@ -57,7 +57,8 @@ The card stores its choices in `.env.local`. You can also set them yourself and 
 
 | Setting | Meaning |
 | --- | --- |
-| `SILLYNEXUS_PASSPHRASE` | Access passphrase (12+ characters). Use a long, unique phrase. |
+| `SILLYNEXUS_PASSPHRASE` | Optional access passphrase (12+ characters). Use a long, unique phrase when enabling login protection. |
+| `SILLYNEXUS_NO_AUTH` | `on` allows passwordless remote access on trusted private networks (e.g. Tailscale tailnet or home Wi‑Fi). Admin routes and local `stdio` MCP setup still require direct `localhost`. |
 | `SILLYNEXUS_LAN` | `on` adds the home-network HTTPS address with a self-signed certificate (kept in the `.tls` folder). |
 | `SILLYNEXUS_LAN_PORT` | Port for that address. Default `5443`. |
 | `SILLYNEXUS_TAILSCALE_HOST` | The Tailscale name SillyNexus is published at, with `:port` unless it is 443. |
@@ -66,7 +67,7 @@ The card stores its choices in `.env.local`. You can also set them yourself and 
 | `SILLYNEXUS_DATA_DIR` | Folder for the synced library. Default `data`. |
 | `PORT` | Main port. Default `5173`. |
 
-The server refuses to start with remote access and no passphrase. A passphrase alone (no other changes) adds a login and sync on the same computer.
+The server refuses to start with remote access and neither `SILLYNEXUS_PASSPHRASE` nor `SILLYNEXUS_NO_AUTH=on`. A passphrase alone (no other changes) adds a login on the same computer.
 
 To publish on Tailscale by hand: `tailscale serve --bg --https=443 http://127.0.0.1:5173` (or `--https=8443`), then set `SILLYNEXUS_TAILSCALE_HOST=my-pc.your-tailnet.ts.net` (or `…ts.net:8443`).
 

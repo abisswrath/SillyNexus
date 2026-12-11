@@ -10,22 +10,23 @@
 ## Why SillyNexus
 
 - **Scene-first storytelling.** Stories are scenes, not chat logs. Each one has a background, the character on stage, a time of day and a cast, and the reader shows them next to the prose. Switch to **Theater** mode for a visual-novel layout, or open the full scene on its own.
-- **Play your way.** Direct the scene, write your own character's lines while the AI plays everyone else, type text-adventure commands or co-write a novel. Pick first, second or third person, past or present tense, and how long each reply should be, per story.
-- **Nothing hidden.** Narrator prompts, reminders, the cast, the lorebook (codex) and the play rules are all plain text you can edit. **Inspect request** shows each request exactly as it was sent to the AI.
-- **Cost you can see.** Context size, cache use and the price of each reply and session sit in the header, straight from the provider. When the provider does not report something, the app says so instead of guessing.
-- **Private by default.** The app is a small server on your PC. Stories are encrypted with Argon2id + AES-256-GCM, each with its own password, or all together under an optional **Master Vault**. Only the text of the open story goes to the AI you chose.
+- **Play your way.** Direct the scene, write your own character's lines while the AI plays everyone else, type text-adventure commands or co-write a novel. Pick first, second or third person, past or present tense, story language, and how long each reply should be, per story.
+- **Nothing hidden.** Narrator prompts, reminders, the cast, the keyword lorebook (codex) and the play rules are all plain text you can edit. **Inspect request** shows each request exactly as it was sent to the AI.
+- **Cost you can see — or hide completely.** Context size, prompt cache use and exact provider-reported costs appear in the header and inside an expandable tab below each reply. Running a free local model (Ollama, LM Studio, llama.cpp, KoboldCpp, LAN)? Dollar figures disappear automatically from the title bar, and **Show cost ($)** and **Show context & cache** are independent toggles.
+- **Zero-friction local first — encryption when you want it.** The app is a small server on your PC. Stories and your **Character Library** work **passwordless by default** and sync automatically across your PC, tablet and phone via your server. Whenever you want encryption at rest, enable per-story AES-256-GCM passwords or a unified **Master Vault** (Argon2id + AES-256-GCM) — and convert stories freely in either direction anytime.
 - **Any AI you like.** [NanoGPT](https://nano-gpt.com), [OpenRouter](https://openrouter.ai), a model on your own PC (Ollama, LM Studio, KoboldCpp, llama.cpp…) or any OpenAI-compatible API. You pay the provider directly, or nothing at all with a local model.
 
 ![The library: three stories with their covers, a Continue reading card and the Story Studio button](docs/images/library.jpg)
 
 ## What's inside
 
-- **Story Studio:** start from free, ready-made blueprints, or let your AI draft a complete story with premise, cast, keyword lorebook, several openings and art prompts.
-- **Story packages:** import and export stories as `.zip` files with all their images. In the library, **Writing resources → Write a story with another AI** gives any AI chat the guide, the schema and an example, so it can write a story you import in one step.
-- **Character sheets, dice and Custom Functions:** optional sheets, dice rolls with targets and a creator for your own tables and text blocks. They cost nothing when they are off.
-- **A model browser:** search models by price, context size, reasoning and creator, keep favorites and compare providers.
-- **Updates itself:** the app tells you when a release is out and installs it with one click.
-- **On your phone, too:** turn on remote access in Settings and scan a QR code, at home over Wi‑Fi or anywhere through Tailscale. The reader is built for phones, with the scene one tap away.
+- **Ordered top-bar workspace:** dedicated full-page **Library**, **Characters**, **Create Storyline**, **Models**, **Settings** and searchable **Changelog** pages. Slide-over drawers appear only while reading/playing a story.
+- **AI Story Architect, MCP Hub & Internal Browser:** inside **Create Storyline**, chat with a streaming, reasoning-aware Story Architect agent that drafts premise, cast, keyword lorebook, openings and custom mechanics in a single batch call, imports reusable characters + sprites from your **Character Library**, searches the web and grabs art via an SSRF-protected internal browser, and connects to local (`stdio`) or remote (Streamable HTTP) **MCP servers** — or scaffolds new local MCP servers behind an explicit code-review prompt.
+- **Character Library & Story Packages:** store reusable NPCs, player personas and named expression sprites; import and export stories as `.zip` packages, `.json` files, or SillyTavern character cards (`.png`/`.json`, V1–V3).
+- **Character sheets, dice & Custom Functions:** optional DM tools (`roll_dice`, `edit_sheets` including `buy`/`sell`/`give`/`take`, `update_journal`, `create_sheet`, `delete_sheet`, `query_state`), custom standalone/character-attached tables and text blocks, and a **Custom Functions Creator** with conditional `roll_pass`/`roll_fail` actions and a 0-token sandbox tester. They cost nothing when they are off.
+- **A model browser:** search models by price, context size, reasoning and creator, keep favorites and compare provider routes.
+- **Updates itself:** the app tells you when a release is out, lets you browse the full **Changelog** inside the app, and installs updates with one click (Windows launcher).
+- **On your phone, too:** turn on remote access in **Settings → Sync & Devices** and scan a QR code, at home over Wi‑Fi or anywhere through Tailscale — with an optional login passphrase or instant **No password** access on your private tailnet/Wi‑Fi. The reader is built for phones, with the scene one tap away.
 
 <p align="center"><img src="docs/images/phone.jpg" width="560" alt="The same story on a phone: the narration with the scene behind it, and the scene opened full screen"></p>
 
@@ -51,11 +52,16 @@ The full walkthrough, including macOS/Linux, API keys and updating, is in **[doc
 
 ## Privacy, in short
 
-- Story text, images and exports are encrypted with the story's password (Argon2id + AES-256-GCM). The password lives only in the open tab. **A forgotten password cannot be recovered** unless you created a recovery key.
-- While you play, the open story's context is sent to your AI provider. That is how the narrator works. Read your provider's privacy policy.
-- API keys typed in **Settings** stay in memory. A key you choose to remember is saved in the `.env.local` file on your PC and is never sent back to the browser.
+- **Local-first storage with optional encryption.** By default, stories and characters are stored in your browser and synced to your own PC's `data/` folder with no password prompts. Turn on per-story AES-256-GCM passwords or a **Master Vault** (Argon2id + AES-256-GCM) anytime — or convert stories between encrypted and passwordless in either direction. For encrypted stories, passwords stay only in tab memory and **a forgotten password cannot be recovered** without a recovery key.
+- While you play, the open story's context is sent to your AI provider. That is how the narrator works. Read your provider's privacy policy (or run a local model on your PC).
+- API keys typed in **Settings** stay in memory. A key you choose to remember is saved in `.env.local` on your PC and is never sent back to the browser.
+- Local `stdio` MCP commands and passwordless host admin settings (`/api/remote`, `/api/server-key`, `/api/update`) stay restricted to direct `localhost` access on the host PC.
 - Update checks ask GitHub for the latest release through the app's own server. Nothing about you or your stories is sent.
-- The **Test lab** is the exception: lab stories have no password and are stored readable on your PC, with full logs. Use it only for content you don't mind being readable.
+- The **Test lab** stores separate unencrypted stories with full request/response logs for prompt and model testing.
+
+## Changelog
+
+See **[CHANGELOG.md](CHANGELOG.md)** or open the searchable **Changelog** tab directly inside the app.
 
 ## For developers
 

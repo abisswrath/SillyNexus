@@ -46,21 +46,20 @@ The library is the home screen. Each story is a book cover.
 4. **Your character's name** (optional): creates your character in the cast, which matters most in 3rd person.
 5. **Opening text** (optional): your own first passage. Leave it empty and the narrator writes the opening.
 6. **AI background & foreground picker**: leave it on if you plan to add art (see [Art](#art-backgrounds-and-sprites)).
-7. **Password**: at least 12 characters. The story is encrypted with it.
-   - Tick **Also create a recovery key** if you might forget it, and store that key safely. Without it, **a forgotten password means the story is lost**.
+7. **Story protection (optional)**: defaults to **No password (synced)** so the story opens in one click across your devices. Choose **Master Vault** or **Story password** (12+ characters, with an optional recovery key) if you want AES-256-GCM encryption at rest. You can encrypt or remove passwords from any story later via **Library → More**.
 8. Click **Create story**.
 
-The password stays only in the open tab. Reloading the page, signing out or clicking **Lock** locks the story again.
+For password-protected stories, the password stays only in the open tab; reloading, signing out or clicking **Lock** locks the story again.
 
 ## The reader
 
-The header shows the story title and a cost meter:
+The header shows the story title and an optional telemetry meter:
 
 | Field | Meaning |
 | --- | --- |
 | **CTX** | Size of the last request's context. |
 | **CACHE** | How much of it the provider served from its prompt cache (cheaper), when reported. |
-| **LAST / SESSION / TOTAL** | Cost of the last reply, this session and the whole story, in **US dollars**. A dash means the provider did not report a USD cost; `≥` marks a partial total. Prices and budget filters in the model browser are USD per million tokens, not the cost of a single reply. |
+| **LAST / SESSION / TOTAL** | Cost of the last reply, this session and the whole story, in **US dollars**. Automatically hidden when using a free local model endpoint (Ollama, LM Studio, llama.cpp, LAN) that reports no USD cost, and independently toggleable via **Show cost ($) in header** and **Show context & cache in header** in **Story Settings → UI / UX**. Per-message cost remains inside the expandable metrics tab below each reply. |
 
 Then **Lock**, **Models** (the model browser) and **Settings** (this story's settings).
 
@@ -169,7 +168,7 @@ Pinned codex entries and cast notes are the best place for facts the narrator mu
   - **Story packages** (`.zip` with `story.json` and images, or a bare `.json`) written for SillyNexus. A package can offer several openings to choose from; choosing one costs nothing.
   - **Encrypted exports** from SillyNexus. You need their password.
   - **SillyTavern character cards** (`.png` or `.json`, V1 to V3). The character becomes the story's cast, alternative greetings become openings, and the character book becomes keyword codex entries.
-- An imported package becomes a new protected story, so you choose its password. You can also apply your **Saved protagonist** (below). An encrypted export opens with its original password.
+- An imported package defaults to **No password (synced)** — or choose **Master Vault** / **Story password** if you want it encrypted. You can also apply your **Saved protagonist** (below) and copy its cast + sprites into your **Character Library**. An encrypted export opens with its original password.
 
 ### Write your own package with another AI
 
@@ -198,7 +197,7 @@ SillyNexus can be installed like an app. In Chrome or Edge on the computer, use 
 
 ## Playing on other devices
 
-Run SillyNexus on one computer and play from your phone, tablet or laptop. In **Settings → Play on your phone or other devices**, turn on **At home, on the same Wi‑Fi**, **Anywhere, with Tailscale**, or both, and choose an access passphrase. The card then shows the address and a QR code to scan with the phone. Stories sync between devices as encrypted copies. Step-by-step help and troubleshooting: [remote access](REMOTE_ACCESS.md).
+Run SillyNexus on one computer and play from your phone, tablet or laptop. In **Settings → Sync & Devices → Play on your phone or other devices**, turn on **At home, on the same Wi‑Fi**, **Anywhere, with Tailscale**, or both, and choose **No password (instant open)** for private networks or an optional access passphrase. The card then shows the address and a QR code to scan with the phone. Both passwordless and encrypted stories sync automatically through your server. Step-by-step help and troubleshooting: [remote access](REMOTE_ACCESS.md).
 
 ## Tips
 
