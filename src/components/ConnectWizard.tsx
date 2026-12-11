@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ProviderChoice, Settings } from '../core/types.ts';
 import type { Catalog } from '../core/models.ts';
 import { NANOGPT_BASE_URL, OPENROUTER_BASE_URL, isOpenRouter, localKeyApplies, validateEndpoint } from '../core/endpoint.ts';
-import { DEFAULT_PRESENTATION, DEFAULT_SETTINGS } from '../core/defaults.ts';
+import { DEFAULT_SETTINGS } from '../core/defaults.ts';
 import { applyRemote, fetchHealth, requestModelProviders, requestModels, saveServerKey } from '../api.ts';
 import { ModelPicker } from './ModelPicker.tsx';
 import type { ServerKeyProvider } from '../api.ts';
@@ -103,13 +103,14 @@ export function ConnectWizard({ settings, setSettings, setApiKey, onSavedKey, on
       onSavedKey();
       setApiKey('');
     } else setApiKey(key.trim());
+    let restartNote = false;
     if (canConfigServerPass && serverPassEnabled && serverPass.trim()) {
       setStatus({ busy: true, text: 'Saving server access passphrase…' });
       const sr = await applyRemote({ passphrase: serverPass.trim(), noAuth: false });
       if (!sr.ok) return setStatus({ busy: false, text: sr.message, warn: true });
+      if (!sr.restarting) restartNote = true;
     }
     const nano = preset === 'nanogpt' && model.trim() === DEFAULT_SETTINGS.model;
-    const isLocalModel = choice.id === 'local';
     setSettings({
       ...settings,
       preset,
@@ -120,10 +121,11 @@ export function ConnectWizard({ settings, setSettings, setApiKey, onSavedKey, on
       reasoning: nano ? DEFAULT_SETTINGS.reasoning : undefined,
       includeUsage: preset !== 'custom',
       encryptByDefault,
-      ...(isLocalModel
-        ? { presentation: { ...DEFAULT_PRESENTATION, ...settings.presentation, showCost: false } }
-        : {}),
     });
+    if (restartNote) {
+      setStatus({ busy: false, text: 'Connection saved! Restart SillyNexus to activate the new server login passphrase.' });
+      return;
+    }
     onDone();
   };
 

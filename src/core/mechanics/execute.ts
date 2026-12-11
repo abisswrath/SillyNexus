@@ -82,7 +82,9 @@ export function executeCalls(m: Mechanics, calls: readonly ToolCall[], ctx: Call
   const receipts: MechReceipt[] = [], messages: Extract<ChatMessage, { role: 'tool' }>[] = [];
   const presence = new Map<string, boolean>(), ledger = [...ctx.receipts];
   const allowed = offered(ctx.settings);
-  const customFns = (m.customFunctions ?? []).filter((f) => f.enabled && f.actions.length > 0);
+  const customFns = (m.customFunctions ?? []).filter((f) =>
+    f.enabled && f.actions.length > 0 && (ctx.settings.dice !== 'off' || !f.actions.some((act) => act.kind === 'roll_dice')),
+  );
   const allNames = [...allowed, ...customFns.map((f) => f.name)];
   let seq = Math.max(0, ...ledger.map((r) => Number(r.id)));
   for (const call of calls) {
@@ -95,7 +97,11 @@ export function executeCalls(m: Mechanics, calls: readonly ToolCall[], ctx: Call
       const a = parseArgs(args);
       if (name) validateArgs(name, a);
       else validateCustomArgs(custom!, a);
-      r.key = operationKey(tool, a);
+      // Normalize built-in roll_dice sheet alias/name to its resolved sheet ID so name vs ID retries deduplicate cleanly.
+      const keyArgs = name === 'roll_dice' && typeof a.sheet === 'string'
+        ? (() => { try { return { ...a, sheet: resolveSheet(mechanics, a.sheet).id }; } catch { return a; } })()
+        : a;
+      r.key = operationKey(tool, keyArgs);
       const prev = name === 'read_sheet' ? undefined : ledger.findLast((old) => old.ok && old.key === r.key);
       if (prev) {
         r.code = 'duplicate'; r.duplicateOf = prev.id; r.failureKind = 'request';

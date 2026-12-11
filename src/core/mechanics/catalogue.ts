@@ -99,7 +99,7 @@ export function toolCatalogue(settings: MechanicsSettings, customFunctions?: rea
     } };
   });
   if (!settings.enabled || !settings.functions) return builtin;
-  return [...builtin, ...customToolSchemas(customFunctions)];
+  return [...builtin, ...customToolSchemas(customFunctions, { allowDice: settings.dice !== 'off' })];
 }
 export function validDescriptionKey(path: string): boolean {
   const [name, ...parts] = path.split('.');

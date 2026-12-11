@@ -29,19 +29,26 @@ function roll(v: unknown): DiceResult | null {
 export function parseRolls(v: unknown): DiceResult[] | undefined {
   return Array.isArray(v) ? v.map(roll).filter((r) => r !== null) : undefined;
 }
+const CUSTOM_TOOL_RE = /^[a-z][a-z0-9_]{0,63}$/;
+const targetId = (v: unknown): v is string =>
+  sheetId(v) || (typeof v === 'string' && /^cs_[\w-]{1,40}$/.test(v));
+
 function changes(v: unknown): SheetChangeSet | null {
-  if (!isObj(v) || !sheetId(v.sheetId) || !bounded(v.name, 60) || !Array.isArray(v.changes) || v.changes.length > 64) return null;
+  if (!isObj(v) || !targetId(v.sheetId) || !bounded(v.name, 140) || !Array.isArray(v.changes) || v.changes.length > 64) return null;
   const fields: SheetFieldChange[] = [];
   for (const f of v.changes) {
-    if (!isObj(f) || !bounded(f.field, 100) || (f.before !== null && !bounded(f.before, 1024)) || (f.after !== null && !bounded(f.after, 1024))) return null;
+    if (!isObj(f) || !bounded(f.field, 160) || (f.before !== null && !bounded(f.before, 4096)) || (f.after !== null && !bounded(f.after, 4096))) return null;
     fields.push({ field: f.field, before: f.before, after: f.after, ...(f.clamped === true ? { clamped: true } : {}) });
   }
   return { sheetId: v.sheetId, name: v.name, changes: fields, ...(v.created === true ? { created: true } : {}), ...(v.deleted === true ? { deleted: true } : {}) };
 }
-function receipt(v: unknown, auditLimit: number): MechReceipt | null {
+function receipt(v: unknown, auditLimit: number, customTools?: ReadonlySet<string>): MechReceipt | null {
   // Raw provider diagnostics, including rejected oversize arguments, are historical evidence, not inputs to execute.
+  // Allow built-in MECH_TOOLS and custom functions declared by this story (including disabled ones) so saved custom receipts survive reload while rejecting invented provider tools.
+  const knownTool = isObj(v) && typeof v.tool === 'string'
+    && (MECH_TOOLS.some((name) => name === v.tool) || (!!customTools?.has(v.tool) && CUSTOM_TOOL_RE.test(v.tool)));
   if (!isObj(v) || !seq(v.id) || !bounded(v.tool, auditLimit) || typeof v.ok !== 'boolean'
-    || (!MECH_TOOLS.some((name) => name === v.tool) && (v.ok || (v.code !== 'unknown_function' && v.code !== 'call_limit' && v.code !== 'turn_limit')))
+    || (!knownTool && (v.ok || (v.code !== 'unknown_function' && v.code !== 'call_limit' && v.code !== 'turn_limit')))
     || (v.callId !== null && !bounded(v.callId, auditLimit))
     || !int(v.round, 1, 1000000) || !bounded(v.args, v.ok ? MAX_ARGS_BYTES : auditLimit) || !bounded(v.result, auditLimit) || !bounded(v.key, 2 * MAX_ARGS_BYTES)
     || !Array.isArray(v.lines) || v.lines.length > 64 || !v.lines.every((l) => bounded(l, 65536))
@@ -57,11 +64,11 @@ function receipt(v: unknown, auditLimit: number): MechReceipt | null {
     ...(v.duplicateOf !== undefined ? { duplicateOf: v.duplicateOf } : {}), ...(rolls ? { rolls } : {}),
     ...(cs ? { changes: cs.filter((c) => c !== null) } : {}) };
 }
-export function parseReceipts(v: unknown, auditLimit: number): MechReceipt[] | undefined {
+export function parseReceipts(v: unknown, auditLimit: number, customTools?: ReadonlySet<string>): MechReceipt[] | undefined {
   if (!Array.isArray(v)) return undefined;
   const result: MechReceipt[] = [], seen = new Set<string>();
   for (const e of v) {
-    const r = receipt(e, auditLimit);
+    const r = receipt(e, auditLimit, customTools);
     if (!r || seen.has(r.id)) continue;
     if (result.length >= MAX_RECEIPTS) throw new ReceiptLimitError();
     result.push(r); seen.add(r.id);

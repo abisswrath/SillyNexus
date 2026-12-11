@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
-import { MIN_PASSPHRASE } from './auth.ts';
+import { isLoopback, MIN_PASSPHRASE } from './auth.ts';
 import { certCovers, createSelfSigned } from './selfsigned.ts';
 import { pickServePort, serveOnTailnet, tailscaleInfo, unserveOnTailnet } from './tailscale.ts';
 import type { Runner, ServePort, TailscaleInfo } from './tailscale.ts';
@@ -141,9 +141,10 @@ export function createRemoteControl(d: RemoteDeps) {
     const clearPass = req.clearPassphrase === true;
     if (passphrase !== undefined && (passphrase.length < MIN_PASSPHRASE || passphrase.length > 1024)) return bad(`The access passphrase needs at least ${MIN_PASSPHRASE} characters.`);
     const wantsTs = req.tailscale ?? d.running.tailscaleHost !== null;
+    const exposed = lan || wantsTs || !isLoopback(d.bindHost) || d.manualHosts.length > 0;
     const willHavePass = clearPass ? false : (passphrase !== undefined || d.passphraseSet);
     const wantsNoAuth = req.noAuth === true ? true : req.noAuth === false ? false : (d.noAuth === true && passphrase === undefined);
-    if ((lan || wantsTs) && !willHavePass && !wantsNoAuth) return bad('Choose an access passphrase first (or explicitly allow passwordless access on your private network).');
+    if (exposed && !willHavePass && !wantsNoAuth) return bad('Choose an access passphrase first (or explicitly allow passwordless access on your private network).');
     const writes = [
       'SILLYNEXUS_LAN',
       'SILLYNEXUS_LAN_PORT',
@@ -169,14 +170,17 @@ export function createRemoteControl(d: RemoteDeps) {
       tailscaleHost = port === 443 ? info.dnsName : `${info.dnsName}:${port}`;
     } else if (req.tailscale === false) {
       const info = await tailscaleInfo(d.tailscale, d.appPort);
-      if (info.servedOn !== null && d.tailscale) await unserveOnTailnet(d.tailscale, info.servedOn as ServePort);
+      if (info.servedOn !== null && d.tailscale) {
+        const stopped = await unserveOnTailnet(d.tailscale, info.servedOn as ServePort);
+        if (!stopped) return { ok: false, status: 502, code: 'tailscale_failed', message: 'Could not stop Tailscale Serve cleanly. Check Tailscale on this computer and try again.' };
+      }
       tailscaleHost = null;
     }
 
     if (clearPass) await d.persist('SILLYNEXUS_PASSPHRASE', undefined);
     else if (passphrase !== undefined) await d.persist('SILLYNEXUS_PASSPHRASE', passphrase);
     if (req.noAuth !== undefined || clearPass) {
-      const saveNoAuth = !willHavePass && (wantsNoAuth || clearPass) && (lan || wantsTs || d.bindHost !== '127.0.0.1' || d.manualHosts.length > 0);
+      const saveNoAuth = !willHavePass && wantsNoAuth && exposed;
       await d.persist('SILLYNEXUS_NO_AUTH', saveNoAuth ? 'on' : undefined);
     }
     await d.persist('SILLYNEXUS_LAN', lan ? 'on' : undefined);

@@ -86,4 +86,11 @@ describe('Story Architect model choice', () => {
     expect(res.ok && res.reply).toBe('## Plan\n\n- **One**');
     expect(res.ok && res.reasoning).toBe('Thinking it over.');
   });
+
+  it('sends reasoning_effort="none" cleanly when reasoningOverride is "off"', async () => {
+    const sent: ChatBody[] = [];
+    const res = await runArchitectTurn('Hello', [], deps({ reasoningOverride: 'off' }, sent), new AbortController().signal);
+    expect(res.ok).toBe(true);
+    expect(sent[0]?.reasoning_effort).toBe('none');
+  });
 });

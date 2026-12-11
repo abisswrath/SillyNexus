@@ -43,7 +43,7 @@ export function parseAllowedHosts(raw: string | undefined): string[] {
 export function hostMatches(host: string | undefined, localPort: number | undefined, extra: readonly string[]): boolean {
   if (!host) return false;
   const h = host.toLowerCase();
-  if (h === `127.0.0.1:${localPort}` || h === `localhost:${localPort}`) return true;
+  if (h === `127.0.0.1:${localPort}` || h === `localhost:${localPort}` || h === `[::1]:${localPort}`) return true;
   for (const e of extra) {
     if (h === e) return true;
     if (!/:\d+$/.test(e) && h === `${e}:${localPort}`) return true;
@@ -61,7 +61,7 @@ export function originMatches(req: IncomingMessage, extra: readonly string[]): b
   const o = req.headers.origin;
   if (!o || !fetchSiteOk(req)) return false;
   const port = req.socket.localPort;
-  if (o === `http://127.0.0.1:${port}` || o === `http://localhost:${port}`) return true;
+  if (o === `http://127.0.0.1:${port}` || o === `http://localhost:${port}` || o === `http://[::1]:${port}`) return true;
   if (!extra.length) return false;
   let u: URL;
   try {

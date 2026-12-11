@@ -61,7 +61,8 @@ export function RemoteAccessCard() {
   const [authMode, setAuthMode] = useState<'none' | 'passphrase'>('none');
   const [passphrase, setPassphrase] = useState('');
   const [showPass, setShowPass] = useState(false);
-  const [busy, setBusy] = useState<{ text: string; warn?: boolean; link?: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<{ text: string; warn?: boolean; link?: string } | null>(null);
   // What is saved (it may differ from what runs until the restart).
   const [saved, setSaved] = useState<{ lan: boolean; ts: boolean; authMode: 'none' | 'passphrase' } | null>(null);
 
@@ -102,7 +103,8 @@ export function RemoteAccessCard() {
   const passOk = authMode === 'none' || !needsNewPass || passphrase.trim().length >= MIN_PASSPHRASE;
 
   const save = async () => {
-    setBusy({ text: ts && !status.tailscale.enabled ? 'Publishing SillyNexus on your tailnet…' : 'Saving…' });
+    setSaving(true);
+    setNotice({ text: ts && !status.tailscale.enabled ? 'Publishing SillyNexus on your tailnet…' : 'Saving…' });
     const clearingPass = authMode === 'none' && status.passphraseSet;
     const r = await applyRemote({
       lan,
@@ -111,17 +113,18 @@ export function RemoteAccessCard() {
       ...(clearingPass ? { clearPassphrase: true } : {}),
       ...(authMode === 'passphrase' && passphrase.trim() ? { passphrase: passphrase.trim() } : {}),
     });
-    if (!r.ok) { setBusy({ text: r.message, warn: true, link: r.enableUrl }); return; }
+    if (!r.ok) { setSaving(false); setNotice({ text: r.message, warn: true, link: r.enableUrl }); return; }
     if (!r.restarting) {
+      setSaving(false);
       setSaved({ lan, ts, authMode });
       setPassphrase('');
-      setBusy({ text: 'Saved. Close SillyNexus and start it again to apply these settings.' });
+      setNotice({ text: 'Saved. Close SillyNexus and start it again to apply these settings.' });
       setStatus((s) => (s ? { ...s, pendingRestart: true, passphraseSet: authMode === 'passphrase', noAuth: authMode === 'none' } : s));
       return;
     }
-    setBusy({ text: 'Saved. SillyNexus is restarting… this page reloads by itself.' });
+    setNotice({ text: 'Saved. SillyNexus is restarting… this page reloads by itself.' });
     if (await waitForRestart()) window.location.reload();
-    else setBusy({ text: 'SillyNexus has not come back yet. Check its window on this computer for errors, then reload this page.', warn: true });
+    else { setSaving(false); setNotice({ text: 'SillyNexus has not come back yet. Check its window on this computer for errors, then reload this page.', warn: true }); }
   };
 
   return (
@@ -222,10 +225,10 @@ export function RemoteAccessCard() {
             <li>Come back here and press <strong>Check again</strong>.</li>
           </ol>
         )}
-        {tsReady && (
+        {(tsReady || status.tailscale.enabled || ts) && (
           <label className="switch">
-            <input type="checkbox" checked={ts} onChange={(e) => setTs(e.target.checked)} />
-            <span>Publish SillyNexus on my tailnet ({t.dnsName})</span>
+            <input type="checkbox" checked={ts} disabled={!ts && !tsReady} onChange={(e) => setTs(e.target.checked)} />
+            <span>Publish SillyNexus on my tailnet{t.dnsName ? ` (${t.dnsName})` : ''}</span>
           </label>
         )}
         {status.tailscale.enabled && status.tailscale.url && (
@@ -241,16 +244,16 @@ export function RemoteAccessCard() {
         <p className="hint">Also set by hand in .env.local, and kept as they are: {[status.bindHost !== '127.0.0.1' ? `SILLYNEXUS_HOST=${status.bindHost}` : '', status.manualHosts.length ? `SILLYNEXUS_ALLOWED_HOSTS=${status.manualHosts.join(',')}` : ''].filter(Boolean).join(' · ')}</p>
       )}
       {status.envOverrides.length > 0 && <p className="hint">Set in the system environment (not editable here): {status.envOverrides.join(', ')}.</p>}
-      {status.pendingRestart && !status.launcher && !busy && <p className="warn">Saved changes apply after you restart SillyNexus.</p>}
+      {status.pendingRestart && !status.launcher && !notice && <p className="warn">Saved changes apply after you restart SillyNexus.</p>}
 
       <div className="row">
-        <button type="button" disabled={!changed || !passOk || (!!busy && !busy.warn)} onClick={() => void save()}>
+        <button type="button" disabled={!changed || !passOk || saving} onClick={() => void save()}>
           {status.launcher ? 'Save and restart' : 'Save'}
         </button>
       </div>
-      {busy && (
-        <p className={busy.warn ? 'warn' : 'hint'} role="status" aria-live="polite">
-          {busy.text} {busy.link && <a href={busy.link} target="_blank" rel="noreferrer">Open Tailscale</a>}
+      {notice && (
+        <p className={notice.warn ? 'warn' : 'hint'} role="status" aria-live="polite">
+          {notice.text} {notice.link && <a href={notice.link} target="_blank" rel="noreferrer">Open Tailscale</a>}
         </p>
       )}
     </section>

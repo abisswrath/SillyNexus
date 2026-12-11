@@ -199,7 +199,17 @@ export function parseCustomFunctions(raw: unknown): CustomFunctionDef[] {
     names.add(name.toLowerCase());
     const params: CustomFunctionParam[] = [];
     const seenParams = new Set<string>();
-    for (const p of Array.isArray(item.parameters) ? item.parameters.slice(0, CUSTOM_LIMITS.params) : []) {
+    const rawParams = Array.isArray(item.parameters)
+      ? item.parameters
+      : isObj(item.parameters) && isObj(item.parameters.properties)
+        ? (() => {
+            const reqSet = new Set(Array.isArray(item.parameters.required) ? item.parameters.required.filter((r): r is string => typeof r === 'string') : []);
+            return Object.entries(item.parameters.properties).map(([pName, spec]) => (
+              isObj(spec) ? { ...spec, name: pName, required: spec.required === true || reqSet.has(pName) } : { name: pName, type: 'string', required: reqSet.has(pName) }
+            ));
+          })()
+        : [];
+    for (const p of rawParams.slice(0, CUSTOM_LIMITS.params)) {
       const parsed = parseParam(p);
       if (parsed && !seenParams.has(parsed.name)) { seenParams.add(parsed.name); params.push(parsed); }
     }
@@ -231,20 +241,30 @@ export function remapCustomStores(stores: readonly CustomStore[] | undefined, sh
 
 // ---------- JSON Schema generation & argument validation ----------
 
-export function customToolSchemas(functions: readonly CustomFunctionDef[] | undefined): ToolSchema[] {
+const MAX_TOOL_SCHEMA_BYTES = 16 * 1024;
+const utf8Size = (s: string) => new TextEncoder().encode(s).byteLength;
+
+export function customToolSchemas(functions: readonly CustomFunctionDef[] | undefined, opts?: { allowDice?: boolean }): ToolSchema[] {
   if (!functions?.length) return [];
-  return functions.filter((f) => f.enabled && f.actions.length > 0).map((f) => {
+  const allowDice = opts?.allowDice !== false;
+  const out: ToolSchema[] = [];
+  for (const f of functions) {
+    if (!f.enabled || !f.actions.length) continue;
+    if (!allowDice && f.actions.some((a) => a.kind === 'roll_dice')) continue;
     const properties: Record<string, Record<string, unknown>> = {};
     const required: string[] = [];
+    const seen = new Set<string>();
     for (const p of f.parameters) {
+      if (!p.name || seen.has(p.name)) continue;
+      seen.add(p.name);
       properties[p.name] = {
         type: p.type,
         ...(p.description ? { description: p.description } : {}),
-        ...(p.enum?.length ? { enum: p.enum } : {}),
+        ...(p.type === 'string' && p.enum?.length ? { enum: p.enum } : {}),
       };
       if (p.required) required.push(p.name);
     }
-    return {
+    const schema: ToolSchema = {
       type: 'function',
       function: {
         name: f.name,
@@ -257,7 +277,9 @@ export function customToolSchemas(functions: readonly CustomFunctionDef[] | unde
         },
       },
     };
-  });
+    if (utf8Size(JSON.stringify(schema)) <= MAX_TOOL_SCHEMA_BYTES) out.push(schema);
+  }
+  return out;
 }
 
 export function validateCustomArgs(fn: CustomFunctionDef, args: Obj): void {
@@ -386,10 +408,14 @@ export function executeCustomFunction(
         const keyCol = store.keyColumn ?? cols[0]?.name ?? 'Name';
         const targetSheet: MechSheet | null = isChar ? resolveSheet(m, resolveString(action.sheet, args) ?? '') : null;
         const rows = (store.rows ??= []);
-        const rawKey = resolveString(action.rowKey, args) ?? (action.cells?.[keyCol] ? resolveString(action.cells[keyCol], args) : undefined) ?? targetSheet?.name;
+        const rawExplicitKey = resolveString(action.rowKey, args) ?? (action.cells?.[keyCol] ? resolveString(action.cells[keyCol], args) : undefined);
+        const rawKey = rawExplicitKey ?? targetSheet?.name;
         if (!rawKey || !rawKey.trim()) fail('invalid_arguments', `Missing row key for "${store.name}"`);
         const keyVal = rawKey.trim();
-        let row = rows.find((r) => (!isChar || r.sheetId === targetSheet!.id) && fold(String(r.cells[keyCol] ?? '')) === fold(keyVal));
+        // When a character_table action has no explicit rowKey, match by stable sheetId so renaming the NPC updates its existing row instead of duplicating it.
+        let row = isChar && !rawExplicitKey
+          ? rows.find((r) => r.sheetId === targetSheet!.id)
+          : rows.find((r) => (!isChar || r.sheetId === targetSheet!.id) && fold(String(r.cells[keyCol] ?? '')) === fold(keyVal));
         const created = !row;
         if (!row) {
           if (rows.length >= CUSTOM_LIMITS.rows) fail('limit_reached', `"${store.name}" allows at most ${CUSTOM_LIMITS.rows} rows`, 'constraint');
@@ -398,11 +424,12 @@ export function executeCustomFunction(
           cells[keyCol] = coerceCell(keyVal, cols.find((c) => c.name === keyCol) ?? { name: keyCol, type: 'text' });
           row = { id: mint('r', new Set(rows.map((r) => r.id)), env.rng), ...(targetSheet ? { sheetId: targetSheet.id } : {}), cells };
           rows.push(row);
+        } else if (isChar && !rawExplicitKey && targetSheet) {
+          row.cells[keyCol] = coerceCell(targetSheet.name, cols.find((c) => c.name === keyCol) ?? { name: keyCol, type: 'text' });
         }
         const updates: string[] = [];
         for (const [colName, tpl] of Object.entries(action.cells ?? {})) {
-          const col = cols.find((c) => fold(c.name) === fold(colName));
-          if (!col) continue;
+          const col = findColumn(store, colName);
           const resolved = resolveString(tpl, args);
           if (resolved === undefined) continue;
           const before = created ? null : formatCell(row.cells[col.name], col);
@@ -433,9 +460,12 @@ export function executeCustomFunction(
         const targetSheet: MechSheet | null = isChar ? resolveSheet(m, resolveString(action.sheet, args) ?? '') : null;
         const delta = resolveNumber(action.value, args, `${store.name}.${col.name}`);
         const rows = (store.rows ??= []);
-        const keyVal = (resolveString(action.rowKey, args) ?? targetSheet?.name ?? '').trim();
+        const explicitKey = resolveString(action.rowKey, args);
+        const keyVal = (explicitKey ?? targetSheet?.name ?? '').trim();
         if (!keyVal) fail('invalid_arguments', `Missing row key for "${store.name}"`);
-        let row = rows.find((r) => (!isChar || r.sheetId === targetSheet!.id) && fold(String(r.cells[keyCol] ?? '')) === fold(keyVal));
+        let row = isChar && !explicitKey
+          ? rows.find((r) => r.sheetId === targetSheet!.id)
+          : rows.find((r) => (!isChar || r.sheetId === targetSheet!.id) && fold(String(r.cells[keyCol] ?? '')) === fold(keyVal));
         if (!row) {
           if (rows.length >= CUSTOM_LIMITS.rows) fail('limit_reached', `"${store.name}" allows at most ${CUSTOM_LIMITS.rows} rows`, 'constraint');
           const cells: Record<string, CustomCellValue> = {};
@@ -443,6 +473,8 @@ export function executeCustomFunction(
           cells[keyCol] = keyVal;
           row = { id: mint('r', new Set(rows.map((r) => r.id)), env.rng), ...(targetSheet ? { sheetId: targetSheet.id } : {}), cells };
           rows.push(row);
+        } else if (isChar && !explicitKey && targetSheet) {
+          row.cells[keyCol] = targetSheet.name;
         }
         const curNum = typeof row.cells[col.name] === 'number' ? (row.cells[col.name] as number) : 0;
         const rawNext = Math.round((curNum + delta) * 100) / 100;
@@ -455,8 +487,8 @@ export function executeCustomFunction(
         row.cells[col.name] = next;
         // Also apply optional secondary cell updates (e.g. mood or note alongside an affinity delta).
         for (const [colName, tpl] of Object.entries(action.cells ?? {})) {
-          const c2 = cols.find((c) => fold(c.name) === fold(colName));
-          if (!c2 || c2.name === col.name) continue;
+          const c2 = findColumn(store, colName);
+          if (c2.name === col.name) continue;
           const resolved = resolveString(tpl, args);
           if (resolved === undefined || resolved === '') continue;
           const b2 = formatCell(row.cells[c2.name], c2);
@@ -636,6 +668,7 @@ export function executeCustomFunction(
       }
 
       case 'roll_dice': {
+        if (m.settings.dice === 'off') fail('dice_disabled', 'Dice are disabled in this story.', 'constraint');
         const notation = (resolveString(action.value, args) ?? '1d20').trim();
         const check = (resolveString(action.note, args) ?? fn.name).trim().slice(0, 300);
         const targetRaw = action.target ? resolveString(action.target, args) : undefined;

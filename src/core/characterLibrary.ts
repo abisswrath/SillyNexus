@@ -426,6 +426,8 @@ export function createCharacterLibrary(opts: {
   let busy = false;
   let error: string | null = null;
   let remoteEnabled = false;
+  let unlockGen = 0;
+  let plainUploadChain: Promise<unknown> = Promise.resolve();
   let chain: Promise<unknown> = Promise.resolve();
 
   let snap: CharacterLibrarySnapshot = { unlocked: false, mode: 'locked', busy: false, characters: [], updatedAt: null, error: null };
@@ -515,7 +517,8 @@ export function createCharacterLibrary(opts: {
       }
       emit();
       if (remoteEnabled) {
-        void (async () => {
+        // Serialize plain uploads so an older save finishing late can never overwrite a newer revision on the server.
+        plainUploadChain = plainUploadChain.then(async () => {
           try {
             const ids = mediaIndex.map((m) => m.id);
             if (ids.length) {
@@ -527,7 +530,7 @@ export function createCharacterLibrary(opts: {
             }
             await api.putPlainCharacters(snapshotData);
           } catch { /* offline: stays saved locally */ }
-        })();
+        });
       }
       return;
     }
@@ -713,19 +716,23 @@ export function createCharacterLibrary(opts: {
           emit();
           return false;
         }
+        const myGen = unlockGen;
         const unlocked = await unlockVault(parsed.envelope, secret, 'password');
+        if (unlockGen !== myGen || !mv.getSnapshot().unlocked) { busy = false; emit(); return false; }
         revokeAllUrls();
         sessionKey = unlocked.key;
         sessionEnv = parsed.envelope;
         sessionIndex = unlocked.index;
         characters = parseCharacters(unlocked.storyText);
         await hydrateBlobs(unlocked.key, unlocked.index);
+        if (unlockGen !== myGen || !mv.getSnapshot().unlocked) { lockInner(); return false; }
         await migratePlainIntoEncrypted();
         busy = false;
         emit();
         return true;
       }
 
+      const myGen = unlockGen;
       secret = secret ?? generateStorySecret();
       const ts = now();
       const created = await createVault(
@@ -735,6 +742,7 @@ export function createCharacterLibrary(opts: {
         secret,
         false,
       );
+      if (unlockGen !== myGen || !mv.getSnapshot().unlocked) { busy = false; emit(); return false; }
       await mv.putPresetSecret('characterLibrary', secret);
       const serialized = serializeEnvelope(created.envelope);
       await localStore.putEnvelope(serialized, ts);
@@ -743,10 +751,12 @@ export function createCharacterLibrary(opts: {
       sessionEnv = created.envelope;
       sessionIndex = new Map();
       characters = [];
+      // Migrate any existing plain characters FIRST, then upload only the final populated envelope (avoiding an empty envelope race).
+      const beforeEnv = sessionEnv;
       await migratePlainIntoEncrypted();
       busy = false;
       emit();
-      if (remoteOn) void pushToServer(created.envelope, serialized);
+      if (remoteOn && sessionEnv === beforeEnv) void pushToServer(created.envelope, serialized);
       return true;
     } catch (e) {
       busy = false;
@@ -757,6 +767,7 @@ export function createCharacterLibrary(opts: {
   }
 
   function lockInner() {
+    unlockGen++;
     sessionKey = null;
     sessionEnv = null;
     sessionIndex = new Map();
@@ -770,7 +781,10 @@ export function createCharacterLibrary(opts: {
   }
 
   mv.subscribe(() => {
-    if (!mv.getSnapshot().unlocked && sessionKey !== null) lockInner();
+    if (!mv.getSnapshot().unlocked) {
+      unlockGen++;
+      if (sessionKey !== null) lockInner();
+    }
   });
 
   async function storeBytes(bytes: Uint8Array): Promise<{ ok: true; id: string } | { ok: false; reason: string }> {

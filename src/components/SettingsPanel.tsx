@@ -386,7 +386,7 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
     <section className="card stack" aria-labelledby="sync-heading">
       <h3 id="sync-heading">Sync and access</h3>
       <p className="muted">
-        Protected stories are uploaded to this SillyNexus server's data folder only as encrypted copies, so any signed-in device sees the same library and still needs each story's password. This browser keeps its own encrypted copy. To use it from your phone, see the remote access card.
+        Passwordless stories and characters sync automatically to your SillyNexus server's data folder. Protected stories are uploaded only as encrypted copies, so any signed-in device sees the same library and still needs each story's password. To play from your phone, see the remote access card.
       </p>
       <p role="status" aria-live="polite" className={sync.available ? '' : 'warn'}>
         {sync.busy ? 'Syncing…' : sync.status}

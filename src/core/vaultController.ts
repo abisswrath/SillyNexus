@@ -1099,6 +1099,9 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
       if (open && !open.closed && open.id === id) {
         const flushed = await flushOpen(open);
         if (!flushed.ok) return flushed;
+        if (open.broken.size > 0 || open.media.size < open.index.size) {
+          return fail('corrupt', 'One or more images in this story could not be loaded. Migration was cancelled so nothing is lost.');
+        }
         const media: VaultMediaItem[] = [...open.media.values()].map((m) => ({ id: m.id, type: m.type, bytes: m.bytes.slice() }));
         return ok({ story: structuredClone(open.story), media });
       }
@@ -1127,6 +1130,10 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
       }
       const loaded = await loadMedia(id, u.key, u.index, () => gen !== startGen);
       if (gen !== startGen) { zero(loaded.items); return fail('locked', STALE_MSG); }
+      if (loaded.broken.length > 0 || loaded.items.length < u.index.size) {
+        zero(loaded.items);
+        return fail('corrupt', `${loaded.broken.length || (u.index.size - loaded.items.length)} image(s) could not be decrypted or downloaded. Migration was cancelled so your encrypted copy stays intact.`);
+      }
       const media = loaded.items.map((m) => ({ id: m.id, type: m.type, bytes: m.bytes.slice() }));
       zero(loaded.items);
       return ok({ story, media });

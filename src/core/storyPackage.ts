@@ -278,7 +278,8 @@ export async function readStoryPackage(file: Blob, opts: PackageOptions = {}): P
   if (errors.length) return failL(PACKAGE_PROBLEMS, errors);
   if (!parsed.ok) return failL(PACKAGE_PROBLEMS, [parsed.reason]);
   onProgress?.({ phase: 'link', done: slots.length, total: slots.length });
-  return { ok: true, stories: parsed.stories, media, warnings: [...warnings, ...parsed.warnings], stats, links: buildLinks() };
+  const mergedMedia = parsed.media.length ? [...media, ...parsed.media.filter((m) => !media.some((x) => x.id === m.id))] : media;
+  return { ok: true, stories: parsed.stories, media: mergedMedia, warnings: [...warnings, ...parsed.warnings], stats, links: buildLinks() };
 }
 
 function base(prefix: string, path: string): string {

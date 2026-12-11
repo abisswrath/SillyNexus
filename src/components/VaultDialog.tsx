@@ -5,9 +5,9 @@ import { PASSWORD_MAX, PASSWORD_MIN } from '../core/vaultTypes.ts';
 import type { SaveStatus } from '../core/vaultTypes.ts';
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex="0"]';
-let openDialogs = 0;
+const dialogStack: symbol[] = [];
 
-/** Centered modal with focus trap. `dismissible=false` ignores Escape and scrim clicks. The app behind it is inert. */
+/** Centered modal with focus trap and nested-dialog stacking. `dismissible=false` ignores Escape and scrim clicks. The app behind it is inert. */
 export function VaultDialog({ title, onClose, dismissible = true, children, wide }: { title: string; onClose?: () => void; dismissible?: boolean; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
@@ -16,14 +16,17 @@ export function VaultDialog({ title, onClose, dismissible = true, children, wide
   canDismiss.current = dismissible;
   const id = useId();
   useEffect(() => {
+    const token = Symbol('vault-dialog');
     const prev = document.activeElement as HTMLElement | null;
     const app = document.getElementById('root');
-    openDialogs++;
+    dialogStack.push(token);
     if (app) app.inert = true;
     const root = ref.current;
     const first = root?.querySelector<HTMLElement>('[data-autofocus]') ?? root?.querySelector<HTMLElement>(FOCUSABLE);
     (first ?? root)?.focus();
     const key = (e: KeyboardEvent) => {
+      // Only the topmost nested dialog handles Escape and Tab trapping.
+      if (dialogStack[dialogStack.length - 1] !== token) return;
       if (e.key === 'Escape') { e.stopImmediatePropagation(); if (canDismiss.current) close.current?.(); }
       if (e.key === 'Tab' && ref.current) {
         e.stopImmediatePropagation();
@@ -38,7 +41,9 @@ export function VaultDialog({ title, onClose, dismissible = true, children, wide
     document.addEventListener('keydown', key, true);
     return () => {
       document.removeEventListener('keydown', key, true);
-      if (--openDialogs === 0 && app) app.inert = false;
+      const idx = dialogStack.lastIndexOf(token);
+      if (idx >= 0) dialogStack.splice(idx, 1);
+      if (dialogStack.length === 0 && app) app.inert = false;
       prev?.focus?.();
     };
   }, []);

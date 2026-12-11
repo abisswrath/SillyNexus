@@ -312,8 +312,11 @@
 .arch-composer textarea {
   width: 100%;
   resize: vertical;
-  min-height: 62px;
+  min-height: 76px;
   max-height: 180px;
+  padding: 10px 12px;
+  line-height: 1.45;
+  box-sizing: border-box;
 }
 
 .arch-composer-actions {

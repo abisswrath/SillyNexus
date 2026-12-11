@@ -93,31 +93,34 @@ async function safeReadFile(path: string, maxBytes: number): Promise<Buffer | nu
 
 function extractMeta(doc: unknown, expectedId: string): PlainStoryMeta | null {
   if (!isObj(doc) || doc.id !== expectedId) return null;
+  if (!Array.isArray(doc.turns)) return null;
   const updatedAt = typeof doc.updatedAt === 'number' && Number.isFinite(doc.updatedAt) && doc.updatedAt >= 0 ? doc.updatedAt : null;
   if (updatedAt === null) return null;
   const createdAt = typeof doc.createdAt === 'number' && Number.isFinite(doc.createdAt) && doc.createdAt >= 0 ? doc.createdAt : updatedAt;
   const title = typeof doc.title === 'string' && doc.title.trim() ? doc.title.slice(0, 200) : 'Untitled story';
-  const turns = Array.isArray(doc.turns) ? doc.turns.length : 0;
+  const turns = doc.turns.length;
   const cover = typeof doc.cover === 'string' && MEDIA_ID_RE.test(doc.cover) ? doc.cover : undefined;
   return { id: expectedId, title, createdAt, updatedAt, turns, ...(cover ? { cover } : {}) };
 }
 
-async function mediaUsage(mdir: string): Promise<{ ids: Set<string>; totalBytes: number }> {
-  const ids = new Set<string>();
+async function mediaUsage(mdir: string): Promise<{ ids: Map<string, number>; totalBytes: number; bad: boolean }> {
+  const ids = new Map<string, number>();
   let totalBytes = 0;
   try {
     const st = await lstat(mdir);
-    if (!st.isDirectory() || st.isSymbolicLink()) return { ids, totalBytes };
+    if (!st.isDirectory() || st.isSymbolicLink()) return { ids, totalBytes, bad: true };
     for (const name of await readdir(mdir)) {
       const m = MEDIA_FILE_RE.exec(name);
       if (!m?.[1]) continue;
       const fst = await lstat(join(mdir, name)).catch(() => null);
       if (!fst || !fst.isFile() || fst.isSymbolicLink()) continue;
-      ids.add(m[1]);
+      ids.set(m[1], fst.size);
       totalBytes += fst.size;
     }
-  } catch { /* directory may not exist yet */ }
-  return { ids, totalBytes };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return { ids, totalBytes, bad: true };
+  }
+  return { ids, totalBytes, bad: false };
 }
 
 export async function plainLibraryRoute(req: IncomingMessage, res: ServerResponse, path: string, kit: PlainLibraryKit): Promise<void> {
@@ -161,6 +164,7 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
 
   const id = rest[0]!;
   if (!STORY_ID.test(id)) return kit.fail(res, 400, 'invalid_id', 'Invalid story id.');
+  const lockKey = `plain:${id.toLowerCase()}`;
   const storyFile = join(dir, `${id}.json`);
   const tombstoneFile = join(dir, `${id}.deleted.json`);
   const mdir = join(dir, `${id}.media`);
@@ -169,7 +173,7 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
   if (rest.length === 1) {
     if (method === 'GET') {
       if (!kit.readAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
-      return void await serial(`plain:${id}`, async () => {
+      return void await serial(lockKey, async () => {
         const raw = await safeReadFile(storyFile, DEFAULT_MAX_STORY_BYTES);
         if (!raw) return kit.fail(res, 404, 'not_found', 'Story not found on server.');
         try {
@@ -197,9 +201,19 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
       const meta = extractMeta(body.story, id);
       if (!meta) return kit.fail(res, 400, 'invalid_story', 'Missing or invalid story object.');
       const serialized = JSON.stringify(body.story);
-      return void await serial(`plain:${id}`, async () => {
-        // Avoid silently clobbering a strictly newer revision unless forced
+      return void await serial(lockKey, async () => {
         if (body.force !== true) {
+          // Guard against resurrecting a story deleted more recently on another device.
+          const tombRaw = await safeReadFile(tombstoneFile, 4096);
+          if (tombRaw) {
+            try {
+              const t = JSON.parse(tombRaw.toString('utf8')) as { at?: unknown };
+              if (typeof t.at === 'number' && Number.isFinite(t.at) && t.at >= meta.updatedAt) {
+                return kit.send(res, 409, { ok: false, error: { code: 'deleted', message: 'This story was deleted on another device.' }, deletedAt: t.at });
+              }
+            } catch { /* ignore corrupt tombstone */ }
+          }
+          // Avoid silently clobbering a strictly newer revision unless forced.
           const existingRaw = await safeReadFile(storyFile, DEFAULT_MAX_STORY_BYTES);
           if (existingRaw) {
             try {
@@ -217,11 +231,18 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
     }
     if (method === 'DELETE') {
       if (!kit.originAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
-      return void await serial(`plain:${id}`, async () => {
-        await unlink(storyFile).catch(() => undefined);
-        await rm(mdir, { recursive: true, force: true }).catch(() => undefined);
+      return void await serial(lockKey, async () => {
+        // Unlink live story file first and surface real FS errors instead of reporting a phantom deletion.
+        try {
+          await unlink(storyFile);
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
+            return kit.fail(res, 500, 'io', 'Could not delete the story file on the server.');
+          }
+        }
         const at = Date.now();
         await atomicWrite(tombstoneFile, JSON.stringify({ id, at }));
+        await rm(mdir, { recursive: true, force: true }).catch(() => undefined);
         return kit.send(res, 200, { ok: true, deletedAt: at });
       });
     }
@@ -243,8 +264,9 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
       } catch {
         return kit.fail(res, 400, 'bad_request', 'Invalid JSON.');
       }
-      return void await serial(`plain:${id}`, async () => {
+      return void await serial(lockKey, async () => {
         const usage = await mediaUsage(mdir);
+        if (usage.bad) return kit.fail(res, 500, 'io', 'Story media directory is unusable.');
         return kit.send(res, 200, { ok: true, missing: ids.filter((x) => !usage.ids.has(x)) });
       });
     }
@@ -254,6 +276,8 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
 
     if (method === 'GET') {
       if (!kit.readAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+      const usage = await mediaUsage(mdir);
+      if (usage.bad) return kit.fail(res, 500, 'io', 'Story media directory is unusable.');
       const bytes = await safeReadFile(mediaPath, MAX_MEDIA_ITEM_BYTES);
       if (!bytes) return kit.fail(res, 404, 'not_found', 'Image not found.');
       const sn = sniffImage(new Uint8Array(bytes));
@@ -274,12 +298,14 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
       if (bytes === null) return kit.fail(res, 413, 'payload_too_large', 'Image exceeds 8 MB limit.');
       const sn = sniffImage(new Uint8Array(bytes));
       if (!sn.ok) return kit.fail(res, 400, 'invalid_media', sn.reason);
-      return void await serial(`plain:${id}`, async () => {
+      return void await serial(lockKey, async () => {
         const usage = await mediaUsage(mdir);
-        if (!usage.ids.has(mid)) {
-          if (usage.ids.size >= MAX_MEDIA_COUNT_V2 || usage.totalBytes + bytes.byteLength > MAX_MEDIA_TOTAL_BYTES_V2) {
-            return kit.fail(res, 413, 'payload_too_large', 'This story has reached its image storage limit.');
-          }
+        if (usage.bad) return kit.fail(res, 500, 'io', 'Story media directory is unusable.');
+        const prevSize = usage.ids.get(mid) ?? 0;
+        const nextCount = usage.ids.has(mid) ? usage.ids.size : usage.ids.size + 1;
+        const nextTotal = usage.totalBytes - prevSize + bytes.byteLength;
+        if (nextCount > MAX_MEDIA_COUNT_V2 || nextTotal > MAX_MEDIA_TOTAL_BYTES_V2) {
+          return kit.fail(res, 413, 'payload_too_large', 'This story has reached its image storage limit.');
         }
         await atomicWrite(mediaPath, bytes);
         return kit.send(res, 200, { ok: true, id: mid, type: sn.type });

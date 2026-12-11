@@ -102,7 +102,9 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
     if (!result?.ok) return;
     setBusy(true);
     setError(null);
-    setRun((s) => ({ ...newRun(!prepared, lab), steps: newRun(!prepared, lab).steps.map((x) => s.steps.find((o) => o.id === x.id && ['open', 'manifest', 'validate', 'images', 'link'].includes(x.id)) ?? x) }));
+    const useLocal = !lab && protectionMode === 'local' && !!importLocal;
+    const baseSteps = newRun(!prepared, lab || useLocal);
+    setRun((s) => ({ ...baseSteps, steps: baseSteps.steps.map((x) => s.steps.find((o) => o.id === x.id && ['open', 'manifest', 'validate', 'images', 'link'].includes(x.id)) ?? x) }));
     setStage('import');
     let stories = result.stories;
     if (extra.on && !lab) {
@@ -125,7 +127,6 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
         return setError(x instanceof Error ? x.message : 'The saved protagonist could not be read.');
       }
     }
-    const useLocal = !lab && protectionMode === 'local' && !!importLocal;
     const useAuto = !lab && !useLocal && protectionMode === 'master' && masterUnlocked;
     const password = useAuto ? generateStorySecret() : secret.password;
     let r: VaultResult<ImportedVaults>;
@@ -143,6 +144,9 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
       setBusy(false);
       setRun((s) => (s.steps.some((x) => x.status === 'failed') ? s : { ...s, steps: s.steps.map((x) => (x.status === 'running' ? { ...x, status: 'failed' as const } : x)) }));
       return setError(r.message);
+    }
+    if (useLocal) {
+      setRun((s) => ({ ...s, verified: true, now: '', steps: s.steps.map((x) => (x.status === 'pending' || x.status === 'running' ? { ...x, status: 'done' as const } : x)) }));
     }
     let keyringFailed = false;
     if (useAuto) {
@@ -217,7 +221,7 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
           </div>
         )}
         {result?.ok && stage === 'form' && (
-          <form className="stack" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+          <form className="stack" onSubmit={(e) => { e.preventDefault(); if (e.target !== e.currentTarget) return; void submit(); }}>
             <div className="note" data-testid="package-summary">
               <dl className="package-summary">
                 {result.stories.map((s, i) => (

@@ -225,7 +225,14 @@ export function StoryArchitectPanel({
   }, []);
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    const end = chatEndRef.current;
+    const container = end?.parentElement;
+    if (!end || !container) return;
+    // Only auto-scroll if the reader is already near the bottom so scrolling up to read never gets hijacked.
+    const distFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+    if (distFromBottom < 140) {
+      container.scrollTop = container.scrollHeight;
+    }
   }, [chat.length, liveTraces.length, liveText, liveReasoning]);
 
   const askLocalPassword = (id: string, title: string, error?: string): Promise<string | null> =>
@@ -600,7 +607,7 @@ export function StoryArchitectPanel({
             {fmtUsd(totalCost)}{lastCachePct !== null ? ` · ${lastCachePct}% cache` : ''}{totalBatchedOps > 0 ? ` · ${totalBatchedOps} ops` : ''}
           </span>
           {undoStack.length > 0 && (
-            <button type="button" className="ghost small-btn" onClick={undoLastAi}>Undo AI edit</button>
+            <button type="button" className="ghost small-btn" disabled={busy} onClick={undoLastAi}>Undo AI edit</button>
           )}
           {chat.length > 0 && (
             <button type="button" className="ghost small-btn" disabled={busy} onClick={() => { setChat([]); setHistory([]); mcpImageCacheRef.current.clear(); }}>Clear chat</button>
@@ -698,10 +705,10 @@ export function StoryArchitectPanel({
                 load={(signal) => requestModels(settings.baseUrl, apiKey, signal)}
                 loadProviders={(id, signal) => requestModelProviders(settings.baseUrl, id, signal, apiKey)}
                 onSelect={(id, model, provider) => {
-                  // Keep the default model's own route and reasoning when it is picked again, like narration does.
-                  setModelChoice(id === settings.model && !provider && !modelChoice ? null : {
+                  // Picking Auto explicitly overrides a pinned global provider; only "Use default model" resets to null.
+                  setModelChoice({
                     model: id,
-                    ...(provider ? { provider } : {}),
+                    provider: provider ?? null,
                     ...(id === settings.model && settings.reasoning ? { reasoning: settings.reasoning } : model ? { reasoning: reasoningProfile(model, settings.baseUrl) } : {}),
                   });
                   setPickingModel(false);
