@@ -768,6 +768,7 @@ export default function App() {
     if (!prev) return;
     replaceStory(prev);
     composerRef.current?.setDraft(last.input);
+    setPanel(null);
     setStatus('Last turn undone; its input is back in the box.');
   };
   /** Packages blocks oldest first. Runs beside the composer; the freeze waits for any turn in flight. */

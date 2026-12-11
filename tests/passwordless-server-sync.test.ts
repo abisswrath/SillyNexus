@@ -29,8 +29,11 @@ const TINY_PNG = Buffer.from(
 const servers: Server[] = [];
 const dirs: string[] = [];
 afterEach(async () => {
-  for (const s of servers.splice(0)) { s.closeAllConnections(); s.close(); }
-  for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
+  for (const s of servers.splice(0)) {
+    s.closeAllConnections();
+    await new Promise<void>((resolve) => s.close(() => resolve()));
+  }
+  for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
 });
 
 async function startTestApp(opts: Parameters<typeof createApp>[0] = {}): Promise<{ base: string; dir: string }> {
