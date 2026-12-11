@@ -302,10 +302,44 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
         }
         if (d.action === 'take' && server.kind === 'some') {
           const nextEnv = parseMasterEnvelope(server.envelope);
-          if (sessionKey && nextEnv) {
-            sessionGen++;
-            sessionKey = null; sessionEnv = null; sessionRing = null;
+          // If this device had unsynced local keyring edits, merge them when unlocked with the same key, or archive a local encrypted backup before taking server state so no story key is ever silently dropped.
+          const localDirty = !!local.envelope && local.updatedAt !== local.base;
+          if (localDirty && sessionKey && sessionRing && nextEnv) {
+            try {
+              const serverOpened = await openVaultWithKey(nextEnv, sessionKey, false);
+              const mergedRing = parseKeyring(serverOpened.storyText);
+              let merged = false;
+              for (const [sid, entry] of Object.entries(sessionRing.stories)) {
+                if (!Object.hasOwn(mergedRing.stories, sid) || entry.addedAt > mergedRing.stories[sid]!.addedAt) {
+                  mergedRing.stories[sid] = entry;
+                  merged = true;
+                }
+              }
+              for (const k of ['extraPrompt', 'savedProtagonist', 'characterLibrary'] as const) {
+                if (sessionRing.presets[k] && !mergedRing.presets[k]) {
+                  mergedRing.presets[k] = sessionRing.presets[k];
+                  merged = true;
+                }
+              }
+              if (merged) {
+                const updatedAt = Math.max(now(), nextEnv.story.updatedAt + 1);
+                const meta = { id: MASTER_VAULT_ID, title: MASTER_VAULT_TITLE, createdAt: nextEnv.story.createdAt, updatedAt };
+                const sealed = await updateVault(nextEnv, sessionKey, meta, JSON.stringify(mergedRing));
+                sessionEnv = sealed as VaultEnvelopeV2;
+                sessionRing = mergedRing;
+                saveLocal({ base: server.updatedAt, envelope: serializeEnvelope(sealed), updatedAt, removed: false });
+                continue;
+              }
+            } catch {
+              // Different master key (password rotated on another device): preserve local encrypted copy under a backup key before taking server envelope.
+              try { getStorage()?.setItem(`${MASTER_VAULT_STORAGE_KEY}.conflict`, local.envelope!); } catch { /* best-effort backup */ }
+            }
+          } else if (localDirty && local.envelope) {
+            try { getStorage()?.setItem(`${MASTER_VAULT_STORAGE_KEY}.conflict`, local.envelope); } catch { /* best-effort backup */ }
           }
+          // Always bump sessionGen on remote replacement (even if currently locked) to invalidate any in-flight unlock().
+          sessionGen++;
+          sessionKey = null; sessionEnv = null; sessionRing = null;
           saveLocal({ envelope: server.envelope, updatedAt: server.updatedAt, base: server.updatedAt, removed: false });
           return { ok: true, replaced };
         }
@@ -387,7 +421,7 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
     },
 
     async changePassword(current, next, kind = 'password') {
-      return serializeWrite(async () => {
+      return serializeWrite(() => withCrossTabLock(async () => {
         const myGen = sessionGen;
         const local = loadLocal();
         const env = parseMasterEnvelope(local.envelope);
@@ -395,13 +429,16 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
         const rewrapped = await rewrapVault(env, current, next, kind, MASTER_VAULT_KDF);
         const unlocked = await unlockVault(rewrapped, next, 'password');
         if (sessionGen !== myGen) throw new Error('Master Vault was locked during password change.');
+        // Ensure no other tab modified the envelope while we derived Argon2 keys.
+        const after = loadLocal();
+        if (after.envelope !== local.envelope) throw new Error('Master Vault was modified in another tab. Try changing the password again.');
         const ring = parseKeyring(unlocked.storyText);
         sessionKey = unlocked.key;
         sessionEnv = rewrapped;
         sessionRing = ring;
         saveLocal({ base: local.base, envelope: serializeEnvelope(rewrapped), updatedAt: rewrapped.story.updatedAt, removed: false });
         void sync();
-      });
+      }));
     },
 
     async putStorySecret(storyId, secret, kind = 'password') {

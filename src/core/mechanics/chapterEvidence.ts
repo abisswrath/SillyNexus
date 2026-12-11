@@ -151,7 +151,7 @@ export function captureEvidence(turns: readonly Turn[], from: number) {
     for (const r of t.receipts ?? []) {
       const ref = `${at} #${r.id}`;
       for (const f of receiptFacts(r)) rows.push({ ref, ...f });
-      if (r.ok && r.tool === 'roll_dice') for (const roll of r.rolls ?? []) check(roll, ref);
+      if (r.ok && r.rolls?.length) for (const roll of r.rolls) check(roll, ref);
     }
     for (const issue of conflicts(t.narration, checks, 'narration')) { rows.push(issue); narrationConflicts.push(issue); }
     for (const c of checks) capturedChecks.push(c);

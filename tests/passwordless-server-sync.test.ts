@@ -13,6 +13,12 @@ import { createLocalStoryController, createMemoryLocalStoryBackend, type PlainSt
 import { createVaultController } from '../src/core/vaultController.ts';
 import { createMemoryBackend, createVaultStore } from '../src/core/vaultStore.ts';
 import { initialProtectionMode } from '../src/components/ProtectionChoice.tsx';
+import { executeCustomFunction, customToolSchemas } from '../src/core/mechanics/custom.ts';
+import { defaultMechanics } from '../src/core/mechanics/index.ts';
+import { executeCalls } from '../src/core/mechanics/execute.ts';
+import { applyDraftBatchEdits } from '../src/core/storyArchitect.ts';
+import { DEFAULT_PLAY_STYLE } from '../src/core/playStyle.ts';
+import { hydrateStory } from '../src/core/storage.ts';
 import { createSampleStory } from './fixtures.ts';
 
 const TINY_PNG = Buffer.from(
@@ -23,8 +29,11 @@ const TINY_PNG = Buffer.from(
 const servers: Server[] = [];
 const dirs: string[] = [];
 afterEach(async () => {
-  for (const s of servers.splice(0)) { s.closeAllConnections(); s.close(); }
-  for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
+  for (const s of servers.splice(0)) {
+    s.closeAllConnections();
+    await new Promise<void>((resolve) => s.close(() => resolve()));
+  }
+  for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
 });
 
 async function startTestApp(opts: Parameters<typeof createApp>[0] = {}): Promise<{ base: string; dir: string }> {
@@ -217,5 +226,140 @@ describe('passwordless server hosting & multi-device plain sync (v0.8.0)', () =>
     const imgRes = await fetch(`${base}/api/plain-characters/media/${mid}`, { headers: { origin: base } });
     expect(imgRes.status).toBe(200);
     expect(imgRes.headers.get('content-type')).toBe('image/png');
+
+    // Malformed plain-characters payload without mediaIndex array is rejected with 400 instead of wiping sprites
+    const badPut = await fetch(`${base}/api/plain-characters`, {
+      method: 'PUT',
+      headers: { origin: base, 'content-type': 'application/json' },
+      body: JSON.stringify({ characters: [], updatedAt: 99999 }),
+    });
+    expect(badPut.status).toBe(400);
+  });
+
+  it('covers Astra Max regression fixes: custom function receipt persistence, distinct reason dedup, NPC rename row match, dice=off guard, Architect storeId remap & codex merge, tombstone 409, and remote admin auth separation', async () => {
+    // 1. Custom function receipts survive hydrateStory reload & distinct `reason` params do not collide
+    const m = defaultMechanics();
+    m.settings.enabled = true;
+    m.settings.functions = true;
+    m.settings.dice = 'dm';
+    m.sheets.push({
+      id: 'sh_npc1', name: 'Elena', aliases: [], kind: 'npc', castId: null, status: 'active',
+      stats: [], items: [], abilities: [], conditions: [], notes: '', rev: 1, createdBy: 'player', createdAt: 1, updatedAt: 1,
+    });
+    m.customStores = [
+      { id: 'cs_notes', name: 'Clues', kind: 'text', description: 'Clues', includeInContext: true, text: '', rev: 1 },
+      {
+        id: 'cs_rel', name: 'Relationships', kind: 'character_table', description: 'Affinity', includeInContext: true,
+        columns: [{ name: 'Name', type: 'text' }, { name: 'Affinity', type: 'gauge', min: -100, max: 100 }],
+        keyColumn: 'Name', rows: [], rev: 1,
+      },
+    ];
+    m.customFunctions = [
+      {
+        id: 'cf_note', name: 'record_clue', description: 'Record clue', enabled: true,
+        parameters: [{ name: 'reason', type: 'string', description: 'Reason', required: true }],
+        actions: [{ kind: 'text_append', storeId: 'cs_notes', value: '- {{reason}}' }],
+      },
+      {
+        id: 'cf_rel', name: 'bump_affinity', description: 'Bump affinity', enabled: true,
+        parameters: [{ name: 'who', type: 'string', description: 'Who', required: true }, { name: 'delta', type: 'integer', description: 'Delta', required: true }],
+        actions: [{ kind: 'char_table_add', storeId: 'cs_rel', sheet: '{{who}}', field: 'Affinity', value: '{{delta}}' }],
+      },
+      {
+        id: 'cf_roll', name: 'stealth_roll', description: 'Stealth', enabled: true,
+        parameters: [],
+        actions: [{ kind: 'roll_dice', note: 'Stealth', value: '1d20', target: '10' }],
+      },
+    ];
+    const exec1 = executeCalls(m, [
+      { id: 'c1', type: 'function', function: { name: 'record_clue', arguments: JSON.stringify({ reason: 'Found brass key' }) } },
+      { id: 'c2', type: 'function', function: { name: 'record_clue', arguments: JSON.stringify({ reason: 'Saw hooded figure' }) } },
+    ], { round: 1, settings: m.settings, receipts: [], cast: [] });
+    expect(exec1.receipts[0]?.ok).toBe(true);
+    expect(exec1.receipts[1]?.ok).toBe(true); // Distinct `reason` is NOT deduplicated!
+    expect(exec1.mechanics.customStores?.[0]?.text).toContain('Found brass key');
+    expect(exec1.mechanics.customStores?.[0]?.text).toContain('Saw hooded figure');
+
+    const s = createSampleStory(true);
+    s.mechanics = exec1.mechanics;
+    s.turns.push({
+      id: 't_custom1', kind: 'action', source: 'api', input: 'Search desk', narration: 'You find a brass key.',
+      reasoning: null, toolEvents: [], exchange: [], rounds: [], usage: null, model: null,
+      createdAt: 1, snapshot: null, prefixHash: null, firstDiff: null, receipts: exec1.receipts,
+    });
+    const reopened = hydrateStory(JSON.parse(JSON.stringify(s)))!;
+    const lastTurn = reopened.turns[reopened.turns.length - 1];
+    expect(lastTurn?.receipts).toHaveLength(2);
+    expect(lastTurn?.receipts?.[0]?.tool).toBe('record_clue');
+    expect(lastTurn?.receipts?.[0]?.changes?.[0]?.sheetId).toBe('cs_notes');
+
+    // 2. Character table row updates cleanly by sheetId even after NPC rename
+    executeCustomFunction(exec1.mechanics, m.customFunctions![1]!, { who: 'Elena', delta: 5 }, { now: 2 });
+    exec1.mechanics.sheets[0]!.name = 'Lady Elena';
+    executeCustomFunction(exec1.mechanics, m.customFunctions![1]!, { who: 'Lady Elena', delta: 2 }, { now: 3 });
+    expect(exec1.mechanics.customStores?.[1]?.rows).toHaveLength(1);
+    expect(exec1.mechanics.customStores?.[1]?.rows?.[0]?.cells.Affinity).toBe(7);
+    expect(exec1.mechanics.customStores?.[1]?.rows?.[0]?.cells.Name).toBe('Lady Elena');
+
+    // 3. dice === 'off' withholds and rejects roll-bearing custom functions
+    expect(customToolSchemas(m.customFunctions, { allowDice: false }).some((t) => t.function.name === 'stealth_roll')).toBe(false);
+    const mNoDice = structuredClone(exec1.mechanics);
+    mNoDice.settings.dice = 'off';
+    expect(() => executeCustomFunction(mNoDice, m.customFunctions![2]!, {}, { now: 4 })).toThrow(/disabled/i);
+
+    // 4. Architect applyDraftBatchEdits remaps storeId aliases, accepts top-level core fields & JSON-Schema parameters, and preserves codex keywords/pinned
+    const baseDraft = {
+      title: 'Test', premise: 'Premise', narratorPrompt: '', scenery: 'harbor' as const, time: 'dusk' as const,
+      playStyle: DEFAULT_PLAY_STYLE, mechanicsPack: 'none' as const,
+      cast: [{ name: 'Hero', role: 'Lead', appearance: '', personality: '', notes: '', isPlayer: true, hue: 100 }],
+      codex: [{ title: 'Relic', category: 'item' as const, description: 'Old relic', content: 'v1', pinned: true, keywords: ['relic', 'shard'] }],
+      openings: [{ title: 'Opening 1', narration: 'Start.' }],
+      artPrompts: { cover: '', backgrounds: [], foregrounds: [] },
+    };
+    const edited = applyDraftBatchEdits(baseDraft, {
+      title: 'Lantern of Ash',
+      codex: [{ title: 'Relic', content: 'v2 updated' }],
+      customMechanics: {
+        customStores: [{ id: 'clues', name: 'Clues', kind: 'text', text: '' }],
+        customFunctions: [{
+          name: 'add_clue', description: 'Add clue',
+          parameters: { type: 'object', required: ['txt'], properties: { txt: { type: 'string', description: 'Clue text' } } },
+          actions: [{ kind: 'text_append', storeId: 'clues', value: '{{txt}}' }],
+        }],
+      },
+    });
+    expect(edited.next.title).toBe('Lantern of Ash');
+    expect(edited.next.codex[0]?.pinned).toBe(true);
+    expect(edited.next.codex[0]?.keywords).toEqual(['relic', 'shard']);
+    const storeId = edited.next.customMechanics?.customStores?.[0]?.id;
+    expect(storeId).toMatch(/^cs_/);
+    expect(edited.next.customMechanics?.customFunctions?.[0]?.parameters).toEqual([
+      { name: 'txt', type: 'string', description: 'Clue text', required: true },
+    ]);
+    expect(edited.next.customMechanics?.customFunctions?.[0]?.actions[0]?.storeId).toBe(storeId);
+
+    // 5. Server remote refuses clearPassphrase when noAuth:false on exposed host, and proxied noAuth request cannot administer /api/remote
+    const saved: Record<string, string | undefined> = {};
+    const rc = createRemoteControl({
+      appPort: 5173, bindHost: '0.0.0.0', manualHosts: [], running: { lanPort: null, tailscaleHost: null },
+      passphraseSet: true, noAuth: false, launcher: false, lanCertAddresses: [], lanFingerprint: null,
+      tailscale: null, persist: async (n, v) => { saved[n] = v; }, envOverrides: [], restart: () => {}, addresses: () => ['192.168.1.20'],
+    });
+    expect(await rc.apply({ clearPassphrase: true, noAuth: false })).toMatchObject({ ok: false });
+
+    const { base } = await startTestApp({ noAuth: true, remote: rc });
+    const proxiedRemote = await fetch(`${base}/api/remote`, { headers: { origin: base, 'x-forwarded-for': '100.64.0.9' } });
+    expect(proxiedRemote.status).toBe(403);
+
+    // 6. Plain-story tombstone rejects older stale PUT with 409 instead of resurrecting deleted story
+    const st = { ...createSampleStory(false), id: 's_tomb_test', updatedAt: 1000 };
+    expect((await fetch(`${base}/api/plain-stories/s_tomb_test`, {
+      method: 'PUT', headers: { origin: base, 'content-type': 'application/json' }, body: JSON.stringify({ story: st }),
+    })).status).toBe(200);
+    expect((await fetch(`${base}/api/plain-stories/s_tomb_test`, { method: 'DELETE', headers: { origin: base } })).status).toBe(200);
+    const resurrect = await fetch(`${base}/api/plain-stories/s_tomb_test`, {
+      method: 'PUT', headers: { origin: base, 'content-type': 'application/json' }, body: JSON.stringify({ story: st }),
+    });
+    expect(resurrect.status).toBe(409);
   });
 });

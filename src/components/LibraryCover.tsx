@@ -35,7 +35,7 @@ export function LibraryCover({ id, updatedAt, title, canPreview }: { id: string;
   const current = canPreview && preview?.id === id && preview.updatedAt === updatedAt ? preview : null;
   if (current?.url) return <img className="jacket-art" src={current.url} alt="" decoding="async" loading="lazy"
     data-testid="library-cover-preview" onError={() => setPreview({ id, updatedAt, url: null, failed: true })} />;
-  const words = title.trim().split(/\s+/);
+  const words = title.trim().split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}]+/u, '')).filter(Boolean);
   const initials = [words[0], words.length > 1 ? words[words.length - 1] : ''].map(w => [...(w || '')][0] || '').join('').toLocaleUpperCase();
   const tone = [...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 0) % 4;
   return <span className={`jacket-bookplate tone-${tone}`} aria-hidden="true" title={current?.failed ? 'Cover preview unavailable on this browser' : undefined}>

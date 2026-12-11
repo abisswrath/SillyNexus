@@ -39,8 +39,22 @@ function effects(m: Mechanics, r: MechReceipt): Effect[] {
     kind: 'trade', who: party(m, o.op === 'buy' ? o.sheet : o.to), other: party(m, o.op === 'buy' ? o.from : o.sheet),
     name: word(o.name), qty: amount(o.qty ?? 1), price: amount(o.price), currency: word(o.currency ?? m.settings.currency), ordinal,
   }));
-  // Mirror/stock/payment sublegs of an invalid trade are not additional actions to ask the DM to perform.
-  if (trades.length) return trades;
+  // Keep independent non-trade operations (e.g. add_condition) alongside trades while suppressing mirror payment/stock sublegs of a trade.
+  if (trades.length) {
+    const tradeItems = new Set(trades.map(t => t.name).filter(Boolean));
+    const tradeCurrencies = new Set(trades.map(t => t.currency).filter(Boolean));
+    const extras = rows
+      .filter(o => {
+        if (o.op === 'buy' || o.op === 'sell') return false;
+        if ((o.op === 'add_item' || o.op === 'remove_item') && tradeItems.has(word(o.name))) return false;
+        if (o.op === 'add_stat' && tradeCurrencies.has(word(o.name))) return false;
+        return true;
+      })
+      .map(o => ({
+        kind: `edit:${word(o.op) ?? '?'}`, who: party(m, o.sheet), name: word(o.name), status: word(o.status), other: party(m, o.to), ordinal,
+      }));
+    return [...trades, ...extras];
+  }
   const goods = rows.filter(o => o.op === 'add_item');
   const money = rows.filter(o => o.op === 'add_stat' && typeof o.amount === 'number' && word(o.name) === word(m.settings.currency));
   if (!r.ok && goods.length && money.some(o => Number(o.amount) < 0)) {

@@ -33,8 +33,9 @@ export function renderSheetsBlock(m: Mechanics, prompts: Prompts): { text: strin
   const absent = m.sheets.filter((s) => s.status === 'absent'), archived = m.sheets.filter((s) => s.status === 'archived');
   const shown = new Map<string, string>();
   const budget = m.settings.contextBudget;
+  const journalOnly = m.settings.journal ? renderJournal(m.journal) : '';
   const customBlock = renderCustomStores(m);
-  const journal = [m.settings.journal ? renderJournal(m.journal) : '', customBlock].filter(Boolean).join('\n\n');
+  const journal = [journalOnly, customBlock].filter(Boolean).join('\n\n');
   const build = (cap: number, journalText = '') => {
     let remaining = cap;
     const roster = (title: string, list: MechSheet[], kind: boolean) => {
@@ -62,7 +63,15 @@ export function renderSheetsBlock(m: Mechanics, prompts: Prompts): { text: strin
     const text = build(cap);
     if (text.length > budget) continue;
     if (journal) {
-      for (const j of [journal, 'Journal: omitted for space.']) {
+      // Budget journal and custom stores separately so a large custom store never drops the journal's objectives.
+      const candidates = [
+        journal,
+        ...(journalOnly && customBlock ? [`${journalOnly}\n\nCustom tables/notes: omitted for space.`] : []),
+        ...(journalOnly ? [journalOnly] : []),
+        ...(customBlock ? [customBlock] : []),
+        'Journal: omitted for space.',
+      ];
+      for (const j of candidates) {
         const withJournal = build(cap, j);
         if (withJournal.length <= budget) return result(withJournal);
       }

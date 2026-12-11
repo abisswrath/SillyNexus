@@ -436,7 +436,7 @@ function parseProvenance(v: unknown): ChapterSource[] | undefined {
   }
   return out;
 }
-function parseChapters(v: unknown): Chapter[] {
+function parseChapters(v: unknown, turnCount?: number): Chapter[] {
   const out: Chapter[] = [];
   // No cap: a chapter beyond a cap would be dropped on the next save, and the live history it covers would be hidden.
   for (const x of Array.isArray(v) ? v : []) {
@@ -444,7 +444,8 @@ function parseChapters(v: unknown): Chapter[] {
     if (!r || typeof r.summary !== 'string') continue;
     const fromTurn = Math.floor(nnum(r.fromTurn) ?? 0);
     const toTurn = Math.floor(nnum(r.toTurn) ?? 0);
-    if (toTurn <= fromTurn) continue;
+    if (fromTurn < 0 || toTurn <= fromTurn) continue;
+    if (turnCount !== undefined && turnCount > 0 && toTurn > turnCount) continue;
     const level = COMPRESSION_LEVELS.find((l) => l === r.level);
     const usage = parseUsage(r.usage);
     const provenance = parseProvenance(r.provenance);
@@ -457,7 +458,17 @@ function parseChapters(v: unknown): Chapter[] {
       ...(typeof r.mechanicsEvidence === 'string' && r.mechanicsEvidence ? { mechanicsEvidence: r.mechanicsEvidence.slice(0, MAX_CHAPTER_EVIDENCE) } : {}),
     });
   }
-  return out.sort((a, b) => a.toTurn - b.toTurn);
+  const sorted = out.sort((a, b) => a.fromTurn - b.fromTurn || a.toTurn - b.toTurn);
+  // Keep a valid contiguous prefix starting at turn 0 (chapters are 0-based [fromTurn, toTurn) ranges).
+  const contiguous: Chapter[] = [];
+  let expectedFrom = 0;
+  for (const ch of sorted) {
+    if (ch.fromTurn === expectedFrom && ch.toTurn > ch.fromTurn) {
+      contiguous.push(ch);
+      expectedFrom = ch.toTurn;
+    }
+  }
+  return contiguous;
 }
 
 /** Retired function settings are kept verbatim as inert data; nothing reads them. */
@@ -662,13 +673,13 @@ function parseMediaOutcome(v: unknown): MediaOutcome | undefined {
     ? { status: r.status, message: txt(r.message) } : undefined;
 }
 
-function parseSwipes(v: unknown, keepAfter: boolean): Swipe[] {
+function parseSwipes(v: unknown, keepAfter: boolean, customTools?: ReadonlySet<string>): Swipe[] {
   const out: Swipe[] = [];
   for (const x of arr(v, Infinity)) {
     const r = rec(x);
     if (!r || typeof r.narration !== 'string') continue;
     const openingId = r.source === 'author' ? refOf(r.openingId, 'op') : null;
-    const receipts = parseReceipts(r.receipts, MAX_IMPORT_BYTES);
+    const receipts = parseReceipts(r.receipts, MAX_IMPORT_BYTES, customTools);
     out.push({
       ...(r.source === 'author' ? { source: 'author' as const } : {}),
       ...(openingId ? { openingId } : {}),
@@ -694,20 +705,20 @@ function parseLore(v: unknown): string[] | undefined {
   return Array.isArray(v) && v.length && v.length <= MAX_LORE_PER_TURN && v.every((x) => typeof x === 'string' && x.length <= 30000) ? v.slice() : undefined;
 }
 
-function parseTurns(v: unknown): Turn[] {
+function parseTurns(v: unknown, customTools?: ReadonlySet<string>): Turn[] {
   const out: Turn[] = [];
   // No cap: slicing would silently drop turns on the next save. The import size limit is the only bound.
   const list = Array.isArray(v) ? v : [];
   list.forEach((raw, i) => {
     const r = rec(raw);
     if (!r || typeof r.narration !== 'string') return;
-    const receipts = parseReceipts(r.receipts, MAX_IMPORT_BYTES), playerRolls = parseRolls(r.playerRolls);
+    const receipts = parseReceipts(r.receipts, MAX_IMPORT_BYTES, customTools), playerRolls = parseRolls(r.playerRolls);
     // Keep an exported mechanical version restorable even if it is older than the legacy import window.
     const hasState = (snap: unknown) => rec(snap)?.mechanics !== undefined;
     const keep = keepIds || i >= list.length - SNAPSHOT_KEEP || !!receipts?.length || !!playerRolls?.length || hasState(r.snapshot)
       || (Array.isArray(r.swipes) && r.swipes.some((sw) => { const s = rec(sw); return s && (hasState(s.after) || (Array.isArray(s.receipts) && s.receipts.length)); }));
     const rounds = parseRounds(r.rounds);
-    const swipes = parseSwipes(r.swipes, keep);
+    const swipes = parseSwipes(r.swipes, keep, customTools);
     const si = nnum(r.swipeIndex);
     out.push({
       id: idOf(r, 't'),
@@ -886,7 +897,8 @@ function readStory(raw: unknown, version: number): Story | null {
   const scene = parseScene(r.scene);
   const foregrounds = parseForegrounds(r.foregrounds, cast);
   const mechanics = storedMechanics(r.mechanics, r.cast);
-  const turns = parseTurns(r.turns);
+  const customTools = mechanics?.customFunctions?.length ? new Set(mechanics.customFunctions.map((f) => f.name)) : undefined;
+  const turns = parseTurns(r.turns, customTools);
   if (mintedIds) remapTurnMechanics(turns, mintedIds);
   const openings = parseOpenings(r.openings, cast);
   const telemetry = parseTelemetrySettings(r.telemetry);
@@ -904,7 +916,7 @@ function readStory(raw: unknown, version: number): Story | null {
     turns,
     codex: parseCodex(r.codex),
     rpg,
-    chapters: parseChapters(r.chapters),
+    chapters: parseChapters(r.chapters, turns.length),
     memory: parseMemory(r.memory),
     ...(legacy2 ? { legacy: legacy2 } : {}),
     play: parsePlay(r.play),

@@ -107,9 +107,14 @@ export function parseMechanics(raw: unknown, castIds: ReadonlySet<string> | read
 }
 export function remapIds(m: Mechanics, sheetMap: ReadonlyMap<string, string>, castMap: ReadonlyMap<string, string>): Mechanics {
   const customStores = remapCustomStores(m.customStores, sheetMap);
+  const customFunctions = m.customFunctions?.map((fn) => ({
+    ...fn,
+    actions: fn.actions.map((act) => (act.sheet && sheetMap.has(act.sheet) ? { ...act, sheet: sheetMap.get(act.sheet)! } : act)),
+  }));
   return {
     ...m,
     sheets: m.sheets.map((s) => ({ ...s, id: sheetMap.get(s.id) ?? s.id, castId: s.castId ? castMap.get(s.castId) ?? null : null })),
     ...(customStores ? { customStores } : {}),
+    ...(customFunctions ? { customFunctions } : {}),
   };
 }

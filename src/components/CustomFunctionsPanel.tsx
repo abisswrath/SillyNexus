@@ -361,7 +361,15 @@ function FunctionEditor({ m, fn, apply, onDelete }: {
   };
 
   const patchParam = (i: number, patch: Partial<CustomFunctionParam>) => {
-    save({ parameters: fn.parameters.map((p, idx) => (idx === i ? { ...p, ...patch } : p)) });
+    save({
+      parameters: fn.parameters.map((p, idx) => {
+        if (idx !== i) return p;
+        const merged = { ...p, ...patch };
+        // Clear string enum values if the parameter switches away from string type.
+        if (merged.type !== 'string') delete merged.enum;
+        return merged;
+      }),
+    });
   };
 
   const addAction = () => {

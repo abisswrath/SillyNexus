@@ -205,7 +205,7 @@ function CharacterEditor({
         <button type="button" className="ghost" onClick={onCancel}>‹ Back to Characters</button>
         <h2>{initial.name ? `Edit ${initial.name}` : 'Create Character'}</h2>
         <button type="button" disabled={saving || !char.name.trim()} onClick={() => void submit()}>
-          {saving ? 'Encrypting…' : 'Save Character'}
+          {saving ? 'Saving…' : 'Save Character'}
         </button>
       </div>
 
@@ -437,7 +437,7 @@ export function CharacterLibraryPage({
         onSave={async (updated) => {
           await lib.upsert(updated);
           setEditing(null);
-          setNotice(`Saved “${updated.name}” (encrypted).`);
+          setNotice(snap.mode === 'encrypted' ? `Saved “${updated.name}” (encrypted).` : `Saved “${updated.name}”${remoteOn ? ' (synced to server).' : ' (saved locally).'}`);
         }}
       />
     );
@@ -456,7 +456,7 @@ export function CharacterLibraryPage({
       <header className="ch-head">
         <div className="ch-head-left">
           <h2>Characters</h2>
-          <p>Reusable encrypted characters &amp; player personas with named sprites — link them into any storyline or batch-import from story packages.</p>
+          <p>Reusable characters &amp; player personas with named sprites — link them into any storyline or batch-import from story packages.</p>
         </div>
         <div className="ch-actions">
           <button type="button" disabled={!snap.unlocked || busy} onClick={() => setEditing(newLibraryCharacter())}>
@@ -483,20 +483,15 @@ export function CharacterLibraryPage({
           <p className="note">
             {master.configured
               ? 'Your Character Library is encrypted inside your Master Vault. Unlock your Master Vault above to browse, edit and link characters.'
-              : 'Keep reusable characters encrypted in your Master Vault (recommended for sync), or use the Character Library locally in this browser with no password.'}
+              : 'Opening Character Library…'}
           </p>
-          {!master.configured && (
-            <div className="row tight wrap">
-              <button type="button" className="ghost" disabled={busy || snap.busy} onClick={() => void lib.enableLocalMode()}>
-                Use without encryption (this browser only)
-              </button>
-            </div>
-          )}
         </div>
       )}
       {snap.unlocked && snap.mode === 'local' && (
         <p className="note" role="status">
-          Local mode (no password) — stored unencrypted in this browser only. If you set up a Master Vault above later, your characters and sprites will encrypt into it automatically.
+          {remoteOn
+            ? 'No password mode — characters and sprites are saved unencrypted and synced to your SillyNexus server. Set up a Master Vault above anytime to encrypt them.'
+            : 'No password mode — stored unencrypted in this browser and synced once connected to your server. Set up a Master Vault above anytime to encrypt them.'}
         </p>
       )}
       {snap.error && <p className="warn" role="alert">{snap.error}</p>}

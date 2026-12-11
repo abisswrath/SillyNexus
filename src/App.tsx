@@ -12,7 +12,7 @@ import { newId } from './core/ids.ts';
 import { authoredOpening, defaultRpg, newCharacter } from './core/factory.ts';
 import { DEFAULT_PLAY_STYLE, emptyStoryHint } from './core/playStyle.ts';
 import { hasOpeningChoice, openingTurn } from './core/openings.ts';
-import { SETTINGS_KEY, loadSettings, saveSettings } from './core/storage.ts';
+import { SETTINGS_KEY, collectMediaRefs, loadSettings, saveSettings } from './core/storage.ts';
 const SETUP_KEY = 'sillynexus.setup.v1';
 import { canUndo, runTurn, undoLast } from './core/runTurn.ts';
 import type { LiveFunctionActivity, RunOptions, RunRequest, RunResult, Transport } from './core/runTurn.ts';
@@ -768,6 +768,7 @@ export default function App() {
     if (!prev) return;
     replaceStory(prev);
     composerRef.current?.setDraft(last.input);
+    setPanel(null);
     setStatus('Last turn undone; its input is back in the box.');
   };
   /** Packages blocks oldest first. Runs beside the composer; the freeze waits for any turn in flight. */
@@ -1083,16 +1084,20 @@ export default function App() {
     onImportLocal: async (stories: Story[], media: import('./core/storage.ts').MediaExport[]) => {
       const ids: string[] = [];
       const outcomes: NonNullable<import('./core/vaultTypes.ts').ImportedVaults['outcomes']> = [];
-      const items: VaultMediaItem[] = [];
+      const mediaById = new Map<string, VaultMediaItem>();
       for (const m of media) {
         const bytes = fromBase64(m.data);
-        if (bytes) items.push({ id: m.id, type: m.type, bytes });
+        if (bytes) mediaById.set(m.id, { id: m.id, type: m.type, bytes });
       }
       for (const s of stories) {
-        const r = await localCtl.create(s, items, false);
+        // Store only images actually referenced by this story so multi-story packages never mix artwork across stories.
+        const refs = collectMediaRefs(s);
+        const storyItems = [...refs].map((id) => mediaById.get(id)).filter((x): x is VaultMediaItem => !!x);
+        const r = await localCtl.create(s, storyItems, false);
         if (!r.ok) return { ok: false as const, code: r.code, message: r.message };
         ids.push(r.value);
-        outcomes.push({ id: r.value, images: items.length, verified: true, upload: localRef.current.remote ? 'done' : 'local-only' });
+        const synced = localCtl.getSnapshot().stories.find((x) => x.id === r.value)?.stored === 'both';
+        outcomes.push({ id: r.value, images: storyItems.length, verified: true, upload: synced ? 'done' : localRef.current.remote ? 'warning' : 'local-only' });
       }
       return { ok: true as const, value: { ids, outcomes } };
     },

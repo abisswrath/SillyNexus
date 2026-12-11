@@ -117,7 +117,7 @@ export interface ArchitectSettingsPatch {
 /** A model chosen for the Architect in the shared model browser, with its route and reasoning profile. */
 export interface ArchitectModelChoice {
   model: string;
-  provider?: ProviderChoice;
+  provider?: ProviderChoice | null;
   reasoning?: ReasoningPreference;
 }
 
@@ -293,7 +293,7 @@ export function buildArchitectTools(perms: ArchitectPermissions, mcpServers: rea
             },
             customMechanics: {
               type: 'object',
-              description: 'Optional custom mechanics setup: campaign rules, currency, journal, customStores, customFunctions (with optional when: roll_pass/roll_fail after roll_dice).',
+              description: 'Optional custom mechanics setup: campaign rules, currency, journal, customStores, and customFunctions.',
               properties: {
                 enabled: { type: 'boolean' },
                 functions: { type: 'boolean' },
@@ -301,8 +301,88 @@ export function buildArchitectTools(perms: ArchitectPermissions, mcpServers: rea
                 currency: { type: 'string' },
                 journal: { type: 'boolean' },
                 rules: { type: 'string' },
-                customStores: { type: 'array', items: { type: 'object' } },
-                customFunctions: { type: 'array', items: { type: 'object' } },
+                customStores: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    required: ['name', 'kind'],
+                    properties: {
+                      id: { type: 'string', description: 'Optional handle referenced by customFunctions[].actions[].storeId.' },
+                      name: { type: 'string' },
+                      kind: { type: 'string', enum: ['table', 'character_table', 'text'] },
+                      description: { type: 'string' },
+                      text: { type: 'string', description: 'Initial text when kind is "text".' },
+                      columns: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          required: ['name', 'type'],
+                          properties: {
+                            name: { type: 'string' },
+                            type: { type: 'string', enum: ['text', 'number', 'meter', 'boolean'] },
+                            max: { type: 'number' },
+                          },
+                        },
+                      },
+                      keyColumn: { type: 'string' },
+                    },
+                  },
+                },
+                customFunctions: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    required: ['name', 'description', 'actions'],
+                    properties: {
+                      name: { type: 'string', description: 'Tool name matching ^[a-z][a-z0-9_-]{1,63}$ (never a built-in DM tool name).' },
+                      description: { type: 'string' },
+                      enabled: { type: 'boolean' },
+                      parameters: {
+                        type: 'array',
+                        description: 'Array of parameter objects with name, type, description, required, and optional enum.',
+                        items: {
+                          type: 'object',
+                          required: ['name', 'type'],
+                          properties: {
+                            name: { type: 'string' },
+                            type: { type: 'string', enum: ['string', 'number', 'integer', 'boolean'] },
+                            description: { type: 'string' },
+                            required: { type: 'boolean' },
+                            enum: { type: 'array', items: { type: 'string' } },
+                          },
+                        },
+                      },
+                      actions: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          required: ['kind'],
+                          properties: {
+                            kind: {
+                              type: 'string',
+                              enum: [
+                                'table_upsert', 'table_add', 'table_delete',
+                                'text_set', 'text_append',
+                                'sheet_stat_add', 'sheet_stat_set', 'sheet_item_add', 'sheet_item_remove', 'sheet_note_append',
+                                'roll_dice', 'journal_set',
+                              ],
+                            },
+                            storeId: { type: 'string', description: 'Matching customStores[].id or store name.' },
+                            when: { type: 'string', enum: ['roll_pass', 'roll_fail'], description: 'Optional gate after a roll_dice action.' },
+                            sheet: { type: 'string', description: 'Character name or {{param}} template.' },
+                            rowKey: { type: 'string', description: 'Table row key or {{param}}.' },
+                            field: { type: 'string', description: 'Column/stat/item name or {{param}}.' },
+                            value: { type: 'string', description: 'Value, delta, appended text, or dice notation (supports {{param}}).' },
+                            target: { type: 'string', description: 'Optional DC target for roll_dice.' },
+                            note: { type: 'string', description: 'Optional label or note.' },
+                            values: { type: 'object', description: 'Column -> value map for table_upsert.' },
+                          },
+                        },
+                      },
+                      replyTemplate: { type: 'string' },
+                    },
+                  },
+                },
               },
             },
           },
@@ -583,7 +663,7 @@ export function compactArchitectHistory(
   });
 }
 
-function applyDraftBatchEdits(
+export function applyDraftBatchEdits(
   current: StudioDraft,
   args: Record<string, unknown>,
 ): { next: StudioDraft; summary: string[]; opsCount: number } {
@@ -591,8 +671,11 @@ function applyDraftBatchEdits(
   const summary: string[] = [];
   let opsCount = 0;
 
-  if (isObj(args.core)) {
-    const c = args.core;
+  const topCore = (typeof args.title === 'string' || typeof args.premise === 'string' || typeof args.narratorPrompt === 'string'
+    || typeof args.scenery === 'string' || typeof args.time === 'string' || typeof args.language === 'string'
+    || typeof args.mechanicsPack === 'string' || isObj(args.playStyle)) ? args : null;
+  if (isObj(args.core) || topCore) {
+    const c: Record<string, unknown> = { ...(topCore ?? {}), ...(isObj(args.core) ? args.core : {}) };
     if (typeof c.title === 'string' && c.title.trim()) { next.title = str(c.title, 200); opsCount++; }
     if (typeof c.premise === 'string') { next.premise = str(c.premise, 20000); opsCount++; }
     if (typeof c.narratorPrompt === 'string') { next.narratorPrompt = str(c.narratorPrompt, 10000); opsCount++; }
@@ -681,17 +764,18 @@ function applyDraftBatchEdits(
       const title = str(raw.title, 160);
       const content = str(raw.content, 20000);
       if (!title || !content) continue;
-      const category = CODEX_CATEGORIES.find((c) => c === raw.category) ?? 'lore';
+      const idx = next.codex.findIndex((e) => e.title.trim().toLowerCase() === title.toLowerCase());
+      const prev = idx >= 0 ? next.codex[idx] : undefined;
+      const category = CODEX_CATEGORIES.find((c) => c === raw.category) ?? prev?.category ?? 'lore';
       const keywords = Array.isArray(raw.keywords)
         ? [...new Set(raw.keywords.filter((k): k is string => typeof k === 'string' && !!k.trim()).map((k) => k.trim().slice(0, 60)))].slice(0, 15)
-        : [];
-      const idx = next.codex.findIndex((e) => e.title.trim().toLowerCase() === title.toLowerCase());
+        : (prev?.keywords ?? []);
       const entry = {
         title,
         category: category as CodexCategory,
-        description: str(raw.description, 240) || title,
+        description: str(raw.description, 240) || prev?.description || title,
         content,
-        pinned: raw.pinned === true,
+        pinned: typeof raw.pinned === 'boolean' ? raw.pinned : (prev?.pinned ?? false),
         keywords,
       };
       if (idx >= 0) { next.codex[idx] = entry; updated++; }
@@ -757,12 +841,32 @@ function applyDraftBatchEdits(
       }
     }
     const sheetIds = new Set(m.sheets.map((s) => s.id));
+    const storeIdMap = new Map<string, string>();
     if (Array.isArray(cm.customStores)) {
       const parsed: CustomStore[] = parseCustomStores(cm.customStores, sheetIds);
+      // Map author-supplied store ids or names (e.g. "clues") to the canonical parsed `cs_...` IDs so actions resolve cleanly.
+      const rawStores = cm.customStores.filter(isObj);
+      for (const st of parsed) {
+        storeIdMap.set(st.id, st.id);
+        storeIdMap.set(st.name.trim().toLowerCase(), st.id);
+      }
+      rawStores.forEach((raw, idx) => {
+        const mapped = parsed[idx];
+        if (!mapped) return;
+        if (typeof raw.id === 'string' && raw.id.trim()) storeIdMap.set(raw.id.trim(), mapped.id);
+        if (typeof raw.name === 'string' && raw.name.trim()) storeIdMap.set(raw.name.trim().toLowerCase(), mapped.id);
+      });
       if (parsed.length) m.customStores = parsed;
     }
     if (Array.isArray(cm.customFunctions)) {
-      const parsed: CustomFunctionDef[] = parseCustomFunctions(cm.customFunctions);
+      const parsed: CustomFunctionDef[] = parseCustomFunctions(cm.customFunctions).map((fn) => ({
+        ...fn,
+        actions: fn.actions.map((act) => {
+          if (!act.storeId) return act;
+          const resolved = storeIdMap.get(act.storeId) ?? storeIdMap.get(act.storeId.trim().toLowerCase());
+          return resolved ? { ...act, storeId: resolved } : act;
+        }),
+      }));
       if (parsed.length) m.customFunctions = parsed;
     }
     if (m.settings.journal && !m.journal) {
@@ -846,6 +950,8 @@ export interface ArchitectTurnError {
   stats: ArchitectTurnStats;
 }
 
+let globalMcpImgSeq = 0;
+
 /**
  * Runs ONE conversational turn of the Story Architect Agent (multi-round parallel tool loop).
  * Preserves the exact static system prefix so prompt caching stays high across rounds and follow-ups.
@@ -871,13 +977,13 @@ export async function runArchitectTurn(
   const mcpServers = deps.getMcpServers();
   const tools = buildArchitectTools(deps.permissions, mcpServers);
   const effectiveProvider = chosen
-    ? chosen.provider
+    ? (chosen.provider ?? undefined)
     : deps.providerOverride?.trim()
     ? providerChoice(deps.providerOverride.trim(), deps.providerOverride.trim(), model, deps.endpoint)
     : deps.modelOverride?.trim() ? undefined : deps.settings.provider;
   const effectiveReasoning = deps.reasoningOverride?.trim()
     ? (deps.reasoningOverride.trim() === 'off'
-      ? { mode: 'off' as const, effort: '' as const, model, endpoint: deps.endpoint, supported: true, efforts: null }
+      ? { mode: 'off' as const, effort: '' as const, model, endpoint: deps.endpoint, supported: true, efforts: ['none'] as const }
       : isReasoningEffort(deps.reasoningOverride.trim())
         ? { mode: 'on' as const, effort: deps.reasoningOverride.trim() as 'low' | 'medium' | 'high' | 'max', model, endpoint: deps.endpoint, supported: true, efforts: ['low', 'medium', 'high', 'max'] as const }
         : undefined)
@@ -909,13 +1015,11 @@ export async function runArchitectTurn(
     { role: 'user', content: `${userInput.trim()}\n\n---\n${stateNote}` },
   ];
 
-let mcpImgMonotonic = 0;
-
-  // Session-persistent LRU cache (max 24 images) with monotonic handles so evicted IDs are never reused for different artwork.
+  // Session-persistent LRU cache (max 24 images) with globally monotonic handles so evicted IDs are never reused for different artwork.
   const mcpImageCache = deps.mcpImageCache ?? new Map<string, { type: string; base64: string }>();
   const cacheMcpImage = (img: { type: string; base64: string }): string => {
-    let ref = `mcp_img_${++mcpImgMonotonic}`;
-    while (mcpImageCache.has(ref)) ref = `mcp_img_${++mcpImgMonotonic}`;
+    let ref = `mcp_img_${++globalMcpImgSeq}`;
+    while (mcpImageCache.has(ref)) ref = `mcp_img_${++globalMcpImgSeq}`;
     if (mcpImageCache.size >= 24) {
       const oldest = mcpImageCache.keys().next().value;
       if (oldest !== undefined) mcpImageCache.delete(oldest);
@@ -1321,7 +1425,8 @@ let mcpImgMonotonic = 0;
       ...routing.params,
       ...reasoning.params,
       ...(deps.settings.includeUsage ? { include_usage: true } : {}),
-      ...(!isFinalRound && tools.length ? { tools, tool_choice: 'auto' as const } : {}),
+      // Keep tools registered on the final summary round too so historical assistant/tool messages stay valid and prompt cache stays warm.
+      ...(tools.length ? { tools, tool_choice: 'auto' as const } : {}),
     };
 
     stats.rounds = round;

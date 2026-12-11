@@ -76,7 +76,8 @@ Go back to the library and click **New story**, or import a story package. The [
 
 | What | Where |
 | --- | --- |
-| Stories and their images | Encrypted, in your browser's storage for `http://127.0.0.1:5173`, plus encrypted copies in the `data` folder inside the app folder. |
+| Passwordless stories, characters & images (default) | Stored in your browser and synced automatically to `data/plain/` and `data/plain-characters/` inside the app folder. |
+| Encrypted stories & Master Vault (optional) | Encrypted with Argon2id + AES-256-GCM in your browser and synced as ciphertext in the `data/` folder. |
 | API keys and server options | `.env.local` in the app folder. |
 | Reading preferences (font size, speed, motion) | Your browser. |
 | Test lab stories | Readable files in `data/lab/` inside the app folder. |

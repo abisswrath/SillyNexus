@@ -34,8 +34,11 @@ function isLoopbackHost(host: string): boolean {
 export function isLocalModelEndpoint(url: string): boolean {
   try {
     const h = new URL(url.trim()).hostname.toLowerCase();
-    if (isLoopbackHost(h) || h === '0.0.0.0' || h.endsWith('.local') || h.endsWith('.localhost')) return true;
-    const m = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(h);
+    const bare = h.replace(/^\[|\]$/g, '');
+    if (isLoopbackHost(h) || bare === '::1' || bare === '0.0.0.0' || bare.endsWith('.local') || bare.endsWith('.localhost')) return true;
+    // IPv6 private ULA (fc00::/7) and link-local (fe80::/10)
+    if (/^(?:fc|fd|fe[89ab])[0-9a-f]{0,2}:/i.test(bare)) return true;
+    const m = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(bare);
     if (!m) return false;
     const [a, b] = [Number(m[1]), Number(m[2])];
     return a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);

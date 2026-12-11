@@ -217,14 +217,16 @@ export function StoriesPanel(p: StoriesProps) {
     const autoMaster = master.unlocked && protectionMode === 'master';
     const password = autoMaster ? generateStorySecret() : secret.password;
     const r = await c.create({ story, password, recovery: autoMaster ? false : secret.recovery, open: true });
+    let keyringFailed = false;
     if (r.ok && autoMaster) {
       try { await masterVault.putStorySecret(r.value.id, password, 'password'); }
-      catch { setMsg('Story created, but its key could not be added to the Master Vault.'); }
+      catch { keyringFailed = true; }
     }
     setCreating(false);
     if (!r.ok) return setCreateError(r.message);
     setTitle(''); setPremise(''); setOpening(''); setHero(''); setStyle(p.playStyle ?? DEFAULT_PLAY_STYLE); setSecret({ ...emptySecret }); setExtra(noExtra); setProtagonist(noProtagonist); setNewOpen(false);
-    if (r.value.recoveryKey) p.showRecoveryKey(r.value.recoveryKey, `It unlocks “${story.title}”.`);
+    if (keyringFailed) p.showRecoveryKey(password, `Could not register this key in your Master Vault. Save this password to unlock “${story.title}”!`);
+    else if (r.value.recoveryKey) p.showRecoveryKey(r.value.recoveryKey, `It unlocks “${story.title}”.`);
     p.onOpened();
   };
 
@@ -273,8 +275,7 @@ export function StoriesPanel(p: StoriesProps) {
     if (!created.ok) return created.message;
     const removed = await c.remove(entry.id);
     if (!removed.ok) {
-      setMsg(`“${entry.title}” was copied to passwordless storage, but removing the old encrypted copy failed: ${removed.message}`);
-      return null;
+      return `“${entry.title}” was copied to passwordless storage, but removing the old encrypted copy failed: ${removed.message}`;
     }
     if (master.unlocked && masterVault.hasStorySecret(entry.id)) {
       try { await masterVault.removeStorySecret(entry.id); } catch { /* non-fatal */ }
@@ -337,7 +338,7 @@ export function StoriesPanel(p: StoriesProps) {
   };
 
   const form = (
-    <form className="stack card" onSubmit={(e) => { e.preventDefault(); void create(); }}>
+    <form className="stack card" onSubmit={(e) => { e.preventDefault(); if (e.target !== e.currentTarget) return; void create(); }}>
       <h3>New story</h3>
       <Field label="Title"><input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} /></Field>
       <Field label="Premise" hint="Who your character is, where the story starts, and what is at stake. This is sent to the model."><textarea rows={4} value={premise} onChange={(e) => setPremise(e.target.value)} /></Field>

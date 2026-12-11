@@ -189,7 +189,7 @@ async function customKeyRoute(req: IncomingMessage, res: ServerResponse, opts: A
   if (!persist) return fail(res, 404, 'bad_request', 'Saving a key is not enabled on this server.');
   if (req.method !== 'PUT' && req.method !== 'DELETE') return fail(res, 405, 'bad_request', 'Use PUT or DELETE.');
   if (!originAllowed(req, opts)) return fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
-  if (!opts.passphrase && !isLoopback(clientIp(req))) return fail(res, 403, 'forbidden', 'Set a passphrase to manage the key from another device.');
+  if (!opts.passphrase && !isDirectLocal(req)) return fail(res, 403, 'forbidden', 'Set a passphrase or open SillyNexus on this computer to manage keys.');
   if (req.method === 'DELETE') {
     await persist(undefined, undefined);
     opts.customApiKey = undefined;
@@ -220,8 +220,8 @@ async function customKeyRoute(req: IncomingMessage, res: ServerResponse, opts: A
 async function remoteRoute(req: IncomingMessage, res: ServerResponse, opts: AppOptions): Promise<void> {
   const remote = opts.remote;
   if (!remote) return fail(res, 404, 'bad_request', 'Remote access setup is not available on this server.');
-  // Without a passphrase (and without explicit noAuth mode) only this computer may see or change it; with one, any signed-in device may.
-  if (!opts.passphrase && !opts.noAuth && !isLoopback(clientIp(req))) return fail(res, 403, 'forbidden', 'Open SillyNexus on the computer that runs it to set up other devices.');
+  // Without a passphrase only direct requests from this computer (not proxied or LAN devices, even in noAuth mode) may administer hosting.
+  if (!opts.passphrase && !isDirectLocal(req)) return fail(res, 403, 'forbidden', 'Open SillyNexus on the computer that runs it to set up other devices.');
   if (req.method === 'GET') {
     if (!readAllowed(req, opts)) return fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
     return send(res, 200, { ok: true, ...(await remote.status()) });
@@ -260,8 +260,8 @@ async function updateRoute(req: IncomingMessage, res: ServerResponse, opts: AppO
   }
   if (req.method !== 'POST') return fail(res, 405, 'bad_request', 'Use GET or POST.');
   if (!originAllowed(req, opts)) return fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
-  // Without a passphrase only this machine may install an update.
-  if (!opts.passphrase && !isLoopback(clientIp(req))) return fail(res, 403, 'forbidden', 'Set a passphrase to install updates from another device.');
+  // Without a passphrase only direct requests from this machine may install an update.
+  if (!opts.passphrase && !isDirectLocal(req)) return fail(res, 403, 'forbidden', 'Set a passphrase or open SillyNexus on this computer to install updates.');
   const r = await updater.install();
   return r.ok ? send(res, 200, r) : fail(res, r.code === 'update_unavailable' ? 409 : 500, r.code, r.message);
 }
@@ -281,8 +281,8 @@ async function serverKeyRoute(req: IncomingMessage, res: ServerResponse, opts: A
   if (!persist) return fail(res, 404, 'bad_request', 'Saving a key is not enabled on this server.');
   if (req.method !== 'PUT' && req.method !== 'DELETE') return fail(res, 405, 'bad_request', 'Use PUT or DELETE.');
   if (!originAllowed(req, opts)) return fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
-  // Without a passphrase only this machine may change the key.
-  if (!opts.passphrase && !isLoopback(clientIp(req))) return fail(res, 403, 'forbidden', 'Set a passphrase to manage the key from another device.');
+  // Without a passphrase only direct requests from this machine may change the key.
+  if (!opts.passphrase && !isDirectLocal(req)) return fail(res, 403, 'forbidden', 'Set a passphrase or open SillyNexus on this computer to manage keys.');
   if (req.method === 'DELETE') {
     await persist(undefined);
     assign(undefined);
@@ -437,9 +437,10 @@ function validateMessage(m: unknown, tools: boolean): string | null {
     return typeof m.content === 'string' ? null : 'tool message content must be a string';
   }
   if (tools && m.role === 'assistant' && m.tool_calls !== undefined) {
-    if (!onlyKeys(m, ['role', 'content', 'tool_calls', 'reasoning', 'reasoning_details'])) return 'invalid assistant message fields';
+    if (!onlyKeys(m, ['role', 'content', 'tool_calls', 'reasoning', 'reasoning_content', 'reasoning_details'])) return 'invalid assistant message fields';
     if (typeof m.content !== 'string') return 'assistant content must be a string';
     if (m.reasoning !== undefined && typeof m.reasoning !== 'string') return 'assistant reasoning must be a string';
+    if (m.reasoning_content !== undefined && typeof m.reasoning_content !== 'string') return 'assistant reasoning_content must be a string';
     if (m.reasoning_details !== undefined && !Array.isArray(m.reasoning_details)) return 'assistant reasoning_details must be an array';
     if (!Array.isArray(m.tool_calls) || !m.tool_calls.length) return 'assistant tool_calls must be a nonempty array';
     for (const c of m.tool_calls) {

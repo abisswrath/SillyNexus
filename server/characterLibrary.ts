@@ -73,17 +73,36 @@ function validEnvelope(text: string): VaultEnvelopeV2 | null {
   return p.envelope;
 }
 
-async function readCurrent(dir: string): Promise<{ envelope: string; parsed: VaultEnvelopeV2 } | null> {
+const CHAR_MEDIA_GRACE_MS = 10 * 60 * 1000;
+
+async function readCurrent(dir: string): Promise<{ ok: true; data: { envelope: string; parsed: VaultEnvelopeV2 } | null } | { ok: false; message: string }> {
+  const p = join(dir, ENVELOPE_FILE);
   try {
-    const p = join(dir, ENVELOPE_FILE);
     const st = await lstat(p);
-    if (!st.isFile() || st.size > MAX_ENVELOPE_V2_BYTES) return null;
+    if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_ENVELOPE_V2_BYTES) return { ok: false, message: 'Stored character library file is invalid.' };
     const text = await readFile(p, 'utf8');
     const parsed = validEnvelope(text);
-    return parsed ? { envelope: text, parsed } : null;
-  } catch {
-    return null;
+    return parsed ? { ok: true, data: { envelope: text, parsed } } : { ok: false, message: 'Stored character library envelope is damaged.' };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, data: null };
+    return { ok: false, message: 'Could not read the stored character library.' };
   }
+}
+
+async function sweepUnusedCharMedia(mdir: string, keep: Set<string>): Promise<void> {
+  const nowMs = Date.now();
+  try {
+    for (const f of await readdir(mdir)) {
+      const mid = f.replace(/\.bin$/, '');
+      if (!MEDIA_ID_RE.test(mid) || keep.has(mid)) continue;
+      const fp = join(mdir, f);
+      const st = await lstat(fp).catch(() => null);
+      // Keep recently uploaded blobs for 10 min so another device mid-upload does not lose staged images.
+      if (st && st.isFile() && !st.isSymbolicLink() && nowMs - st.mtimeMs >= CHAR_MEDIA_GRACE_MS) {
+        await unlink(fp).catch(() => undefined);
+      }
+    }
+  } catch { /* no media dir yet */ }
 }
 
 const ctOf = (req: IncomingMessage) => (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
@@ -98,7 +117,9 @@ export async function characterLibraryRoute(req: IncomingMessage, res: ServerRes
     if (method === 'GET') {
       if (!kit.readAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
       return void await serial(async () => {
-        const cur = await readCurrent(dir);
+        const resCur = await readCurrent(dir);
+        if (!resCur.ok) return kit.fail(res, 500, 'corrupt', resCur.message);
+        const cur = resCur.data;
         if (!cur) return kit.send(res, 200, { ok: true, envelope: null, updatedAt: null });
         return kit.send(res, 200, { ok: true, envelope: cur.envelope, updatedAt: cur.parsed.story.updatedAt });
       });
@@ -123,7 +144,9 @@ export async function characterLibraryRoute(req: IncomingMessage, res: ServerRes
     if (base === undefined) return kit.fail(res, 400, 'bad_request', 'Invalid base.');
 
     return void await serial(async () => {
-      const cur = await readCurrent(dir);
+      const resCur = await readCurrent(dir);
+      if (!resCur.ok) return kit.fail(res, 500, 'corrupt', resCur.message);
+      const cur = resCur.data;
       const have = cur ? cur.parsed.story.updatedAt : null;
       if (have !== base) {
         return kit.send(res, 412, {
@@ -132,17 +155,16 @@ export async function characterLibraryRoute(req: IncomingMessage, res: ServerRes
           ...(cur ? { envelope: cur.envelope, updatedAt: cur.parsed.story.updatedAt } : {}),
         });
       }
+      if (cur && parsed.story.updatedAt <= cur.parsed.story.updatedAt && body.envelope !== cur.envelope) {
+        return kit.fail(res, 409, 'stale', 'Newer updatedAt timestamp is required when changing the character library.');
+      }
       // Verify referenced blobs exist before committing envelope.
       let existing = new Set<string>();
       try { existing = new Set((await readdir(mdir)).map((f) => f.replace(/\.bin$/, ''))); } catch { /* none */ }
       const missing = parsed.media.filter((id) => !existing.has(id));
       if (missing.length) return kit.fail(res, 409, 'media_missing', 'Upload character images before saving.', { missing });
       await atomicWrite(dir, ENVELOPE_FILE, body.envelope as string);
-      // Clean up unreferenced old blobs cleanly.
-      const keep = new Set(parsed.media);
-      for (const id of existing) {
-        if (!keep.has(id)) await unlink(join(mdir, `${id}.bin`)).catch(() => undefined);
-      }
+      await sweepUnusedCharMedia(mdir, new Set(parsed.media));
       return kit.send(res, 200, { ok: true, updatedAt: parsed.story.updatedAt });
     });
   }
@@ -217,15 +239,16 @@ export async function plainCharacterLibraryRoute(req: IncomingMessage, res: Serv
     if (method === 'GET') {
       if (!kit.readAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
       return void await serial(async () => {
+        const p = join(dir, PLAIN_CHAR_FILE);
         try {
-          const p = join(dir, PLAIN_CHAR_FILE);
           const st = await lstat(p);
-          if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_PLAIN_CHARS_BYTES) return kit.send(res, 200, { ok: true, data: null });
+          if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_PLAIN_CHARS_BYTES) return kit.fail(res, 500, 'corrupt', 'Stored character library file is invalid.');
           const data = JSON.parse(await readFile(p, 'utf8')) as { characters?: unknown; mediaIndex?: unknown; updatedAt?: unknown };
-          if (!Array.isArray(data.characters) || typeof data.updatedAt !== 'number') return kit.send(res, 200, { ok: true, data: null });
+          if (!Array.isArray(data.characters) || typeof data.updatedAt !== 'number') return kit.fail(res, 500, 'corrupt', 'Stored character library file is damaged.');
           return kit.send(res, 200, { ok: true, data });
-        } catch {
-          return kit.send(res, 200, { ok: true, data: null });
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code === 'ENOENT') return kit.send(res, 200, { ok: true, data: null });
+          return kit.fail(res, 500, 'io', 'Could not read stored character library.');
         }
       });
     }
@@ -234,7 +257,7 @@ export async function plainCharacterLibraryRoute(req: IncomingMessage, res: Serv
     if (ctOf(req) !== 'application/json') return kit.fail(res, 415, 'unsupported_media_type', 'Content-Type must be application/json.');
     const raw = await kit.readBody(req, MAX_PLAIN_CHARS_BYTES);
     if (raw === null) return kit.fail(res, 413, 'payload_too_large', 'Character library exceeds server limit.');
-    let body: { characters?: unknown; mediaIndex?: unknown; updatedAt?: unknown };
+    let body: { characters?: unknown; mediaIndex?: unknown; updatedAt?: unknown; force?: unknown };
     try {
       const v: unknown = JSON.parse(raw);
       if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error();
@@ -242,22 +265,37 @@ export async function plainCharacterLibraryRoute(req: IncomingMessage, res: Serv
     } catch {
       return kit.fail(res, 400, 'bad_request', 'Invalid JSON.');
     }
-    if (!Array.isArray(body.characters) || typeof body.updatedAt !== 'number' || !Number.isFinite(body.updatedAt)) {
-      return kit.fail(res, 400, 'bad_request', 'Invalid character library payload.');
+    if (!Array.isArray(body.characters) || !Array.isArray(body.mediaIndex) || typeof body.updatedAt !== 'number' || !Number.isFinite(body.updatedAt)) {
+      return kit.fail(res, 400, 'bad_request', 'Invalid character library payload (characters, mediaIndex array and updatedAt are required).');
     }
-    const mediaIndex = Array.isArray(body.mediaIndex)
-      ? body.mediaIndex.filter((x): x is { id: string; type: string } => !!x && typeof x === 'object' && MEDIA_ID_RE.test(String((x as { id?: unknown }).id ?? '')) && typeof (x as { type?: unknown }).type === 'string')
-      : [];
+    const mediaIndex: Array<{ id: string; type: string }> = [];
+    for (const x of body.mediaIndex) {
+      if (!x || typeof x !== 'object' || !MEDIA_ID_RE.test(String((x as { id?: unknown }).id ?? '')) || typeof (x as { type?: unknown }).type !== 'string') {
+        return kit.fail(res, 400, 'bad_request', 'Invalid mediaIndex entry.');
+      }
+      mediaIndex.push({ id: String((x as { id: string }).id), type: (x as { type: string }).type });
+    }
     return void await serial(async () => {
+      // Reject stale writes from an older device revision unless forced.
+      if (body.force !== true) {
+        try {
+          const curRaw = await readFile(join(dir, PLAIN_CHAR_FILE), 'utf8');
+          const cur = JSON.parse(curRaw) as { updatedAt?: unknown };
+          if (typeof cur.updatedAt === 'number' && cur.updatedAt > (body.updatedAt as number)) {
+            return kit.send(res, 409, { ok: false, error: { code: 'stale', message: 'A newer character library exists on the server.' }, updatedAt: cur.updatedAt });
+          }
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== 'ENOENT') { /* overwrite unreadable */ }
+        }
+      }
+      // Verify every referenced image already exists on disk before committing metadata.
+      let existing = new Set<string>();
+      try { existing = new Set((await readdir(mdir)).map((f) => f.replace(/\.bin$/, ''))); } catch { /* none */ }
+      const missing = mediaIndex.map((m) => m.id).filter((id) => !existing.has(id));
+      if (missing.length) return kit.fail(res, 409, 'media_missing', 'Upload character images before saving.', { missing });
       const payload = JSON.stringify({ characters: body.characters, mediaIndex, updatedAt: body.updatedAt });
       await atomicWrite(dir, PLAIN_CHAR_FILE, payload);
-      const keep = new Set(mediaIndex.map((m) => m.id));
-      try {
-        for (const f of await readdir(mdir)) {
-          const mid = f.replace(/\.bin$/, '');
-          if (MEDIA_ID_RE.test(mid) && !keep.has(mid)) await unlink(join(mdir, f)).catch(() => undefined);
-        }
-      } catch { /* no media dir yet */ }
+      await sweepUnusedCharMedia(mdir, new Set(mediaIndex.map((m) => m.id)));
       return kit.send(res, 200, { ok: true, updatedAt: body.updatedAt });
     });
   }

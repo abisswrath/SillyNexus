@@ -76,7 +76,7 @@ export function UnlockDialog({ title, intro, onSubmit, onClose, rememberLabel, r
   const recovery = kind === 'recovery';
   return (
     <VaultDialog title={`Unlock “${title}”`} onClose={onClose}>
-      <form className="stack" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+      <form className="stack" onSubmit={(e) => { e.preventDefault(); e.stopPropagation(); void submit(); }}>
         {intro && <p className="note">{intro}</p>}
         <div className="field">
           <label className="label" htmlFor={`${id}-secret`}>{recovery ? 'Recovery key' : 'Password'}</label>
@@ -114,6 +114,7 @@ export function SetPasswordDialog({ title, intro, submitLabel, onSubmit, onClose
     <VaultDialog title={title} onClose={busy ? undefined : onClose} dismissible={!busy}>
       <form className="stack" onSubmit={async (e) => {
         e.preventDefault();
+        e.stopPropagation();
         setBusy(true);
         setError(null);
         const err = await onSubmit(v.password, v.recovery);
