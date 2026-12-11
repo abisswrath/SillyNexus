@@ -27,11 +27,62 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.8.1',
+    headline: 'Sync, vault, mechanics, Story Architect & UI hardening',
+    summary:
+      'Comprehensive audit and end-to-end verification pass hardening passwordless server sync, encrypted ↔ passwordless migrations, Custom Functions persistence, Story Architect batch schemas, nested modal handling, and everyday UX details.',
+    status: 'current',
+    highlights: [
+      'Direct-local admin separation on passwordless servers + delete-tombstone 409 anti-resurrection',
+      'Verified media completeness before Encrypted ↔ Passwordless migration & Master Vault conflict backups',
+      'Custom Function receipts survive reloads, NPC renames keep character tables linked, and dice=off enforced',
+      'Explicit Story Architect customMechanics schemas, storeId alias remapping & Reasoning: off support',
+      'Nested modal focus/submit isolation, clean bookplate monograms & auto-closing Edit last input',
+    ],
+    items: [
+      {
+        category: 'security',
+        title: 'Direct-local admin separation & server storage hardening',
+        detail:
+          'When running without a server login passphrase (SILLYNEXUS_NO_AUTH=on), host-level admin endpoints (/api/remote, /api/server-key, /api/update) now require direct localhost access instead of allowing proxied remote clients. Added IPv6 [::1] Host/Origin matching, symlink rejection on plain media storage, total media quotas, delete-tombstone 409 guards, and a 10-minute grace window on Character Library blob GC.',
+        tags: ['Server', 'Security', 'Sync'],
+      },
+      {
+        category: 'fix',
+        title: 'Reliable multi-device plain sync & verified vault migrations',
+        detail:
+          'Hardened passwordless story sync with pendingDeletes, clearGen/editGen race guards, and strict media+story upload checks. Encrypted ↔ Passwordless migration now aborts before deleting the source copy if any story blob or media asset is missing, and Master Vault password rotation uses cross-tab locking plus .conflict backups.',
+        tags: ['Sync', 'Vault', 'Migration'],
+      },
+      {
+        category: 'fix',
+        title: 'Custom Functions receipt persistence, NPC rename tracking & dice guards',
+        detail:
+          'Custom Function receipts now survive full save/reload and Encrypted ↔ Passwordless migrations cleanly. Distinct reason parameters are no longer deduplicated, character_table rows stay matched by sheetId when NPCs are renamed, roll-bearing custom functions respect dice="off", and Journal/Custom Store prompt budgets are tracked independently.',
+        tags: ['Mechanics', 'Custom Functions'],
+      },
+      {
+        category: 'improvement',
+        title: 'Story Architect schema reliability & Reasoning: off support',
+        detail:
+          'Expanded apply_story_edits with explicit customStores and customFunctions schemas (while also accepting top-level core fields and JSON-Schema parameter maps), remapped author storeId aliases to generated cs_* IDs, preserved codex keywords/pinned state on partial updates, fixed Reasoning: off override, and improved composer spacing and smart scroll.',
+        tags: ['Story Architect', 'MCP'],
+      },
+      {
+        category: 'fix',
+        title: 'Nested modal isolation & UI polish',
+        detail:
+          'Added a global dialog stack for Escape/Tab focus trapping and stopped nested Master Vault unlock forms from accidentally submitting parent New Story or Import forms passwordless. Filtered multi-story package imports per story, auto-closed the Story settings drawer on History → Edit last input, and stripped leading punctuation from cover monograms.',
+        tags: ['UI', 'Accessibility'],
+      },
+    ],
+  },
+  {
     version: '0.8.0',
     headline: 'Passwordless by default, multi-device server sync, local-model header & refined UI motion',
     summary:
       'Makes both story encryption and server login passwords completely optional (off by default) with full multi-device server sync and two-way migration, automatically removes dollar signs from the title bar for free local models with decoupled header toggles, and polishes UI animations across Create Storyline, Story Architect, and menus.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Passwordless stories & characters by default, synced across devices via server',
       'Two-way migration: Remove password from encrypted stories (or all vault stories at once)',
