@@ -334,8 +334,8 @@ pre.code { margin: 0; padding: 8px 10px; background: var(--ink); border: 1px sol
 .swipes { display: inline-flex; align-items: center; gap: 2px; }
 .swipe-n { font-size: 0.8rem; color: var(--amber2); min-width: 3ch; text-align: center; font-variant-numeric: tabular-nums; }
 .menu { position: relative; }
-.menu-pop { position: fixed; z-index: 45; min-width: 210px; display: flex; flex-direction: column; padding: 4px; background: var(--ink3); border: 1px solid var(--ink4); border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55); animation: pop 0.14s ease-out; }
-.menu-pop button { text-align: left; background: transparent; border: 0; padding: 8px 10px; border-radius: 6px; cursor: pointer; color: var(--paper); }
+.menu-pop { position: fixed; z-index: 45; min-width: 210px; display: flex; flex-direction: column; padding: 5px; background: var(--ink3); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: 0 16px 36px -8px rgba(0, 0, 0, 0.65); animation: pop 0.18s var(--ease-out); }
+.menu-pop button { text-align: left; background: transparent; border: 0; padding: 8px 11px; border-radius: 7px; cursor: pointer; color: var(--paper); transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
 .menu-pop button:hover:not(:disabled), .menu-pop button:focus-visible { background: var(--ink4); }
 .menu-pop button:disabled { opacity: 0.4; cursor: default; }
 
@@ -425,7 +425,7 @@ button.meter:hover:not(:disabled) { background: var(--ink3); border-color: var(-
 
 @media (max-width: 820px) {
   .wide-only { display: none !important; }
-  .meter .m-opt, .meter .m-last { display: none; }
+  .meter:not(.meter-ctx-only) .m-opt, .meter .m-last { display: none; }
   .meter .m-cell + .m-cell.m-total { border-left: 1px solid var(--ink4); }
   .meter { order: 5; }
   .turn-actions { opacity: 1; }
@@ -573,8 +573,8 @@ html[data-motion="reduced"] .fn-card, html[data-motion="reduced"] .toast, html[d
 .story-start .hint { margin-top: 14px; }
 .story-start button { min-height: 44px; }
 .app .bar nav.tabs { position: static; margin-left: auto; padding: 0; background: transparent; border: 0; backdrop-filter: none; }
-.drawer-scrim { inset: 0; align-items: stretch; }
-.drawer { width: min(560px, 100%); height: var(--app-height, 100dvh); border-left: 1px solid #75528b; border-top: 0; border-radius: 0; box-shadow: -12px 0 40px #09041170; animation: slide .22s ease-out; }
+.drawer-scrim { inset: 0; align-items: stretch; backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
+.drawer { width: min(560px, 100%); height: var(--app-height, 100dvh); border-left: 1px solid #75528b; border-top: 0; border-radius: 0; box-shadow: -16px 0 44px rgb(5 2 14 / .72); animation: slide 0.26s var(--ease-out); }
 .drawer > header { flex: none; min-height: 58px; padding: 6px 18px; background: #150d24; }
 .drawer > header h2 { font: 600 18px/1.4 var(--sans); }
 .drawer > header button { min-height: 44px; border: 0; }
@@ -626,9 +626,10 @@ html[data-motion="reduced"] .fn-card, html[data-motion="reduced"] .toast, html[d
 .context-preview > span:last-child { align-self: center; color: var(--amber2); }
 .choice-field { padding: 0; border: 0; margin: 0; min-width: 0; }
 .choice-field legend { color: var(--amber2); font-size: 13px; padding: 0 0 7px; }
-.choice-options { display: flex; gap: 7px; }
-.choice-options label { position: relative; flex: 1; text-align: center; padding: 11px 5px; font-size: 11px; line-height: 1.5; border: 1px solid #675079; border-radius: 7px; background: #21172e; cursor: pointer; }
-.choice-options label.selected { background: #4a355e; border-color: #d1abe9; color: var(--paper); }
+.choice-options { display: flex; gap: 7px; flex-wrap: wrap; }
+.choice-options label { position: relative; flex: 1; min-width: 110px; text-align: center; padding: 11px 8px; font-size: 12px; font-weight: 550; line-height: 1.4; border: 1px solid #57456d; border-radius: 9px; background: #1a1529; cursor: pointer; transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); }
+.choice-options label:hover { border-color: var(--amber); background: #261d3b; color: var(--paper); }
+.choice-options label.selected { background: linear-gradient(135deg, rgb(124 92 214 / .42), rgb(184 152 255 / .2)); border-color: #d1abe9; color: #fff; font-weight: 650; }
 .play-presets { flex-wrap: wrap; }
 .play-presets label { flex: 1 1 calc(33% - 7px); min-width: 96px; font-size: 12px; }
 .play-style-summary { margin: 0; }
@@ -657,7 +658,8 @@ html[data-motion="reduced"] .fn-card, html[data-motion="reduced"] .toast, html[d
   .reader .settings-open { padding: 6px 10px; font-size: 12px; }
   .reader .meter { margin: 0; }
   .reader .meter .m-cell { padding: 3px 8px; }
-  .reader .meter .m-opt, .reader .meter .m-last, .reader .meter .m-session, .reader .meter .m-total { display: none; }
+  .reader .meter:not(.meter-ctx-only) .m-opt, .reader .meter .m-last, .reader .meter .m-session, .reader .meter .m-total { display: none; }
+  .reader .meter.meter-ctx-only .m-opt { display: flex; }
   .reader .meter .m-combo { display: flex; }
   .reader .meter .m-l { font-size: 9px; }
   .reader .meter .m-v { font-size: 12px; }
@@ -860,11 +862,11 @@ button:not(:disabled):active, summary:active { transform: scale(.97); }
 .reader .send-button:active:not(:disabled) { transform: scale(.9); }
 @supports (interpolate-size: allow-keywords) {
   :root { interpolate-size: allow-keywords; }
-  :is(.turn-disclosure, .settings-section, .turn-metrics, .mp-details, .prompt-block, .library-privacy)::details-content {
+  :is(.turn-disclosure, .settings-section, .turn-metrics, .mp-details, .prompt-block, .library-privacy, .iz-card, .library-more)::details-content {
     block-size: 0; overflow: clip;
     transition: block-size var(--dur-base) var(--ease-out), content-visibility var(--dur-base) allow-discrete;
   }
-  :is(.turn-disclosure, .settings-section, .turn-metrics, .mp-details, .prompt-block, .library-privacy)[open]::details-content { block-size: auto; }
+  :is(.turn-disclosure, .settings-section, .turn-metrics, .mp-details, .prompt-block, .library-privacy, .iz-card, .library-more)[open]::details-content { block-size: auto; }
 }
 .turn-metrics > summary::after { transition: transform var(--dur-base) var(--ease-out); }
 .turn-metrics[open] > summary::after { transform: rotate(180deg); }

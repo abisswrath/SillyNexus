@@ -161,18 +161,18 @@ export function StorylineCreator({
   const imgAbortRef = useRef<AbortController | null>(null);
 
   // Protection & Save
-  const [protectionMode, setProtectionMode] = useState<ProtectionMode>(() => initialProtectionMode(masterUnlocked));
+  const [protectionMode, setProtectionMode] = useState<ProtectionMode>(() => initialProtectionMode(masterUnlocked, settings.encryptByDefault));
   const [secret, setSecret] = useState({ ...emptySecret });
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
   useEffect(() => {
     setProtectionMode((prev) => {
-      if (masterUnlocked && prev === 'password') return 'master';
-      if (!masterUnlocked && prev === 'master') return secure ? 'password' : 'local';
+      if (masterUnlocked && prev !== 'master') return 'master';
+      if (!masterUnlocked && prev === 'master') return settings.encryptByDefault && secure ? 'password' : 'local';
       return prev;
     });
-  }, [masterUnlocked, secure]);
+  }, [masterUnlocked, settings.encryptByDefault, secure]);
   useEffect(() => {
     void characterLibrary.ensureUnlocked(remoteOn);
   }, [master.unlocked, master.configured, remoteOn]);
@@ -470,13 +470,13 @@ export function StorylineCreator({
   const canCreate = !disabled && !creating && !!draft.title.trim() && !!draft.premise.trim()
     && protectionReady(protectionMode, masterUnlocked, secret);
 
-  const tabs: { id: CreatorTab; label: string; icon: 'story' | 'scene' | 'users' | 'settings' | 'studio' }[] = [
-    { id: 'story', label: 'Story', icon: 'story' },
+  const tabs: { id: CreatorTab; label: string; icon: 'story' | 'scene' | 'users' | 'settings' | 'studio'; complete?: boolean }[] = [
+    { id: 'story', label: 'Story', icon: 'story', complete: !!draft.title.trim() && !!draft.premise.trim() },
     { id: 'architect', label: 'AI Architect', icon: 'studio' },
-    { id: 'media', label: `Media (${backgrounds.length + foregrounds.length + (cover ? 1 : 0)})`, icon: 'scene' },
-    { id: 'casts', label: `Casts (${draft.cast.length})`, icon: 'users' },
-    { id: 'advanced', label: 'Advanced', icon: 'settings' },
-    { id: 'save', label: 'Save', icon: 'studio' },
+    { id: 'media', label: `Media (${backgrounds.length + foregrounds.length + (cover ? 1 : 0)})`, icon: 'scene', complete: !!cover || backgrounds.length > 0 || foregrounds.length > 0 },
+    { id: 'casts', label: `Casts (${draft.cast.length})`, icon: 'users', complete: draft.cast.length > 0 },
+    { id: 'advanced', label: 'Advanced', icon: 'settings', complete: draft.codex.length > 0 || draft.mechanicsPack !== 'none' || !!draft.customMechanics },
+    { id: 'save', label: 'Save', icon: 'studio', complete: canCreate },
   ];
   const tabIndex = tabs.findIndex((t) => t.id === tab);
 
@@ -487,32 +487,42 @@ export function StorylineCreator({
           <h2>Create Storyline</h2>
           <p className="hint">
             {protectionMode === 'local'
-              ? 'Craft your visual novel or RPG storyline in a spacious workspace — currently set to local browser storage (unencrypted; you can switch to Master Vault or password encryption in Save).'
+              ? `Craft your visual novel or RPG storyline in a spacious workspace — no password required${remoteOn ? ', synced automatically to your server' : ''} (optional encryption available in Save).`
               : 'Craft your visual novel or RPG storyline in a spacious workspace — every word and sprite is encrypted before saving.'}
           </p>
         </div>
-        {onCancel && <button type="button" className="ghost" onClick={onCancel}>‹ Back to Library</button>}
+        <div className="sc-head-right">
+          <span className="sc-readiness-pill" title="Visual Novel readiness across title, opening, cast and artwork">
+            <span className="sc-readiness-bar" aria-hidden="true"><span style={{ transform: `scaleX(${readinessPct / 100})` }} /></span>
+            <span>{readinessPct}% ready</span>
+          </span>
+          {onCancel && <button type="button" className="ghost" onClick={onCancel}>‹ Back to Library</button>}
+        </div>
       </div>
 
-      <div className="iz-tabs" role="tablist" aria-label="Create Storyline sections">
+      <div className="iz-tabs sc-tabs" role="tablist" aria-label="Create Storyline sections">
         {tabs.map((t) => (
           <button
             key={t.id}
             type="button"
             role="tab"
+            className={t.complete ? 'is-complete' : undefined}
             aria-selected={tab === t.id}
             tabIndex={tab === t.id ? 0 : -1}
             onClick={() => setTab(t.id)}
             onKeyDown={(e) => handleTablistKeyDown(e, tabs.map((x) => x.id), tab, setTab)}
           >
             <Icon kind={t.icon} size={18} />
-            <span>{t.label}</span>
+            <span className="sc-tab-label">
+              {t.label}
+              {t.complete && <span className="sc-tab-dot" aria-hidden="true" />}
+            </span>
           </button>
         ))}
       </div>
 
       {/* TAB: AI ARCHITECT AGENT — kept mounted across tab switches so chat history, undo stack, browser & MCP state persist */}
-      <div hidden={tab !== 'architect'}>
+      <div className={`sc-tab-panel${tab === 'architect' ? ' is-active' : ''}`} hidden={tab !== 'architect'}>
         <StoryArchitectPanel
           settings={settings}
           apiKey={apiKey}
@@ -540,7 +550,7 @@ export function StorylineCreator({
 
       {/* TAB 1: STORY */}
       {tab === 'story' && (
-        <div className="stack">
+        <div className="stack sc-tab-panel is-active">
           <div className="sc-banner">
             <div className="sc-banner-head">
               <div>
@@ -743,7 +753,7 @@ export function StorylineCreator({
 
       {/* TAB 2: MEDIA (1 background + 1 foreground, NO soundtrack) */}
       {tab === 'media' && (
-        <div className="stack">
+        <div className="stack sc-tab-panel is-active">
           {artError && <p className="warn" role="alert">{artError}</p>}
 
           <div className="iz-card">
@@ -873,7 +883,7 @@ export function StorylineCreator({
 
       {/* TAB 3: CASTS (Link Character Library + Player Personas + inline cast) */}
       {tab === 'casts' && (
-        <div className="stack">
+        <div className="stack sc-tab-panel is-active">
           <div className="iz-card">
             <div className="iz-row-head">
               <div>
@@ -978,7 +988,7 @@ export function StorylineCreator({
 
       {/* TAB 4: ADVANCED (Custom Functions Pack + Keyword Lorebook) */}
       {tab === 'advanced' && (
-        <div className="stack">
+        <div className="stack sc-tab-panel is-active">
           <div className="iz-card">
             <h3>Custom Functions &amp; Mechanics (Optional · 0 bloat by default)</h3>
             <p className="hint">
@@ -1056,7 +1066,7 @@ export function StorylineCreator({
 
       {/* TAB 5: SAVE (Token Summary, VN Readiness, Encryption & Launch) */}
       {tab === 'save' && (
-        <div className="stack">
+        <div className="stack sc-tab-panel is-active">
           <div className="iz-card">
             <h3>Token Summary</h3>
             <p className="hint">Estimated initial prompt context size per turn (keyword-gated lorebook entries stay at 0 tokens until triggered).</p>
@@ -1096,6 +1106,7 @@ export function StorylineCreator({
               secret={secret}
               onSecretChange={setSecret}
               secure={secure}
+              remoteOn={remoteOn}
               disabled={creating}
             />
             {createError && <p className="warn" role="alert">{createError}</p>}

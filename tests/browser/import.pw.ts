@@ -59,6 +59,7 @@ for (const [name, viewport] of [
       await input.setInputFiles({ name: 'example.story.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(authored)) });
       const dialog = page.getByRole('dialog', { name: 'Import stories', exact: true });
       await expect(dialog.getByTestId('package-summary')).toContainText('The Lantern Keeper of Marrow Quay');
+      await dialog.getByLabel('Story password', { exact: true }).check();
       await expect(dialog.getByRole('button', { name: 'Import and protect', exact: true })).toBeDisabled();
       await dialog.getByLabel('Password', { exact: true }).fill(PASSWORD);
       await dialog.getByLabel('Confirm password', { exact: true }).fill(PASSWORD);

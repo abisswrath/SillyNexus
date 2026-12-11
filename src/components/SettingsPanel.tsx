@@ -16,6 +16,7 @@ import type { BalanceState, OpenRouterBalanceState } from '../core/balance.ts';
 import { fmtUsd } from '../core/spend.ts';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
 import { DEFAULT_PLAY_STYLE } from '../core/playStyle.ts';
+import { DEFAULT_PRESENTATION } from '../core/defaults.ts';
 import './SettingsPage.css';
 
 function OpenRouterBalanceCard({ state, saved, setSaved, onRefresh, onKeyChanged }: { state: OpenRouterBalanceState; saved: boolean; setSaved: (v: boolean) => void; onRefresh: () => void; onKeyChanged: () => void }) {
@@ -418,7 +419,34 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
 
   const motionCard = (
     <section className="card stack">
-      <h3>Motion</h3>
+      <h3>Display &amp; defaults</h3>
+      <label className="switch">
+        <input
+          type="checkbox"
+          checked={settings.presentation?.showCost !== false}
+          onChange={(e) => change({ presentation: { ...DEFAULT_PRESENTATION, ...settings.presentation, showCost: e.target.checked } })}
+        />
+        <span>Show cost ($) &amp; balance in header</span>
+      </label>
+      <p className="hint">Automatically hidden for free local models (Ollama, LM Studio, llama.cpp). Per-message cost details stay inside the expandable tab under each reply.</p>
+      <label className="switch">
+        <input
+          type="checkbox"
+          checked={settings.presentation?.showContextMeter !== false}
+          onChange={(e) => change({ presentation: { ...DEFAULT_PRESENTATION, ...settings.presentation, showContextMeter: e.target.checked } })}
+        />
+        <span>Show context &amp; cache meter in reader header</span>
+      </label>
+      <p className="hint">Independent from cost: keep your context tokens and cache % visible even with cost hidden.</p>
+      <label className="switch">
+        <input
+          type="checkbox"
+          checked={settings.encryptByDefault === true}
+          onChange={(e) => change({ encryptByDefault: e.target.checked })}
+        />
+        <span>Encrypt new stories with a password by default</span>
+      </label>
+      <p className="hint">Off by default so stories open in 1 click and sync across devices. Turn on if you want new stories and imports to preselect password encryption.</p>
       <Field label="Animation">
         <select value={settings.motion} onChange={(e) => change({ motion: e.target.value as Settings['motion'] })}>
           <option value="system">Follow system setting</option>

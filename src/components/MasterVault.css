@@ -8,7 +8,15 @@
   border: 1px solid var(--line-strong);
   border-radius: 14px;
   background: linear-gradient(135deg, rgb(55 34 86 / .62), rgb(24 16 40 / .92));
+  transition: border-color var(--dur-base) var(--ease-out), background var(--dur-base) var(--ease-out);
 }
+.mv-banner.mv-compact {
+  padding: 10px 14px;
+  border-color: var(--line);
+  background: rgb(255 255 255 / .025);
+}
+.mv-banner.mv-compact .mv-title { font-size: 0.88rem; color: var(--dim); }
+.mv-banner.mv-compact .mv-dot { background: var(--line-strong); }
 .mv-banner.unlocked {
   border-color: color-mix(in srgb, var(--ok) 48%, var(--line-strong));
   background: linear-gradient(135deg, rgb(28 60 52 / .42), rgb(22 15 36 / .92));

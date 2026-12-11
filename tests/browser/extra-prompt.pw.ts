@@ -29,6 +29,7 @@ async function fillStory(page: Page, title: string) {
   const f = await openNewStory(page);
   await f.getByLabel('Title', { exact: true }).fill(title);
   await f.getByLabel(/^Premise/).fill(PREMISE);
+  await f.getByLabel('Story password', { exact: true }).check();
   await f.getByLabel('Password', { exact: true }).fill(PASSWORD);
   await f.getByLabel('Confirm password', { exact: true }).fill(PASSWORD);
   return f;

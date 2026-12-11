@@ -53,6 +53,8 @@ export interface RemoteSettings {
 export interface RemoteStatus {
   launcher: boolean;
   passphraseSet: boolean;
+  /** True when passwordless remote access (`SILLYNEXUS_NO_AUTH=on`) is active. */
+  noAuth: boolean;
   appPort: number;
   bindHost: string;
   /** Hosts listed by hand in SILLYNEXUS_ALLOWED_HOSTS. */
@@ -64,7 +66,16 @@ export interface RemoteStatus {
   pendingRestart: boolean;
 }
 
-export interface ApplyRequest { lan?: boolean; lanPort?: number; tailscale?: boolean; passphrase?: string }
+export interface ApplyRequest {
+  lan?: boolean;
+  lanPort?: number;
+  tailscale?: boolean;
+  passphrase?: string;
+  /** Explicitly opt in to passwordless hosting (e.g. trusted private Tailscale/LAN) or remove an existing server passphrase. */
+  noAuth?: boolean;
+  /** Clear any saved server passphrase so the app opens without a login screen. */
+  clearPassphrase?: boolean;
+}
 export type ApplyResult =
   | { ok: true; restarting: boolean; tailscaleUrl: string | null }
   | { ok: false; status: number; code: string; message: string; enableUrl?: string };
@@ -75,6 +86,7 @@ export interface RemoteDeps {
   manualHosts: string[];
   running: RemoteSettings;
   passphraseSet: boolean;
+  noAuth?: boolean;
   launcher: boolean;
   /** Addresses the running HTTPS listener's certificate covers. */
   lanCertAddresses: string[];
@@ -101,6 +113,7 @@ export function createRemoteControl(d: RemoteDeps) {
     return {
       launcher: d.launcher,
       passphraseSet: d.passphraseSet,
+      noAuth: d.noAuth === true,
       appPort: d.appPort,
       bindHost: d.bindHost,
       manualHosts: d.manualHosts,
@@ -125,10 +138,19 @@ export function createRemoteControl(d: RemoteDeps) {
     if (!Number.isInteger(lanPort) || lanPort < 1024 || lanPort > 65535 || lanPort === d.appPort) return bad('Choose a home-network port between 1024 and 65535, different from the app’s own port.');
     // .env.local values are read trimmed, so the saved passphrase is too.
     const passphrase = req.passphrase?.trim() || undefined;
+    const clearPass = req.clearPassphrase === true;
     if (passphrase !== undefined && (passphrase.length < MIN_PASSPHRASE || passphrase.length > 1024)) return bad(`The access passphrase needs at least ${MIN_PASSPHRASE} characters.`);
     const wantsTs = req.tailscale ?? d.running.tailscaleHost !== null;
-    if ((lan || wantsTs) && !d.passphraseSet && passphrase === undefined) return bad('Choose an access passphrase first: every other device signs in with it.');
-    const writes = ['SILLYNEXUS_LAN', 'SILLYNEXUS_LAN_PORT', 'SILLYNEXUS_TAILSCALE_HOST', ...(passphrase !== undefined ? ['SILLYNEXUS_PASSPHRASE'] : [])];
+    const willHavePass = clearPass ? false : (passphrase !== undefined || d.passphraseSet);
+    const wantsNoAuth = req.noAuth === true ? true : req.noAuth === false ? false : (d.noAuth === true && passphrase === undefined);
+    if ((lan || wantsTs) && !willHavePass && !wantsNoAuth) return bad('Choose an access passphrase first (or explicitly allow passwordless access on your private network).');
+    const writes = [
+      'SILLYNEXUS_LAN',
+      'SILLYNEXUS_LAN_PORT',
+      'SILLYNEXUS_TAILSCALE_HOST',
+      ...(passphrase !== undefined || clearPass ? ['SILLYNEXUS_PASSPHRASE'] : []),
+      ...(req.noAuth !== undefined || clearPass ? ['SILLYNEXUS_NO_AUTH'] : []),
+    ];
     const locked = d.envOverrides.filter((n) => writes.includes(n));
     if (locked.length) return bad(`These settings come from the system environment, not .env.local, so they cannot be changed here: ${locked.join(', ')}.`);
 
@@ -151,7 +173,12 @@ export function createRemoteControl(d: RemoteDeps) {
       tailscaleHost = null;
     }
 
-    if (passphrase !== undefined) await d.persist('SILLYNEXUS_PASSPHRASE', passphrase);
+    if (clearPass) await d.persist('SILLYNEXUS_PASSPHRASE', undefined);
+    else if (passphrase !== undefined) await d.persist('SILLYNEXUS_PASSPHRASE', passphrase);
+    if (req.noAuth !== undefined || clearPass) {
+      const saveNoAuth = !willHavePass && (wantsNoAuth || clearPass) && (lan || wantsTs || d.bindHost !== '127.0.0.1' || d.manualHosts.length > 0);
+      await d.persist('SILLYNEXUS_NO_AUTH', saveNoAuth ? 'on' : undefined);
+    }
     await d.persist('SILLYNEXUS_LAN', lan ? 'on' : undefined);
     await d.persist('SILLYNEXUS_LAN_PORT', lan && lanPort !== DEFAULT_LAN_PORT ? String(lanPort) : undefined);
     await d.persist('SILLYNEXUS_TAILSCALE_HOST', tailscaleHost ?? undefined);

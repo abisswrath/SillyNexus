@@ -1,0 +1,293 @@
+/**
+ * Passwordless story sync store on the server (`/api/plain-stories/*`).
+ *
+ * Lives in `<dataDir>/plain/` completely separate from encrypted vaults in `<dataDir>/`,
+ * so users who prefer zero-friction passwordless play still get full multi-device sync
+ * (PC, phone over Wi-Fi LAN or private Tailscale) for stories and all their artwork.
+ */
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { lstat, mkdir, readdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { MAX_MEDIA_COUNT_V2, MAX_MEDIA_ITEM_BYTES, MAX_MEDIA_TOTAL_BYTES_V2, MEDIA_ID_RE } from '../src/core/vaultEnvelope.ts';
+import { sniffImage } from '../src/core/media.ts';
+import { DEFAULT_MAX_STORY_BYTES, STORY_ID } from './library.ts';
+
+export interface PlainStoryMeta {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  turns: number;
+  cover?: string;
+}
+
+export interface PlainTombstone {
+  id: string;
+  at: number;
+}
+
+export interface PlainLibraryKit {
+  dataDir: string;
+  send(res: ServerResponse, status: number, body: unknown): void;
+  fail(res: ServerResponse, status: number, code: string, message: string, extra?: Record<string, unknown>): void;
+  readAllowed(req: IncomingMessage): boolean;
+  originAllowed(req: IncomingMessage): boolean;
+  readBody(req: IncomingMessage, max: number): Promise<string | null>;
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const ctOf = (req: IncomingMessage) => (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
+const TOMBSTONE_RE = /^([\w-]{1,64})\.deleted\.json$/;
+const STORY_FILE_RE = /^([\w-]{1,64})\.json$/;
+const MEDIA_FILE_RE = /^([0-9a-f]{32})\.bin$/;
+
+const locks = new Map<string, Promise<unknown>>();
+async function serial<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = locks.get(key) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tail = next.catch(() => undefined);
+  locks.set(key, tail);
+  try {
+    return await next;
+  } finally {
+    if (locks.get(key) === tail) locks.delete(key);
+  }
+}
+
+async function readBuffer(req: IncomingMessage, max: number): Promise<Buffer | null> {
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > max) return null;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > max) return null;
+    chunks.push(c as Buffer);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function atomicWrite(path: string, data: string | Uint8Array): Promise<void> {
+  await mkdir(join(path, '..'), { recursive: true });
+  const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    if (typeof data === 'string') await writeFile(tmp, data, 'utf8');
+    else await writeFile(tmp, data);
+    await rename(tmp, path);
+  } catch (e) {
+    await unlink(tmp).catch(() => undefined);
+    throw e;
+  }
+}
+
+async function safeReadFile(path: string, maxBytes: number): Promise<Buffer | null> {
+  try {
+    const st = await lstat(path);
+    if (!st.isFile() || st.isSymbolicLink() || st.size > maxBytes) return null;
+    return await readFile(path);
+  } catch {
+    return null;
+  }
+}
+
+function extractMeta(doc: unknown, expectedId: string): PlainStoryMeta | null {
+  if (!isObj(doc) || doc.id !== expectedId) return null;
+  const updatedAt = typeof doc.updatedAt === 'number' && Number.isFinite(doc.updatedAt) && doc.updatedAt >= 0 ? doc.updatedAt : null;
+  if (updatedAt === null) return null;
+  const createdAt = typeof doc.createdAt === 'number' && Number.isFinite(doc.createdAt) && doc.createdAt >= 0 ? doc.createdAt : updatedAt;
+  const title = typeof doc.title === 'string' && doc.title.trim() ? doc.title.slice(0, 200) : 'Untitled story';
+  const turns = Array.isArray(doc.turns) ? doc.turns.length : 0;
+  const cover = typeof doc.cover === 'string' && MEDIA_ID_RE.test(doc.cover) ? doc.cover : undefined;
+  return { id: expectedId, title, createdAt, updatedAt, turns, ...(cover ? { cover } : {}) };
+}
+
+async function mediaUsage(mdir: string): Promise<{ ids: Set<string>; totalBytes: number }> {
+  const ids = new Set<string>();
+  let totalBytes = 0;
+  try {
+    const st = await lstat(mdir);
+    if (!st.isDirectory() || st.isSymbolicLink()) return { ids, totalBytes };
+    for (const name of await readdir(mdir)) {
+      const m = MEDIA_FILE_RE.exec(name);
+      if (!m?.[1]) continue;
+      const fst = await lstat(join(mdir, name)).catch(() => null);
+      if (!fst || !fst.isFile() || fst.isSymbolicLink()) continue;
+      ids.add(m[1]);
+      totalBytes += fst.size;
+    }
+  } catch { /* directory may not exist yet */ }
+  return { ids, totalBytes };
+}
+
+export async function plainLibraryRoute(req: IncomingMessage, res: ServerResponse, path: string, kit: PlainLibraryKit): Promise<void> {
+  const dir = join(kit.dataDir, 'plain');
+  const method = req.method ?? 'GET';
+  const rest = path.slice('/api/plain-stories'.length).split('/').filter(Boolean);
+
+  // GET /api/plain-stories — list all passwordless stories & tombstones
+  if (rest.length === 0) {
+    if (method !== 'GET') return kit.fail(res, 405, 'bad_request', 'Use GET.');
+    if (!kit.readAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+    let names: string[] = [];
+    try { names = await readdir(dir); } catch { names = []; }
+    const stories: PlainStoryMeta[] = [];
+    const seen = new Set<string>();
+    for (const name of names) {
+      const m = STORY_FILE_RE.exec(name);
+      if (!m?.[1]) continue;
+      const raw = await safeReadFile(join(dir, name), DEFAULT_MAX_STORY_BYTES);
+      if (!raw) continue;
+      try {
+        const meta = extractMeta(JSON.parse(raw.toString('utf8')), m[1]);
+        if (meta) { stories.push(meta); seen.add(meta.id); }
+      } catch { /* ignore unreadable file */ }
+    }
+    const deleted: PlainTombstone[] = [];
+    for (const name of names) {
+      const m = TOMBSTONE_RE.exec(name);
+      if (!m?.[1] || seen.has(m[1])) continue;
+      const raw = await safeReadFile(join(dir, name), 4096);
+      if (!raw) continue;
+      try {
+        const t = JSON.parse(raw.toString('utf8')) as { id?: unknown; at?: unknown };
+        if (t.id === m[1] && typeof t.at === 'number' && Number.isFinite(t.at)) deleted.push({ id: m[1], at: t.at });
+      } catch { /* ignore */ }
+    }
+    stories.sort((a, b) => b.updatedAt - a.updatedAt);
+    deleted.sort((a, b) => a.id.localeCompare(b.id));
+    return kit.send(res, 200, { ok: true, stories, deleted });
+  }
+
+  const id = rest[0]!;
+  if (!STORY_ID.test(id)) return kit.fail(res, 400, 'invalid_id', 'Invalid story id.');
+  const storyFile = join(dir, `${id}.json`);
+  const tombstoneFile = join(dir, `${id}.deleted.json`);
+  const mdir = join(dir, `${id}.media`);
+
+  // /api/plain-stories/:id
+  if (rest.length === 1) {
+    if (method === 'GET') {
+      if (!kit.readAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+      return void await serial(`plain:${id}`, async () => {
+        const raw = await safeReadFile(storyFile, DEFAULT_MAX_STORY_BYTES);
+        if (!raw) return kit.fail(res, 404, 'not_found', 'Story not found on server.');
+        try {
+          const story: unknown = JSON.parse(raw.toString('utf8'));
+          if (!extractMeta(story, id)) return kit.fail(res, 500, 'corrupt', 'Stored story file is damaged.');
+          return kit.send(res, 200, { ok: true, story });
+        } catch {
+          return kit.fail(res, 500, 'corrupt', 'Stored story file is damaged.');
+        }
+      });
+    }
+    if (method === 'PUT') {
+      if (!kit.originAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+      if (ctOf(req) !== 'application/json') return kit.fail(res, 415, 'unsupported_media_type', 'Content-Type must be application/json.');
+      const raw = await kit.readBody(req, DEFAULT_MAX_STORY_BYTES);
+      if (raw === null) return kit.fail(res, 413, 'payload_too_large', 'Story exceeds server size limit.');
+      let body: { story?: unknown; force?: unknown };
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (!isObj(parsed)) throw new Error();
+        body = parsed;
+      } catch {
+        return kit.fail(res, 400, 'bad_request', 'Invalid JSON.');
+      }
+      const meta = extractMeta(body.story, id);
+      if (!meta) return kit.fail(res, 400, 'invalid_story', 'Missing or invalid story object.');
+      const serialized = JSON.stringify(body.story);
+      return void await serial(`plain:${id}`, async () => {
+        // Avoid silently clobbering a strictly newer revision unless forced
+        if (body.force !== true) {
+          const existingRaw = await safeReadFile(storyFile, DEFAULT_MAX_STORY_BYTES);
+          if (existingRaw) {
+            try {
+              const existingMeta = extractMeta(JSON.parse(existingRaw.toString('utf8')), id);
+              if (existingMeta && existingMeta.updatedAt > meta.updatedAt) {
+                return kit.send(res, 409, { ok: false, error: { code: 'stale', message: 'A newer version of this story is on the server.' }, updatedAt: existingMeta.updatedAt });
+              }
+            } catch { /* overwrite corrupt file */ }
+          }
+        }
+        await atomicWrite(storyFile, serialized);
+        await unlink(tombstoneFile).catch(() => undefined);
+        return kit.send(res, 200, { ok: true, updatedAt: meta.updatedAt });
+      });
+    }
+    if (method === 'DELETE') {
+      if (!kit.originAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+      return void await serial(`plain:${id}`, async () => {
+        await unlink(storyFile).catch(() => undefined);
+        await rm(mdir, { recursive: true, force: true }).catch(() => undefined);
+        const at = Date.now();
+        await atomicWrite(tombstoneFile, JSON.stringify({ id, at }));
+        return kit.send(res, 200, { ok: true, deletedAt: at });
+      });
+    }
+    return kit.fail(res, 405, 'bad_request', 'Use GET, PUT or DELETE.');
+  }
+
+  // /api/plain-stories/:id/media/...
+  if (rest[1] === 'media' && rest.length === 3) {
+    const mid = rest[2]!;
+    if (mid === 'missing') {
+      if (method !== 'POST') return kit.fail(res, 405, 'bad_request', 'Use POST.');
+      if (!kit.originAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+      const text = await kit.readBody(req, 256 * 1024);
+      if (text === null) return kit.fail(res, 413, 'payload_too_large', 'Request is too large.');
+      let ids: string[] = [];
+      try {
+        const j = JSON.parse(text) as { ids?: unknown };
+        if (Array.isArray(j.ids)) ids = j.ids.filter((x): x is string => typeof x === 'string' && MEDIA_ID_RE.test(x)).slice(0, MAX_MEDIA_COUNT_V2);
+      } catch {
+        return kit.fail(res, 400, 'bad_request', 'Invalid JSON.');
+      }
+      return void await serial(`plain:${id}`, async () => {
+        const usage = await mediaUsage(mdir);
+        return kit.send(res, 200, { ok: true, missing: ids.filter((x) => !usage.ids.has(x)) });
+      });
+    }
+
+    if (!MEDIA_ID_RE.test(mid)) return kit.fail(res, 400, 'invalid_id', 'Invalid media id.');
+    const mediaPath = join(mdir, `${mid}.bin`);
+
+    if (method === 'GET') {
+      if (!kit.readAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+      const bytes = await safeReadFile(mediaPath, MAX_MEDIA_ITEM_BYTES);
+      if (!bytes) return kit.fail(res, 404, 'not_found', 'Image not found.');
+      const sn = sniffImage(new Uint8Array(bytes));
+      if (!sn.ok) return kit.fail(res, 500, 'corrupt', 'Stored image is damaged.');
+      res.writeHead(200, {
+        'content-type': sn.type,
+        'content-length': String(bytes.byteLength),
+        'cache-control': 'private, max-age=31536000, immutable',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(bytes);
+      return;
+    }
+
+    if (method === 'PUT') {
+      if (!kit.originAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+      const bytes = await readBuffer(req, MAX_MEDIA_ITEM_BYTES);
+      if (bytes === null) return kit.fail(res, 413, 'payload_too_large', 'Image exceeds 8 MB limit.');
+      const sn = sniffImage(new Uint8Array(bytes));
+      if (!sn.ok) return kit.fail(res, 400, 'invalid_media', sn.reason);
+      return void await serial(`plain:${id}`, async () => {
+        const usage = await mediaUsage(mdir);
+        if (!usage.ids.has(mid)) {
+          if (usage.ids.size >= MAX_MEDIA_COUNT_V2 || usage.totalBytes + bytes.byteLength > MAX_MEDIA_TOTAL_BYTES_V2) {
+            return kit.fail(res, 413, 'payload_too_large', 'This story has reached its image storage limit.');
+          }
+        }
+        await atomicWrite(mediaPath, bytes);
+        return kit.send(res, 200, { ok: true, id: mid, type: sn.type });
+      });
+    }
+
+    return kit.fail(res, 405, 'bad_request', 'Use GET or PUT.');
+  }
+
+  return kit.fail(res, 404, 'not_found', 'Unknown plain stories endpoint.');
+}

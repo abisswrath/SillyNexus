@@ -20,8 +20,8 @@
 .reader[data-layout="theater"] .scene-canvas .scene-caption {
   padding: 6px 28px 8px;
 }
-/* In Theater mode, keep the top bar airy and immersive by collapsing secondary telemetry cells into the Inspector pill. */
-.reader[data-layout="theater"] .meter .m-opt,
+/* In Theater mode, keep the top bar airy and immersive by collapsing secondary telemetry cells into the Inspector pill — except when cost is turned off, where ctx/cache stay visible. */
+.reader[data-layout="theater"] .meter:not(.meter-ctx-only) .m-opt,
 .reader[data-layout="theater"] .meter .m-last,
 .reader[data-layout="theater"] .meter .m-session {
   display: none;
@@ -104,8 +104,8 @@
   }
 }
 
-/* Focus Mode header: collapses telemetry columns into one clean cost pill */
-.reader[data-focus-header="on"] .meter .m-opt,
+/* Focus Mode header: collapses secondary telemetry columns into one clean pill (keeps ctx/cache when cost is off). */
+.reader[data-focus-header="on"] .meter:not(.meter-ctx-only) .m-opt,
 .reader[data-focus-header="on"] .meter .m-last,
 .reader[data-focus-header="on"] .meter .m-session {
   display: none;

@@ -1,13 +1,13 @@
 /**
- * Optional unencrypted local story store (this browser only).
+ * Passwordless story store with automatic multi-device server sync (`/api/plain-stories/*`).
  *
- * Lives in its own dedicated IndexedDB (`sillynexus-local-stories`), completely separate from
- * `sillynexus-vault` (encrypted stories) and `sillynexus-characters` (character library), so
- * encrypted vaults never share storage with plaintext data.
+ * Lives in its own dedicated IndexedDB (`sillynexus-local-stories`) and server folder (`data/plain/`),
+ * completely separate from `sillynexus-vault` (encrypted stories) so encrypted vaults never share
+ * storage with plaintext data.
  *
- * Users who don't want passwords or a Master Vault can create, import, play and export stories
- * locally with zero friction, and can encrypt any local story into their Master Vault or a
- * password at any time.
+ * Users who don't want passwords or a Master Vault can create, import, play, sync across devices
+ * (PC, phone on LAN/Tailscale), and export stories with zero friction — and can encrypt or
+ * decrypt any story in either direction at any time.
  */
 import type { Story } from './types.ts';
 import type { OpenStory, VaultResult } from './vaultTypes.ts';
@@ -15,11 +15,22 @@ import type { VaultMediaItem } from './vaultEnvelope.ts';
 import { MAX_MEDIA_BYTES, sniffImage, toBase64 } from './media.ts';
 import { collectMediaRefs, hydrateStory, SAVE_FORMAT, SAVE_VERSION, type MediaExport } from './storage.ts';
 import { newId } from './ids.ts';
+import * as api from '../api.ts';
 
 const DB_NAME = 'sillynexus-local-stories';
 const DB_VERSION = 1;
 const STORY_STORE = 'stories';
 const MEDIA_STORE = 'media';
+
+export interface PlainStoryRemote {
+  listPlainStories: typeof api.listPlainStories;
+  getPlainStory: typeof api.getPlainStory;
+  putPlainStory: typeof api.putPlainStory;
+  deletePlainStory: typeof api.deletePlainStory;
+  missingPlainMedia: typeof api.missingPlainMedia;
+  putPlainMedia: typeof api.putPlainMedia;
+  getPlainMedia: typeof api.getPlainMedia;
+}
 
 export interface LocalStoryMeta {
   id: string;
@@ -28,10 +39,13 @@ export interface LocalStoryMeta {
   updatedAt: number;
   turns: number;
   cover?: string;
+  /** Where this passwordless story is currently stored. */
+  stored?: 'device' | 'both';
 }
 
 export interface LocalStorySnapshot {
   ready: boolean;
+  remote: boolean;
   stories: LocalStoryMeta[];
   open: OpenStory | null;
 }
@@ -233,6 +247,9 @@ export interface LocalStoryController {
   subscribe(listener: () => void): () => void;
   getSnapshot(): LocalStorySnapshot;
   start(): Promise<void>;
+  /** Enables or disables automatic sync with `/api/plain-stories/*`. Enabling triggers a sync. */
+  setRemote(enabled: boolean): void;
+  sync(): Promise<void>;
   refresh(): Promise<void>;
   create(story: Story, media?: readonly VaultMediaItem[], openNow?: boolean): Promise<VaultResult<string>>;
   open(id: string): Promise<VaultResult>;
@@ -250,16 +267,20 @@ export interface LocalStoryController {
   clearDevice(): Promise<void>;
 }
 
-export function createLocalStoryController(opts: { backend?: LocalStoryBackend; saveDelayMs?: number } = {}): LocalStoryController {
+export function createLocalStoryController(opts: { backend?: LocalStoryBackend; remote?: PlainStoryRemote | null; saveDelayMs?: number } = {}): LocalStoryController {
   const backend = opts.backend ?? createIdbLocalStoryBackend();
+  const remote: PlainStoryRemote | null = opts.remote === undefined ? api : opts.remote;
   const saveDelay = opts.saveDelayMs ?? 600;
   const listeners = new Set<() => void>();
-  let snap: LocalStorySnapshot = { ready: false, stories: [], open: null };
+  let snap: LocalStorySnapshot = { ready: false, remote: false, stories: [], open: null };
   // Offset 2_000_000 keeps epochs distinct from vault (1..) and lab (1_000_000..).
   let epoch = 2_000_000;
   let dirty = false;
   let saving: Promise<void> | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let remoteOn = false;
+  let syncing: Promise<void> | null = null;
+  const syncedIds = new Set<string>();
   const urls = new Map<string, string>();
   const coverUrls = new Map<string, string>();
   let started = false;
@@ -279,8 +300,101 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
     catch { return null; }
   }
 
+  async function pushOne(story: Story, mediaList?: readonly { id: string; type: string; bytes: Uint8Array }[]): Promise<boolean> {
+    if (!remoteOn || !remote) return false;
+    try {
+      const refs = [...collectMediaRefs(story)];
+      if (refs.length > 0) {
+        const miss = await remote.missingPlainMedia(story.id, refs);
+        if (miss.ok && miss.missing.length > 0) {
+          const map = mediaList ? new Map(mediaList.map((m) => [m.id, m])) : null;
+          for (const mid of miss.missing) {
+            const item = map?.get(mid) ?? (await backend.getMedia(story.id, mid));
+            if (item) await remote.putPlainMedia(story.id, mid, item.type, item.bytes);
+          }
+        }
+      }
+      const r = await remote.putPlainStory(story.id, story);
+      if (r.ok) {
+        syncedIds.add(story.id);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  async function pullStoryFromServer(id: string): Promise<Story | null> {
+    if (!remoteOn || !remote) return null;
+    const got = await remote.getPlainStory(id);
+    if (!got.ok) return null;
+    const hydrated = hydrateStory(got.story);
+    if (!hydrated) return null;
+    // Fetch any referenced images not yet cached locally (cover + scenes + portraits).
+    const refs = [...collectMediaRefs(hydrated)];
+    for (const mid of refs) {
+      const exists = await backend.getMedia(id, mid);
+      if (!exists) {
+        const img = await remote.getPlainMedia(id, mid);
+        if (img) await backend.putMedia(id, mid, img.type, img.bytes);
+      }
+    }
+    await backend.putStory(hydrated);
+    syncedIds.add(id);
+    return hydrated;
+  }
+
+  async function runSync(): Promise<void> {
+    if (!remoteOn || !remote) return;
+    try {
+      const listed = await remote.listPlainStories();
+      if (!listed.ok) return;
+      const local = await backend.list();
+      const localMap = new Map(local.map((m) => [m.id, m]));
+      const remoteMap = new Map(listed.stories.map((m) => [m.id, m]));
+      const deletedMap = new Map(listed.deleted.map((d) => [d.id, d.at]));
+
+      // 1) Pull new or newer stories from server
+      for (const rm of listed.stories) {
+        syncedIds.add(rm.id);
+        const lm = localMap.get(rm.id);
+        if (!lm || rm.updatedAt > lm.updatedAt) {
+          if (snap.open?.id === rm.id && dirty) continue;
+          const pulled = await pullStoryFromServer(rm.id);
+          if (pulled && snap.open?.id === rm.id && !dirty) {
+            set({ open: { ...snap.open, story: pulled, newer: false } });
+          }
+        }
+      }
+
+      // 2) Push local-only or newer local stories, respecting server tombstones
+      for (const lm of local) {
+        const rm = remoteMap.get(lm.id);
+        if (!rm) {
+          const delAt = deletedMap.get(lm.id);
+          if (delAt !== undefined && delAt >= lm.updatedAt && snap.open?.id !== lm.id) {
+            await backend.deleteStory(lm.id);
+            syncedIds.delete(lm.id);
+            continue;
+          }
+          const st = await backend.getStory(lm.id);
+          if (st) await pushOne(st);
+        } else if (lm.updatedAt > rm.updatedAt) {
+          const st = await backend.getStory(lm.id);
+          if (st) await pushOne(st);
+        }
+      }
+      await refreshList();
+    } catch { /* offline: keep local copies */ }
+  }
+
   async function refreshList() {
-    const stories = await backend.list();
+    const rawStories = await backend.list();
+    const stories = rawStories.map((m) => ({
+      ...m,
+      stored: (remoteOn && syncedIds.has(m.id) ? 'both' : 'device') as 'device' | 'both',
+    }));
     // Hydrate shelf cover previews for local stories.
     const live = new Set<string>();
     for (const m of stories) {
@@ -317,12 +431,13 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
     saving = (async () => {
       try {
         await backend.putStory(toSave);
+        if (remoteOn) await pushOne(toSave);
         if (epoch !== at || !snap.open) return;
         patchOpen((x) => ({ ...x, save: dirty ? { state: 'unsaved' } : { state: 'saved', savedAt: Date.now() } }));
         await refreshList();
       } catch (e) {
         dirty = true;
-        const msg = e instanceof Error ? e.message : 'Could not save the local story.';
+        const msg = e instanceof Error ? e.message : 'Could not save the story.';
         outcome = err(msg);
         patchOpen((x) => ({ ...x, save: { state: 'failed', message: msg } }));
       }
@@ -343,6 +458,20 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       if (started) return;
       started = true;
       await refreshList();
+      if (remoteOn) void c.sync();
+    },
+    setRemote(enabled) {
+      const next = !!enabled && !!remote;
+      if (next === remoteOn) return;
+      remoteOn = next;
+      set({ remote: next });
+      if (next) void c.sync();
+      else void refreshList();
+    },
+    async sync() {
+      if (!remoteOn || !remote) return;
+      syncing ??= runSync().finally(() => { syncing = null; });
+      return syncing;
     },
     refresh: refreshList,
 
@@ -355,6 +484,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
         const clean: Story = { ...story, updatedAt: Date.now() };
         for (const m of media) await backend.putMedia(clean.id, m.id, m.type, m.bytes);
         await backend.putStory(clean);
+        if (remoteOn) await pushOne(clean, media);
         await refreshList();
         if (openNow) {
           const opened = await c.open(clean.id);
@@ -362,7 +492,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
         }
         return ok(clean.id);
       } catch (e) {
-        return err(e instanceof Error ? e.message : 'Could not create the local story.');
+        return err(e instanceof Error ? e.message : 'Could not create the story.');
       }
     },
 
@@ -372,9 +502,20 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
         const r = await c.close();
         if (!r.ok) return r;
       }
-      const story = await backend.getStory(id);
-      if (!story) return err('That local story could not be found.', 'not-found');
+      let story = await backend.getStory(id);
+      if (!story && remoteOn) story = await pullStoryFromServer(id);
+      if (!story) return err('That story could not be found.', 'not-found');
       revokeOpenUrls();
+      // Hydrate any missing image blobs from the server on demand
+      const refs = [...collectMediaRefs(story)];
+      if (remoteOn && remote) {
+        for (const mid of refs) {
+          if (!(await backend.getMedia(id, mid))) {
+            const img = await remote.getPlainMedia(id, mid);
+            if (img) await backend.putMedia(id, mid, img.type, img.bytes);
+          }
+        }
+      }
       const blobs = await backend.listMedia(id);
       for (const b of blobs) {
         const u = makeUrl(b.bytes, b.type);
@@ -422,6 +563,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       if (!kind.ok) return err(kind.reason, 'invalid-input');
       const id = randomHex(16);
       await backend.putMedia(o.id, id, kind.type, bytes);
+      if (remoteOn && remote) void remote.putPlainMedia(o.id, id, kind.type, bytes);
       if (snap.open?.epoch !== at) return err('The local story is no longer open.', 'locked');
       const u = makeUrl(bytes, kind.type);
       if (u) urls.set(id, u);
@@ -495,6 +637,8 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
         set({ open: null });
       }
       await backend.deleteStory(id);
+      syncedIds.delete(id);
+      if (remoteOn && remote) await remote.deletePlainStory(id).catch(() => undefined);
       await refreshList();
       return ok(undefined);
     },
@@ -503,6 +647,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       if (timer) { clearTimeout(timer); timer = null; }
       epoch++;
       dirty = false;
+      syncedIds.clear();
       revokeOpenUrls();
       for (const u of coverUrls.values()) { try { URL.revokeObjectURL(u); } catch { /* ignore */ } }
       coverUrls.clear();

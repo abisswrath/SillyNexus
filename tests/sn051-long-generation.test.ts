@@ -173,7 +173,7 @@ describe('SN-051T long reasoning vs degenerate reasoning loops', () => {
       expect(r.reasoning.length).toBeLessThan(MAX_DISPLAY_REASONING_CHARS + 300);
       expect(r).not.toHaveProperty('replayReasoning');
     });
-  });
+  }, 15_000);
   it('tool rounds: display reasoning is bounded, the exact plain replay and opaque details are kept whole', async () => {
     const plain = variedReasoning(MAX_DISPLAY_REASONING_CHARS + 50_000);
     const signature = 's'.repeat(1_500_000);

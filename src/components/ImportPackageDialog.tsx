@@ -43,11 +43,15 @@ interface Props {
   lab?: boolean;
   /** When true, offers automatic 256-bit protection stored inside the unlocked Master Vault. */
   masterUnlocked?: boolean;
+  /** Preselect password encryption when Master Vault is not unlocked (default false = passwordless). */
+  encryptByDefault?: boolean;
+  /** True when the server is reachable and passwordless stories sync to it. */
+  remoteOn?: boolean;
   secure?: boolean;
 }
 
 /** Checks a story package (nothing is created), then imports it in one operation after the user chooses protection. */
-export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClose, importStories, importLocal, onImported, lab = false, masterUnlocked = false, secure = true }: Props) {
+export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClose, importStories, importLocal, onImported, lab = false, masterUnlocked = false, encryptByDefault = false, remoteOn = true, secure = true }: Props) {
   const [run, setRun] = useState<RunState>(() => newRun(!prepared, lab));
   const [stage, setStage] = useState<'form' | 'import' | 'done'>('form');
   const [outcomes, setOutcomes] = useState<ImportedVaults | null>(null);
@@ -55,7 +59,7 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
     ok: true, stories: prepared.stories, media: prepared.media, warnings: prepared.warnings, links: [],
     stats: { images: prepared.media.length, optimizedImages: 0, originalBytes: 0, storedBytes: 0, limitBytes: 0, limitImages: 0 },
   } : null);
-  const [protectionMode, setProtectionMode] = useState<ProtectionMode>(() => initialProtectionMode(masterUnlocked && !lab));
+  const [protectionMode, setProtectionMode] = useState<ProtectionMode>(() => initialProtectionMode(masterUnlocked && !lab, encryptByDefault));
   const charLibReady = masterUnlocked || characterLibrary.getSnapshot().unlocked;
   const [importCastToLib, setImportCastToLib] = useState(charLibReady && !lab);
   const [importedCharsCount, setImportedCharsCount] = useState(0);
@@ -69,11 +73,11 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
   useEffect(() => {
     if (lab) return;
     setProtectionMode((prev) => {
-      if (masterUnlocked && prev === 'password') return 'master';
-      if (!masterUnlocked && prev === 'master') return secure ? 'password' : 'local';
+      if (masterUnlocked && prev !== 'master') return 'master';
+      if (!masterUnlocked && prev === 'master') return encryptByDefault && secure ? 'password' : 'local';
       return prev;
     });
-  }, [masterUnlocked, secure, lab]);
+  }, [masterUnlocked, encryptByDefault, secure, lab]);
 
   useEffect(() => {
     if (!file) return;
@@ -236,6 +240,7 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
                 secret={secret}
                 onSecretChange={setSecret}
                 secure={secure}
+                remoteOn={remoteOn}
                 showRecovery={false}
                 disabled={busy}
               />
@@ -248,7 +253,7 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
             )}
             {error && <p className="warn" role="alert">{error}</p>}
             <div className="row tight wrap vault-actions">
-              <button type="submit" disabled={busy || (!lab && (!protectionReady(importLocal ? protectionMode : (protectionMode === 'local' ? 'password' : protectionMode), masterUnlocked, secret) || (protagonist.on && !protagonist.password) || (extra.on && !extra.password)))}>{busy ? 'Importing…' : lab ? 'Import into lab' : protectionMode === 'local' && importLocal ? 'Import locally (no password)' : 'Import and protect'}</button>
+              <button type="submit" disabled={busy || (!lab && (!protectionReady(importLocal ? protectionMode : (protectionMode === 'local' ? 'password' : protectionMode), masterUnlocked, secret) || (protagonist.on && !protagonist.password) || (extra.on && !extra.password)))}>{busy ? 'Importing…' : lab ? 'Import into lab' : protectionMode === 'local' && importLocal ? 'Import story' : 'Import and protect'}</button>
               <button type="button" className="ghost" disabled={busy} onClick={onClose}>Cancel</button>
             </div>
           </form>

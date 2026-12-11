@@ -17,7 +17,7 @@ const CLEANUP_ORDER: Record<ReadableCopy['kind'], number> = { 'browser-media': 0
 export const cleanupOrder = (copies: ReadableCopy[]): ReadableCopy[] => [...copies].sort((a, b) => CLEANUP_ORDER[a.kind] - CLEANUP_ORDER[b.kind]);
 
 const USER_ACTIONS = new Set<string>([
-  'create', 'unlock', 'changePassword', 'duplicate', 'remove', 'exportEncrypted', 'importEncrypted', 'importStories',
+  'create', 'unlock', 'changePassword', 'duplicate', 'remove', 'exportEncrypted', 'exportForMigration', 'importEncrypted', 'importStories',
   'migrate', 'removeReadable', 'reloadOpen', 'previewConflict', 'resolveConflict', 'clearDevice',
 ]);
 /**

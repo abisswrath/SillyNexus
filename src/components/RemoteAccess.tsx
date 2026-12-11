@@ -58,11 +58,12 @@ export function RemoteAccessCard() {
   const [checking, setChecking] = useState(false);
   const [lan, setLan] = useState(false);
   const [ts, setTs] = useState(false);
+  const [authMode, setAuthMode] = useState<'none' | 'passphrase'>('none');
   const [passphrase, setPassphrase] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [busy, setBusy] = useState<{ text: string; warn?: boolean; link?: string } | null>(null);
   // What is saved (it may differ from what runs until the restart).
-  const [saved, setSaved] = useState<{ lan: boolean; ts: boolean } | null>(null);
+  const [saved, setSaved] = useState<{ lan: boolean; ts: boolean; authMode: 'none' | 'passphrase' } | null>(null);
 
   const load = useCallback(async () => {
     setChecking(true);
@@ -79,9 +80,12 @@ export function RemoteAccessCard() {
     setStatus(r);
     setSaved((s) => {
       // After a save that waits for a manual restart, keep showing the saved choice.
-      const next = r.pendingRestart && s ? s : { lan: r.lan.enabled, ts: r.tailscale.enabled };
+      const next = r.pendingRestart && s
+        ? s
+        : { lan: r.lan.enabled, ts: r.tailscale.enabled, authMode: (r.passphraseSet ? 'passphrase' : 'none') as 'none' | 'passphrase' };
       setLan(next.lan);
       setTs(next.ts);
+      setAuthMode(next.authMode);
       return next;
     });
   }, []);
@@ -92,19 +96,27 @@ export function RemoteAccessCard() {
 
   const t = status.tailscale;
   const tsReady = t.installed && t.state === 'Running' && !!t.dnsName && t.https;
-  const changed = !saved || lan !== saved.lan || ts !== saved.ts;
-  const needsPass = (lan || ts) && !status.passphraseSet && !(saved && status.pendingRestart && (saved.lan || saved.ts));
-  const passOk = !needsPass || passphrase.trim().length >= MIN_PASSPHRASE;
+  const typingNewPass = authMode === 'passphrase' && passphrase.trim().length > 0;
+  const changed = !saved || lan !== saved.lan || ts !== saved.ts || authMode !== saved.authMode || typingNewPass;
+  const needsNewPass = authMode === 'passphrase' && (!status.passphraseSet || typingNewPass);
+  const passOk = authMode === 'none' || !needsNewPass || passphrase.trim().length >= MIN_PASSPHRASE;
 
   const save = async () => {
     setBusy({ text: ts && !status.tailscale.enabled ? 'Publishing SillyNexus on your tailnet…' : 'Saving…' });
-    const r = await applyRemote({ lan, tailscale: ts, ...(needsPass ? { passphrase: passphrase.trim() } : {}) });
+    const clearingPass = authMode === 'none' && status.passphraseSet;
+    const r = await applyRemote({
+      lan,
+      tailscale: ts,
+      noAuth: authMode === 'none',
+      ...(clearingPass ? { clearPassphrase: true } : {}),
+      ...(authMode === 'passphrase' && passphrase.trim() ? { passphrase: passphrase.trim() } : {}),
+    });
     if (!r.ok) { setBusy({ text: r.message, warn: true, link: r.enableUrl }); return; }
     if (!r.restarting) {
-      setSaved({ lan, ts });
+      setSaved({ lan, ts, authMode });
       setPassphrase('');
       setBusy({ text: 'Saved. Close SillyNexus and start it again to apply these settings.' });
-      setStatus((s) => (s ? { ...s, pendingRestart: true } : s));
+      setStatus((s) => (s ? { ...s, pendingRestart: true, passphraseSet: authMode === 'passphrase', noAuth: authMode === 'none' } : s));
       return;
     }
     setBusy({ text: 'Saved. SillyNexus is restarting… this page reloads by itself.' });
@@ -116,8 +128,50 @@ export function RemoteAccessCard() {
     <section className="card stack" aria-labelledby="remote-heading">
       <h3 id="remote-heading">Play on your phone or other devices</h3>
       <p className="hint">
-        By default only this computer can open SillyNexus. Turn on one or both ways below. Other devices sign in once with an access passphrase, and each protected story still needs its own password. Your stories stay on this computer and sync to the other devices encrypted.
+        By default only this computer can open SillyNexus. Turn on home Wi‑Fi and/or Tailscale below. You can run completely passwordless on a private network (like your Tailscale tailnet or home Wi‑Fi), or add an optional server login passphrase.
       </p>
+
+      <fieldset className="stack remote-way">
+        <legend>Server login password</legend>
+        <div className="choice-options">
+          <label className={authMode === 'none' ? 'selected' : ''}>
+            <input type="radio" name="server-auth-mode" checked={authMode === 'none'} onChange={() => setAuthMode('none')} />
+            No password (instant open)
+          </label>
+          <label className={authMode === 'passphrase' ? 'selected' : ''}>
+            <input type="radio" name="server-auth-mode" checked={authMode === 'passphrase'} onChange={() => setAuthMode('passphrase')} />
+            Require access passphrase
+          </label>
+        </div>
+        {authMode === 'none' ? (
+          <p className={lan || ts ? 'hint' : 'hint'}>
+            {status.passphraseSet
+              ? 'Saving will remove the current server passphrase so every device opens directly without signing in. Only use passwordless hosting on private networks (Tailscale or trusted home Wi‑Fi), never on the public internet.'
+              : lan || ts
+                ? 'No login screen on any device. Great for a private Tailscale network or trusted home Wi‑Fi — do not expose this port to the public internet without a passphrase.'
+                : 'No login screen. Only this computer can open SillyNexus unless you turn on Wi‑Fi or Tailscale below.'}
+          </p>
+        ) : (
+          <Field
+            label={status.passphraseSet ? 'Change access passphrase (optional)' : 'Access passphrase'}
+            hint={`At least ${MIN_PASSPHRASE} characters. Every device signs in once and remembers its session for 30 days. Saved in .env.local on this computer.`}
+          >
+            <div className="row">
+              <input
+                aria-label="Access passphrase"
+                type={showPass ? 'text' : 'password'}
+                autoComplete="new-password"
+                spellCheck={false}
+                placeholder={status.passphraseSet ? 'Leave blank to keep current passphrase' : ''}
+                value={passphrase}
+                onChange={(e) => setPassphrase(e.target.value)}
+                aria-invalid={passphrase !== '' && !passOk}
+              />
+              <button type="button" className="ghost small-btn" onClick={() => setShowPass((v) => !v)}>{showPass ? 'Hide' : 'Show'}</button>
+            </div>
+          </Field>
+        )}
+      </fieldset>
 
       <fieldset className="stack remote-way">
         <legend>At home, on the same Wi‑Fi</legend>
@@ -182,15 +236,6 @@ export function RemoteAccessCard() {
         )}
         <div className="row"><button type="button" className="ghost small-btn" disabled={checking} onClick={() => void load()}>{checking ? 'Checking…' : 'Check again'}</button></div>
       </fieldset>
-
-      {needsPass && (
-        <Field label="Access passphrase" hint={`At least ${MIN_PASSPHRASE} characters. Every other device signs in with it once, and after the restart this computer asks for it too. Write it down: it is saved in .env.local on this computer.`}>
-          <div className="row">
-            <input aria-label="Access passphrase" type={showPass ? 'text' : 'password'} autoComplete="new-password" spellCheck={false} value={passphrase} onChange={(e) => setPassphrase(e.target.value)} aria-invalid={passphrase !== '' && !passOk} />
-            <button type="button" className="ghost small-btn" onClick={() => setShowPass((v) => !v)}>{showPass ? 'Hide' : 'Show'}</button>
-          </div>
-        </Field>
-      )}
 
       {(status.bindHost !== '127.0.0.1' || status.manualHosts.length > 0) && (
         <p className="hint">Also set by hand in .env.local, and kept as they are: {[status.bindHost !== '127.0.0.1' ? `SILLYNEXUS_HOST=${status.bindHost}` : '', status.manualHosts.length ? `SILLYNEXUS_ALLOWED_HOSTS=${status.manualHosts.join(',')}` : ''].filter(Boolean).join(' · ')}</p>

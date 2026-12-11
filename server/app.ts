@@ -22,7 +22,8 @@ import { loadModelCatalog } from './models.ts';
 import { loadModelProviders } from './providers.ts';
 import { OPENROUTER_CREDITS_ORIGIN, createCreditsClient } from './openrouterCredits.ts';
 import { protectedPresetRoute } from './extraPrompt.ts';
-import { characterLibraryRoute } from './characterLibrary.ts';
+import { characterLibraryRoute, plainCharacterLibraryRoute } from './characterLibrary.ts';
+import { plainLibraryRoute } from './plainLibrary.ts';
 import { finishCapture, labRoute, labStoryExists, noteDelta, parseLabTag, startCapture } from './lab.ts';
 import { telemetryRoute } from './telemetry.ts';
 import { imageGenRoute } from './imageGen.ts';
@@ -63,6 +64,8 @@ export interface AppOptions {
   allowedHosts?: readonly string[];
   /** When set, every /api/* route except health and login needs a session. */
   passphrase?: string;
+  /** True when the user explicitly opted into passwordless remote hosting on a private network (SILLYNEXUS_NO_AUTH=on). */
+  noAuth?: boolean;
   /** Directory of the synced story library. Library routes are disabled when unset. */
   dataDir?: string;
   maxStoryBytes?: number;
@@ -217,8 +220,8 @@ async function customKeyRoute(req: IncomingMessage, res: ServerResponse, opts: A
 async function remoteRoute(req: IncomingMessage, res: ServerResponse, opts: AppOptions): Promise<void> {
   const remote = opts.remote;
   if (!remote) return fail(res, 404, 'bad_request', 'Remote access setup is not available on this server.');
-  // Without a passphrase only this computer may see or change it; with one, any signed-in device may.
-  if (!opts.passphrase && !isLoopback(clientIp(req))) return fail(res, 403, 'forbidden', 'Open SillyNexus on the computer that runs it to set up other devices.');
+  // Without a passphrase (and without explicit noAuth mode) only this computer may see or change it; with one, any signed-in device may.
+  if (!opts.passphrase && !opts.noAuth && !isLoopback(clientIp(req))) return fail(res, 403, 'forbidden', 'Open SillyNexus on the computer that runs it to set up other devices.');
   if (req.method === 'GET') {
     if (!readAllowed(req, opts)) return fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
     return send(res, 200, { ok: true, ...(await remote.status()) });
@@ -240,6 +243,8 @@ async function remoteRoute(req: IncomingMessage, res: ServerResponse, opts: AppO
     tailscale: bool(body.tailscale),
     lanPort: typeof body.lanPort === 'number' ? body.lanPort : undefined,
     passphrase: typeof body.passphrase === 'string' ? body.passphrase : undefined,
+    noAuth: bool(body.noAuth),
+    clearPassphrase: bool(body.clearPassphrase),
   });
   return r.ok ? send(res, 200, r) : fail(res, r.status, r.code, r.message, r.enableUrl ? { enableUrl: r.enableUrl } : {});
 }
@@ -1021,7 +1026,7 @@ export function createApp(opts: AppOptions = {}): Server {
   const auth = opts.passphrase ? 'required' : 'none';
   const credits = createCreditsClient(() => opts.openRouterCreditsOrigin ?? OPENROUTER_CREDITS_ORIGIN, opts.upstreamTimeoutMs ?? 15_000);
   const mcp = new McpManager(opts.dataDir);
-  const isLocalAllowed = (req: IncomingMessage) => !!opts.passphrase || isDirectLocal(req);
+  const isLocalAllowed = (req: IncomingMessage) => !!opts.passphrase || opts.noAuth === true || isDirectLocal(req);
   // Running local commands needs a request made on this computer, not one forwarded by tailscale serve or another proxy.
   const isStdioAllowed = (req: IncomingMessage) => isDirectLocal(req) || (opts.allowRemoteMcpStdio === true && !!opts.passphrase);
   const server = createHttp((req, res) => {
@@ -1103,6 +1108,12 @@ export function createApp(opts: AppOptions = {}): Server {
         }
         if (opts.dataDir && (path === '/api/character-library' || path.startsWith('/api/character-library/'))) {
           return await characterLibraryRoute(req, res, path, { dataDir: opts.dataDir, send, fail, readBody, readAllowed: (r) => readAllowed(r, opts), originAllowed: (r) => originAllowed(r, opts) });
+        }
+        if (opts.dataDir && (path === '/api/plain-characters' || path.startsWith('/api/plain-characters/'))) {
+          return await plainCharacterLibraryRoute(req, res, path, { dataDir: opts.dataDir, send, fail, readBody, readAllowed: (r) => readAllowed(r, opts), originAllowed: (r) => originAllowed(r, opts) });
+        }
+        if (opts.dataDir && (path === '/api/plain-stories' || path.startsWith('/api/plain-stories/'))) {
+          return await plainLibraryRoute(req, res, path, { dataDir: opts.dataDir, send, fail, readBody, readAllowed: (r) => readAllowed(r, opts), originAllowed: (r) => originAllowed(r, opts) });
         }
         if (opts.dataDir && (path === '/api/lab' || path.startsWith('/api/lab/'))) {
           return await labRoute(req, res, path, { dataDir: opts.dataDir, send, fail, readBody, readAllowed: (r) => readAllowed(r, opts), originAllowed: (r) => originAllowed(r, opts) });

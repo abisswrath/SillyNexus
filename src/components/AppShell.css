@@ -99,6 +99,13 @@
   min-height: 0;
   overflow-y: auto;
 }
+.home-main > main:not([hidden]) {
+  animation: home-view-in 0.22s var(--ease-out);
+}
+@keyframes home-view-in {
+  from { opacity: 0.86; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 .home-models-wrap {
   width: min(1160px, 100%);
   margin: 0 auto;
@@ -159,6 +166,7 @@
     gap: 2px;
   }
   .mobile-nav button {
+    position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -172,6 +180,22 @@
     color: var(--dim);
     font-size: 0.68rem;
     font-weight: 600;
+    transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+  }
+  .mobile-nav button::before {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 24%;
+    right: 24%;
+    height: 2px;
+    border-radius: 999px;
+    background: var(--amber);
+    transform: scaleX(0);
+    transition: transform 0.24s var(--ease-out);
+  }
+  .mobile-nav button[aria-current="page"]::before {
+    transform: scaleX(1);
   }
   .mobile-nav button:hover:not(:disabled) {
     color: var(--paper);
@@ -183,3 +207,8 @@
     background: rgb(184 152 255 / .18);
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) .home-main > main:not([hidden]) { animation: none; }
+}
+html[data-motion="reduced"] .home-main > main:not([hidden]) { animation: none; }

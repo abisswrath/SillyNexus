@@ -131,6 +131,8 @@ export async function createStory(page: Page, s: NewStory): Promise<string | nul
   await form.getByLabel('Title', { exact: true }).fill(s.title);
   await form.getByLabel(/^Premise/).fill(s.premise ?? PREMISE);
   if (s.opening) await form.getByLabel(/^Opening text/).fill(s.opening);
+  const storyPwRadio = form.getByLabel('Story password', { exact: true });
+  if (await storyPwRadio.count()) await storyPwRadio.check();
   await form.getByLabel('Password', { exact: true }).fill(s.password ?? PASSWORD);
   await form.getByLabel('Confirm password', { exact: true }).fill(s.password ?? PASSWORD);
   if (s.recovery) await form.getByLabel('Also create a recovery key').check();

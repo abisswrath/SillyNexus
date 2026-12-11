@@ -27,11 +27,62 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.8.0',
+    headline: 'Passwordless by default, multi-device server sync, local-model header & refined UI motion',
+    summary:
+      'Makes both story encryption and server login passwords completely optional (off by default) with full multi-device server sync and two-way migration, automatically removes dollar signs from the title bar for free local models with decoupled header toggles, and polishes UI animations across Create Storyline, Story Architect, and menus.',
+    status: 'current',
+    highlights: [
+      'Passwordless stories & characters by default, synced across devices via server',
+      'Two-way migration: Remove password from encrypted stories (or all vault stories at once)',
+      'Passwordless hosting for private Tailscale & home Wi-Fi networks (First Start + Settings)',
+      'Zero $ in the header for local models + independent Cost and Context header toggles',
+      'Refined Story Creator readiness bar, step dots & smooth animations across menus and drawers',
+    ],
+    items: [
+      {
+        category: 'feature',
+        title: 'Passwordless stories & Character Library synced on the server',
+        detail:
+          'New and imported stories now default to No password and sync automatically with your SillyNexus server (/api/plain-stories and /api/plain-characters), including covers, backgrounds, and sprites. Open on PC, tablet, or phone and keep playing with zero password prompts. Optional AES-256-GCM encryption and Master Vault remain available anytime, with an Encrypt new stories by default toggle in Settings.',
+        tags: ['Library', 'Sync', 'Characters'],
+      },
+      {
+        category: 'feature',
+        title: 'Two-way migration between encrypted and passwordless stories',
+        detail:
+          'Convert any encrypted story to passwordless via Library → More → Remove password… (decrypts story text and every image, saves and syncs it, then cleans up the encrypted vault copy), or convert all linked Master Vault stories in one click. Encrypting any passwordless story remains available in the opposite direction.',
+        tags: ['Migration', 'Vault'],
+      },
+      {
+        category: 'feature',
+        title: 'Passwordless hosting for Tailscale & home Wi-Fi (First Start & Settings)',
+        detail:
+          'Choose whether to require a server login password during first start (Connect your AI) or switch between No password (instant open) and Require access passphrase anytime in Settings → Sync & Devices — including over private Tailscale tailnets and trusted home Wi-Fi (SILLYNEXUS_NO_AUTH=on). Local stdio MCP commands stay restricted to this computer.',
+        tags: ['Remote Access', 'Tailscale'],
+      },
+      {
+        category: 'improvement',
+        title: 'No $$$ in the title bar on local models + decoupled Cost and Context toggles',
+        detail:
+          'Local endpoints (Ollama, LM Studio, llama.cpp, KoboldCpp, LAN hosts) that report no USD cost automatically hide all dollar figures from the title bar while keeping context tokens and cache % visible. Show cost ($) in header and Show context & cache in header are now independent toggles in Story Settings → Interface and Settings, while per-message cost stays inside the expandable tab below each reply.',
+        tags: ['Header', 'Local Models', 'UI'],
+      },
+      {
+        category: 'improvement',
+        title: 'Refined Story Creator, Story Architect & menu animations',
+        detail:
+          'Added a live readiness meter and completion indicators on the Create Storyline step tabs, plus smooth ease-out transitions across Home views, Story Creator panels, Settings tabs, Architect messages and quick-prompt cards, segmented choices, pop-up menus, disclosures, and the gameplay sidebar Drawer (respecting reduced motion).',
+        tags: ['UI', 'Animations', 'Story Creator'],
+      },
+    ],
+  },
+  {
     version: '0.7.0',
     headline: 'A Story Architect you can watch think',
     summary:
       'The Story Architect streams its replies and reasoning live, shows the reasoning folded above each reply, renders real Markdown, and picks its model with the same browser as narration.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Replies and reasoning stream live',
       'Reasoning folds above each reply',

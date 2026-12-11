@@ -558,6 +558,10 @@ export interface PresentationSettings {
   focusHeader?: boolean;
   /** Show compact protagonist vitals HUD bar when Sheets are enabled. */
   showHud?: boolean;
+  /** Show dollar cost & account balance indicators in the header, library bar and turn footers (default true; turn off for local models). */
+  showCost?: boolean;
+  /** Show prompt context tokens & cache hit % in the reader header (default true; independent from showCost). */
+  showContextMeter?: boolean;
 }
 
 export interface Usage {
@@ -967,6 +971,8 @@ export interface Settings {
   defaultsVersion?: number;
   /** How new stories are played, and the default for package fields a story package leaves out. */
   playStyle?: PlayStyle;
+  /** Default protection for new and imported stories: false (default) saves without passwords; true preselects password/Master Vault encryption. */
+  encryptByDefault?: boolean;
 }
 
 /** The part of PlaySettings that describes how the user likes to roleplay. */

@@ -844,6 +844,7 @@ export async function installUpdate(): Promise<{ ok: true; version: string } | {
 export interface RemoteStatus {
   launcher: boolean;
   passphraseSet: boolean;
+  noAuth: boolean;
   appPort: number;
   bindHost: string;
   manualHosts: string[];
@@ -857,13 +858,14 @@ export async function fetchRemoteStatus(): Promise<({ ok: true } & RemoteStatus)
   try {
     const res = await call('/api/remote');
     if (!res.ok) return { ok: false, message: await errorOf(res, 'Could not read the other-device settings.') };
-    return { ok: true, ...((await res.json()) as RemoteStatus) };
+    const j = (await res.json()) as Partial<RemoteStatus>;
+    return { ok: true, ...(j as RemoteStatus), noAuth: j.noAuth === true };
   } catch {
     return { ok: false, message: 'Could not reach the SillyNexus server.' };
   }
 }
 
-export async function applyRemote(body: { lan?: boolean; tailscale?: boolean; lanPort?: number; passphrase?: string }): Promise<{ ok: true; restarting: boolean; tailscaleUrl: string | null } | { ok: false; message: string; enableUrl?: string }> {
+export async function applyRemote(body: { lan?: boolean; tailscale?: boolean; lanPort?: number; passphrase?: string; noAuth?: boolean; clearPassphrase?: boolean }): Promise<{ ok: true; restarting: boolean; tailscaleUrl: string | null } | { ok: false; message: string; enableUrl?: string }> {
   try {
     const res = await call('/api/remote', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     if (!res.ok) {
@@ -875,6 +877,172 @@ export async function applyRemote(body: { lan?: boolean; tailscale?: boolean; la
     return { ok: true, restarting: j.restarting === true, tailscaleUrl: typeof j.tailscaleUrl === 'string' ? j.tailscaleUrl : null };
   } catch {
     return { ok: false, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+// ---------- Passwordless synced stories (/api/plain-stories/*) ----------
+
+export interface RemotePlainStoryMeta {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  turns: number;
+  cover?: string;
+}
+
+export async function listPlainStories(): Promise<{ ok: true; stories: RemotePlainStoryMeta[]; deleted: Array<{ id: string; at: number }> } | { ok: false; status: number; message: string }> {
+  try {
+    const res = await call('/api/plain-stories');
+    if (!res.ok) return { ok: false, status: res.status, message: await errorOf(res, 'Could not list stories on the server.') };
+    const j = (await res.json()) as { stories?: unknown; deleted?: unknown };
+    const stories = Array.isArray(j.stories)
+      ? j.stories.filter((s): s is RemotePlainStoryMeta => !!s && typeof s.id === 'string' && typeof s.updatedAt === 'number')
+      : [];
+    const deleted = Array.isArray(j.deleted)
+      ? j.deleted.filter((d): d is { id: string; at: number } => !!d && typeof d.id === 'string' && typeof d.at === 'number')
+      : [];
+    return { ok: true, stories, deleted };
+  } catch {
+    return { ok: false, status: 0, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+export async function getPlainStory(id: string): Promise<{ ok: true; story: unknown } | { ok: false; status: number; message: string }> {
+  try {
+    const res = await call(`/api/plain-stories/${encodeURIComponent(id)}`);
+    if (!res.ok) return { ok: false, status: res.status, message: await errorOf(res, 'Could not load story from server.') };
+    const j = (await res.json()) as { story?: unknown };
+    return { ok: true, story: j.story };
+  } catch {
+    return { ok: false, status: 0, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+export async function putPlainStory(id: string, story: unknown, force = false): Promise<{ ok: true; updatedAt: number } | { ok: false; status: number; message: string }> {
+  try {
+    const res = await call(`/api/plain-stories/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ story, ...(force ? { force: true } : {}) }),
+    });
+    if (!res.ok) return { ok: false, status: res.status, message: await errorOf(res, 'Could not save story to server.') };
+    const j = (await res.json()) as { updatedAt?: number };
+    return { ok: true, updatedAt: typeof j.updatedAt === 'number' ? j.updatedAt : Date.now() };
+  } catch {
+    return { ok: false, status: 0, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+export async function deletePlainStory(id: string): Promise<{ ok: true } | { ok: false; status: number; message: string }> {
+  try {
+    const res = await call(`/api/plain-stories/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    return res.ok ? { ok: true } : { ok: false, status: res.status, message: await errorOf(res, 'Could not delete story from server.') };
+  } catch {
+    return { ok: false, status: 0, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+export async function missingPlainMedia(storyId: string, ids: string[]): Promise<{ ok: true; missing: string[] } | { ok: false; status: number }> {
+  try {
+    const res = await call(`/api/plain-stories/${encodeURIComponent(storyId)}/media/missing`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    });
+    if (!res.ok) return { ok: false, status: res.status };
+    const j = (await res.json()) as { missing?: unknown };
+    return { ok: true, missing: Array.isArray(j.missing) ? j.missing.filter((x): x is string => typeof x === 'string') : [] };
+  } catch {
+    return { ok: false, status: 0 };
+  }
+}
+
+export async function putPlainMedia(storyId: string, mediaId: string, type: string, bytes: Uint8Array): Promise<boolean> {
+  try {
+    const res = await call(`/api/plain-stories/${encodeURIComponent(storyId)}/media/${encodeURIComponent(mediaId)}`, {
+      method: 'PUT',
+      headers: { 'content-type': type || 'application/octet-stream' },
+      body: bytes as BodyInit,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function getPlainMedia(storyId: string, mediaId: string): Promise<{ type: string; bytes: Uint8Array } | null> {
+  try {
+    const res = await call(`/api/plain-stories/${encodeURIComponent(storyId)}/media/${encodeURIComponent(mediaId)}`);
+    if (!res.ok) return null;
+    const type = res.headers.get('content-type') || 'image/png';
+    return { type, bytes: new Uint8Array(await res.arrayBuffer()) };
+  } catch {
+    return null;
+  }
+}
+
+// ---------- Passwordless synced Character Library (/api/plain-characters/*) ----------
+
+export async function getPlainCharacters(): Promise<{ ok: true; data: { characters: unknown[]; mediaIndex: Array<{ id: string; type: string }>; updatedAt: number } | null } | { ok: false }> {
+  try {
+    const res = await call('/api/plain-characters');
+    if (!res.ok) return { ok: false };
+    const j = (await res.json()) as { data?: { characters: unknown[]; mediaIndex: Array<{ id: string; type: string }>; updatedAt: number } | null };
+    return { ok: true, data: j.data ?? null };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function putPlainCharacters(data: { characters: unknown[]; mediaIndex: Array<{ id: string; type: string }>; updatedAt: number }): Promise<boolean> {
+  try {
+    const res = await call('/api/plain-characters', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function missingPlainCharMedia(ids: string[]): Promise<string[]> {
+  try {
+    const res = await call('/api/plain-characters/media/missing', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    });
+    if (!res.ok) return ids;
+    const j = (await res.json()) as { missing?: unknown };
+    return Array.isArray(j.missing) ? j.missing.filter((x): x is string => typeof x === 'string') : ids;
+  } catch {
+    return ids;
+  }
+}
+
+export async function putPlainCharMedia(mediaId: string, type: string, bytes: Uint8Array): Promise<boolean> {
+  try {
+    const res = await call(`/api/plain-characters/media/${encodeURIComponent(mediaId)}`, {
+      method: 'PUT',
+      headers: { 'content-type': type || 'application/octet-stream' },
+      body: bytes as BodyInit,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function getPlainCharMedia(mediaId: string): Promise<{ type: string; bytes: Uint8Array } | null> {
+  try {
+    const res = await call(`/api/plain-characters/media/${encodeURIComponent(mediaId)}`);
+    if (!res.ok) return null;
+    return { type: res.headers.get('content-type') || 'image/png', bytes: new Uint8Array(await res.arrayBuffer()) };
+  } catch {
+    return null;
   }
 }
 

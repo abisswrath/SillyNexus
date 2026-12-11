@@ -1094,6 +1094,43 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
       const story = hydrateText(id, u.storyText);
       return story ? ok(story) : fail('corrupt', 'The story inside this vault is damaged.');
     },
+    async exportForMigration(id, secret, kind = 'password') {
+      const startGen = gen;
+      if (open && !open.closed && open.id === id) {
+        const flushed = await flushOpen(open);
+        if (!flushed.ok) return flushed;
+        const media: VaultMediaItem[] = [...open.media.values()].map((m) => ({ id: m.id, type: m.type, bytes: m.bytes.slice() }));
+        return ok({ story: structuredClone(open.story), media });
+      }
+      if (!secret) return fail('locked', 'Enter the story password to decrypt it for migration.');
+      if (!ID_RE.test(id)) return fail('not-found', 'Invalid story id.');
+      if (!snap.secure) return fail('insecure-context', 'Protected storage requires HTTPS or localhost.');
+      let envelopeText: string | null = null;
+      try { envelopeText = (await store.get(id))?.envelope ?? null; } catch { envelopeText = null; }
+      if (!envelopeText && remoteOn) {
+        const got = await remote.getStory(id);
+        if (got.ok) envelopeText = got.text;
+      }
+      if (gen !== startGen) return fail('locked', STALE_MSG);
+      if (!envelopeText) return fail('not-found', 'That protected story could not be found.');
+      const p = parseEnvelope(envelopeText);
+      if (!p.ok) return fail('corrupt', 'The vault file is damaged.');
+      let u: UnlockResult;
+      try { u = await unlockVault(p.envelope, secret, kind); } catch (e) { return failFrom(e, 'wrong-password'); }
+      if (gen !== startGen) { if (u.version === 1) zero(u.media); return fail('locked', STALE_MSG); }
+      const story = hydrateText(id, u.storyText);
+      if (!story) { if (u.version === 1) zero(u.media); return fail('corrupt', 'The story inside this vault is damaged.'); }
+      if (u.version === 1) {
+        const media = u.media.map((m) => ({ id: m.id, type: m.type, bytes: m.bytes.slice() }));
+        zero(u.media);
+        return ok({ story, media });
+      }
+      const loaded = await loadMedia(id, u.key, u.index, () => gen !== startGen);
+      if (gen !== startGen) { zero(loaded.items); return fail('locked', STALE_MSG); }
+      const media = loaded.items.map((m) => ({ id: m.id, type: m.type, bytes: m.bytes.slice() }));
+      zero(loaded.items);
+      return ok({ story, media });
+    },
     async lock() {
       // wait (bounded) for a running operation such as a sync instead of refusing; a stuck one yields `busy`
       if (running) {
