@@ -1,7 +1,7 @@
-import { useId } from 'react';
-import type { PlayStyle } from '../core/types.ts';
+import { useId, useState } from 'react';
+import type { PlayStyle, ResponseLength } from '../core/types.ts';
 import { CONTROL_OPTIONS, LANGUAGE_SUGGESTIONS, LENGTH_OPTIONS, PERSPECTIVE_OPTIONS, PLAY_PRESETS, TENSE_OPTIONS, cleanLanguage, presetOf } from '../core/playStyle.ts';
-import { paragraphRange } from '../core/defaults.ts';
+import { MAX_PARAGRAPHS, paragraphRange, parseResponseLength } from '../core/defaults.ts';
 import { Field } from './common.tsx';
 
 function Radios<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: readonly (readonly [T, string])[]; onChange: (v: T) => void }) {
@@ -18,6 +18,52 @@ function Radios<T extends string>({ label, value, options, onChange }: { label: 
         ))}
       </div>
     </fieldset>
+  );
+}
+
+const isRange = (length: ResponseLength) => !LENGTH_OPTIONS.some(([k]) => k === length);
+const rangeText = (length: ResponseLength) => paragraphRange(length).replace('–', '-');
+
+/** Preset lengths, the model's own choice, or a range the user types. */
+function LengthChoice({ value, onChange }: { value: ResponseLength; onChange: (v: ResponseLength) => void }) {
+  const [text, setText] = useState(() => rangeText(value));
+  const [shown, setShown] = useState(value);
+  // Follow changes made elsewhere (another preset, another story) without rewriting what is being typed.
+  if (shown !== value) {
+    setShown(value);
+    if (parseResponseLength(text) !== value) setText(rangeText(value));
+  }
+  const own = isRange(value);
+  const typed = parseResponseLength(text);
+  const valid = typed !== null && isRange(typed);
+  return (
+    <>
+      <Radios
+        label="Narration length (paragraphs)"
+        value={own ? 'range' : value}
+        options={[...LENGTH_OPTIONS.map(([k, t]) => [k as string, k === 'auto' ? t : `${t} · ${paragraphRange(k)}`] as const), ['range', 'Own range']]}
+        onChange={(k) => onChange(k === 'range' ? parseResponseLength(rangeText(value) || '2-6')! : k as ResponseLength)}
+      />
+      {value === 'auto' && <p className="hint">The AI fits each reply to the moment: short for a quick exchange, longer for a scene that earns it.</p>}
+      {own && (
+        <Field label="Paragraphs per reply" hint="A range such as 3-6 or 2-8, or a single number.">
+          <input
+            value={text}
+            inputMode="text"
+            maxLength={9}
+            autoComplete="off"
+            aria-invalid={!valid}
+            onChange={(e) => {
+              setText(e.target.value);
+              const next = parseResponseLength(e.target.value);
+              if (next !== null && isRange(next)) onChange(next);
+            }}
+            onBlur={() => setText(rangeText(value))}
+          />
+        </Field>
+      )}
+      {own && !valid && <p className="warn-text" role="alert">Write a range such as 3-6, from 1 to {MAX_PARAGRAPHS}. Until then the story uses {paragraphRange(value)}.</p>}
+    </>
   );
 }
 
@@ -72,7 +118,7 @@ export function PlayStyleEditor({ value, onChange, detailsOpen = false, label = 
           <Radios label="Tense" value={value.tense} options={TENSE_OPTIONS} onChange={(tense) => set({ tense })} />
           <Radios label="Who writes your character" value={value.protagonistControl} options={CONTROL_OPTIONS.map((c) => [c.value, c.label] as const)} onChange={(protagonistControl) => set({ protagonistControl })} />
           <p className="hint">{control.hint}</p>
-          <Radios label="Narration length (paragraphs)" value={value.responseLength} options={LENGTH_OPTIONS.map(([k, t]) => [k, `${t} · ${paragraphRange(k)}`] as const)} onChange={(responseLength) => set({ responseLength })} />
+          <LengthChoice value={value.responseLength} onChange={(responseLength) => set({ responseLength })} />
         </div>
       </details>
     </div>

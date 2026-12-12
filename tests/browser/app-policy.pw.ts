@@ -184,33 +184,17 @@ for (const vp of [{ name: 'desktop', width: 1440, height: 900 }, { name: 'phone'
   });
 }
 
-test('app global policy: Master Vault, Create Storyline, unencrypted story and an old copy of the text', async ({ browser }) => {
+test('app global policy: Create Storyline, story without a password and an old copy of the text', async ({ browser }) => {
   test.setTimeout(180_000);
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, baseURL: APP });
   const page = await ctx.newPage();
-  const marker = uniqueMarker('CREATOR'), text = `Policy ${marker}.`, VAULT_PW = 'bruma-cobre-lince-vapor';
+  const marker = uniqueMarker('CREATOR'), text = `Policy ${marker}.`;
   try {
     await fixture(page, 'reset');
     await signIn(page);
     await connect(page);
-    await openLibrary(page);
-    await page.getByRole('button', { name: 'Set up Master Vault…' }).click();
-    const vault = page.getByRole('dialog', { name: 'Set up Master Vault' });
-    await vault.getByLabel('Password', { exact: true }).fill(VAULT_PW);
-    await vault.getByLabel('Confirm password', { exact: true }).fill(VAULT_PW);
-    await vault.getByRole('button', { name: 'Create & unlock Master Vault' }).click();
-    await expect(page.getByText('Master Vault unlocked')).toBeVisible({ timeout: 25_000 });
     await openCard(page);
     await setUp(page, text);
-    await page.waitForTimeout(1500);
-
-    // After a reload, unlocking the Master Vault is enough: the policy password is not asked.
-    await page.reload();
-    await page.getByRole('button', { name: /^Unlock Master Vault/ }).first().click();
-    const unlock = page.getByRole('dialog');
-    await unlock.locator('input[type="password"]').first().fill(VAULT_PW);
-    await unlock.getByRole('button', { name: /^Unlock/ }).last().click();
-    await expect(page.getByText('Master Vault unlocked')).toBeVisible({ timeout: 25_000 });
 
     await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'Create Storyline' }).click();
     await page.getByLabel('Storyline Title *').fill('Policy from the creator');
@@ -239,14 +223,14 @@ test('app global policy: Master Vault, Create Storyline, unencrypted story and a
     const sent = (await lastSystem(page))[0]!;
     expect(sent.endsWith(`\n\n${text}`)).toBe(true);
     expect(sent).not.toContain('An older copy of my text.');
-    // The policy and the Master Vault are account-wide; later specs start without them.
+    // The policy and the story are on the shared server; later specs start without them.
     await openCard(page);
     await card(page).getByRole('button', { name: /^Remove/ }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
-    await page.getByRole('button', { name: 'Disable…' }).click();
-    await page.getByRole('dialog', { name: 'Disable Master Vault?' }).getByRole('button', { name: 'Disable Master Vault' }).click();
     await syncNow(page);
     await page.waitForTimeout(1000);
+    const { stories } = await (await page.request.get(`${APP}/api/plain-stories`)).json() as { stories: { id: string }[] };
+    for (const x of stories) expect((await page.request.delete(`${APP}/api/plain-stories/${x.id}`, { headers: { origin: APP } })).ok()).toBe(true);
   } finally {
     await ctx.close();
   }

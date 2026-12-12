@@ -4,11 +4,11 @@ import { OPENROUTER_BASE_URL } from '../src/core/endpoint.ts';
 import { buildRequest, outputReminder } from '../src/core/prompts.ts';
 import { runTurn } from '../src/core/runTurn.ts';
 import { hydrateStory, parseStory } from '../src/core/storage.ts';
-import type { ChatBody, Settings } from '../src/core/types.ts';
+import type { ChatBody, ResponseLength, Settings } from '../src/core/types.ts';
 import { createSampleStory } from './fixtures.ts';
 
 describe('narration preferences on the wire', () => {
-  it.each([['short', '1–2', 2], ['medium', '3–5', 5], ['long', '6–8', 8]] as const)('sends the %s budget adjacent to the latest action, never into saved history or provider token limits', (responseLength, range, max) => {
+  it.each([['short', '1–2', 2], ['medium', '3–5', 5], ['long', '6–8', 8], ['2-8', '2–8', 8], ['12-20', '12–20', 20]] as const)('sends the %s budget adjacent to the latest action, never into saved history or provider token limits', (responseLength, range, max) => {
     const story = createSampleStory();
     story.play = { ...story.play!, responseLength, maxTokens: '' };
     for (const [input, continuation] of [[null, false], ['I listen.', false], ['', true], ['[OOC: Where are we?]', false]] as const) {
@@ -30,6 +30,32 @@ describe('narration preferences on the wire', () => {
       expect(r.body).not.toHaveProperty('max_tokens');
       expect(r.body).not.toHaveProperty('tools');
     }
+  });
+
+  it('lets the model choose the length without any number, and never calls the last reply too long', () => {
+    const story = createSampleStory();
+    story.play = { ...story.play!, responseLength: 'auto' };
+    story.turns.at(-1)!.source = 'api';
+    story.turns.at(-1)!.narration = Array.from({ length: 12 }, (_, i) => `Line ${i}.`).join('\n\n');
+    const r = buildRequest(story, DEFAULT_SETTINGS, 'I listen.');
+    if (!r.ok) throw new Error(r.reason);
+    const system = r.body.messages[0]!.content!, last = r.body.messages.at(-1)!.content!;
+    expect(system).toContain('Narration length: you choose it for every reply');
+    expect(system).not.toMatch(/Narration length: write/);
+    expect(last).toContain('For narration: as many short prose paragraphs as this moment needs');
+    expect(last).not.toMatch(/stop by paragraph|Previous passage/);
+    expect(JSON.stringify(r.body)).not.toMatch(/\{\{/);
+  });
+
+  it('words a single paragraph and a fixed count naturally', () => {
+    const story = createSampleStory();
+    const at = (responseLength: ResponseLength) => {
+      const r = buildRequest({ ...story, play: { ...story.play!, responseLength } }, DEFAULT_SETTINGS, 'I listen.');
+      if (!r.ok) throw new Error(r.reason);
+      return `${r.body.messages[0]!.content}\n${r.body.messages.at(-1)!.content}`;
+    };
+    expect(at('1-1')).toContain('write 1 paragraph of new prose'); expect(at('1-1')).toContain('1 short prose paragraph for this passage.');
+    expect(at('4-4')).toContain('write 4 paragraphs of new prose'); expect(at('4-4')).toContain('4 short prose paragraphs for this passage; stop by paragraph 4');
   });
 
   it('counts only prose in the selected generated passage and corrects the next request without clipping or regenerating', async () => {

@@ -446,11 +446,8 @@
           "maxLength": 60
         },
         "responseLength": {
-          "enum": [
-            "short",
-            "medium",
-            "long"
-          ]
+          "type": "string",
+          "pattern": "^(auto|short|medium|long|[1-9][0-9]?-[1-9][0-9]?)$"
         },
         "streaming": {
           "type": "boolean"

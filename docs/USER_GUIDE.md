@@ -23,7 +23,7 @@ People roleplay in different ways, so each story has a **play style**. Pick one 
 - **Perspective:** 1st person ("I"), 2nd person ("you") or 3rd person (your character's name).
 - **Tense:** present or past.
 - **Who writes your character:** *You direct, the AI writes it*; *You write your character* (your text stays as you wrote it and is shown as part of the story); *Only what you state*; or *The AI plays your character too* (it acts, speaks and makes everyday choices in keeping with who your character is, and stops where an important decision comes up: accepting a commitment, choosing a side, trusting or falling for someone, anything hard to undo).
-- **Narration length:** short, medium or long.
+- **Narration length:** short, medium, long, **AI decides** (each reply is as long as the moment needs) or **Own range**, where you type the paragraphs you want, such as `3-6` or `2-8`.
 - **Story language:** the language the narrator writes in, whatever language you type in. Pick one or type any other.
 
 Set your usual style in **Settings → How you like to play**. New stories start with it, and so do imported story packages that do not choose a style themselves. Each story can change its own style at any time in **Story settings → Overview → Play style**; the change applies from the next reply.

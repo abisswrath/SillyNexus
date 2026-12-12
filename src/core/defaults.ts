@@ -1,4 +1,4 @@
-import type { CompressionLevel, MemorySettings, PlaySettings, PresentationSettings, Prompts, ProviderChoice, ReasoningPreference, Settings } from './types.ts';
+import type { CompressionLevel, MemorySettings, PlaySettings, PresentationSettings, Prompts, ResponseLength, ProviderChoice, ReasoningPreference, Settings } from './types.ts';
 import { localKeyApplies, NANOGPT_BASE_URL, validateEndpoint } from './endpoint.ts';
 import { providerChoice } from './providers.ts';
 import { AUTHORIZED_MODES_PROMPT, AUTHORIZED_PERSONA_PROMPT } from './authorizedPrompts.ts';
@@ -46,8 +46,31 @@ Give each character a voice of their own. Use a written sound such as "click" on
 /** The development-build storyteller, before the age line it added unasked was removed. Upgraded when untouched. */
 export const DEV_STORYTELLER = STORYTELLER_PROMPT.replace('This is fiction the user chose to write with you. ', 'This is fiction the user chose to write with you. Nothing is off-limits, with one exception: sexual content involves adults only. ');
 
-export const PARAGRAPH_BOUNDS = { short: [1, 2], medium: [3, 5], long: [6, 8] } as const satisfies Record<PlaySettings['responseLength'], readonly [number, number]>;
-export const paragraphRange = (length: PlaySettings['responseLength']) => PARAGRAPH_BOUNDS[length].join('–');
+const PARAGRAPH_PRESETS: Record<string, readonly [number, number] | undefined> = { short: [1, 2], medium: [3, 5], long: [6, 8] };
+export const MAX_PARAGRAPHS = 99;
+/** The first and last paragraph a length asks for, or null for "auto", where the model decides. */
+export function paragraphBounds(length: ResponseLength): readonly [number, number] | null {
+  if (length === 'auto') return null;
+  const [min, max] = PARAGRAPH_PRESETS[length] ?? length.split('-').map(Number);
+  return [min!, max!];
+}
+/** "3–5", "4" for a single number, or empty for "auto". */
+export function paragraphRange(length: ResponseLength): string {
+  const b = paragraphBounds(length);
+  return !b ? '' : b[0] === b[1] ? String(b[0]) : b.join('–');
+}
+/** Reads a saved or typed length ("3-6", "8 – 2", "4"); null when it is not one. */
+export function parseResponseLength(v: unknown): ResponseLength | null {
+  if (typeof v !== 'string') return null;
+  const text = v.trim();
+  if (text === 'auto' || (Object.hasOwn(PARAGRAPH_PRESETS, text))) return text as ResponseLength;
+  const m = /^(\d{1,2})(?:\s*[-–—]\s*(\d{1,2}))?$/.exec(text);
+  if (!m) return null;
+  const a = Number(m[1]), b = Number(m[2] ?? m[1]);
+  return a < 1 || b < 1 ? null : `${Math.min(a, b)}-${Math.max(a, b)}`;
+}
+/** The length sentence of the output reminder. "Auto" and a single paragraph need their own wording instead of a range. */
+export const PARAGRAPH_BUDGET = '{{paragraphRange}} short prose paragraphs for this passage; stop by paragraph {{paragraphMax}}. Count separate dialogue paragraphs too.';
 
 /** Exact SN-006 text is retained only to migrate untouched defaults. */
 export const SN006_NARRATOR = [

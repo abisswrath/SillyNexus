@@ -1,4 +1,5 @@
 import type { PlaySettings, PlayStyle } from './types.ts';
+import { parseResponseLength } from './defaults.ts';
 
 /** How the user likes to roleplay: viewpoint, tense, who plays the protagonist, and reply length. */
 export const DEFAULT_PLAY_STYLE: PlayStyle = { perspective: 'second', tense: 'present', protagonistControl: 'directed', responseLength: 'medium' };
@@ -46,7 +47,7 @@ export const PLAY_PRESETS: readonly PlayPreset[] = [
 
 export const PERSPECTIVE_OPTIONS: readonly [PlayStyle['perspective'], string][] = [['first', '1st person (I)'], ['second', '2nd person (you)'], ['third', '3rd person (name)']];
 export const TENSE_OPTIONS: readonly [PlayStyle['tense'], string][] = [['present', 'Present'], ['past', 'Past']];
-export const LENGTH_OPTIONS: readonly [PlayStyle['responseLength'], string][] = [['short', 'Short'], ['medium', 'Medium'], ['long', 'Long']];
+export const LENGTH_OPTIONS: readonly [PlayStyle['responseLength'], string][] = [['auto', 'AI decides'], ['short', 'Short'], ['medium', 'Medium'], ['long', 'Long']];
 
 /** Who writes the protagonist. The labels and hints are shown wherever the style can be changed. */
 export const CONTROL_OPTIONS: readonly { value: PlayStyle['protagonistControl']; label: string; hint: string }[] = [
@@ -87,7 +88,7 @@ export function parsePlayStyle(v: unknown, fallback: PlayStyle = DEFAULT_PLAY_ST
     perspective: pick(r.perspective, ['first', 'second', 'third'], fallback.perspective),
     tense: pick(r.tense, ['present', 'past'], fallback.tense),
     protagonistControl: pick(r.protagonistControl, ['directed', 'free', 'player', 'own'], fallback.protagonistControl),
-    responseLength: pick(r.responseLength, ['short', 'medium', 'long'], fallback.responseLength),
+    responseLength: parseResponseLength(r.responseLength) ?? fallback.responseLength,
     ...((r.language !== undefined ? cleanLanguage(r.language) : fallback.language) ? { language: r.language !== undefined ? cleanLanguage(r.language) : fallback.language } : {}),
   };
 }

@@ -4,6 +4,7 @@ import { describeCast, narrativePreferences } from '../src/core/prompts.ts';
 import { loadSettings, parsePlay } from '../src/core/storage.ts';
 import { parseStoryImport } from '../src/core/storyImport.ts';
 import { DEFAULT_PLAY_STYLE, PLAY_PRESETS, cleanLanguage, composerPlaceholder, parsePlayStyle, presetOf, styleOf } from '../src/core/playStyle.ts';
+import { parseResponseLength } from '../src/core/defaults.ts';
 import type { PlayStyle, Story } from '../src/core/types.ts';
 
 const withStyle = (style: Partial<PlayStyle>): Story => {
@@ -67,6 +68,25 @@ describe('play styles', () => {
   it('matches the composer hint to who writes the protagonist', () => {
     expect(composerPlaceholder('own')).toBe('Write your character’s part…');
     expect(composerPlaceholder('directed')).toContain('Direct the scene');
+  });
+});
+
+describe('narration length', () => {
+  it('reads presets, auto and typed ranges', () => {
+    for (const ok of ['auto', 'short', 'medium', 'long'] as const) expect(parseResponseLength(ok)).toBe(ok);
+    expect(['3-6', ' 2 – 8 ', '8-2', '4', '12-20'].map(parseResponseLength)).toEqual(['3-6', '2-8', '2-8', '4-4', '12-20']);
+    for (const bad of ['', '0-3', '3-', '-3', '3-600', 'toString', 'a lot', 3, null]) expect(parseResponseLength(bad)).toBeNull();
+  });
+  it('survives saved settings, saved stories and packages, and an unknown value falls back', () => {
+    for (const responseLength of ['auto', '2-8'] as const) {
+      expect(parsePlayStyle({ responseLength }).responseLength).toBe(responseLength);
+      expect(parsePlay({ responseLength }).responseLength).toBe(responseLength);
+      expect(presetOf({ ...DEFAULT_PLAY_STYLE, responseLength })).toBeUndefined();
+      const r = parseStoryImport(JSON.stringify({ format: 'sillynexus.story', version: 2, story: { title: 'T', premise: 'P', play: { responseLength } } }));
+      expect(r.ok && r.stories[0]!.play!.responseLength).toBe(responseLength);
+    }
+    expect(parsePlay({ responseLength: 'huge' }).responseLength).toBe('medium');
+    expect(parseStoryImport(JSON.stringify({ format: 'sillynexus.story', version: 2, story: { title: 'T', premise: 'P', play: { responseLength: '0-3' } } })).ok).toBe(false);
   });
 });
 
