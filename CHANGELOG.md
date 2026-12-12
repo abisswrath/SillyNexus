@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 — app global policy and your own reply length
 
 - **App global policy.** One text of your own, encrypted with its own password, that you can attach to any story: when you create or import it, or later in its settings. It is sent exactly as written, at the end of the system message. Stories without it send nothing extra. It replaces the **Extra storyteller prompt**; text saved there opens with the same password.
 - **Edits reach your stories.** A story with the policy takes your changes the next time you play it with the policy unlocked, and keeps playing with the version it has otherwise. The inspector and the logs show only its length, and readable exports leave it out.
