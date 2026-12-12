@@ -1,13 +1,13 @@
 import type {
-  Background, Chapter, Character, CodexCategory, CodexEntry, CodexViewEntry, Engine, Foreground, InventoryItem, ItemChange, Prompts,
+  AppGlobalPolicy, Background, Chapter, Character, CodexCategory, CodexEntry, CodexViewEntry, Engine, Foreground, InventoryItem, ItemChange, Prompts,
   Progression, RoundInfo, RpgSchema, Swipe, Scene, SceneTime, Scenery, Settings, Sheet, SheetChange, SheetStat, Skill, SkillChange, Snapshot, StatChange, StatDef,
   StatValue, Story, SpendBucket, SpendLedger, LegacyMessage, LegacyData, ToolEvent, ToolView, Turn, Usage, PlaySettings, PresentationSettings, MediaOutcome, ReasoningPreference, ProviderChoice, ProfileBase, CodexBaseEntry,
   AuthoredOpening, ChapterSource, Mechanics, RoundMechanics,
 } from './types.ts';
 import { CODEX_CATEGORIES, COMPRESSION_LEVELS, MAX_CHAPTER_EVIDENCE, MAX_OPENINGS, MAX_POLICIES, OPENING_TITLE_MAX } from './types.ts';
 import type { DiceRollView, MemorySettings } from './types.ts';
-import { LEGACY_SUMMARY, SN029_CODEX, SN029_MEDIA_PROMPT, SN029_SYSTEM_PROMPT, SN030_PREV_STORYTELLER, SN030_PREV_SYSTEM, SN035_REMINDER, SN039_MECHANICS_RECORD, SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_CHARACTERS, SN051_MECHANICS, SN051_MECHANICS_TOOLS, SN052_MECHANICS_TOOLS, defaultMemory } from './defaults.ts';
-import { DEFAULTS_VERSION, DEFAULT_MEDIA_MODEL, DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, LEGACY_CONTROL, LEGACY_MEDIA_PROMPT, LEGACY_MEDIA_TURN, LEGACY_NARRATOR, LEGACY_OPENING, LEGACY_REMINDER, SN006_NARRATOR, SN021_REMINDER, SN046_CONTROL, PRE_PACING_ADVANCE, PRE_PACING_CONTROL, PRE_PACING_EXTEND, PRE_PACING_REMINDER, PRE_PACING_STORYTELLER, SN060_CONTROL, SN060_REMINDER, SN060_STORYTELLER, DEV_STORYTELLER, V050_ADVANCE, V050_CONTROL, defaultPlay, validPickerLimit } from './defaults.ts';
+import { LEGACY_SUMMARY, SN029_CODEX, SN029_MEDIA_PROMPT, SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM, V070_SYSTEM, LEGACY_STORYTELLERS, SN035_REMINDER, SN039_MECHANICS_RECORD, SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_CHARACTERS, SN051_MECHANICS, SN051_MECHANICS_TOOLS, SN052_MECHANICS_TOOLS, defaultMemory } from './defaults.ts';
+import { DEFAULTS_VERSION, DEFAULT_MEDIA_MODEL, DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, LEGACY_CONTROL, LEGACY_MEDIA_PROMPT, LEGACY_MEDIA_TURN, LEGACY_OPENING, LEGACY_REMINDER, SN021_REMINDER, SN046_CONTROL, PRE_PACING_ADVANCE, PRE_PACING_CONTROL, PRE_PACING_EXTEND, PRE_PACING_REMINDER, SN060_CONTROL, SN060_REMINDER, V050_ADVANCE, V050_CONTROL, defaultPlay, validPickerLimit } from './defaults.ts';
 import { SCENERIES, TIMES } from './scene.ts';
 import { newId } from './ids.ts';
 import { GALLERY_LABEL_MAX, MAX_BACKGROUNDS, MAX_CAST, MAX_FOREGROUNDS, defaultRpg, emptySheet, slugify } from './factory.ts';
@@ -114,14 +114,14 @@ function parsePrompts(v: unknown, version: number): Prompts {
   const out = {} as Prompts;
   for (const k of Object.keys(DEFAULT_PROMPTS) as (keyof Prompts)[]) out[k] = txt(r[k], DEFAULT_PROMPTS[k]);
   if (version < 2) out.context = migrateContext(out.context);
-  out.narrator = upgradeLegacy(out.narrator, [LEGACY_NARRATOR, SN006_NARRATOR, SN030_PREV_STORYTELLER, PRE_PACING_STORYTELLER, SN060_STORYTELLER, DEV_STORYTELLER], DEFAULT_PROMPTS.narrator);
+  out.narrator = upgradeLegacy(out.narrator, LEGACY_STORYTELLERS, DEFAULT_PROMPTS.narrator);
   out.summary = upgradeLegacy(out.summary, LEGACY_SUMMARY, DEFAULT_PROMPTS.summary);
   out.reminder = upgradeLegacy(out.reminder, [LEGACY_REMINDER, SN021_REMINDER, SN035_REMINDER, PRE_PACING_REMINDER, SN060_REMINDER], DEFAULT_PROMPTS.reminder);
   out.opening = upgradeLegacy(out.opening, LEGACY_OPENING, DEFAULT_PROMPTS.opening);
   out.control = upgradeLegacy(out.control, [LEGACY_CONTROL, SN046_CONTROL, PRE_PACING_CONTROL, SN060_CONTROL, V050_CONTROL], DEFAULT_PROMPTS.control);
   out.advance = upgradeLegacy(out.advance, [PRE_PACING_ADVANCE, V050_ADVANCE], DEFAULT_PROMPTS.advance);
   out.continue = upgradeLegacy(out.continue, PRE_PACING_EXTEND, DEFAULT_PROMPTS.continue);
-  out.system = upgradeLegacy(out.system, [SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM], DEFAULT_PROMPTS.system);
+  out.system = upgradeLegacy(out.system, [SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM, V070_SYSTEM], DEFAULT_PROMPTS.system);
   out.codex = upgradeLegacy(out.codex, SN029_CODEX, DEFAULT_PROMPTS.codex);
   out.mechanicsTools = upgradeLegacy(out.mechanicsTools, [SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_MECHANICS_TOOLS, SN052_MECHANICS_TOOLS], DEFAULT_PROMPTS.mechanicsTools);
   out.mechanics = upgradeLegacy(out.mechanics, SN051_MECHANICS, DEFAULT_PROMPTS.mechanics);
@@ -885,6 +885,12 @@ function normalizeStory(raw: unknown, version: number): Story | null {
   }
 }
 
+function parsePolicy(v: unknown): AppGlobalPolicy | undefined {
+  const r = rec(v);
+  const updatedAt = nnum(r?.updatedAt);
+  return r && typeof r.text === 'string' && r.text.trim() && updatedAt !== null ? { text: r.text, updatedAt } : undefined;
+}
+
 function readStory(raw: unknown, version: number): Story | null {
   const r = rec(raw);
   if (!r) return null;
@@ -901,6 +907,8 @@ function readStory(raw: unknown, version: number): Story | null {
   const turns = parseTurns(r.turns, customTools);
   if (mintedIds) remapTurnMechanics(turns, mintedIds);
   const openings = parseOpenings(r.openings, cast);
+  // Only the app's own saved stories may carry a policy: an imported file could otherwise bring hidden instructions.
+  const policy = keepIds ? parsePolicy(r.app_global_policy) : undefined;
   const telemetry = parseTelemetrySettings(r.telemetry);
   const telemetryLog = parseTelemetryLog(r.telemetryLog);
   const createdAt = nnum(r.createdAt) ?? now;
@@ -911,6 +919,7 @@ function readStory(raw: unknown, version: number): Story | null {
     engine,
     premise: txt(r.premise),
     prompts: parsePrompts(r.prompts, version),
+    ...(policy ? { app_global_policy: policy } : {}),
     scene,
     cast,
     turns,

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createApp } from '../server/app.ts';
 import { selectSwipe } from '../src/core/actions.ts';
-import { readExtraPrompt, setExtraPrompt, syncExtraPrompt } from '../src/core/extraPrompt.ts';
+import { policyPreset } from '../src/core/appPolicy.ts';
 import { MAX_CAST, newCharacter } from '../src/core/factory.ts';
 import { openingTurn } from '../src/core/openings.ts';
 import { applyProtagonist, protagonistPreset, type ProtagonistProfile } from '../src/core/protagonist.ts';
@@ -88,8 +88,8 @@ it('syncs only a separate password-sealed record, unlocks on a second device, ro
   await protagonistPreset.set(profile, pw);
   await expect(protagonistPreset.set(profile, pw)).rejects.toThrow(/already exists/);
   await expect(protagonistPreset.read('synthetic-wrong-password')).rejects.toThrow();
-  await setExtraPrompt('Different protected prompt', promptPw);
-  expect(await syncExtraPrompt()).toMatchObject({ ok: true }); expect(await protagonistPreset.sync()).toMatchObject({ ok: true });
+  await policyPreset.set('Different protected prompt', promptPw);
+  expect(await policyPreset.sync()).toMatchObject({ ok: true }); expect(await protagonistPreset.sync()).toMatchObject({ ok: true });
   const one = await remote(); expect(one.envelope).toBeTruthy();
   expect(JSON.parse(one.envelope!)).toMatchObject({ version: 2, story: { id: 'saved-protagonist', title: 'Saved protagonist' }, media: [], wraps: [{ kind: 'password' }] });
   for (const text of [...kv.values(), ...sent, one.envelope!, await readFile(join(dir, 'saved-protagonist', 'current.json'), 'utf8')]) {
@@ -115,6 +115,6 @@ it('syncs only a separate password-sealed record, unlocks on a second device, ro
   protagonistPreset.remove(); expect(await protagonistPreset.sync()).toMatchObject({ ok: true });
   expect(await remote()).toMatchObject({ envelope: null, deletedAt: expect.any(Number) });
   expect(await readdir(join(dir, 'saved-protagonist'))).toEqual(['deleted.json']);
-  expect(await readExtraPrompt(promptPw)).toBe('Different protected prompt'); expect(applied.cast.find(c => c.isPlayer)).toMatchObject(profile);
+  expect(await policyPreset.read(promptPw)).toBe('Different protected prompt'); expect(applied.cast.find(c => c.isPlayer)).toMatchObject(profile);
   kv = secondDevice; expect(await protagonistPreset.sync()).toMatchObject({ ok: true }); expect(protagonistPreset.status().set).toBe(false);
 }, 60_000);

@@ -8,6 +8,7 @@ import { validateEndpoint } from '../core/endpoint.ts';
 import { normalizeUsage } from '../core/usage.ts';
 import type { RunRequest } from '../core/runTurn.ts';
 import { levelToSlider, sliderToLevel, summarizeTelemetry, TELEMETRY_META, telemetryOf, telemetryToJsonl, telemetryToMarkdown } from '../core/telemetryLog.ts';
+import { hidePolicy } from '../core/appPolicy.ts';
 import { deleteStoryTelemetry, telemetryLogUrl } from '../api.ts';
 import { hasModelRequests } from './stats.ts';
 import { Field } from './common.tsx';
@@ -276,6 +277,8 @@ function TelemetrySection({ story, update }: { story: Story; update?: (f: (s: St
 export function InspectorPanel({ story, update, settings, hasKey, draft, playerRolls, lastSent, prevBody, session }: { story: Story; update?: (f: (s: Story) => Story) => void; settings: Settings; hasKey: boolean; draft: string; playerRolls?: readonly DiceResult[]; lastSent: LastSent | null; prevBody: ChatBody | null; session: SessionSpend }) {
   const ep = validateEndpoint(settings.baseUrl);
   const built = buildRequest(story, settings, draft.trim() || '(your next director input)', { playerRolls });
+  // What is shown, never what is sent: the app global policy appears as a placeholder.
+  const shown = built.ok ? hidePolicy(built.body, story.app_global_policy?.text) : null;
   const [picked, setPicked] = useState('');
   const latest = story.turns.at(-1);
   const saved = story.turns.find((t) => t.id === picked) ?? latest;
@@ -288,15 +291,15 @@ export function InspectorPanel({ story, update, settings, hasKey, draft, playerR
         {!built.ok && <p className="warn">Cannot build a request yet: {built.reason}</p>}
         <p className="mono small">POST {ep.ok ? `${ep.url}/chat/completions` : '(invalid endpoint)'}</p>
         <p className="mono small">Authorization: {hasKey ? '****** (key set, hidden)' : '(none, no key set)'}</p>
-        {built.ok && (
+        {built.ok && shown && (
           <>
             <div className="kv small">
               <span>Prefix hash</span><code>{prefixHash(built.body)}</code>
               <span>Size</span><span>≈ {estimateTokens(JSON.stringify(built.body)).toLocaleString()} tokens (estimate)</span>
               <span>Changed vs last sent</span><span>{prevBody ? firstDiff(prevBody, built.body) : 'nothing sent yet in this session'}</span>
             </div>
-            <Messages body={built.body} />
-            <details><summary>Full JSON body</summary><pre>{JSON.stringify(built.body, null, 2)}</pre></details>
+            <Messages body={shown} />
+            <details><summary>Full JSON body</summary><pre>{JSON.stringify(shown, null, 2)}</pre></details>
           </>
         )}
       </section>

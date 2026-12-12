@@ -8,6 +8,7 @@ import type { PutResponse } from '../api.ts';
 import { newId } from './ids.ts';
 import { collectMediaRefs, hydrateStory, LIBRARY_KEY, parseStory, parseSyncedStory, storyMedia, type MediaExport, type StorageLike } from './storage.ts';
 import type { Story } from './types.ts';
+import { carryPolicy } from './appPolicy.ts';
 import { fromBase64, sniffImage } from './media.ts';
 import {
   convertWithKey, createVault, generateRecoveryKey, openMediaBlob, openVaultWithKey, rekeyMedia, sealMediaBlob, unlockVault, updateVault,
@@ -1251,7 +1252,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
         const copy = parseStory(JSON.parse(JSON.stringify(o.story)));
         if (!copy) return fail('invalid-input', 'That story cannot be duplicated.');
         const stamp = now();
-        const story: Story = { ...copy, title: title.trim().slice(0, 200) || `${o.story.title} (copy)`, createdAt: stamp, updatedAt: stamp };
+        const story: Story = { ...carryPolicy(copy, o.story), title: title.trim().slice(0, 200) || `${o.story.title} (copy)`, createdAt: stamp, updatedAt: stamp };
         const refs = collectMediaRefs(story);
         const media = [...o.media.values()].filter((m) => refs.has(m.id)).map((m) => ({ ...m, bytes: m.bytes.slice() }));
         const sealed = await sealNew(story, media, password, recovery, 'native', []);
@@ -1667,7 +1668,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
           const copy = parseStory(JSON.parse(JSON.stringify(read.value.story)));
           if (!copy) { zero(read.value.media); return fail('invalid-input', 'That copy cannot be kept.'); }
           const stamp = now();
-          const story: Story = { ...copy, title: `${copy.title} (conflict copy)`.slice(0, 200), createdAt: stamp, updatedAt: stamp };
+          const story: Story = { ...carryPolicy(copy, read.value.story), title: `${copy.title} (conflict copy)`.slice(0, 200), createdAt: stamp, updatedAt: stamp };
           const refs = collectMediaRefs(story);
           const media = read.value.media.filter((x) => refs.has(x.id));
           const sealed = await sealNew(story, media, password!, false, 'native', []);
@@ -1887,7 +1888,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
     if (separate) {
       const copy = parseStory(JSON.parse(JSON.stringify(src)));
       if (!copy) return { id: c.id, title: src.title, ok: false, verified: false, message: 'That readable copy cannot be protected.', readable: readableFor(c.id) };
-      story = { ...copy, title: `${src.title} (other copy)`.slice(0, 200), createdAt: src.createdAt, updatedAt: Math.max(now(), src.updatedAt) };
+      story = { ...carryPolicy(copy, src), title: `${src.title} (other copy)`.slice(0, 200), createdAt: src.createdAt, updatedAt: Math.max(now(), src.updatedAt) };
     }
     const out = (okFlag: boolean, verified: boolean, message: string): MigrationOutcome =>
       ({ id: story.id, title: story.title, ok: okFlag, verified, message, readable: readableFor(okFlag ? story.id : c.id) });

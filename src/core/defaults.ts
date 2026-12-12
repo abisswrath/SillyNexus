@@ -6,6 +6,12 @@ import { AUTHORIZED_MODES_PROMPT, AUTHORIZED_PERSONA_PROMPT } from './authorized
 /** Authorized persona/instructions text: first in every story's system message. */
 export const SYSTEM_PROMPT = AUTHORIZED_PERSONA_PROMPT;
 export const FULL_STORYTELLER_PROMPT = AUTHORIZED_MODES_PROMPT;
+/** The system prompt up to 0.7.0, before the OOC, Markdown and mode-tag contradictions were fixed. */
+export const V070_SYSTEM = SYSTEM_PROMPT
+  .replace("1. **Instruction**: What is the user's latest message asking for this turn? What do", '1. **Mode & Instruction**: What mode is set? What do')
+  .replace('not story related, except an OOC answer, which is not a scene.', 'not story related.')
+  .replace('- NO Markdown, with one exception: the `> ` blockquotes of System notices, when the narrative preferences call for them\n', '')
+  .replace('no Markdown except System notices, no XML tags', 'no markdown, no XML tags');
 /** An independent writing-modes preset. The full authorized preset remains available unchanged. */
 export const PRE_PACING_STORYTELLER = `## Writing modes
 Normal or Improvise: bring the user's action, dialogue or scene direction onto the page. Grow a short idea into a scene without inventing decisions the protagonist control setting reserves for the user.
@@ -284,6 +290,10 @@ export const LEGACY_NARRATOR = [
   'Write two to four paragraphs.',
 ].join('\n');
 
+/** Every earlier default storyteller prompt. */
+export const LEGACY_STORYTELLERS: readonly string[] = [LEGACY_NARRATOR, SN006_NARRATOR, SN030_PREV_STORYTELLER, PRE_PACING_STORYTELLER, SN060_STORYTELLER, DEV_STORYTELLER];
+export const KNOWN_STORYTELLERS: readonly string[] = [STORYTELLER_PROMPT, ...LEGACY_STORYTELLERS];
+
 /** The per-character picker prompt (SN-005 to SN-011). Exact copies are upgraded to the flat-gallery default. */
 export const LEGACY_MEDIA_PROMPT = [
   'Choose visual layers for the latest complete story passage. This is a presentation task, not a game-state update.',
@@ -451,3 +461,6 @@ export const DEFAULT_SETTINGS: Settings = {
   motion: 'system',
   includeUsage: true,
 };
+
+/** The longest app global policy that can be saved or sent. Longer text is refused, never cut. */
+export const POLICY_MAX_CHARS = 20_000;

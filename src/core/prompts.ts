@@ -1,5 +1,5 @@
 import type { ChatBody, ChatMessage, Character, PlaySettings, CodexBaseEntry, CodexEntry, DiceResult, ProfileBase, Settings, Story, Turn } from './types.ts';
-import { PARAGRAPH_BOUNDS, paragraphRange, defaultPlay } from './defaults.ts';
+import { PARAGRAPH_BOUNDS, POLICY_MAX_CHARS, paragraphRange, defaultPlay } from './defaults.ts';
 import { parseNarration } from './markdown.ts';
 import { reasoningParameters } from './reasoning.ts';
 import { providerParameter } from './providers.ts';
@@ -136,7 +136,7 @@ Story language: write all narration, dialogue, System notices and OOC answers in
 
 /**
  * The cached prefix, in layers: System prompt (universal principles), Storyteller prompt (style), narrative
- * preferences, story context, current character profiles, pinned reference, chapter memory. Editing a profile
+ * preferences, story context, current character profiles, pinned reference, chapter memory, app global policy. Editing a profile
  * deliberately changes this prefix: sending an old profile alongside a correction is worse than a cache miss.
  * Continue turns keep this prefix byte-identical so prompt caching never invalidates on Continue.
  */
@@ -160,6 +160,8 @@ export function buildSystem(story: Story): string {
     const chapters = story.chapters.map((c, i) => `### Chapter ${i + 1}: ${c.title}\n${chapterAccount(c, mechanicsOn(story))}`).join('\n\n');
     parts.push(render(story.prompts.memory, { chapters }).trim());
   }
+  // Always last and exactly as written: no template variables, no wrapper. Nothing may be added after it.
+  parts.push(story.app_global_policy?.text.trim() ?? '');
   return parts.filter(Boolean).join('\n\n');
 }
 
@@ -222,6 +224,10 @@ export function buildRequest(story: Story, settings: Settings, input: string | n
   if (!model) return { ok: false, reason: 'Set a model ID in Settings first.' };
   if (!story.prompts.turn.includes('{{input}}')) {
     return { ok: false, reason: 'The turn template must contain {{input}}.' };
+  }
+  // A hard stop, never a cut: part of a policy could mean something else than the whole.
+  if ((story.app_global_policy?.text.length ?? 0) > POLICY_MAX_CHARS) {
+    return { ok: false, reason: 'This story\'s app global policy is too long to send. Shorten it under Writing resources, or detach it in Story settings.' };
   }
   const autonomous = options.advance !== undefined;
   if (autonomous && !options.advance?.trim()) return { ok: false, reason: 'Set a Continue request in Custom prompts before using Continue.' };

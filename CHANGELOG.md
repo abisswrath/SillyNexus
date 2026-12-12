@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **App global policy.** One text of your own, encrypted with its own password, that you can attach to any story: when you create or import it, or later in its settings. It is sent exactly as written, at the end of the system message. Stories without it send nothing extra. It replaces the **Extra storyteller prompt**; text saved there opens with the same password.
+- **Edits reach your stories.** A story with the policy takes your changes the next time you play it with the policy unlocked, and keeps playing with the version it has otherwise. The inspector and the logs show only its length, and readable exports leave it out.
+- **Clearer system prompt.** It no longer asks about a mode tag that does not exist, allows OOC answers where it forbade anything outside the story, and allows the `>` blockquotes of System notices where it forbade all Markdown. Stories with the unedited earlier prompt get the new one; edited prompts stay as they are.
+
 ## 0.8.1 — sync, vault, mechanics, Story Architect & UI hardening
 
 - **Server & multi-device sync hardening:** separated passwordless sync access from host admin controls (`/api/remote`, `/api/server-key`, `/api/update` require direct localhost when no server passphrase is set), added IPv6 `[::1]` Host/Origin support, checked `unserveOnTailnet` failures before clearing Tailscale config, added case-insensitive plain-story locks, `409` delete-tombstone anti-resurrection guards, total media quotas, symlink rejection, and a 10-minute GC grace window + strict `mediaIndex` validation for the Character Library.

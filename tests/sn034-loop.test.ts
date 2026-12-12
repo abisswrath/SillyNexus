@@ -11,7 +11,7 @@ import { createApp } from '../server/app.ts';
 import { makeLabTransport, runLab } from '../scripts/lab.ts';
 import { applyPlayerSheetEdit, continueLast, deleteFrom, retryFrom, retryLast, selectSwipe, setCastPresence, swipeUnavailableReason } from '../src/core/actions.ts';
 import { freezeChapters, packageBlocks, planBlocks } from '../src/core/chapters.ts';
-import { defaultMemory, DEFAULT_SETTINGS, FULL_STORYTELLER_PROMPT, RESERVED_TURNS, SN035_REMINDER, SN046_CONTROL, SN051_CHARACTERS } from '../src/core/defaults.ts';
+import { defaultMemory, DEFAULT_SETTINGS, FULL_STORYTELLER_PROMPT, RESERVED_TURNS, SN035_REMINDER, SN046_CONTROL, SN051_CHARACTERS, V070_SYSTEM } from '../src/core/defaults.ts';
 import { OPENROUTER_BASE_URL } from '../src/core/endpoint.ts';
 import { authoredOpening } from '../src/core/factory.ts';
 import { createSheet, defaultMechanics, renderRecord, rollDice, setStatus } from '../src/core/mechanics/index.ts';
@@ -71,7 +71,7 @@ function reopen(s: Story) {
 describe('mechanics request boundary', () => {
   it('preserves the original 2c13b67 body for the original prompt text, and keeps mechanics-off identical for the new prose defaults', () => {
     const story = createSampleStory(), config = { ...DEFAULT_SETTINGS, model: 'narrator', provider: undefined, reasoning: undefined };
-    const original = { ...story, prompts: { ...story.prompts, narrator: FULL_STORYTELLER_PROMPT, reminder: SN035_REMINDER,
+    const original = { ...story, prompts: { ...story.prompts, system: V070_SYSTEM, narrator: FULL_STORYTELLER_PROMPT, reminder: SN035_REMINDER,
       control: SN046_CONTROL.replace('{{responseLength}}', 'Use a few readable paragraphs, usually three to five, with enough detail to enact the current beat.'),
       characters: SN051_CHARACTERS } };
     const oldBytes = JSON.stringify(bodyOf(original, 'Light the beacon.', config));

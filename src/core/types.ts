@@ -869,12 +869,20 @@ export interface TelemetryEntry {
   narration?: string;
 }
 
+/** A story's copy of the app global policy; `updatedAt` is the saved version it came from. */
+export interface AppGlobalPolicy {
+  text: string;
+  updatedAt: number;
+}
+
 export interface Story {
   id: string;
   title: string;
   engine: Engine;
   premise: string;
   prompts: Prompts;
+  /** Optional. Sent verbatim as the last text of the system message. Left out of readable exports and never accepted from imports. */
+  app_global_policy?: AppGlobalPolicy;
   scene: Scene;
   cast: Character[];
   turns: Turn[];

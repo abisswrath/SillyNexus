@@ -8,8 +8,8 @@ import { join } from 'node:path';
 import { createApp } from '../server/app.ts';
 import { createVault } from '../src/core/vaultCrypto.ts';
 import { serializeEnvelope } from '../src/core/vaultEnvelope.ts';
-import { applyExtraPrompt, decideSync } from '../src/core/extraPrompt.ts';
-import type { LocalExtra, ServerExtra } from '../src/core/extraPrompt.ts';
+import { decideSync } from '../src/core/protectedPreset.ts';
+import type { LocalPreset as LocalExtra, ServerPreset as ServerExtra } from '../src/core/protectedPreset.ts';
 
 const PW = 'correct horse battery staple';
 const MARKER = 'EXTRA-MARKER-4c2e77';
@@ -112,16 +112,6 @@ describe('extra prompt server route', () => {
       expect(((await (await c.get()).json()) as { envelope: unknown }).envelope).toBeNull();
     });
   }, 30_000);
-});
-
-describe('applyExtraPrompt', () => {
-  const story = { prompts: { narrator: 'Base narrator.  \n' } };
-  it('appends the text as one field', () => {
-    expect(applyExtraPrompt(story, '  ' + MARKER + '  ').prompts.narrator).toBe('Base narrator.\n\n' + MARKER);
-  });
-  it('leaves the story unchanged when empty', () => {
-    expect(applyExtraPrompt(story, '   ')).toBe(story);
-  });
 });
 
 describe('decideSync', () => {

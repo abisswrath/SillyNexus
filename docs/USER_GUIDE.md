@@ -35,7 +35,7 @@ The library is the home screen. Each story is a book cover.
 - **New story** creates a story from a title, a premise, a play style and an optional opening.
 - **Import a story…** (or drag a `.zip`, `.json` or character card `.png` onto the page) adds a story package or a SillyTavern character card.
 - Click a cover, or **Unlock**, to open a story. **More** holds **Export**, **Duplicate**, password options and **Delete…**.
-- **Writing resources** hold optional tools: **Extra storyteller prompt**, **Saved protagonist** and **Write a story with another AI**.
+- **Writing resources** hold optional tools: **App global policy**, **Saved protagonist** and **Write a story with another AI**.
 - **Test lab** (at the bottom) is a separate shelf of password-less stories for experiments. See [Test lab](#test-lab).
 
 ## Your first story
@@ -174,10 +174,14 @@ Pinned codex entries and cast notes are the best place for facts the narrator mu
 
 In the library, open **Writing resources → Write a story with another AI**. It offers the **Authoring guide**, the **JSON schema**, an **Example story** and an **Example package**. Give the guide to any capable AI chat together with your idea or an existing character card, ask it for a `story.json`, then zip it with your images and import it.
 
-## Saved protagonist and extra storyteller prompt
+## Saved protagonist and app global policy
 
 - **Saved protagonist:** keep one character profile (name, role, appearance, personality, notes) behind its own password. When you create or import a story, choose **Use my saved protagonist** to make it that story's player character.
-- **Extra storyteller prompt:** one extra block of text, encrypted with its own password, that you can add to the storyteller prompt of any story (for example, your personal style preferences).
+- **App global policy:** one text of your own, encrypted with its own password, that you can attach to any story. It is sent exactly as you write it, at the very end of the system message. Stories without it send nothing extra. It replaces the earlier *Extra storyteller prompt*; text saved there is still available with the same password.
+  - **Attach it** with **Attach my app global policy** when you create or import a story, or under **Settings → App global policy** in an existing one. The same place detaches it.
+  - **Edits** reach an attached story when you open it with the policy unlocked. Otherwise the story keeps playing with the version it has and offers the update.
+  - **Where it is stored:** each story keeps its own copy, protected like the rest of that story. A story with **No password** keeps it readable, on your devices and on your SillyNexus server, and the app says so before you attach it. Readable exports leave it out; an encrypted export contains it, sealed with the story's password.
+  - The limit is 20,000 characters. A longer text is refused, never cut. The inspector and the logs show only its length.
 
 ## Test lab
 
