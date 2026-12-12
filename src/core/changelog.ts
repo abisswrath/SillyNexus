@@ -27,11 +27,54 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.9.0',
+    headline: 'App global policy and your own reply length',
+    summary:
+      'One encrypted text of your own that any story can carry, two new ways to choose how long replies are, and a system prompt without its three contradictions.',
+    status: 'current',
+    highlights: [
+      'App global policy: write it once, attach it to any story, new or existing',
+      'Sent exactly as written at the very end of the system message',
+      'AI decides: the model fits each reply to the moment',
+      'Own range: type the paragraphs you want, such as 3-6 or 2-8',
+    ],
+    items: [
+      {
+        category: 'feature',
+        title: 'App global policy',
+        detail:
+          'One text of your own, encrypted with its own password in Library → Writing resources. Attach it when you create or import a story, or later in its settings. It replaces the Extra storyteller prompt; text saved there opens with the same password. Stories without it send nothing extra. In a story without a password the attached copy is readable, and the app says so first.',
+        tags: ['Prompts', 'Encryption'],
+      },
+      {
+        category: 'improvement',
+        title: 'Policy edits reach your stories',
+        detail:
+          'A story with the policy takes your changes the next time you play it with the policy unlocked, and keeps playing with the version it has otherwise. The inspector and the logs show only its length, and readable exports leave it out.',
+        tags: ['Prompts'],
+      },
+      {
+        category: 'feature',
+        title: 'AI decides and Own range for narration length',
+        detail:
+          'AI decides lets the model fit each reply to what is happening. Own range takes the paragraphs you type, such as 3-6, 2-8 or a single number. Both are available wherever a play style is chosen, and story packages accept them.',
+        tags: ['Play Style'],
+      },
+      {
+        category: 'fix',
+        title: 'Clearer system prompt',
+        detail:
+          'It no longer asks about a mode tag that does not exist, allows OOC answers where it forbade anything outside the story, and allows the blockquotes of System notices where it forbade all Markdown. Stories with the unedited earlier prompt get the new one; edited prompts stay as they are.',
+        tags: ['Prompts'],
+      },
+    ],
+  },
+  {
     version: '0.8.1',
     headline: 'Sync, vault, mechanics, Story Architect & UI hardening',
     summary:
       'Comprehensive audit and end-to-end verification pass hardening passwordless server sync, encrypted ↔ passwordless migrations, Custom Functions persistence, Story Architect batch schemas, nested modal handling, and everyday UX details.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Direct-local admin separation on passwordless servers + delete-tombstone 409 anti-resurrection',
       'Verified media completeness before Encrypted ↔ Passwordless migration & Master Vault conflict backups',

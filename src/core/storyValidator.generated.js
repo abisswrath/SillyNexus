@@ -7,9 +7,10 @@ var schema32 = { "type": "object", "additionalProperties": false, "required": ["
 var schema35 = { "type": "object", "additionalProperties": false, "properties": { "system": { "type": "string", "maxLength": 2e4 }, "narrator": { "type": "string", "maxLength": 2e4 }, "avoid": { "type": "string", "maxLength": 2e4 }, "context": { "type": "string", "maxLength": 2e4 }, "turn": { "type": "string", "maxLength": 2e4 }, "opening": { "type": "string", "maxLength": 2e4 }, "codex": { "type": "string", "maxLength": 2e4 }, "memory": { "type": "string", "maxLength": 2e4 }, "state": { "type": "string", "maxLength": 2e4 }, "summary": { "type": "string", "maxLength": 2e4 }, "summaryHigh": { "type": "string", "maxLength": 2e4 }, "summaryDetailed": { "type": "string", "maxLength": 2e4 }, "control": { "type": "string", "maxLength": 2e4 }, "reminder": { "type": "string", "maxLength": 2e4 }, "characters": { "type": "string", "maxLength": 2e4 }, "advance": { "type": "string", "maxLength": 2e4 }, "continue": { "type": "string", "maxLength": 2e4 }, "retry": { "type": "string", "maxLength": 2e4 } } };
 var schema40 = { "type": "object", "additionalProperties": false, "required": ["narration"], "properties": { "kind": { "enum": ["opening", "action"] }, "input": { "type": "string", "maxLength": 2e4 }, "narration": { "type": "string", "minLength": 1, "maxLength": 1e5, "pattern": "\\S" } } };
 var schema41 = { "type": "object", "additionalProperties": false, "required": ["title"], "properties": { "slug": { "type": "string", "maxLength": 60 }, "title": { "type": "string", "maxLength": 200, "pattern": "\\S" }, "description": { "type": "string", "maxLength": 300 }, "content": { "type": "string", "maxLength": 2e4 }, "category": { "enum": ["lore", "character", "location", "faction", "item", "event", "rule", "record", "quest", "creature", "ability"] }, "writable": { "type": "boolean" }, "origin": { "enum": ["author", "ai"] }, "pinned": { "type": "boolean" }, "revealed": { "type": "boolean" }, "keywords": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 60, "pattern": "\\S" } } } };
-var schema42 = { "type": "object", "additionalProperties": false, "properties": { "model": { "type": "string", "maxLength": 200 }, "temperature": { "type": "string", "maxLength": 10 }, "maxTokens": { "type": "string", "maxLength": 10 }, "perspective": { "enum": ["first", "second", "third"] }, "protagonistControl": { "enum": ["directed", "free", "player", "own"] }, "tense": { "enum": ["present", "past"] }, "language": { "type": "string", "maxLength": 60 }, "responseLength": { "enum": ["short", "medium", "long"] }, "streaming": { "type": "boolean" }, "media": { "type": "object", "additionalProperties": false, "properties": { "enabled": { "type": "boolean" }, "model": { "type": "string", "maxLength": 200 }, "prompt": { "type": "string", "maxLength": 2e4 }, "turnTemplate": { "type": "string", "maxLength": 1e4 } } } } };
+var schema42 = { "type": "object", "additionalProperties": false, "properties": { "model": { "type": "string", "maxLength": 200 }, "temperature": { "type": "string", "maxLength": 10 }, "maxTokens": { "type": "string", "maxLength": 10 }, "perspective": { "enum": ["first", "second", "third"] }, "protagonistControl": { "enum": ["directed", "free", "player", "own"] }, "tense": { "enum": ["present", "past"] }, "language": { "type": "string", "maxLength": 60 }, "responseLength": { "type": "string", "pattern": "^(auto|short|medium|long|[1-9][0-9]?-[1-9][0-9]?)$" }, "streaming": { "type": "boolean" }, "media": { "type": "object", "additionalProperties": false, "properties": { "enabled": { "type": "boolean" }, "model": { "type": "string", "maxLength": 200 }, "prompt": { "type": "string", "maxLength": 2e4 }, "turnTemplate": { "type": "string", "maxLength": 1e4 } } } } };
 var func1 = Object.prototype.hasOwnProperty;
 var pattern4 = new RegExp("\\S", "u");
+var pattern15 = new RegExp("^(auto|short|medium|long|[1-9][0-9]?-[1-9][0-9]?)$", "u");
 function validate22(data, { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {}) {
   let vErrors = null;
   let errors = 0;
@@ -2222,23 +2223,33 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
         }
         if (data49.responseLength !== void 0) {
           let data57 = data49.responseLength;
-          if (!(data57 === "short" || data57 === "medium" || data57 === "long")) {
-            const err117 = { instancePath: instancePath + "/play/responseLength", schemaPath: "#/definitions/play/properties/responseLength/enum", keyword: "enum", params: { allowedValues: schema42.properties.responseLength.enum }, message: "must be equal to one of the allowed values" };
+          if (typeof data57 === "string") {
+            if (!pattern15.test(data57)) {
+              const err117 = { instancePath: instancePath + "/play/responseLength", schemaPath: "#/definitions/play/properties/responseLength/pattern", keyword: "pattern", params: { pattern: "^(auto|short|medium|long|[1-9][0-9]?-[1-9][0-9]?)$" }, message: 'must match pattern "^(auto|short|medium|long|[1-9][0-9]?-[1-9][0-9]?)$"' };
+              if (vErrors === null) {
+                vErrors = [err117];
+              } else {
+                vErrors.push(err117);
+              }
+              errors++;
+            }
+          } else {
+            const err118 = { instancePath: instancePath + "/play/responseLength", schemaPath: "#/definitions/play/properties/responseLength/type", keyword: "type", params: { type: "string" }, message: "must be string" };
             if (vErrors === null) {
-              vErrors = [err117];
+              vErrors = [err118];
             } else {
-              vErrors.push(err117);
+              vErrors.push(err118);
             }
             errors++;
           }
         }
         if (data49.streaming !== void 0) {
           if (typeof data49.streaming !== "boolean") {
-            const err118 = { instancePath: instancePath + "/play/streaming", schemaPath: "#/definitions/play/properties/streaming/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" };
+            const err119 = { instancePath: instancePath + "/play/streaming", schemaPath: "#/definitions/play/properties/streaming/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" };
             if (vErrors === null) {
-              vErrors = [err118];
+              vErrors = [err119];
             } else {
-              vErrors.push(err118);
+              vErrors.push(err119);
             }
             errors++;
           }
@@ -2248,18 +2259,7 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
           if (data59 && typeof data59 == "object" && !Array.isArray(data59)) {
             for (const key6 in data59) {
               if (!(key6 === "enabled" || key6 === "model" || key6 === "prompt" || key6 === "turnTemplate")) {
-                const err119 = { instancePath: instancePath + "/play/media", schemaPath: "#/definitions/play/properties/media/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key6 }, message: "must NOT have additional properties" };
-                if (vErrors === null) {
-                  vErrors = [err119];
-                } else {
-                  vErrors.push(err119);
-                }
-                errors++;
-              }
-            }
-            if (data59.enabled !== void 0) {
-              if (typeof data59.enabled !== "boolean") {
-                const err120 = { instancePath: instancePath + "/play/media/enabled", schemaPath: "#/definitions/play/properties/media/properties/enabled/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" };
+                const err120 = { instancePath: instancePath + "/play/media", schemaPath: "#/definitions/play/properties/media/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key6 }, message: "must NOT have additional properties" };
                 if (vErrors === null) {
                   vErrors = [err120];
                 } else {
@@ -2268,24 +2268,35 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
                 errors++;
               }
             }
+            if (data59.enabled !== void 0) {
+              if (typeof data59.enabled !== "boolean") {
+                const err121 = { instancePath: instancePath + "/play/media/enabled", schemaPath: "#/definitions/play/properties/media/properties/enabled/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" };
+                if (vErrors === null) {
+                  vErrors = [err121];
+                } else {
+                  vErrors.push(err121);
+                }
+                errors++;
+              }
+            }
             if (data59.model !== void 0) {
               let data61 = data59.model;
               if (typeof data61 === "string") {
                 if (data61.length > 200) {
-                  const err121 = { instancePath: instancePath + "/play/media/model", schemaPath: "#/definitions/play/properties/media/properties/model/maxLength", keyword: "maxLength", params: { limit: 200 }, message: "must NOT have more than 200 characters" };
+                  const err122 = { instancePath: instancePath + "/play/media/model", schemaPath: "#/definitions/play/properties/media/properties/model/maxLength", keyword: "maxLength", params: { limit: 200 }, message: "must NOT have more than 200 characters" };
                   if (vErrors === null) {
-                    vErrors = [err121];
+                    vErrors = [err122];
                   } else {
-                    vErrors.push(err121);
+                    vErrors.push(err122);
                   }
                   errors++;
                 }
               } else {
-                const err122 = { instancePath: instancePath + "/play/media/model", schemaPath: "#/definitions/play/properties/media/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                const err123 = { instancePath: instancePath + "/play/media/model", schemaPath: "#/definitions/play/properties/media/properties/model/type", keyword: "type", params: { type: "string" }, message: "must be string" };
                 if (vErrors === null) {
-                  vErrors = [err122];
+                  vErrors = [err123];
                 } else {
-                  vErrors.push(err122);
+                  vErrors.push(err123);
                 }
                 errors++;
               }
@@ -2294,20 +2305,20 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
               let data62 = data59.prompt;
               if (typeof data62 === "string") {
                 if (data62.length > 2e4) {
-                  const err123 = { instancePath: instancePath + "/play/media/prompt", schemaPath: "#/definitions/play/properties/media/properties/prompt/maxLength", keyword: "maxLength", params: { limit: 2e4 }, message: "must NOT have more than 20000 characters" };
+                  const err124 = { instancePath: instancePath + "/play/media/prompt", schemaPath: "#/definitions/play/properties/media/properties/prompt/maxLength", keyword: "maxLength", params: { limit: 2e4 }, message: "must NOT have more than 20000 characters" };
                   if (vErrors === null) {
-                    vErrors = [err123];
+                    vErrors = [err124];
                   } else {
-                    vErrors.push(err123);
+                    vErrors.push(err124);
                   }
                   errors++;
                 }
               } else {
-                const err124 = { instancePath: instancePath + "/play/media/prompt", schemaPath: "#/definitions/play/properties/media/properties/prompt/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                const err125 = { instancePath: instancePath + "/play/media/prompt", schemaPath: "#/definitions/play/properties/media/properties/prompt/type", keyword: "type", params: { type: "string" }, message: "must be string" };
                 if (vErrors === null) {
-                  vErrors = [err124];
+                  vErrors = [err125];
                 } else {
-                  vErrors.push(err124);
+                  vErrors.push(err125);
                 }
                 errors++;
               }
@@ -2316,40 +2327,40 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
               let data63 = data59.turnTemplate;
               if (typeof data63 === "string") {
                 if (data63.length > 1e4) {
-                  const err125 = { instancePath: instancePath + "/play/media/turnTemplate", schemaPath: "#/definitions/play/properties/media/properties/turnTemplate/maxLength", keyword: "maxLength", params: { limit: 1e4 }, message: "must NOT have more than 10000 characters" };
+                  const err126 = { instancePath: instancePath + "/play/media/turnTemplate", schemaPath: "#/definitions/play/properties/media/properties/turnTemplate/maxLength", keyword: "maxLength", params: { limit: 1e4 }, message: "must NOT have more than 10000 characters" };
                   if (vErrors === null) {
-                    vErrors = [err125];
+                    vErrors = [err126];
                   } else {
-                    vErrors.push(err125);
+                    vErrors.push(err126);
                   }
                   errors++;
                 }
               } else {
-                const err126 = { instancePath: instancePath + "/play/media/turnTemplate", schemaPath: "#/definitions/play/properties/media/properties/turnTemplate/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                const err127 = { instancePath: instancePath + "/play/media/turnTemplate", schemaPath: "#/definitions/play/properties/media/properties/turnTemplate/type", keyword: "type", params: { type: "string" }, message: "must be string" };
                 if (vErrors === null) {
-                  vErrors = [err126];
+                  vErrors = [err127];
                 } else {
-                  vErrors.push(err126);
+                  vErrors.push(err127);
                 }
                 errors++;
               }
             }
           } else {
-            const err127 = { instancePath: instancePath + "/play/media", schemaPath: "#/definitions/play/properties/media/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+            const err128 = { instancePath: instancePath + "/play/media", schemaPath: "#/definitions/play/properties/media/type", keyword: "type", params: { type: "object" }, message: "must be object" };
             if (vErrors === null) {
-              vErrors = [err127];
+              vErrors = [err128];
             } else {
-              vErrors.push(err127);
+              vErrors.push(err128);
             }
             errors++;
           }
         }
       } else {
-        const err128 = { instancePath: instancePath + "/play", schemaPath: "#/definitions/play/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        const err129 = { instancePath: instancePath + "/play", schemaPath: "#/definitions/play/type", keyword: "type", params: { type: "object" }, message: "must be object" };
         if (vErrors === null) {
-          vErrors = [err128];
+          vErrors = [err129];
         } else {
-          vErrors.push(err128);
+          vErrors.push(err129);
         }
         errors++;
       }
@@ -2358,16 +2369,7 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
       let data64 = data.cover;
       if (typeof data64 === "string") {
         if (data64.length > 240) {
-          const err129 = { instancePath: instancePath + "/cover", schemaPath: "#/definitions/imagePath/maxLength", keyword: "maxLength", params: { limit: 240 }, message: "must NOT have more than 240 characters" };
-          if (vErrors === null) {
-            vErrors = [err129];
-          } else {
-            vErrors.push(err129);
-          }
-          errors++;
-        }
-        if (data64.length < 1) {
-          const err130 = { instancePath: instancePath + "/cover", schemaPath: "#/definitions/imagePath/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+          const err130 = { instancePath: instancePath + "/cover", schemaPath: "#/definitions/imagePath/maxLength", keyword: "maxLength", params: { limit: 240 }, message: "must NOT have more than 240 characters" };
           if (vErrors === null) {
             vErrors = [err130];
           } else {
@@ -2375,8 +2377,8 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
           }
           errors++;
         }
-        if (!pattern4.test(data64)) {
-          const err131 = { instancePath: instancePath + "/cover", schemaPath: "#/definitions/imagePath/pattern", keyword: "pattern", params: { pattern: "\\S" }, message: 'must match pattern "\\S"' };
+        if (data64.length < 1) {
+          const err131 = { instancePath: instancePath + "/cover", schemaPath: "#/definitions/imagePath/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
           if (vErrors === null) {
             vErrors = [err131];
           } else {
@@ -2384,12 +2386,21 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
           }
           errors++;
         }
+        if (!pattern4.test(data64)) {
+          const err132 = { instancePath: instancePath + "/cover", schemaPath: "#/definitions/imagePath/pattern", keyword: "pattern", params: { pattern: "\\S" }, message: 'must match pattern "\\S"' };
+          if (vErrors === null) {
+            vErrors = [err132];
+          } else {
+            vErrors.push(err132);
+          }
+          errors++;
+        }
       } else {
-        const err132 = { instancePath: instancePath + "/cover", schemaPath: "#/definitions/imagePath/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+        const err133 = { instancePath: instancePath + "/cover", schemaPath: "#/definitions/imagePath/type", keyword: "type", params: { type: "string" }, message: "must be string" };
         if (vErrors === null) {
-          vErrors = [err132];
+          vErrors = [err133];
         } else {
-          vErrors.push(err132);
+          vErrors.push(err133);
         }
         errors++;
       }
@@ -2398,20 +2409,20 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
       let data65 = data.coverPrompt;
       if (typeof data65 === "string") {
         if (data65.length > 2e3) {
-          const err133 = { instancePath: instancePath + "/coverPrompt", schemaPath: "#/definitions/prompt/maxLength", keyword: "maxLength", params: { limit: 2e3 }, message: "must NOT have more than 2000 characters" };
+          const err134 = { instancePath: instancePath + "/coverPrompt", schemaPath: "#/definitions/prompt/maxLength", keyword: "maxLength", params: { limit: 2e3 }, message: "must NOT have more than 2000 characters" };
           if (vErrors === null) {
-            vErrors = [err133];
+            vErrors = [err134];
           } else {
-            vErrors.push(err133);
+            vErrors.push(err134);
           }
           errors++;
         }
       } else {
-        const err134 = { instancePath: instancePath + "/coverPrompt", schemaPath: "#/definitions/prompt/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+        const err135 = { instancePath: instancePath + "/coverPrompt", schemaPath: "#/definitions/prompt/type", keyword: "type", params: { type: "string" }, message: "must be string" };
         if (vErrors === null) {
-          vErrors = [err134];
+          vErrors = [err135];
         } else {
-          vErrors.push(err134);
+          vErrors.push(err135);
         }
         errors++;
       }
@@ -2420,11 +2431,11 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
       let data66 = data.backgrounds;
       if (Array.isArray(data66)) {
         if (data66.length > 200) {
-          const err135 = { instancePath: instancePath + "/backgrounds", schemaPath: "#/properties/backgrounds/maxItems", keyword: "maxItems", params: { limit: 200 }, message: "must NOT have more than 200 items" };
+          const err136 = { instancePath: instancePath + "/backgrounds", schemaPath: "#/properties/backgrounds/maxItems", keyword: "maxItems", params: { limit: 200 }, message: "must NOT have more than 200 items" };
           if (vErrors === null) {
-            vErrors = [err135];
+            vErrors = [err136];
           } else {
-            vErrors.push(err135);
+            vErrors.push(err136);
           }
           errors++;
         }
@@ -2436,11 +2447,11 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
           }
         }
       } else {
-        const err136 = { instancePath: instancePath + "/backgrounds", schemaPath: "#/properties/backgrounds/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+        const err137 = { instancePath: instancePath + "/backgrounds", schemaPath: "#/properties/backgrounds/type", keyword: "type", params: { type: "array" }, message: "must be array" };
         if (vErrors === null) {
-          vErrors = [err136];
+          vErrors = [err137];
         } else {
-          vErrors.push(err136);
+          vErrors.push(err137);
         }
         errors++;
       }
@@ -2449,11 +2460,11 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
       let data68 = data.foregrounds;
       if (Array.isArray(data68)) {
         if (data68.length > 200) {
-          const err137 = { instancePath: instancePath + "/foregrounds", schemaPath: "#/properties/foregrounds/maxItems", keyword: "maxItems", params: { limit: 200 }, message: "must NOT have more than 200 items" };
+          const err138 = { instancePath: instancePath + "/foregrounds", schemaPath: "#/properties/foregrounds/maxItems", keyword: "maxItems", params: { limit: 200 }, message: "must NOT have more than 200 items" };
           if (vErrors === null) {
-            vErrors = [err137];
+            vErrors = [err138];
           } else {
-            vErrors.push(err137);
+            vErrors.push(err138);
           }
           errors++;
         }
@@ -2465,21 +2476,21 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
           }
         }
       } else {
-        const err138 = { instancePath: instancePath + "/foregrounds", schemaPath: "#/properties/foregrounds/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+        const err139 = { instancePath: instancePath + "/foregrounds", schemaPath: "#/properties/foregrounds/type", keyword: "type", params: { type: "array" }, message: "must be array" };
         if (vErrors === null) {
-          vErrors = [err138];
+          vErrors = [err139];
         } else {
-          vErrors.push(err138);
+          vErrors.push(err139);
         }
         errors++;
       }
     }
   } else {
-    const err139 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+    const err140 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
     if (vErrors === null) {
-      vErrors = [err139];
+      vErrors = [err140];
     } else {
-      vErrors.push(err139);
+      vErrors.push(err140);
     }
     errors++;
   }

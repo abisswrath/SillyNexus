@@ -1,4 +1,4 @@
-import type { CompressionLevel, MemorySettings, PlaySettings, PresentationSettings, Prompts, ProviderChoice, ReasoningPreference, Settings } from './types.ts';
+import type { CompressionLevel, MemorySettings, PlaySettings, PresentationSettings, Prompts, ResponseLength, ProviderChoice, ReasoningPreference, Settings } from './types.ts';
 import { localKeyApplies, NANOGPT_BASE_URL, validateEndpoint } from './endpoint.ts';
 import { providerChoice } from './providers.ts';
 import { AUTHORIZED_MODES_PROMPT, AUTHORIZED_PERSONA_PROMPT } from './authorizedPrompts.ts';
@@ -6,6 +6,12 @@ import { AUTHORIZED_MODES_PROMPT, AUTHORIZED_PERSONA_PROMPT } from './authorized
 /** Authorized persona/instructions text: first in every story's system message. */
 export const SYSTEM_PROMPT = AUTHORIZED_PERSONA_PROMPT;
 export const FULL_STORYTELLER_PROMPT = AUTHORIZED_MODES_PROMPT;
+/** The system prompt up to 0.7.0, before the OOC, Markdown and mode-tag contradictions were fixed. */
+export const V070_SYSTEM = SYSTEM_PROMPT
+  .replace("1. **Instruction**: What is the user's latest message asking for this turn? What do", '1. **Mode & Instruction**: What mode is set? What do')
+  .replace('not story related, except an OOC answer, which is not a scene.', 'not story related.')
+  .replace('- NO Markdown, with one exception: the `> ` blockquotes of System notices, when the narrative preferences call for them\n', '')
+  .replace('no Markdown except System notices, no XML tags', 'no markdown, no XML tags');
 /** An independent writing-modes preset. The full authorized preset remains available unchanged. */
 export const PRE_PACING_STORYTELLER = `## Writing modes
 Normal or Improvise: bring the user's action, dialogue or scene direction onto the page. Grow a short idea into a scene without inventing decisions the protagonist control setting reserves for the user.
@@ -40,8 +46,31 @@ Give each character a voice of their own. Use a written sound such as "click" on
 /** The development-build storyteller, before the age line it added unasked was removed. Upgraded when untouched. */
 export const DEV_STORYTELLER = STORYTELLER_PROMPT.replace('This is fiction the user chose to write with you. ', 'This is fiction the user chose to write with you. Nothing is off-limits, with one exception: sexual content involves adults only. ');
 
-export const PARAGRAPH_BOUNDS = { short: [1, 2], medium: [3, 5], long: [6, 8] } as const satisfies Record<PlaySettings['responseLength'], readonly [number, number]>;
-export const paragraphRange = (length: PlaySettings['responseLength']) => PARAGRAPH_BOUNDS[length].join('–');
+const PARAGRAPH_PRESETS: Record<string, readonly [number, number] | undefined> = { short: [1, 2], medium: [3, 5], long: [6, 8] };
+export const MAX_PARAGRAPHS = 99;
+/** The first and last paragraph a length asks for, or null for "auto", where the model decides. */
+export function paragraphBounds(length: ResponseLength): readonly [number, number] | null {
+  if (length === 'auto') return null;
+  const [min, max] = PARAGRAPH_PRESETS[length] ?? length.split('-').map(Number);
+  return [min!, max!];
+}
+/** "3–5", "4" for a single number, or empty for "auto". */
+export function paragraphRange(length: ResponseLength): string {
+  const b = paragraphBounds(length);
+  return !b ? '' : b[0] === b[1] ? String(b[0]) : b.join('–');
+}
+/** Reads a saved or typed length ("3-6", "8 – 2", "4"); null when it is not one. */
+export function parseResponseLength(v: unknown): ResponseLength | null {
+  if (typeof v !== 'string') return null;
+  const text = v.trim();
+  if (text === 'auto' || (Object.hasOwn(PARAGRAPH_PRESETS, text))) return text as ResponseLength;
+  const m = /^(\d{1,2})(?:\s*[-–—]\s*(\d{1,2}))?$/.exec(text);
+  if (!m) return null;
+  const a = Number(m[1]), b = Number(m[2] ?? m[1]);
+  return a < 1 || b < 1 ? null : `${Math.min(a, b)}-${Math.max(a, b)}`;
+}
+/** The length sentence of the output reminder. "Auto" and a single paragraph need their own wording instead of a range. */
+export const PARAGRAPH_BUDGET = '{{paragraphRange}} short prose paragraphs for this passage; stop by paragraph {{paragraphMax}}. Count separate dialogue paragraphs too.';
 
 /** Exact SN-006 text is retained only to migrate untouched defaults. */
 export const SN006_NARRATOR = [
@@ -284,6 +313,10 @@ export const LEGACY_NARRATOR = [
   'Write two to four paragraphs.',
 ].join('\n');
 
+/** Every earlier default storyteller prompt. */
+export const LEGACY_STORYTELLERS: readonly string[] = [LEGACY_NARRATOR, SN006_NARRATOR, SN030_PREV_STORYTELLER, PRE_PACING_STORYTELLER, SN060_STORYTELLER, DEV_STORYTELLER];
+export const KNOWN_STORYTELLERS: readonly string[] = [STORYTELLER_PROMPT, ...LEGACY_STORYTELLERS];
+
 /** The per-character picker prompt (SN-005 to SN-011). Exact copies are upgraded to the flat-gallery default. */
 export const LEGACY_MEDIA_PROMPT = [
   'Choose visual layers for the latest complete story passage. This is a presentation task, not a game-state update.',
@@ -451,3 +484,6 @@ export const DEFAULT_SETTINGS: Settings = {
   motion: 'system',
   includeUsage: true,
 };
+
+/** The longest app global policy that can be saved or sent. Longer text is refused, never cut. */
+export const POLICY_MAX_CHARS = 20_000;

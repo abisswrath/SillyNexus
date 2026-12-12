@@ -28,6 +28,8 @@ import { emptySecret } from './VaultDialog.tsx';
 import { initialProtectionMode, ProtectionChoice, protectionReady, type ProtectionMode } from './ProtectionChoice.tsx';
 import { Icon } from './icons.tsx';
 import { StoryArchitectPanel } from './StoryArchitectPanel.tsx';
+import { noPolicy, policyChoiceReady, PolicyOption, type PolicyChoice } from './AppPolicyPanel.tsx';
+import { attachPolicy, resolvePolicy } from '../core/appPolicy.ts';
 import type { ArchitectMediaAddItem, ArchitectSettingsPatch, ArchitectStoryCatalogItem } from '../core/storyArchitect.ts';
 import './StorylineCreator.css';
 
@@ -165,6 +167,7 @@ export function StorylineCreator({
   const [secret, setSecret] = useState({ ...emptySecret });
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [policy, setPolicy] = useState<PolicyChoice>(noPolicy);
 
   useEffect(() => {
     setProtectionMode((prev) => {
@@ -428,11 +431,18 @@ export function StorylineCreator({
       // "Leave blank for always-on": an entry without keywords is pinned, or it would never reach the narrator.
       codex: draft.codex.map((e) => (e.keywords?.length ? e : { ...e, pinned: true })),
     };
-    const story = buildStoryFromStudio(cleanedDraft, {
+    let story = buildStoryFromStudio(cleanedDraft, {
       endpoint: settings.baseUrl,
       mediaPicker: mediaPickerOn && (backgrounds.length > 0 || foregrounds.length > 0),
       media: mediaBundle,
     });
+    if (policy.on) {
+      try { story = attachPolicy(story, await resolvePolicy(policy.password)); }
+      catch (e) {
+        setCreating(false);
+        return setCreateError(e instanceof Error ? e.message : 'The app global policy could not be read.');
+      }
+    }
     const vaultMedia: VaultMediaItem[] = [
       ...(cover ? [{ id: cover.id, type: cover.type, bytes: cover.bytes }] : []),
       ...backgrounds.map((b) => ({ id: b.id, type: b.type, bytes: b.bytes })),
@@ -468,7 +478,7 @@ export function StorylineCreator({
   ];
   const readinessPct = Math.round((readinessChecks.filter((x) => x.done).length / readinessChecks.length) * 100);
   const canCreate = !disabled && !creating && !!draft.title.trim() && !!draft.premise.trim()
-    && protectionReady(protectionMode, masterUnlocked, secret);
+    && protectionReady(protectionMode, masterUnlocked, secret) && policyChoiceReady(policy);
 
   const tabs: { id: CreatorTab; label: string; icon: 'story' | 'scene' | 'users' | 'settings' | 'studio'; complete?: boolean }[] = [
     { id: 'story', label: 'Story', icon: 'story', complete: !!draft.title.trim() && !!draft.premise.trim() },
@@ -1099,6 +1109,7 @@ export function StorylineCreator({
           </div>
 
           <div className="iz-card">
+            <PolicyOption value={policy} onChange={setPolicy} unencrypted={protectionMode === 'local'} disabled={creating} />
             <h3>Storage &amp; Protection</h3>
             <ProtectionChoice
               mode={protectionMode}

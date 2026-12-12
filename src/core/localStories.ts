@@ -16,6 +16,7 @@ import { MAX_MEDIA_BYTES, sniffImage, toBase64 } from './media.ts';
 import { collectMediaRefs, hydrateStory, SAVE_FORMAT, SAVE_VERSION, type MediaExport } from './storage.ts';
 import { newId } from './ids.ts';
 import * as api from '../api.ts';
+import { detachPolicy } from './appPolicy.ts';
 
 const DB_NAME = 'sillynexus-local-stories';
 const DB_VERSION = 1;
@@ -722,7 +723,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       if (!res.ok) return res;
       const { story, media } = res.value;
       const exportedMedia: MediaExport[] = media.map((m) => ({ id: m.id, type: m.type, data: toBase64(m.bytes) }));
-      const doc = { format: SAVE_FORMAT, version: SAVE_VERSION, exportedAt: Date.now(), stories: [story], media: exportedMedia };
+      const doc = { format: SAVE_FORMAT, version: SAVE_VERSION, exportedAt: Date.now(), stories: [detachPolicy(story)], media: exportedMedia };
       const slug = story.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'story';
       return ok({ name: `${slug}.sillynexus.json`, blob: new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }) });
     },

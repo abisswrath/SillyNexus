@@ -422,42 +422,45 @@ for (const [name, viewport] of VIEWPORTS) {
   });
 }
 
-test('desktop: a package import can add the protected extra storyteller prompt', async ({ browser }, info) => {
+test('desktop: a package import can attach the app global policy', async ({ browser }, info) => {
   test.setTimeout(180_000);
   const { context, page, errors } = await newPage(browser, 'desktop', { width: 1440, height: 900 });
   const marker = uniqueMarker('PKGEXTRA');
-  const card = page.getByTestId('extra-prompt-card');
+  const card = page.getByTestId('app-policy-card');
   let extraSet = false;
   try {
     await setup(page, 'package extra');
     await openLibrary(page);
     if (!(await card.evaluate((e) => (e as HTMLDetailsElement).open))) await card.locator('summary').click();
     await card.getByRole('button', { name: /^Set up/ }).click();
-    const setupDialog = page.getByRole('dialog', { name: 'Set up extra storyteller prompt' });
+    const setupDialog = page.getByRole('dialog', { name: 'Set up app global policy' });
     await setupDialog.locator('textarea').fill(`Always mention ${marker}.`);
     await setupDialog.getByLabel('Password', { exact: true }).fill(EXTRA_PW);
     await setupDialog.getByLabel('Confirm password', { exact: true }).fill(EXTRA_PW);
     await setupDialog.getByRole('button', { name: 'Encrypt and save', exact: true }).click();
     await expect(setupDialog).toHaveCount(0);
     extraSet = true;
+    // A reload locks the policy, so the import has to ask for its password.
+    await page.reload();
+    await openLibrary(page);
 
     const title = `Package extra ${Date.now().toString(36)}`;
     await page.locator(ACCEPT).setInputFiles({ name: 'extra.zip', mimeType: 'application/zip', buffer: syntheticPackage(title, 1, 1) });
     const dialog = packageDialog(page);
     await expect(dialog.getByTestId('package-summary')).toBeVisible({ timeout: 60_000 });
-    await dialog.getByLabel('Add my extra storyteller prompt').check();
+    await dialog.getByLabel('Attach my app global policy').check();
     await dialog.getByLabel('Story password', { exact: true }).check();
     await dialog.getByLabel('Password', { exact: true }).fill(PASSWORD);
     await dialog.getByLabel('Confirm password', { exact: true }).fill(PASSWORD);
 
-    // Wrong extra-prompt password: an error, nothing created.
-    await dialog.getByLabel('Extra prompt password').fill('not the right password');
+    // Wrong policy password: an error, nothing created.
+    await dialog.getByLabel('Policy password').fill('not the right password');
     await dialog.getByRole('button', { name: 'Import and protect', exact: true }).click();
     await expect(dialog.getByRole('alert')).toBeVisible();
     await page.screenshot({ path: info.outputPath('package-extra-wrong-desktop.png') });
     await expect(storyCard(page, title)).toHaveCount(0);
 
-    await dialog.getByLabel('Extra prompt password').fill(EXTRA_PW);
+    await dialog.getByLabel('Policy password').fill(EXTRA_PW);
     await dialog.getByRole('button', { name: 'Import and protect', exact: true }).click();
     await dialog.getByTestId('import-done').click({ timeout: 60_000 });
     await expect(dialog).toHaveCount(0);
@@ -465,14 +468,15 @@ test('desktop: a package import can add the protected extra storyteller prompt',
     await unlockStory(page, title);
 
     await openSettings(page);
+    await expect(page.getByTestId('story-policy')).toContainText('Attached');
     await page.locator('summary').filter({ hasText: 'Custom prompts' }).click();
     const narrator = page.getByRole('textbox', { name: /^Storyteller prompt/ });
     await expect(narrator).toBeVisible();
-    expect((await narrator.inputValue()).trimEnd().endsWith(`Always mention ${marker}.`)).toBe(true);
+    expect(await narrator.inputValue()).not.toContain(marker);
     expect(errors).toEqual([]);
   } finally {
     if (extraSet) {
-      // The extra prompt is account-wide; remove it so later specs start from "Not set".
+      // The policy is account-wide; remove it so later specs start from "Not set".
       await closeSettings(page).catch(() => {});
       await openLibrary(page);
       if (!(await card.evaluate((e) => (e as HTMLDetailsElement).open))) await card.locator('summary').click();

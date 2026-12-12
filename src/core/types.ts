@@ -505,6 +505,9 @@ export interface ProviderChoice {
   serviceTier?: ServiceTier;
 }
 
+/** Paragraphs per reply: a preset, "auto" (the model fits each reply to the moment) or the user's own range ("3-6"). */
+export type ResponseLength = 'auto' | 'short' | 'medium' | 'long' | `${number}-${number}`;
+
 export interface PlaySettings {
   model: string;
   temperature: string;
@@ -513,7 +516,7 @@ export interface PlaySettings {
   protagonistControl: 'directed' | 'free' | 'player' | 'own';
   /** Narration tense; absent means present (stories saved before play styles). */
   tense?: 'present' | 'past';
-  responseLength: 'short' | 'medium' | 'long';
+  responseLength: ResponseLength;
   /** Language the story is written in ("Spanish (Spain)"); absent or empty leaves it to the model. */
   language?: string;
   media: MediaPickerSettings;
@@ -869,12 +872,20 @@ export interface TelemetryEntry {
   narration?: string;
 }
 
+/** A story's copy of the app global policy; `updatedAt` is the saved version it came from. */
+export interface AppGlobalPolicy {
+  text: string;
+  updatedAt: number;
+}
+
 export interface Story {
   id: string;
   title: string;
   engine: Engine;
   premise: string;
   prompts: Prompts;
+  /** Optional. Sent verbatim as the last text of the system message. Left out of readable exports and never accepted from imports. */
+  app_global_policy?: AppGlobalPolicy;
   scene: Scene;
   cast: Character[];
   turns: Turn[];

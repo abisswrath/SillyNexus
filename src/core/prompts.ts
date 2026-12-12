@@ -1,5 +1,5 @@
-import type { ChatBody, ChatMessage, Character, PlaySettings, CodexBaseEntry, CodexEntry, DiceResult, ProfileBase, Settings, Story, Turn } from './types.ts';
-import { PARAGRAPH_BOUNDS, paragraphRange, defaultPlay } from './defaults.ts';
+import type { ChatBody, ChatMessage, Character, PlaySettings, CodexBaseEntry, CodexEntry, DiceResult, ProfileBase, ResponseLength, Settings, Story, Turn } from './types.ts';
+import { PARAGRAPH_BUDGET, POLICY_MAX_CHARS, paragraphBounds, paragraphRange, defaultPlay } from './defaults.ts';
 import { parseNarration } from './markdown.ts';
 import { reasoningParameters } from './reasoning.ts';
 import { providerParameter } from './providers.ts';
@@ -105,6 +105,14 @@ export function buildStateBlock(story: Story): string {
 
 const CAST_POINTER = '(see the character profiles in this message)';
 
+function narrationLength(length: ResponseLength): string {
+  const bounds = paragraphBounds(length);
+  if (!bounds) {
+    return 'Narration length: you choose it for every reply, from what is happening. A quick exchange, a short answer or a small action may need only a paragraph or two; a fight, a revelation, an arrival somewhere new or an emotional turn can take as many as it earns. Let the length change from one reply to the next, never pad a small moment and never cut a big one short. Separate paragraphs with blank lines.';
+  }
+  return `Narration length: write ${paragraphRange(length)} paragraph${bounds[1] === 1 ? '' : 's'} of new prose, separated by blank lines. On Continue count only the new passage. This budget is for narration, not reasoning, System notices or a direct OOC answer.`;
+}
+
 export function narrativePreferences(story: Story): string {
   const p = story.play ?? defaultPlay(false);
   const tense = p.tense ?? 'present';
@@ -124,7 +132,7 @@ export function narrativePreferences(story: Story): string {
   const preferences = render(story.prompts.control, {
     perspective: perspectives[p.perspective],
     protagonistControl: controls[p.protagonistControl],
-    responseLength: `Narration length: write ${paragraphRange(p.responseLength)} paragraphs of new prose, separated by blank lines. On Continue count only the new passage. This budget is for narration, not reasoning, System notices or a direct OOC answer.`,
+    responseLength: narrationLength(p.responseLength),
   }).trim();
   // Part of the cached system message: it changes only when the player changes the language.
   return language
@@ -136,7 +144,7 @@ Story language: write all narration, dialogue, System notices and OOC answers in
 
 /**
  * The cached prefix, in layers: System prompt (universal principles), Storyteller prompt (style), narrative
- * preferences, story context, current character profiles, pinned reference, chapter memory. Editing a profile
+ * preferences, story context, current character profiles, pinned reference, chapter memory, app global policy. Editing a profile
  * deliberately changes this prefix: sending an old profile alongside a correction is worse than a cache miss.
  * Continue turns keep this prefix byte-identical so prompt caching never invalidates on Continue.
  */
@@ -160,6 +168,8 @@ export function buildSystem(story: Story): string {
     const chapters = story.chapters.map((c, i) => `### Chapter ${i + 1}: ${c.title}\n${chapterAccount(c, mechanicsOn(story))}`).join('\n\n');
     parts.push(render(story.prompts.memory, { chapters }).trim());
   }
+  // Always last and exactly as written: no template variables, no wrapper. Nothing may be added after it.
+  parts.push(story.app_global_policy?.text.trim() ?? '');
   return parts.filter(Boolean).join('\n\n');
 }
 
@@ -197,11 +207,13 @@ function previousOverrun(story: Story, max: number): string {
 
 export function outputReminder(story: Story): string {
   const length = story.play?.responseLength ?? 'medium';
-  const max = PARAGRAPH_BOUNDS[length][1];
-  const template = story.prompts.reminder;
+  const max = paragraphBounds(length)?.[1];
+  const budget = max === undefined ? 'as many short prose paragraphs as this moment needs, one or many. Do not pad it, and do not copy the length of earlier replies.'
+    : max === 1 ? '1 short prose paragraph for this passage.' : PARAGRAPH_BUDGET;
+  const template = story.prompts.reminder.replace(PARAGRAPH_BUDGET, () => budget);
   return render(template, {
-    paragraphRange: paragraphRange(length), paragraphMax: String(max),
-    previousOverrun: template.includes('{{previousOverrun}}') ? previousOverrun(story, max) : '',
+    paragraphRange: paragraphRange(length) || 'as many as the moment needs', paragraphMax: max === undefined ? 'of your choice' : String(max),
+    previousOverrun: max !== undefined && template.includes('{{previousOverrun}}') ? previousOverrun(story, max) : '',
   }).trim();
 }
 
@@ -222,6 +234,10 @@ export function buildRequest(story: Story, settings: Settings, input: string | n
   if (!model) return { ok: false, reason: 'Set a model ID in Settings first.' };
   if (!story.prompts.turn.includes('{{input}}')) {
     return { ok: false, reason: 'The turn template must contain {{input}}.' };
+  }
+  // A hard stop, never a cut: part of a policy could mean something else than the whole.
+  if ((story.app_global_policy?.text.length ?? 0) > POLICY_MAX_CHARS) {
+    return { ok: false, reason: 'This story\'s app global policy is too long to send. Shorten it under Writing resources, or detach it in Story settings.' };
   }
   const autonomous = options.advance !== undefined;
   if (autonomous && !options.advance?.trim()) return { ok: false, reason: 'Set a Continue request in Custom prompts before using Continue.' };

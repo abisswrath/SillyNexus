@@ -26,6 +26,7 @@ import { characterLibrary } from './core/characterLibrary.ts';
 import { createLabController } from './core/labController.ts';
 import { createLocalStoryController } from './core/localStories.ts';
 import { appendTelemetryEntry, buildTelemetryEntry, telemetryOf } from './core/telemetryLog.ts';
+import { attachPolicy, currentPolicy, forgetPolicy, policyPreset, policyReady, policyVersion, withoutPolicy } from './core/appPolicy.ts';
 import type { VaultMediaItem } from './core/vaultEnvelope.ts';
 import type { ProtectionMode } from './components/ProtectionChoice.tsx';
 import { actionEvent, changedKeys, commitEvent, errorEvent, LAB_BADGE_TIP, LAB_STALE_NOTE, roundEvents, turnStartEvent } from './core/labTypes.ts';
@@ -210,6 +211,7 @@ export default function App() {
   const dropOpenStory = useCallback(async (who: string) => {
     abortRef.current?.abort();
     masterVault.lock();
+    forgetPolicy();
     if (labRef.current.open) await labCtl.close();
     if (localRef.current.open) await localCtl.close();
     const until = Date.now() + 10_000;
@@ -446,6 +448,18 @@ export default function App() {
     const cur = openNow();
     if (cur && store().update(cur.epoch, { ...f(cur.story), updatedAt: Date.now() }).ok) revRef.current++;
   }, []);
+  // A newer saved policy replaces the open story's copy as soon as it can be read. Never during a reply.
+  const policyAt = useSyncExternalStore(policyPreset.subscribe, policyVersion);
+  const policyReadable = useSyncExternalStore(policyPreset.subscribe, policyReady);
+  const heldPolicyAt = open?.story.app_global_policy?.updatedAt;
+  useEffect(() => {
+    if (busy || !policyReadable || heldPolicyAt === undefined || policyAt === null || policyAt <= heldPolicyAt) return;
+    let live = true;
+    void currentPolicy().then((p) => {
+      if (live && !busyRef.current && p && p.updatedAt > heldPolicyAt) updateStory((s) => (s.app_global_policy ? attachPolicy(s, p) : s));
+    });
+    return () => { live = false; };
+  }, [busy, epoch, heldPolicyAt, policyAt, policyReadable, masterSnap.unlocked, updateStory]);
   const replaceStory = (next: Story) => { if (open && store().update(open.epoch, next).ok) revRef.current++; };
 
   const openSheets = (where?: SheetDestination) => { setSheetDestination(where); setPanel('sheets'); };
@@ -557,6 +571,7 @@ export default function App() {
         wallMs: Date.now() - tel.started,
         prefixHash: res.turn?.prefixHash ?? null,
         firstDiff: res.turn?.firstDiff ?? null,
+        policy: base.app_global_policy?.text,
       });
       next = appendTelemetryEntry(next, telEntry);
     }
@@ -581,6 +596,7 @@ export default function App() {
       wallMs: Date.now() - started,
       prefixHash: null,
       firstDiff: null,
+      policy: base.app_global_policy?.text,
     });
     updateStory((s) => appendTelemetryEntry(s, entry));
     if (cfg.persistToDisk && reachable) void api.postStoryTelemetry(base.id, entry);
@@ -627,7 +643,7 @@ export default function App() {
       setStatus('Stopped. Nothing was added to the story. The provider may still bill the request.');
       return;
     }
-    if (res.requests.length && stillOpen(at)) setLastSent({ label, requests: res.requests });
+    if (res.requests.length && stillOpen(at)) setLastSent({ label, requests: withoutPolicy(res.requests, base.app_global_policy?.text) });
     if (!res.ok) {
       discardPreview();
       recordSpendOutside(at, res.requests);
@@ -687,7 +703,7 @@ export default function App() {
     }
     if (!res.ok) logRun(preview.turnId, res, started, false);
     if (!res.ok && res.aborted) { discardPreview(); recordSpendOutside(at, res.requests, res.inFlight); setStatus('Stopped. Nothing changed. The provider may still bill the request.'); return; }
-    if (res.requests.length && stillOpen(at)) setLastSent({ label, requests: res.requests });
+    if (res.requests.length && stillOpen(at)) setLastSent({ label, requests: withoutPolicy(res.requests, base.app_global_policy?.text) });
     if (!res.ok) {
       discardPreview();
       recordSpendOutside(at, res.requests);
@@ -854,6 +870,7 @@ export default function App() {
   const clearData = async () => {
     abortRef.current?.abort();
     masterVault.clearLocal();
+    forgetPolicy();
     await characterLibrary.clearLocal();
     await localCtl.clearDevice();
     const r = await vault.clearDevice();
@@ -889,6 +906,7 @@ export default function App() {
       }
     }
     masterVault.lock();
+    forgetPolicy();
     characterLibrary.lock();
     setVaultNotice('Master Vault and all stories locked.');
   };
@@ -1125,7 +1143,7 @@ export default function App() {
     : !open ? connection : <StorySettings
       key={panel}
       story={story} update={updateStory} settings={settings} setSettings={setSettings} initial={panel ?? undefined} onOpenSheets={(where) => openSheets(where)}
-      loadModels={loadModels} loadProviders={loadProviders} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} onBrowseModels={openModels} onInspect={() => setPanel('inspector')} onUndo={undo} onEditLast={editLast} undoable={!busy && undoable}
+      loadModels={loadModels} loadProviders={loadProviders} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} onBrowseModels={openModels} onInspect={() => setPanel('inspector')} onUndo={undo} onEditLast={editLast} undoable={!busy && undoable} policy={labOpen ? undefined : { unencrypted: localSnap.open !== null, busy }}
       panels={{
         cast: <CastWing story={story} update={updateStory} onRemove={removeCharacter} onSheet={openSheets} onPresence={(id, present) => {
           const issue = savePlayerEdit(setCastPresence(story, id, present)); if (issue) toast.push(issue, 'error');

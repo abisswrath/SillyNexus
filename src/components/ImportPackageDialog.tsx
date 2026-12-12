@@ -1,10 +1,10 @@
 import { Fragment, useEffect, useId, useState } from 'react';
-import { applyExtraPrompt, readExtraPrompt } from '../core/extraPrompt.ts';
+import { attachPolicy, resolvePolicy } from '../core/appPolicy.ts';
 import type { PlayStyle, Story } from '../core/types.ts';
 import type { MediaExport } from '../core/storage.ts';
 import type { PackageProgress, PackageResult } from '../core/storyPackage.ts';
 import type { ImportedVaults, ImportInput, ImportOptions, VaultResult } from '../core/vaultTypes.ts';
-import { ExtraPromptOption, noExtra, type ExtraChoice } from './ExtraPromptPanel.tsx';
+import { noPolicy, policyChoiceReady, PolicyOption, type PolicyChoice } from './AppPolicyPanel.tsx';
 import { ProtagonistOption, noProtagonist, type ProtagonistChoice } from './ProtagonistPanel.tsx';
 import { applyProtagonist, protagonistPreset } from '../core/protagonist.ts';
 import { generateStorySecret, masterVault } from '../core/masterVault.ts';
@@ -64,7 +64,7 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
   const [importCastToLib, setImportCastToLib] = useState(charLibReady && !lab);
   const [importedCharsCount, setImportedCharsCount] = useState(0);
   const [secret, setSecret] = useState({ ...emptySecret });
-  const [extra, setExtra] = useState<ExtraChoice>(noExtra);
+  const [policy, setPolicy] = useState<PolicyChoice>(noPolicy);
   const [protagonist, setProtagonist] = useState<ProtagonistChoice>(noProtagonist);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -107,14 +107,14 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
     setRun((s) => ({ ...baseSteps, steps: baseSteps.steps.map((x) => s.steps.find((o) => o.id === x.id && ['open', 'manifest', 'validate', 'images', 'link'].includes(x.id)) ?? x) }));
     setStage('import');
     let stories = result.stories;
-    if (extra.on && !lab) {
+    if (policy.on && !lab) {
       try {
-        const text = await readExtraPrompt(extra.password);
-        stories = stories.map((s) => applyExtraPrompt(s, text));
+        const text = await resolvePolicy(policy.password);
+        stories = stories.map((s) => attachPolicy(s, text));
       } catch (x) {
         setBusy(false);
         setStage('form');
-        return setError(x instanceof Error ? x.message : 'The extra storyteller prompt could not be read.');
+        return setError(x instanceof Error ? x.message : 'The app global policy could not be read.');
       }
     }
     if (protagonist.on && !lab) {
@@ -175,7 +175,7 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
       } catch { /* non-fatal */ }
     }
     setBusy(false);
-    setProtagonist(noProtagonist); setExtra(noExtra); setSecret({ ...emptySecret });
+    setProtagonist(noProtagonist); setPolicy(noPolicy); setSecret({ ...emptySecret });
     // If registering the auto-generated story key inside Master Vault failed, expose it in recoveryKey so the story is never orphaned!
     const finalOutcomes: ImportedVaults = keyringFailed
       ? { ...r.value, recoveryKey: password }
@@ -235,7 +235,7 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
               </dl>
               {result.warnings.length > 0 && <ul id={`${id}-warn`}>{result.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
             </div>
-            {!lab && <ExtraPromptOption value={extra} onChange={setExtra} />}
+            {!lab && <PolicyOption value={policy} onChange={setPolicy} unencrypted={protectionMode === 'local' && !!importLocal} />}
             {!lab && <ProtagonistOption value={protagonist} onChange={setProtagonist} many={result.stories.length > 1} />}
             {!lab && (
               <ProtectionChoice
@@ -257,7 +257,7 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
             )}
             {error && <p className="warn" role="alert">{error}</p>}
             <div className="row tight wrap vault-actions">
-              <button type="submit" disabled={busy || (!lab && (!protectionReady(importLocal ? protectionMode : (protectionMode === 'local' ? 'password' : protectionMode), masterUnlocked, secret) || (protagonist.on && !protagonist.password) || (extra.on && !extra.password)))}>{busy ? 'Importing…' : lab ? 'Import into lab' : protectionMode === 'local' && importLocal ? 'Import story' : 'Import and protect'}</button>
+              <button type="submit" disabled={busy || (!lab && (!protectionReady(importLocal ? protectionMode : (protectionMode === 'local' ? 'password' : protectionMode), masterUnlocked, secret) || (protagonist.on && !protagonist.password) || !policyChoiceReady(policy)))}>{busy ? 'Importing…' : lab ? 'Import into lab' : protectionMode === 'local' && importLocal ? 'Import story' : 'Import and protect'}</button>
               <button type="button" className="ghost" disabled={busy} onClick={onClose}>Cancel</button>
             </div>
           </form>

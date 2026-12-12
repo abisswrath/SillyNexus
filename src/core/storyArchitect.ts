@@ -18,6 +18,7 @@ import type {
   ToolCall,
   ToolSchema,
 } from './types.ts';
+import { parseResponseLength } from './defaults.ts';
 import { CODEX_CATEGORIES } from './types.ts';
 import type { ClientResult, ClientMcpServer, ScaffoldMcpRequest, WebBrowserPage } from '../api.ts';
 import type { StudioCharacterDraft, StudioDraft, StudioMechanicsPack } from './storyStudio.ts';
@@ -169,7 +170,7 @@ export const ARCHITECT_SYSTEM_PROMPT = `You are the SillyNexus Story Architect â
 ## Deep knowledge of SillyNexus architecture
 - **Story structure (StudioDraft -> Story):**
   - Core: title, premise (world, conflict, tone, stakes), optional narratorPrompt (appended to the storyteller rules), language (match the user's requested story language), scenery (harbor|woods|rooftops|hall), time (dusk|night|dawn|storm).
-  - playStyle: perspective (first|second|third), tense (present|past), protagonistControl (directed|free|player|own), responseLength (short|medium|long).
+  - playStyle: perspective (first|second|third), tense (present|past), protagonistControl (directed|free|player|own), responseLength (auto = the narrator fits each reply to the moment | short | medium | long | a paragraph range such as "3-6").
   - cast: characters with name, role, appearance, personality, notes (private secrets can be marked clearly), isPlayer (exactly one protagonist), hue (0-359). Can also import existing characters + artwork directly from the user's Character Library.
   - codex (Lorebook): entries with title, category (lore|character|location|faction|item|event|rule), description, content, pinned (boolean), keywords (string[]). **Cache best practice:** pin only 1-3 always-relevant core lore entries; put everything else as unpinned keyword-triggered entries so SillyNexus keeps prompt caching near 95%+.
   - openings: 1-3 vivid, playable starting scenes (title + narration) that drop the protagonist straight into a concrete moment with a character, sensory anchor, and hook.
@@ -228,7 +229,7 @@ export function buildArchitectTools(perms: ArchitectPermissions, mcpServers: rea
                     perspective: { type: 'string', enum: ['first', 'second', 'third'] },
                     tense: { type: 'string', enum: ['present', 'past'] },
                     protagonistControl: { type: 'string', enum: ['directed', 'free', 'player', 'own'] },
-                    responseLength: { type: 'string', enum: ['short', 'medium', 'long'] },
+                    responseLength: { type: 'string', description: 'auto, short, medium, long, or a paragraph range such as "3-6"' },
                     language: { type: 'string' },
                   },
                 },
@@ -453,7 +454,7 @@ export function buildArchitectTools(perms: ArchitectPermissions, mcpServers: rea
                 perspective: { type: 'string', enum: ['first', 'second', 'third'] },
                 tense: { type: 'string', enum: ['present', 'past'] },
                 protagonistControl: { type: 'string', enum: ['directed', 'free', 'player', 'own'] },
-                responseLength: { type: 'string', enum: ['short', 'medium', 'long'] },
+                responseLength: { type: 'string', description: 'auto, short, medium, long, or a paragraph range such as "3-6"' },
                 language: { type: 'string' },
               },
             },
@@ -692,7 +693,7 @@ export function applyDraftBatchEdits(
       if (ps.perspective === 'first' || ps.perspective === 'second' || ps.perspective === 'third') nextStyle.perspective = ps.perspective;
       if (ps.tense === 'present' || ps.tense === 'past') nextStyle.tense = ps.tense;
       if (ps.protagonistControl === 'directed' || ps.protagonistControl === 'free' || ps.protagonistControl === 'player' || ps.protagonistControl === 'own') nextStyle.protagonistControl = ps.protagonistControl;
-      if (ps.responseLength === 'short' || ps.responseLength === 'medium' || ps.responseLength === 'long') nextStyle.responseLength = ps.responseLength;
+      nextStyle.responseLength = parseResponseLength(ps.responseLength) ?? nextStyle.responseLength;
       if (typeof ps.language === 'string' && ps.language.trim()) nextStyle.language = str(ps.language, 60);
       opsCount++;
     }

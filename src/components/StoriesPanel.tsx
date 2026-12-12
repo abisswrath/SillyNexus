@@ -15,14 +15,13 @@ import { initialProtectionMode, ProtectionChoice, protectionReady, type Protecti
 import { MasterVaultBanner } from './MasterVaultPanel.tsx';
 import { ImportPackageDialog } from './ImportPackageDialog.tsx';
 import type { PreparedImport } from './ImportPackageDialog.tsx';
-import { ExtraPromptOption, ExtraPromptPanel, noExtra } from './ExtraPromptPanel.tsx';
+import { noPolicy, policyChoiceReady, PolicyOption, PolicyPanel, type PolicyChoice } from './AppPolicyPanel.tsx';
 import { importMessage } from './ImportProgress.tsx';
-import type { ExtraChoice } from './ExtraPromptPanel.tsx';
 import { ProtagonistOption, ProtagonistPanel, noProtagonist } from './ProtagonistPanel.tsx';
 import type { ProtagonistChoice } from './ProtagonistPanel.tsx';
 import { applyProtagonist, protagonistPreset } from '../core/protagonist.ts';
 import { LabSection } from './LabSection.tsx';
-import { applyProtectedExtra } from '../core/extraPrompt.ts';
+import { attachPolicy, resolvePolicy } from '../core/appPolicy.ts';
 import { LibraryCover, LibraryCoverSetting } from './LibraryCover.tsx';
 import { Icon } from './icons.tsx';
 import './LibraryHome.css';
@@ -95,7 +94,7 @@ export function StoriesPanel(p: StoriesProps) {
   const [secret, setSecret] = useState({ ...emptySecret });
   const [creating, setCreating] = useState(false);
   const [openingId, setOpeningId] = useState<string | null>(null);
-  const [extra, setExtra] = useState<ExtraChoice>(noExtra);
+  const [policy, setPolicy] = useState<PolicyChoice>(noPolicy);
   const [protagonist, setProtagonist] = useState<ProtagonistChoice>(noProtagonist);
   const [createError, setCreateError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -190,12 +189,12 @@ export function StoriesPanel(p: StoriesProps) {
     setCreateError(null);
     const built = p.buildStory(title.trim() || 'Untitled story', premise, opening, media, style, protagonist.on ? '' : hero);
     let story = built;
-    if (extra.on) {
+    if (policy.on) {
       try {
-        story = await applyProtectedExtra(built, extra.password);
+        story = attachPolicy(built, await resolvePolicy(policy.password));
       } catch (x) {
         setCreating(false);
-        return setCreateError(x instanceof Error ? x.message : 'The extra storyteller prompt could not be read.');
+        return setCreateError(x instanceof Error ? x.message : 'The app global policy could not be read.');
       }
     }
     if (protagonist.on) {
@@ -210,7 +209,7 @@ export function StoriesPanel(p: StoriesProps) {
       const errMsg = await p.onCreateLocal(story, []);
       setCreating(false);
       if (errMsg) return setCreateError(errMsg);
-      setTitle(''); setPremise(''); setOpening(''); setHero(''); setStyle(p.playStyle ?? DEFAULT_PLAY_STYLE); setSecret({ ...emptySecret }); setExtra(noExtra); setProtagonist(noProtagonist); setNewOpen(false);
+      setTitle(''); setPremise(''); setOpening(''); setHero(''); setStyle(p.playStyle ?? DEFAULT_PLAY_STYLE); setSecret({ ...emptySecret }); setPolicy(noPolicy); setProtagonist(noProtagonist); setNewOpen(false);
       p.onOpened();
       return;
     }
@@ -224,7 +223,7 @@ export function StoriesPanel(p: StoriesProps) {
     }
     setCreating(false);
     if (!r.ok) return setCreateError(r.message);
-    setTitle(''); setPremise(''); setOpening(''); setHero(''); setStyle(p.playStyle ?? DEFAULT_PLAY_STYLE); setSecret({ ...emptySecret }); setExtra(noExtra); setProtagonist(noProtagonist); setNewOpen(false);
+    setTitle(''); setPremise(''); setOpening(''); setHero(''); setStyle(p.playStyle ?? DEFAULT_PLAY_STYLE); setSecret({ ...emptySecret }); setPolicy(noPolicy); setProtagonist(noProtagonist); setNewOpen(false);
     if (keyringFailed) p.showRecoveryKey(password, `Could not register this key in your Master Vault. Save this password to unlock “${story.title}”!`);
     else if (r.value.recoveryKey) p.showRecoveryKey(r.value.recoveryKey, `It unlocks “${story.title}”.`);
     p.onOpened();
@@ -350,7 +349,7 @@ export function StoriesPanel(p: StoriesProps) {
         <span>AI background &amp; foreground picker</span>
       </label>
       <p className="hint">One separate text-only model request after each reply. Its model, prompt and cost are visible in Story settings. No images are generated.</p>
-      <ExtraPromptOption value={extra} onChange={setExtra} disabled={disabled || creating} />
+      <PolicyOption value={policy} onChange={setPolicy} unencrypted={protectionMode === 'local'} disabled={disabled || creating} />
       <ProtagonistOption value={protagonist} onChange={setProtagonist} disabled={disabled || creating} />
       <ProtectionChoice
         mode={p.onCreateLocal ? protectionMode : (protectionMode === 'local' ? 'password' : protectionMode)}
@@ -363,7 +362,7 @@ export function StoriesPanel(p: StoriesProps) {
         disabled={p.busy || creating}
       />
       {createError && <p className="warn" role="alert">{createError}</p>}
-      <button type="submit" disabled={p.busy || creating || (protectionMode !== 'local' && !snap.secure) || !protectionReady(protectionMode, master.unlocked, secret) || (extra.on && !extra.password) || (protagonist.on && !protagonist.password)}>{creating ? 'Creating…' : 'Create story'}</button>
+      <button type="submit" disabled={p.busy || creating || (protectionMode !== 'local' && !snap.secure) || !protectionReady(protectionMode, master.unlocked, secret) || !policyChoiceReady(policy) || (protagonist.on && !protagonist.password)}>{creating ? 'Creating…' : 'Create story'}</button>
     </form>
   );
 
@@ -643,7 +642,7 @@ export function StoriesPanel(p: StoriesProps) {
       <section className="library-tools" aria-label="Writing resources">
         <h3 className="library-section-title">Writing resources</h3>
         <div className="library-tools-grid">
-          <ExtraPromptPanel secure={snap.secure} remote={remoteOn} />
+          <PolicyPanel secure={snap.secure} remote={remoteOn} />
           <ProtagonistPanel secure={snap.secure} remote={remoteOn} />
           <details className="card authoring-kit">
             <summary><strong>Write a story with another AI</strong></summary>

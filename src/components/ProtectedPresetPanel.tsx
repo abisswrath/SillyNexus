@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ComponentType } from 're
 import type { createProtectedPreset } from '../core/protectedPreset.ts';
 import { ConfirmDialog } from './VaultFlows.tsx';
 import { emptySecret, NewPasswordFields, secretValid, VaultDialog } from './VaultDialog.tsx';
-import './ExtraPromptPanel.css';
+import './ProtectedPresetPanel.css';
 
 type Preset<T> = ReturnType<typeof createProtectedPreset<T>>;
 export interface PresetDefinition<T> {
@@ -13,6 +13,8 @@ export interface PresetDefinition<T> {
   description: string;
   empty(): T;
   valid(value: T): boolean;
+  /** Stories refresh their copy of this record instead of keeping it as created. */
+  removeNote?: string;
   Fields: ComponentType<{ value: T; onChange(value: T): void }>;
 }
 export interface PresetChoice { on: boolean; password: string }
@@ -99,7 +101,7 @@ export function ProtectedPresetPanel<T>({ def, secure, remote }: { def: PresetDe
     </div>
     {(dialog === 'setup' || dialog === 'edit') && <PresetDialog key={dialog} def={def} mode={dialog} close={close} saved={sync} />}
     {dialog === 'remove' && <ConfirmDialog title={`Remove ${def.title.toLowerCase()}`} confirmLabel="Remove" danger onClose={close}
-      body={`This deletes the encrypted ${def.noun} from this browser and the server. Stories that already include it keep their copy.`}
+      body={`This deletes the encrypted ${def.noun} from this browser and the server. ${def.removeNote ?? 'Stories that already include it keep their copy.'}`}
       onConfirm={async () => { try { def.store.remove(); sync(); close(); return null; } catch (e) { return safe(e); } }} />}
   </details>;
 }

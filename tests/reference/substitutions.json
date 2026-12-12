@@ -7,7 +7,11 @@
     { "id": "S5", "count": 1, "from": "What does the `<instruction>` tag require?", "to": "What do the narrative preferences require?" },
     { "id": "S6", "count": 1, "from": "Based on the plot, Prompt Guideline, and Prompt Reminder", "to": "Based on the plot, the story guidance, and the output reminder" },
     { "id": "S7", "count": 1, "from": "4. **Tools**: Are there any tools available? Should any be used in this response?\n", "to": "" },
-    { "id": "S8", "count": 1, "from": "5. **Output Format**", "to": "4. **Output Format**" }
+    { "id": "S8", "count": 1, "from": "5. **Output Format**", "to": "4. **Output Format**" },
+    { "id": "S9", "count": 1, "from": "1. **Mode & Instruction**: What mode is set? What do", "to": "1. **Instruction**: What is the user's latest message asking for this turn? What do" },
+    { "id": "S10", "count": 1, "from": "5. Never output anything that is not story related.", "to": "5. Never output anything that is not story related, except an OOC answer, which is not a scene." },
+    { "id": "S11", "count": 1, "from": "- NO titles or chapter headings\n", "to": "- NO titles or chapter headings\n- NO Markdown, with one exception: the `> ` blockquotes of System notices, when the narrative preferences call for them\n" },
+    { "id": "S12", "count": 1, "from": "double quotes for dialogue, no markdown, no XML tags", "to": "double quotes for dialogue, no Markdown except System notices, no XML tags" }
   ],
   "core": [
     { "id": "C1", "count": 1, "from": "1. WRITING MODES EXPLAINED\n\n", "to": "1. WRITING MODES EXPLAINED\n\nIn this app the mode is not sent as a tag. The user's latest message tells you which mode applies: a regular message is NORMAL MODE, or IMPROVISE MODE when it is a short idea or seed the user wants grown into prose; a message that asks you to continue is CONTINUE MODE; a message wrapped as [OOC: ...] is OOC MODE. Any other text in [square brackets] is the user's direction to you, never dialogue. The protagonist is the character the user directs; the narrative preferences decide whether you also control them.\n\n" },

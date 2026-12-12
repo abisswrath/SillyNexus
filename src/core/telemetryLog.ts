@@ -11,6 +11,7 @@
  */
 import type { ChatBody, ChatMessage, Story, StoryLogLevel, StoryTelemetrySettings, TelemetryEntry, TelemetryRoundEntry } from './types.ts';
 import type { RunRequest } from './runTurn.ts';
+import { hidePolicy } from './appPolicy.ts';
 import { newId } from './ids.ts';
 import { normalizeUsage } from './usage.ts';
 import { fmtUsd, usdOf } from './spend.ts';
@@ -76,6 +77,8 @@ export function buildTelemetryEntry(opts: {
   wallMs: number;
   prefixHash: string | null;
   firstDiff: string | null;
+  /** The story's app global policy: logged as a placeholder, never as text. */
+  policy?: string;
   at?: number;
 }): TelemetryEntry {
   const full = opts.level === 'full';
@@ -114,7 +117,7 @@ export function buildTelemetryEntry(opts: {
       ...(toolCalls ? { toolCalls } : {}),
     };
     if (full) {
-      entry.messages = r.body.messages.map((m): ChatMessage => ({ ...m }));
+      entry.messages = hidePolicy(r.body, opts.policy).messages.map((m): ChatMessage => ({ ...m }));
       if (r.body.tools?.length) {
         entry.tools = r.body.tools.map((t) => t.function.name);
         entry.toolsChars = JSON.stringify(r.body.tools).length;

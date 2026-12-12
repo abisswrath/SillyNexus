@@ -13,6 +13,7 @@ import { ReasoningControls } from './ReasoningControls.tsx';
 import { ProviderPicker } from './ProviderPicker.tsx';
 import type { ProviderResult } from '../core/providers.ts';
 import { ModelBadge } from './ModelBadge.tsx';
+import { StoryPolicySection } from './AppPolicyPanel.tsx';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
 import { presetOf, styleOf } from '../core/playStyle.ts';
 import { levelToSlider, sliderToLevel, TELEMETRY_META, telemetryOf } from '../core/telemetryLog.ts';
@@ -140,7 +141,9 @@ function Toggle({ label, checked, onChange, hint }: { label: string; checked: bo
   );
 }
 
-export function StorySettings({ story, update, settings, setSettings, initial, panels, loadModels, onInspect, onUndo, onEditLast, onOpenSheets, undoable, catalog, onBrowseModels, loadProviders }: {
+export function StorySettings({ story, update, settings, setSettings, initial, panels, loadModels, onInspect, onUndo, onEditLast, onOpenSheets, undoable, catalog, onBrowseModels, loadProviders, policy }: {
+  /** App global policy section; absent where a story cannot carry one (lab). */
+  policy?: { unencrypted: boolean; busy: boolean };
   loadProviders: (model: string, signal: AbortSignal) => Promise<ProviderResult>;
   story: Story;
   update: (f: (s: Story) => Story) => void;
@@ -217,6 +220,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
               </div>
             </details>
             {accordion('prompts', 'Custom prompts', 'Storyteller & reminders')}
+            {policy && <StoryPolicySection key={story.id} story={story} update={update} {...policy} />}
             <details className="settings-section">
               <summary>Chat settings</summary>
               <div className="settings-section-body stack">
