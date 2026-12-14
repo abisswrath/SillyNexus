@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.1 — unlimited scene sheets, full Sheet AI settings & live 0%-cache cost pre-calculation
+
+- **No total character cap on loaded sheets.** Removed the 6,000-character scene sheet cap (and the 10-sheet Sheet AI prompt cap), so every active character sheet matching the scene (`Always` or mentioned in your input / last 2 visible turns) loads in full without truncation or omission. Hidden narrator `<notes>` no longer pull off-screen characters into the scene, and unnumbered `+ Item` additions now stack cleanly onto existing inventory items.
+- **Full Sheet AI configuration.** Configure the background Sheet AI model via the model browser, a direct Model ID input (for local/custom endpoints), or reset to inherit the narration model, plus independent provider routing, reasoning controls, **temperature** (defaults to `0.2`), and output token limit.
+- **Live next-call token & 0%-cache cost pre-calculation.** Both **Story settings → Character sheets** and the **Inspector** show the exact estimated input/output tokens and USD baseline cost (plus output-limit ceiling) for the next Sheet AI call using the live fixed-provider or model-catalog rate, calculated strictly at **0% prompt cache**.
+
 ## 0.11.0 — game-style menus, free-text character sheets, Protagonist Panel & multi-level memory
 
 - **Game-style system menus (17 templates + 4 tones + custom templates).** Narration blockquotes tagged with `[status]`, `[quest]`, `[inventory]`, `[combat]`, `[message]`, `[shop]`, `[relationship]`, `[craft]`, `[level]`, `[loot]`, `[diary]`, `[calendar]`, `[lore]`, `[map]`, `[dialogue]`, `[system]`, or `[stats]` render as RPG/system cards with color-coded progress bars, badges, checkboxes, rarity pills, and compact inline icons — plus 4 tone modifiers (`warning`, `urgent`, `rare`, `success`) and user-defined custom templates in **Settings → Menus**. A unified line grammar powers both menus and character sheets, and Narrator's notes now carry a short `Now:` line.

@@ -27,11 +27,40 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.11.1',
+    headline: 'Unlimited scene sheets, full Sheet AI settings & 0%-cache cost pre-calculation',
+    summary:
+      'Removes the total character cap on loaded in-scene character sheets, adds full Sheet AI model/provider/temperature configuration, and shows a live next-call token and 0%-cache USD cost pre-calculation in Settings and the Inspector.',
+    status: 'current',
+    highlights: [
+      'No 6,000-character cap on in-scene sheets (all matching sheets load in full)',
+      'Full Sheet AI settings: model browser + direct model ID, provider routing, reasoning, temperature and output limit',
+      'Live next-call token & USD cost pre-calculation at 0% prompt cache using live provider or model rates',
+      'Ignores hidden narrator <notes> for scene sheet detection and stacks unnumbered + Item inventory additions',
+    ],
+    items: [
+      {
+        category: 'improvement',
+        title: 'Unlimited in-scene character sheets & cleaner inventory stacking',
+        detail:
+          'Removed the 6,000-character non-protagonist scene cap and the 10-sheet Sheet AI prompt cap so every matching character sheet loads in full without truncation or omission. Scene detection now inspects only visible narration (ignoring hidden <notes>), and unnumbered "+ Item" additions stack onto existing inventory lines.',
+        tags: ['Sheets', 'Inspector'],
+      },
+      {
+        category: 'feature',
+        title: 'Full Sheet AI configuration & live 0%-cache cost pre-calculation',
+        detail:
+          'Added direct Model ID input, "Use narration model" reset, editable temperature (default 0.2), and live provider/model pricing lookup for the Sheet AI. Both Story settings → Character sheets and the Inspector now show the next call\'s estimated tokens and USD cost baseline at 0% prompt cache (plus output-limit ceiling).',
+        tags: ['Sheets', 'Cost & Cache'],
+      },
+    ],
+  },
+  {
     version: '0.11.0',
     headline: 'Game-style menus, free-text sheets, Protagonist Panel & multi-level memory',
     summary:
       'Brings 17 game-style system menus, free-text character sheets tracked by a cheap background Sheet AI (replacing narrator tool-calling/dice), an interactive Protagonist Side Panel, automatic multi-level chapter/Part memory with Open Threads and Codex suggestions, plus security, sync and performance hardening.',
-    status: 'current',
+    status: 'released',
     highlights: [
       '17 game-style system menus, 4 tones, and custom templates rendered inline in narration',
       'Free-text character sheets updated by a cheap background Sheet AI — 100% tool-free narration & full KV prompt caching',
