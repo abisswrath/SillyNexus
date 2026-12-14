@@ -1,6 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { join, resolve, sep } from 'node:path';
 import vm from 'node:vm';
@@ -9,6 +11,11 @@ import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotoc
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { sniffImage } from '../src/core/media.ts';
 import { isPrivateIp } from './webBrowser.ts';
+
+const APP_VERSION: string = (() => {
+  try { return (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: string }).version || '0.0.0'; }
+  catch { return '0.0.0'; }
+})();
 
 /** Max base64 payload accepted for one MCP image/resource (~12 MB decoded). */
 const MAX_MCP_IMAGE_B64 = 16 * 1024 * 1024;
@@ -490,7 +497,7 @@ export class McpManager {
 
   private async openSession(srv: McpServerConfig): Promise<ActiveSession> {
     this.statuses.set(srv.id, { status: 'connecting', tools: [], resources: [], prompts: [] });
-    const client = new Client({ name: 'sillynexus', version: '0.8.0' }, { capabilities: {} });
+    const client = new Client({ name: 'sillynexus', version: APP_VERSION }, { capabilities: {} });
     try {
       let transport: StdioClientTransport | StreamableHTTPClientTransport;
       if (srv.transport === 'stdio') {
@@ -505,13 +512,22 @@ export class McpManager {
         });
         transport.stderr?.on('data', (chunk: unknown) => this.appendLog(srv.id, chunk));
       } else {
+        const target = new URL(srv.url!);
+        const host = target.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+        const localhost = ['localhost', '127.0.0.1', '::1'].includes(host);
+        if (!localhost && !isIP(host)) {
+          const addrs = await lookup(host, { all: true }).catch(() => []);
+          if (addrs.some((a) => isPrivateIp(a.address))) {
+            throw new Error('Remote HTTP MCP cannot target private, link-local, or special-use network addresses.');
+          }
+        }
         const headers: Record<string, string> = {};
         for (const [k, v] of Object.entries(srv.headers ?? {})) {
           if (srv.bearerToken && k.toLowerCase() === 'authorization') continue;
           headers[k] = v;
         }
         if (srv.bearerToken) headers.Authorization = `Bearer ${srv.bearerToken}`;
-        transport = new StreamableHTTPClientTransport(new URL(srv.url!), {
+        transport = new StreamableHTTPClientTransport(target, {
           requestInit: { redirect: 'error', headers },
         });
       }

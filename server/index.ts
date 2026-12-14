@@ -122,6 +122,7 @@ async function main(): Promise<void> {
     lanFingerprint: lan?.fingerprint ?? null,
     tailscale: tailscaleBin ? cliRunner(tailscaleBin) : null,
     persist: (name, value) => writeEnvKey('.env.local', name, value),
+    persistMany: (entries) => writeEnvKeys('.env.local', entries),
     envOverrides: ENV_NAMES.filter((n) => !!process.env[n]?.trim()),
     restart: () => process.exit(RESTART_EXIT_CODE),
   });

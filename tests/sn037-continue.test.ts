@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { continueLast, retryLast, selectSwipe } from '../src/core/actions.ts';
 import { DEFAULT_PROMPTS, DEFAULT_SETTINGS } from '../src/core/defaults.ts';
-import { createSheet, defaultMechanics } from '../src/core/mechanics/index.ts';
 import { buildRequest, firstDiff, prefixHash, summaryTurnsText } from '../src/core/prompts.ts';
 import { runTurn, undoLast, type RunResult, type Transport } from '../src/core/runTurn.ts';
 import { hydrateStory } from '../src/core/storage.ts';
@@ -108,23 +107,14 @@ describe('composer Continue vs inline Extend', () => {
     expect(s).toEqual(prior);
   });
 
-  it('uses a fresh receipt ledger and snapshot for each new turn rather than deduplicating across turns', async () => {
+  it('uses a fresh snapshot for each new turn and restores state cleanly on Undo', async () => {
     const s = createSampleStory();
-    const m = defaultMechanics();
-    Object.assign(m.settings, { enabled: true, functions: true });
-    const ready = createSheet(m, { name: 'Ada', kind: 'npc', stats: [{ name: 'Gold', value: 3 }] });
-    if (typeof ready === 'string') throw Error(ready);
-    s.mechanics = ready;
-    const call = reply('', { finishReason: 'tool_calls', toolCalls: [{ id: 'tool1', type: 'function',
-      function: { name: 'edit_sheets', arguments: JSON.stringify({ ops: [{ op: 'add_stat', sheet: 'Ada', name: 'Gold', amount: -1 }] }) } }] });
-    const gold = (story: Story) => story.mechanics!.sheets[0]!.stats[0]!.value;
-    const first = completed(await runTurn(s, settings, 'Pay one toll.', script(call, reply('She pays.')).transport));
-    const next = completed(await send(first.story, script(call, reply('She pays the next toll.')).transport));
-    expect(gold(first.story)).toBe(2);
-    expect(gold(next.story)).toBe(1);
-    expect(next.turn.receipts).toHaveLength(1);
-    expect(next.turn.receipts?.[0]).toMatchObject({ id: '1', ok: true });
+    const first = completed(await runTurn(s, settings, 'Pay one toll.', script(reply('She pays one toll.')).transport));
+    const next = completed(await send(first.story, script(reply('She pays the next toll.')).transport));
+    expect(next.story.turns).toHaveLength(first.story.turns.length + 1);
     expect(next.story.turns.at(-2)).toEqual(first.turn);
-    expect(gold(undoLast(next.story)!)).toBe(2);
+    const undone = undoLast(next.story)!;
+    expect(undone.turns).toHaveLength(first.story.turns.length);
+    expect(undone.turns.at(-1)?.narration).toBe('She pays one toll.');
   });
 });

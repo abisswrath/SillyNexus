@@ -122,7 +122,7 @@ describe('SN-017 request', () => {
   });
   it('every default template keeps the pronoun rule and placeholders', () => {
     for (const k of ['summary', 'summaryHigh', 'summaryDetailed'] as const) {
-      for (const v of ['{{turns}}', '{{fromTurn}}', '{{toTurn}}', '{{maxWords}}', '{{previousChapter}}']) expect(DEFAULT_PROMPTS[k]).toContain(v);
+      for (const v of ['{{turns}}', '{{fromTurn}}', '{{toTurn}}', '{{maxWords}}', '{{earlierMemory}}']) expect(DEFAULT_PROMPTS[k]).toContain(v);
       expect(DEFAULT_PROMPTS[k]).toMatch(/never assume a gender/i);
     }
   });

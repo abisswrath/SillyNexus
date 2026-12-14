@@ -70,7 +70,7 @@ export const validId = (id: string): boolean => STORY_ID.test(id);
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 function metaOf(doc: unknown, id: string): StoryMeta | null {
-  if (!isObj(doc) || doc.format !== SAVE_FORMAT || (doc.version !== 1 && doc.version !== 2)) return null;
+  if (!isObj(doc) || doc.format !== SAVE_FORMAT || (doc.version !== 1 && doc.version !== 2 && doc.version !== 3)) return null;
   if (!Array.isArray(doc.stories) || doc.stories.length !== 1) return null;
   const s = doc.stories[0];
   if (!isObj(s) || s.id !== id) return null;

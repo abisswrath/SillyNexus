@@ -39,9 +39,9 @@ describe('SN-027 authoring suite', () => {
 
   it('documented prompt keys exist and no mechanics are advertised', () => {
     const prompts = Object.keys(schema.definitions.prompts.properties);
-    for (const k of ['system', 'narrator', 'control', 'turn', 'codex', 'state']) expect(prompts).toContain(k);
+    for (const k of ['system', 'narrator', 'control', 'turn', 'codex', 'state', 'menus', 'sheets', 'sheetUpdate', 'summaryArc']) expect(prompts).toContain(k);
     for (const k of ['rpg', 'functionsFirst', 'finalRound']) expect(prompts).not.toContain(k);
-    expect(JSON.stringify(schema)).not.toMatch(/rpg|tool|sheet/i);
+    expect(JSON.stringify(schema)).not.toMatch(/\brpg\b|"tools"/i);
   });
 
   it('the example imports clean with its images and no mechanics', () => {

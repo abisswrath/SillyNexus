@@ -172,11 +172,11 @@ export const ARCHITECT_SYSTEM_PROMPT = `You are the SillyNexus Story Architect �
 - **Story structure (StudioDraft -> Story):**
   - Core: title, premise (world, conflict, tone, stakes), optional narratorPrompt (appended to the storyteller rules), language (match the user's requested story language), scenery (harbor|woods|rooftops|hall), time (dusk|night|dawn|storm).
   - playStyle: perspective (first|second|third), tense (present|past), protagonistControl (directed|free|player|own), responseLength (auto = the narrator fits each reply to the moment | short | medium | long | a paragraph range such as "3-6").
-  - cast: characters with name, role, appearance, personality, notes (private secrets can be marked clearly), isPlayer (exactly one protagonist), hue (0-359). Can also import existing characters + artwork directly from the user's Character Library.
+  - cast: characters with name, role, appearance, personality, notes (private secrets can be marked clearly), optional free-text character sheet (e.g. "Vitals:\nHP: 20/20\n\nInventory:\n- Lantern"), isPlayer (exactly one protagonist), hue (0-359). Can also import existing characters + artwork directly from the user's Character Library.
   - codex (Lorebook): entries with title, category (lore|character|location|faction|item|event|rule), description, content, pinned (boolean), keywords (string[]). **Cache best practice:** pin only 1-3 always-relevant core lore entries; put everything else as unpinned keyword-triggered entries so SillyNexus keeps prompt caching near 95%+.
   - openings: 1-3 vivid, playable starting scenes (title + narration) that drop the protagonist straight into a concrete moment with a character, sensory anchor, and hook.
   - media: cover (2:3 vertical), backgrounds (2:3 scene images matched by label by the Media Picker), foregrounds (character portraits/sprites with label + optional character name).
-  - mechanics: built-in sheets, rules, dice, currency, journal (situation max 1000 chars), plus Custom Stores (table, character_table, text) and Custom Functions (deterministic actions including roll_dice + conditional actions with when: "always" | "roll_pass" | "roll_fail").
+  - character sheets & menus: optional free-text character sheets (tracked automatically by a cheap background Sheet AI, with an interactive Protagonist Side Panel) and game-style menus ([status], [quest], [inventory], [combat], [message], etc.). No DM tool calls or dice functions are used during narration so narration stays fast, cheap and 95%+ cache-stable.
   - storage & encryption: stories can be stored unencrypted locally or AES-256-GCM encrypted (standalone password or unified Master Vault). When authorised by the user, read_existing_stories decrypts vaults strictly locally on-device — never ask the user to paste passwords into chat.
 
 ## Extreme Token & Cost Efficiency Rules (CRITICAL)
@@ -223,6 +223,8 @@ export function buildArchitectTools(perms: ArchitectPermissions, mcpServers: rea
                 language: { type: 'string' },
                 scenery: { type: 'string', enum: ['harbor', 'woods', 'rooftops', 'hall'] },
                 time: { type: 'string', enum: ['dusk', 'night', 'dawn', 'storm'] },
+                sheetsEnabled: { type: 'boolean', description: 'Enable free-text character sheets updated by the background Sheet AI.' },
+                menusEnabled: { type: 'boolean', description: 'Enable game-style system menus in narration (default true).' },
                 mechanicsPack: { type: 'string', enum: ['none', 'sheets_only', 'rpg_affinity', 'investigation'] },
                 playStyle: {
                   type: 'object',
@@ -248,6 +250,7 @@ export function buildArchitectTools(perms: ArchitectPermissions, mcpServers: rea
                   appearance: { type: 'string' },
                   personality: { type: 'string' },
                   notes: { type: 'string' },
+                  sheet: { type: 'string', description: 'Optional plain-text character sheet (Vitals, Attributes, Equipment, Inventory, etc.).' },
                   isPlayer: { type: 'boolean' },
                   hue: { type: 'integer' },
                 },
@@ -683,8 +686,11 @@ export function applyDraftBatchEdits(
     if (typeof c.narratorPrompt === 'string') { next.narratorPrompt = str(c.narratorPrompt, 10000); opsCount++; }
     if (typeof c.scenery === 'string' && ['harbor', 'woods', 'rooftops', 'hall'].includes(c.scenery)) { next.scenery = c.scenery as Scenery; opsCount++; }
     if (typeof c.time === 'string' && ['dusk', 'night', 'dawn', 'storm'].includes(c.time)) { next.time = c.time as SceneTime; opsCount++; }
+    if (typeof c.sheetsEnabled === 'boolean') { next.sheetsEnabled = c.sheetsEnabled; next.mechanicsPack = c.sheetsEnabled ? 'sheets_only' : 'none'; opsCount++; }
+    if (typeof c.menusEnabled === 'boolean') { next.menusEnabled = c.menusEnabled; opsCount++; }
     if (typeof c.mechanicsPack === 'string' && ['none', 'sheets_only', 'rpg_affinity', 'investigation'].includes(c.mechanicsPack)) {
       next.mechanicsPack = c.mechanicsPack as StudioMechanicsPack;
+      next.sheetsEnabled = c.mechanicsPack !== 'none';
       opsCount++;
     }
     const nextStyle = { ...next.playStyle };
@@ -728,6 +734,7 @@ export function applyDraftBatchEdits(
           ...(typeof raw.appearance === 'string' ? { appearance: str(raw.appearance, 2000) } : {}),
           ...(typeof raw.personality === 'string' ? { personality: str(raw.personality, 2000) } : {}),
           ...(typeof raw.notes === 'string' ? { notes: str(raw.notes, 4000) } : {}),
+          ...(typeof raw.sheet === 'string' ? { sheet: str(raw.sheet, 8000) || undefined } : {}),
           ...(typeof raw.isPlayer === 'boolean' ? { isPlayer: raw.isPlayer } : {}),
           ...(typeof raw.hue === 'number' && Number.isFinite(raw.hue) ? { hue: ((Math.round(raw.hue) % 360) + 360) % 360 } : {}),
         };
@@ -739,6 +746,7 @@ export function applyDraftBatchEdits(
           appearance: str(raw.appearance, 2000),
           personality: str(raw.personality, 2000),
           notes: str(raw.notes, 4000),
+          ...(typeof raw.sheet === 'string' && raw.sheet.trim() ? { sheet: str(raw.sheet, 8000) } : {}),
           isPlayer: wantPlayer || next.cast.length === 0,
           hue: typeof raw.hue === 'number' && Number.isFinite(raw.hue) ? ((Math.round(raw.hue) % 360) + 360) % 360 : (next.cast.length * 73 + 25) % 360,
         };
@@ -1042,7 +1050,8 @@ export async function runArchitectTurn(
     costUsd: 0,
   };
   const maxRounds = Math.max(1, Math.min(deps.maxRounds ?? MAX_ROUNDS_DEFAULT, 15));
-  let latestReasoning = '';
+  const reasoningParts: string[] = [];
+  const joinedReasoning = () => reasoningParts.join('\n\n');
 
   const executeOneTool = async (call: ToolCall, round: number): Promise<{ content: string; trace: ArchitectToolTrace }> => {
     const t0 = Date.now();
@@ -1442,13 +1451,14 @@ export async function runArchitectTurn(
     }
 
     accumulateUsage(res);
-    if (res.reasoning?.trim()) latestReasoning = res.reasoning.trim();
+    if (res.reasoning?.trim()) reasoningParts.push(res.reasoning.trim());
 
     const calls = !isFinalRound && res.toolCalls?.length ? res.toolCalls.slice(0, MAX_CALLS_PER_ROUND) : [];
     if (!calls.length) {
       const reply = res.content.trim() || 'Done — I updated the story draft.';
+      const allReasoning = joinedReasoning();
       messages.push({ role: 'assistant', content: reply });
-      return { ok: true, reply, ...(latestReasoning ? { reasoning: latestReasoning } : {}), history: messages, traces, stats };
+      return { ok: true, reply, ...(allReasoning ? { reasoning: allReasoning } : {}), history: messages, traces, stats };
     }
 
     // Preserve exact assistant message + reasoning replay fields (critical for DeepSeek/GLM thinking models)
@@ -1489,10 +1499,11 @@ export async function runArchitectTurn(
     }
   }
 
+  const allReasoning = joinedReasoning();
   return {
     ok: true,
     reply: 'Finished applying changes to your draft.',
-    ...(latestReasoning ? { reasoning: latestReasoning } : {}),
+    ...(allReasoning ? { reasoning: allReasoning } : {}),
     history: messages,
     traces,
     stats,

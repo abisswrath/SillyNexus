@@ -1,292 +1,446 @@
-import { useId, useRef, useState } from 'react';
-import type { ChangeEvent, ReactNode } from 'react';
-import { QUEST_STATUSES, SHEET_KINDS, SHEET_STATUSES } from '../core/types.ts';
-import type { Character, Journal, Mechanics, MechSheet, QuestStatus, SheetKind, SheetStatus, Story } from '../core/types.ts';
-import { createSheet, deleteSheet, linkSheet, mechanicsOn, setStatus, updateSheet } from '../core/mechanics/index.ts';
-import type { SheetDraft } from '../core/mechanics/index.ts';
-import { LIMITS, mint } from '../core/mechanics/common.ts';
+import { useState } from 'react';
+import type { SheetSendMode, Story, TextSheet } from '../core/types.ts';
+import { newCharacter } from '../core/factory.ts';
+import { newId } from '../core/ids.ts';
+import { fold, parseLine } from '../core/lines.ts';
+import {
+  defaultStorySheets,
+  isSheetMentioned,
+  MAX_SHEET_CHARS,
+  parseSheet,
+  printSheet,
+  undoSheetChange,
+  WARN_SHEET_CHARS,
+} from '../core/sheets.ts';
+import { estimateTokens } from '../core/prompts.ts';
 import { Field } from './common.tsx';
-import { CustomFunctionsTab, CustomStoresTab } from './CustomFunctionsPanel.tsx';
+import { MenuRow } from './MenuCard.tsx';
+import { GameIcon } from './MenuIcons.tsx';
 import './SheetsPanel.css';
 
-type Apply = (edit: Mechanics | string) => string | null;
-export type SheetsTab = 'sheets' | 'stores' | 'functions';
+export type SheetsTab = 'sheets' | 'changes';
 export interface SheetDestination { sheetId?: string; castId?: string; tab?: SheetsTab }
-const kinds: Record<SheetKind, string> = { protagonist: 'Protagonist', companion: 'Companion', npc: 'NPC', monster: 'Monster', creature: 'Temporary creature' };
-const statuses: Record<SheetStatus, string> = { active: 'Active', absent: 'Absent', archived: 'Archived' };
 
-// Keep the spelling being typed (including trailing spaces); the engine owns the canonical saved value.
-function LiveField({ label, value, change, limit, rows, numeric, placeholder }: {
-  label: string; value: string; change: (text: string) => string | null; limit?: number; rows?: number; numeric?: boolean; placeholder?: string;
-}) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const id = useId();
-  const props = {
-    value: draft ?? value, placeholder, maxLength: limit, 'aria-invalid': !!error, 'aria-describedby': error ? id : undefined,
-    onChange: (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-      const next = e.currentTarget.value;
-      setDraft(next);
-      setError(change(next));
-    },
-    onBlur: () => { if (!error) setDraft(null); },
-  };
-  return <div className="mech-field">
-    <Field label={label}>{rows ? <textarea {...props} rows={rows} /> : <input {...props} inputMode={numeric ? 'numeric' : 'text'} />}</Field>
-    {error && <div className="mech-invalid"><span id={id} role="alert">Not saved: {error}</span>{' '}
-      <button type="button" className="ghost small-btn" onClick={() => { setDraft(null); setError(null); }}>Restore saved value</button></div>}
-  </div>;
-}
-
-function NewSheet({ m, cast, castId, apply, onCreated, back }: {
-  m: Mechanics; cast: Character[]; castId?: string; apply: Apply; onCreated: (id: string) => void; back: () => void;
-}) {
-  const initial = cast.find((c) => c.id === castId);
-  const player = cast.find((c) => c.isPlayer);
-  const [name, setName] = useState(initial?.name ?? '');
-  const [kind, setKind] = useState<SheetKind>(initial?.isPlayer ? 'protagonist' : 'npc');
-  const [link, setLink] = useState(initial?.id ?? '');
-  const [error, setError] = useState<string | null>(null);
-  const linked = (id: string) => m.sheets.some((s) => s.castId === id);
-  const canProtagonist = player && !linked(player.id) && !m.sheets.some((s) => s.kind === 'protagonist');
-  return <form className="stack" onSubmit={(e) => {
-    e.preventDefault();
-    const result = createSheet(m, { name, kind, castId: kind === 'protagonist' ? player?.id : link || null }, cast);
-    const problem = apply(result);
-    setError(problem);
-    if (!problem && typeof result !== 'string') onCreated(result.sheets[result.sheets.length - 1]!.id);
-  }}>
-    <button type="button" className="ghost mech-back" onClick={back}>‹ All sheets</button>
-    <h3>New sheet</h3>
-    <Field label="Sheet name"><input required maxLength={60} value={name} onChange={(e) => setName(e.target.value)} /></Field>
-    <Field label="Sheet kind"><select value={kind} onChange={(e) => {
-      const k = e.target.value as SheetKind;
-      setKind(k);
-      if (k === 'protagonist') { setName(player?.name ?? name); setLink(player?.id ?? ''); }
-      else if (kind === 'protagonist') setLink('');
-    }}>{SHEET_KINDS.map((k) => <option key={k} value={k} disabled={k === 'protagonist' && !canProtagonist}>{kinds[k]}</option>)}</select></Field>
-    <Field label="Linked cast member" hint="A link uses an existing cast profile and its gallery images. An unlinked sheet does not add anyone to the cast.">
-      <select value={link} disabled={kind === 'protagonist'} onChange={(e) => {
-        setLink(e.target.value);
-        if (!name.trim()) setName(cast.find((c) => c.id === e.target.value)?.name ?? '');
-      }}>
-        <option value="">No cast link</option>
-        {cast.filter((c) => c.isPlayer === (kind === 'protagonist')).map((c) => <option key={c.id} value={c.id} disabled={linked(c.id)}>{c.name}{linked(c.id) ? ' (already linked)' : ''}</option>)}
-      </select>
-    </Field>
-    {!player && <p className="hint">To create a protagonist sheet, first mark a character as your protagonist under Cast.</p>}
-    {error && <p className="warn" role="alert">{error}</p>}
-    <button type="submit" className="mech-primary" disabled={!name.trim()}>Create sheet</button>
-  </form>;
-}
-
-function Entries<T extends { name: string }>({ title, singular, rows, summary, children, add, remove, nameLimit = 60, rowKey }: {
-  title: string; singular: string; rows: T[]; summary: (row: T) => string;
-  children: (row: T, index: number) => ReactNode; add: (name: string) => string | null; remove: (index: number) => void;
-  nameLimit?: number; rowKey?: (row: T) => string;
-}) {
-  const [adding, setAdding] = useState(false);
-  const [editing, setEditing] = useState<number | null>(null);
-  const [name, setName] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  return <section className="mech-entries" aria-label={title}>
-    <div className="mech-section-head"><h4>{title} <span className="count">{rows.length}</span></h4>
-      <button type="button" className="ghost small-btn" onClick={() => {
-        setAdding(true); setName(''); setError(null); requestAnimationFrame(() => inputRef.current?.focus());
-      }}>Add {singular}</button></div>
-    {rows.map((r, i) => <div key={rowKey ? rowKey(r) : i} className="mech-entry">
-      <button type="button" className="mech-entry-toggle" aria-label={`Edit ${singular}: ${r.name}`} aria-expanded={editing === i} onClick={() => setEditing(editing === i ? null : i)}>
-        <strong>{r.name}</strong><span>{summary(r)}</span><span className="mech-chevron" aria-hidden="true">{editing === i ? '⌄' : '›'}</span>
-      </button>
-      {editing === i && <div className="stack mech-entry-form">
-        {children(r, i)}
-        <button type="button" className="ghost small-btn danger-text" onClick={() => { remove(i); setEditing(null); }}>Remove {singular}</button>
-      </div>}
-    </div>)}
-    {adding && <form className="mech-add-row" onSubmit={(e) => {
-      e.preventDefault();
-      const problem = add(name.trim());
-      setError(problem);
-      if (!problem) { setAdding(false); setEditing(rows.length); }
-    }}>
-      <Field label={`New ${singular} name`}><input ref={inputRef} required maxLength={nameLimit} value={name} onChange={(e) => setName(e.target.value)} /></Field>
-      <div className="row tight"><button type="submit" disabled={!name.trim()}>Add</button><button type="button" className="ghost" onClick={() => setAdding(false)}>Cancel</button></div>
-      {error && <p className="warn" role="alert">{error}</p>}
-    </form>}
-  </section>;
-}
-
-const replaceAt = <T,>(rows: T[], i: number, patch: Partial<T>) => rows.map((r, n) => n === i ? { ...r, ...patch } : r);
-const without = <T,>(rows: T[], i: number) => rows.filter((_, n) => n !== i);
-const statValue = ({ value, max }: MechSheet['stats'][number]) => max === undefined ? String(value) : `${value} / ${max}`;
-export const newCampaignJournal = (): Journal => ({ situation: '', objectives: [], quests: [], rev: 0 });
-
-function JournalEditor({ m, apply }: { m: Mechanics; apply: Apply }) {
-  const [problem, setProblem] = useState<string | null>(null);
-  const j = m.journal ?? newCampaignJournal();
-  const patch = (change: Partial<Omit<Journal, 'rev'>>) => apply({ ...m, journal: { ...j, ...change, rev: j.rev + 1 } });
-  const labels: Record<QuestStatus, string> = { active: 'Active', done: 'Done', failed: 'Failed', dropped: 'Dropped' };
-  const active = j.quests.filter((q) => q.status === 'active').length;
-  return <details className="settings-section mech-journal">
-    <summary><span>Campaign journal</span><span className="section-detail">{active} active {active === 1 ? 'quest' : 'quests'}</span></summary>
-    <div className="settings-section-body stack">
-      <p className="hint">Keep the current situation, objectives and quest progress here. Replace details as they change.</p>
-      <LiveField label="Current situation" rows={3} limit={1000} value={j.situation} change={(s) => patch({ situation: s.trim() })} />
-      <LiveField label="Objectives (one per line)" rows={3} value={j.objectives.join('\n')} change={(value) => {
-        const objectives = value.split('\n').map((v) => v.trim()).filter(Boolean);
-        if (objectives.length > LIMITS.objectives || objectives.some((v) => v.length > 160)) return `Use up to ${LIMITS.objectives} objectives of 160 characters each.`;
-        return patch({ objectives });
-      }} />
-      <Entries title="Quests" singular="quest" nameLimit={80} rows={j.quests.map((q) => ({ ...q, name: q.title }))}
-        rowKey={(q) => q.id} summary={(q) => labels[q.status]}
-        add={(title) => j.quests.length >= LIMITS.quests ? `The journal can hold up to ${LIMITS.quests} quests.`
-          : patch({ quests: [...j.quests, { id: mint('q', new Set(j.quests.map((q) => q.id))), title, progress: '', status: 'active' }] })}
-        remove={(i) => setProblem(patch({ quests: without(j.quests, i) }))}>
-        {(q, i) => <>
-          <LiveField label="Quest title" limit={80} value={q.title} change={(v) => v.trim() ? patch({ quests: replaceAt(j.quests, i, { title: v.trim() }) }) : 'A quest needs a title.'} />
-          <Field label="Quest status"><select value={q.status} onChange={(e) => setProblem(patch({ quests: replaceAt(j.quests, i, { status: e.target.value as QuestStatus }) }))}>
-            {QUEST_STATUSES.map((v) => <option key={v} value={v}>{labels[v]}</option>)}
-          </select></Field>
-          <LiveField label="Quest progress" limit={300} rows={2} value={q.progress} change={(v) => patch({ quests: replaceAt(j.quests, i, { progress: v.trim() }) })} />
-        </>}
-      </Entries>
-      {problem && <p className="warn" role="alert">{problem}</p>}
+function RenderedTextSheet({ text }: { text: string }) {
+  const secs = parseSheet(text);
+  if (!secs.some((s) => s.lines.length)) return <p className="hint">(empty sheet)</p>;
+  return (
+    <div className="sn-mb" style={{ padding: '8px 0' }}>
+      {secs.map((sec) => (
+        <div key={sec.key} className="stack tight" style={{ marginBottom: 8 }}>
+          {!sec.implicit && (
+            <div className="sn-mhd" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              {sec.locked && <GameIcon name="lock" style={{ width: 13, height: 13 }} />}
+              <span>{sec.title}</span>
+            </div>
+          )}
+          {sec.lines.map((line, i) => {
+            const locked = line.startsWith('!');
+            const shape = parseLine(line.replace(/^!\s*/, ''), 'stats');
+            return (
+              <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {locked && <GameIcon name="lock" style={{ width: 13, height: 13, color: 'var(--amber2)', flex: 'none' }} />}
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <MenuRow row={shape} base="status" />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ))}
     </div>
-  </details>;
+  );
 }
 
-function SheetDetail({ m, sheet: s, cast, apply, back }: { m: Mechanics; sheet: MechSheet; cast: Character[]; apply: Apply; back: () => void }) {
-  const [problem, setProblem] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const patch = (p: Partial<SheetDraft>) => apply(updateSheet(m, s.id, p, cast));
-  const status = (v: SheetStatus) => setProblem(apply(setStatus(m, s.id, v)));
-  const castMember = cast.find((c) => c.id === s.castId);
-  return <div className="stack mech-detail">
-    <button type="button" className="ghost mech-back" onClick={back}>‹ All sheets</button>
-    <div className="mech-nameplate"><h3>{s.name}</h3><span>{kinds[s.kind]} · {statuses[s.status]}{castMember ? ` · Linked to ${castMember.name}` : ' · No cast link'}</span></div>
-    <details className="prompt-block mech-identity">
-      <summary>Name, aliases &amp; cast link</summary>
-      <div className="stack">
-        <LiveField label="Sheet name" value={s.name} limit={60} change={(name) => patch({ name })} />
-        <LiveField label="Aliases (one per line)" rows={2} value={s.aliases.join('\n')} change={(v) => patch({ aliases: v.split('\n').map((n) => n.trim()).filter(Boolean) })} />
-        <Field label="Sheet kind"><select value={s.kind} onChange={(e) => {
-          const kind = e.target.value as SheetKind;
-          setProblem(patch({ kind, ...(kind === 'protagonist' ? { status: 'active' } : { castId: castMember?.isPlayer ? null : s.castId }) }));
-        }}>{SHEET_KINDS.map((k) => <option key={k} value={k} disabled={k === 'protagonist' && (!cast.some((c) => c.isPlayer) || m.sheets.some((v) => v.id !== s.id && v.kind === k))}>{kinds[k]}</option>)}</select></Field>
-        <Field label="Linked cast member"><select value={s.castId ?? ''} disabled={s.kind === 'protagonist' && !!castMember?.isPlayer} onChange={(e) => setProblem(apply(linkSheet(m, s.id, e.target.value || null, cast)))}>
-          <option value="">{s.kind === 'protagonist' ? 'Choose the protagonist' : 'No cast link'}</option>
-          {cast.filter((c) => c.isPlayer === (s.kind === 'protagonist')).map((c) => <option key={c.id} value={c.id} disabled={m.sheets.some((v) => v.id !== s.id && v.castId === c.id)}>{c.name}</option>)}
-        </select></Field>
-        <small className="hint">Sheet ID: <code>{s.id}</code> · Revision {s.rev} · Created by {s.createdBy === 'dm' ? 'DM' : s.createdBy}</small>
-        <small className="hint">Created {new Date(s.createdAt).toLocaleString('en-US')} · Updated {new Date(s.updatedAt).toLocaleString('en-US')}</small>
-      </div>
-    </details>
-    <Entries title="Stats" singular="stat" rows={s.stats} summary={statValue}
-      add={(name) => patch({ stats: [...s.stats, { name, value: 0 }] })} remove={(i) => setProblem(patch({ stats: without(s.stats, i) }))}>
-      {(r, i) => <>
-        <LiveField label="Stat name" limit={60} value={r.name} change={(name) => patch({ stats: replaceAt(s.stats, i, { name }) })} />
-        <div className="mech-pair">
-          <LiveField label="Stat value" limit={60} value={String(r.value)} change={(value) => patch({ stats: replaceAt(s.stats, i, { value }) })} />
-          <LiveField label="Maximum" placeholder="No maximum" numeric value={String(r.max ?? '')} change={(v) => patch({ stats: replaceAt(s.stats, i, { max: v.trim() ? Number(v) : undefined }) })} />
-        </div>
-      </>}
-    </Entries>
-    <Entries title="Inventory & equipment" singular="item" rows={s.items} summary={(r) => `${r.equipped ? 'Equipped · ' : ''}×${r.qty}${r.notes ? ` · ${r.notes}` : ''}`}
-      add={(name) => patch({ items: [...s.items, { name, qty: 1 }] })} remove={(i) => setProblem(patch({ items: without(s.items, i) }))}>
-      {(r, i) => <>
-        <LiveField label="Item name" limit={60} value={r.name} change={(name) => patch({ items: replaceAt(s.items, i, { name }) })} />
-        <div className="mech-pair"><LiveField label="Quantity" numeric value={String(r.qty)} change={(v) => patch({ items: replaceAt(s.items, i, { qty: Number(v) }) })} />
-          <label className="check"><input type="checkbox" checked={r.equipped === true} onChange={(e) => setProblem(patch({ items: replaceAt(s.items, i, { equipped: e.target.checked }) }))} /> Equipped</label></div>
-        <LiveField label="Item notes" rows={2} limit={200} value={r.notes ?? ''} change={(notes) => patch({ items: replaceAt(s.items, i, { notes }) })} />
-      </>}
-    </Entries>
-    <Entries title="Abilities & attacks" singular="ability" rows={s.abilities} summary={(r) => r.text}
-      add={(name) => patch({ abilities: [...s.abilities, { name, text: '' }] })} remove={(i) => setProblem(patch({ abilities: without(s.abilities, i) }))}>
-      {(r, i) => <>
-        <LiveField label="Ability name" limit={60} value={r.name} change={(name) => patch({ abilities: replaceAt(s.abilities, i, { name }) })} />
-        <LiveField label="Ability description" rows={2} limit={300} value={r.text} change={(text) => patch({ abilities: replaceAt(s.abilities, i, { text }) })} />
-      </>}
-    </Entries>
-    <Entries title="Conditions" singular="condition" rows={s.conditions} summary={(r) => r.note ?? ''}
-      add={(name) => patch({ conditions: [...s.conditions, { name }] })} remove={(i) => setProblem(patch({ conditions: without(s.conditions, i) }))}>
-      {(r, i) => <>
-        <LiveField label="Condition name" limit={60} value={r.name} change={(name) => patch({ conditions: replaceAt(s.conditions, i, { name }) })} />
-        <LiveField label="Condition note" rows={2} limit={200} value={r.note ?? ''} change={(note) => patch({ conditions: replaceAt(s.conditions, i, { note }) })} />
-      </>}
-    </Entries>
-    <LiveField label="Sheet notes" rows={2} limit={600} value={s.notes} change={(notes) => patch({ notes })} />
-    <section className="stack mech-lifecycle" aria-label="Sheet status">
-      <h4>Scene &amp; archive</h4>
-      <p className="hint">{s.kind === 'protagonist' ? 'Your protagonist stays active.' : 'Absent means out of this scene. Archived means retired from play. Both keep the full sheet.'}</p>
-      <div className="row tight">
-        {s.kind !== 'protagonist' && (s.status !== 'active'
-          ? <button type="button" className="ghost" onClick={() => status('active')}>Reactivate</button>
-          : <button type="button" className="ghost" onClick={() => status('absent')}>Remove from scene</button>)}
-        {s.kind !== 'protagonist' && s.status !== 'archived' && <button type="button" className="ghost" onClick={() => status('archived')}>Archive sheet</button>}
-        {!deleting && <button type="button" className="ghost danger-text" onClick={() => setDeleting(true)}>Delete sheet…</button>}
-      </div>
-      {deleting && <div className="stack mech-confirm" role="group" aria-label="Confirm sheet deletion">
-        <strong>Delete {s.name}?</strong><p>This removes the sheet and all its fields. Its cast profile and gallery images stay. To keep the sheet for later, archive it instead.</p>
-        <div className="row tight"><button type="button" className="ghost" onClick={() => setDeleting(false)}>Keep sheet</button>
-          <button type="button" className="ghost danger" onClick={() => {
-            const error = apply(deleteSheet(m, s.id)); if (error) setProblem(error); else back();
-          }}>Confirm deletion</button></div>
-      </div>}
-    </section>
-    {problem && <p className="warn" role="alert">{problem}</p>}
-  </div>;
-}
-
-export function SheetsPanel({ story, initial, apply }: { story: Story; initial?: SheetDestination; apply: Apply }) {
-  const [tab, setTab] = useState<SheetsTab>(() => initial?.tab ?? 'sheets');
-  const [selected, setSelected] = useState<string | null>(() => initial?.sheetId ?? story.mechanics?.sheets.find((s) => s.castId === initial?.castId)?.id ?? null);
-  const [creating, setCreating] = useState(!!initial?.castId && !selected);
-  const [createFor, setCreateFor] = useState(initial?.castId);
+export function SheetsPanel({
+  story,
+  initial,
+  update,
+  onUpdateNow,
+  onBuildFromStory,
+  updatingSheets,
+  busy,
+}: {
+  story: Story;
+  initial?: SheetDestination;
+  update: (f: (s: Story) => Story) => void;
+  onUpdateNow?: () => void;
+  onBuildFromStory?: () => void;
+  updatingSheets?: boolean;
+  busy?: boolean;
+}) {
+  const [tab, setTab] = useState<SheetsTab>(initial?.tab ?? 'sheets');
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    if (initial?.sheetId) return initial.sheetId;
+    if (initial?.castId) return story.sheets?.list.find((s) => s.castId === initial.castId)?.id ?? null;
+    return null;
+  });
+  const [creating, setCreating] = useState(() => !!initial?.castId && !story.sheets?.list.some((s) => s.castId === initial.castId));
+  const [createCastId, setCreateCastId] = useState(initial?.castId ?? '');
+  const [createName, setCreateName] = useState(() => story.cast.find((c) => c.id === initial?.castId)?.name ?? '');
+  const [createText, setCreateText] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [draftText, setDraftText] = useState('');
   const [search, setSearch] = useState('');
-  if (!mechanicsOn(story)) return <p className="note">Sheets are off for this story.</p>;
-  const m = story.mechanics;
-  const selectedSheet = m.sheets.find((s) => s.id === selected);
-  const back = () => { setSelected(null); setCreating(false); setCreateFor(undefined); };
-  const query = search.trim().toLowerCase();
-  const filtered = m.sheets.filter((s) => [s.name, ...s.aliases].some((n) => n.toLowerCase().includes(query)));
-  const storeCount = m.customStores?.length ?? 0;
-  const fnCount = m.customFunctions?.length ?? 0;
-  return <div className="stack mech-panel">
-    {!creating && !selectedSheet && (
-      <div className="cf-subtabs" role="tablist" aria-label="Mechanics sections">
-        <button type="button" role="tab" aria-selected={tab === 'sheets'} onClick={() => setTab('sheets')}>Sheets ({m.sheets.length})</button>
-        <button type="button" role="tab" aria-selected={tab === 'stores'} onClick={() => setTab('stores')}>Tables &amp; Notes{storeCount ? ` (${storeCount})` : ''}</button>
-        <button type="button" role="tab" aria-selected={tab === 'functions'} onClick={() => setTab('functions')}>Custom Functions{fnCount ? ` (${fnCount})` : ''}</button>
-      </div>
-    )}
-    {tab === 'stores' && !creating && !selectedSheet ? (
-      <CustomStoresTab m={m} apply={apply} />
-    ) : tab === 'functions' && !creating && !selectedSheet ? (
-      <CustomFunctionsTab m={m} apply={apply} />
-    ) : creating ? <NewSheet m={m} cast={story.cast} castId={createFor} apply={apply} back={back} onCreated={(id) => { setCreating(false); setSelected(id); }} />
-      : selectedSheet ? <SheetDetail key={selectedSheet.id} m={m} sheet={selectedSheet} cast={story.cast} apply={apply} back={back} />
-      : <>
-        <div className="mech-roster-tools">
-          <input type="search" aria-label="Find a sheet" placeholder="Find a name or alias" value={search} onChange={(e) => setSearch(e.target.value)} />
-          <button type="button" className="mech-primary" onClick={() => { setCreateFor(undefined); setCreating(true); }}>New sheet</button>
-        </div>
-        {!m.sheets.length && <div className="mech-empty"><h3>No sheets yet</h3><p>Create just the sheets this story needs. A creature can start with a name and a single stat.</p></div>}
-        {!!m.sheets.length && !filtered.length && <p className="note">No sheets match that name or alias.</p>}
-        {SHEET_STATUSES.map((status) => {
-          const group = filtered.filter((s) => s.status === status);
-          if (!group.length) return null;
-          return <section key={status} aria-label={`${statuses[status]} sheets`} className="mech-group">
-            <h3>{statuses[status]} <span className="count">{group.length}</span></h3>
-            {group.map((s) => <button key={s.id} type="button" className="mech-roster-row" onClick={() => setSelected(s.id)}>
-              <span><strong>{s.name}</strong><small>{kinds[s.kind]}{s.castId ? ' · Cast linked' : ''}</small></span>
-              <span className="mech-vitals">{s.stats.slice(0, 2).map((st) => `${st.name} ${statValue(st)}`).join(' · ')}</span>
+  const [deletedUndo, setDeletedUndo] = useState<TextSheet | null>(null);
+  const [mergeTargetId, setMergeTargetId] = useState('');
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const st = story.sheets ?? defaultStorySheets(false);
+  const list = st.list;
+  const selected = list.find((s) => s.id === selectedId) ?? null;
+
+  const setSheets = (f: (cur: NonNullable<Story['sheets']>) => NonNullable<Story['sheets']>) =>
+    update((s) => ({ ...s, sheets: f(s.sheets ?? defaultStorySheets(false)) }));
+
+  const updateSheetOne = (id: string, patch: Partial<TextSheet>, manualFix?: string) => {
+    setSheets((cur) => ({
+      ...cur,
+      list: cur.list.map((sh) => (sh.id === id ? { ...sh, ...patch, updatedAt: Date.now() } : sh)),
+      ...(manualFix && !cur.manualFixes.includes(manualFix) ? { manualFixes: [...cur.manualFixes, manualFix] } : {}),
+    }));
+  };
+
+  const handleCreate = () => {
+    const castMatch = story.cast.find((c) => c.id === createCastId);
+    const name = (createName.trim() || castMatch?.name || '').slice(0, 120);
+    if (!name) return;
+    if (createText.length > MAX_SHEET_CHARS) return;
+    const isHero = castMatch?.isPlayer === true || (!list.some((s) => s.isProtagonist) && story.cast.some((c) => c.isPlayer && fold(c.name) === fold(name)));
+    const next: TextSheet = {
+      id: newId('sh'),
+      name,
+      aliases: [],
+      castId: castMatch?.id ?? null,
+      ...(isHero ? { isProtagonist: true } : {}),
+      text: createText,
+      status: 'active',
+      send: 'auto',
+      aiUpdates: true,
+      origin: 'user',
+      updatedAt: Date.now(),
+    };
+    setSheets((cur) => ({
+      ...cur,
+      list: [...cur.list, next],
+      excluded: cur.excluded.filter((x) => fold(x) !== fold(name) && (!castMatch || fold(x) !== fold(castMatch.id))),
+    }));
+    setCreating(false);
+    setCreateName('');
+    setCreateText('');
+    setCreateCastId('');
+    setSelectedId(next.id);
+  };
+
+  const handleDelete = (sh: TextSheet) => {
+    setDeletedUndo(sh);
+    setSheets((cur) => ({
+      ...cur,
+      list: cur.list.filter((x) => x.id !== sh.id),
+      // FIC-18: Deleting someone's sheet adds them to excluded so Sheet AI will not recreate it.
+      excluded: sh.isProtagonist ? cur.excluded : [...new Set([...cur.excluded, sh.name, ...(sh.castId ? [sh.castId] : [])])],
+    }));
+    setSelectedId(null);
+    setEditing(false);
+  };
+
+  const handleUndoDelete = () => {
+    if (!deletedUndo) return;
+    const back = deletedUndo;
+    setDeletedUndo(null);
+    setSheets((cur) => ({
+      ...cur,
+      list: [...cur.list, back],
+      excluded: cur.excluded.filter((x) => fold(x) !== fold(back.name) && (!back.castId || fold(x) !== fold(back.castId))),
+    }));
+    setSelectedId(back.id);
+  };
+
+  const handleCreateProfileFromSheet = (sh: TextSheet) => {
+    const ch = newCharacter({ name: sh.name, present: true, isPlayer: sh.isProtagonist === true });
+    update((s) => ({
+      ...s,
+      cast: [...s.cast, ch],
+      sheets: s.sheets
+        ? { ...s.sheets, list: s.sheets.list.map((x) => (x.id === sh.id ? { ...x, castId: ch.id } : x)) }
+        : s.sheets,
+    }));
+    setNotice(`Created cast profile for ${sh.name}. This changes the cached instructions once.`);
+  };
+
+  const handleMerge = (from: TextSheet, intoId: string) => {
+    const target = list.find((s) => s.id === intoId);
+    if (!target || target.id === from.id) return;
+    const mergedText = printSheet([...parseSheet(target.text), ...parseSheet(from.text)]);
+    const aliases = [...new Set([...target.aliases, from.name, ...from.aliases].filter((a) => fold(a) !== fold(target.name)))];
+    setSheets((cur) => ({
+      ...cur,
+      list: cur.list
+        .filter((x) => x.id !== from.id)
+        .map((x) => (x.id === target.id ? { ...x, text: mergedText, aliases, updatedAt: Date.now() } : x)),
+    }));
+    setMergeTargetId('');
+    setSelectedId(target.id);
+    setNotice(`Merged "${from.name}" into "${target.name}".`);
+  };
+
+  const handleUndoChange = (changeId: string) => {
+    const res = undoSheetChange(st.list, st.history, changeId);
+    if (!res.ok) { setNotice(res.reason); return; }
+    setSheets((cur) => ({ ...cur, list: res.sheets, history: res.history }));
+    setNotice('Change undone.');
+  };
+
+  // Grouping for roster view (FIC-35)
+  const allNames = [...new Set([...story.cast.map((c) => c.name), ...list.map((s) => s.name)])];
+  const recentText = story.turns.slice(-2).map((t) => `${t.input}\n${t.narration}`).join('\n');
+  const q = search.trim().toLowerCase();
+  const filtered = list.filter((s) => !q || [s.name, ...s.aliases].some((n) => n.toLowerCase().includes(q)));
+
+  const inScene = filtered.filter((s) => s.status === 'active' && (s.isProtagonist || s.send === 'always' || isSheetMentioned(s, allNames, recentText)));
+  const inSceneIds = new Set(inScene.map((s) => s.id));
+  const others = filtered.filter((s) => s.status === 'active' && !inSceneIds.has(s.id));
+  const waiting = filtered.filter((s) => s.status === 'waiting');
+  const archived = filtered.filter((s) => s.status === 'archived');
+
+  const renderGroup = (title: string, items: TextSheet[]) =>
+    items.length > 0 && (
+      <section className="mech-group" aria-label={title}>
+        <h3>{title} <span className="count">{items.length}</span></h3>
+        {items.map((sh) => {
+          const firstGauge = parseSheet(sh.text).flatMap((sec) => sec.lines).map((l) => parseLine(l.replace(/^!\s*/, ''), 'stats')).find((p) => p.kind === 'gauge');
+          return (
+            <button key={sh.id} type="button" className="mech-roster-row" onClick={() => { setSelectedId(sh.id); setEditing(false); setNotice(null); }}>
+              <span>
+                <strong>{sh.name}</strong>
+                <small>{sh.isProtagonist ? 'Protagonist' : sh.castId ? 'Cast linked' : 'Unlinked'}{!sh.aiUpdates ? ' · AI off' : ''}</small>
+              </span>
+              <span className="mech-vitals">{firstGauge?.kind === 'gauge' ? `${firstGauge.label} ${firstGauge.value}/${firstGauge.max}` : `${sh.text.split(/\r?\n/).filter((l) => l.trim()).length} lines`}</span>
               <span className="mech-chevron" aria-hidden="true">›</span>
-            </button>)}
-          </section>;
+            </button>
+          );
         })}
-        {m.settings.journal && <JournalEditor m={m} apply={apply} />}
-      </>}
-    {!creating && tab === 'sheets' && <p className="hint mech-save-note">Your edits save immediately. Turn Undo is not an edit history.</p>}
-  </div>;
+      </section>
+    );
+
+  return (
+    <div className="stack mech-panel">
+      {st.convertedNotice && (
+        <div className="card stack tight" role="status">
+          <strong>Your sheets are now plain text. Nothing was lost.</strong>
+          {st.convertedNotice.customFunctions?.length ? (
+            <p className="hint">Retired custom functions without a text equivalent: {st.convertedNotice.customFunctions.join(', ')}.</p>
+          ) : null}
+          <div>
+            <button type="button" className="ghost small-btn" onClick={() => setSheets((cur) => ({ ...cur, convertedNotice: null }))}>Dismiss</button>
+          </div>
+        </div>
+      )}
+      {deletedUndo && (
+        <div className="card row tight" role="status" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+          <span>Deleted “{deletedUndo.name}”. Sheet AI will not recreate it.</span>
+          <button type="button" className="ghost small-btn" onClick={handleUndoDelete}>Undo</button>
+        </div>
+      )}
+      {notice && <p className="note" role="status">{notice}</p>}
+
+      {!creating && !selected && (
+        <div className="cf-subtabs" role="tablist" aria-label="Sheet views">
+          <button type="button" role="tab" aria-selected={tab === 'sheets'} onClick={() => setTab('sheets')}>Sheets ({list.length})</button>
+          <button type="button" role="tab" aria-selected={tab === 'changes'} onClick={() => setTab('changes')}>Changes ({st.history.length})</button>
+        </div>
+      )}
+
+      {creating ? (
+        <div className="stack">
+          <button type="button" className="ghost mech-back" onClick={() => setCreating(false)}>‹ All sheets</button>
+          <h3>New text sheet</h3>
+          <Field label="Link to cast member (optional)">
+            <select value={createCastId} onChange={(e) => {
+              setCreateCastId(e.target.value);
+              const hit = story.cast.find((c) => c.id === e.target.value);
+              if (hit && !createName.trim()) setCreateName(hit.name);
+            }}>
+              <option value="">No cast link</option>
+              {story.cast.map((c) => <option key={c.id} value={c.id} disabled={list.some((s) => s.castId === c.id)}>{c.name}{c.isPlayer ? ' (Protagonist)' : ''}</option>)}
+            </select>
+          </Field>
+          <Field label="Sheet name"><input value={createName} maxLength={120} onChange={(e) => setCreateName(e.target.value)} /></Field>
+          <Field label="Sheet text" hint="One fact per line. Use Section: headings and ! to lock lines.">
+            <textarea className="mono" rows={10} value={createText} placeholder={'HP 80/80\nMP 40/40\nAttributes:\nStrength 12\nInventory:\nMinor potion x2'} onChange={(e) => setCreateText(e.target.value)} />
+          </Field>
+          {createText.length > MAX_SHEET_CHARS && <p className="warn" role="alert">Sheet exceeds {MAX_SHEET_CHARS.toLocaleString()} characters.</p>}
+          {createText.length > WARN_SHEET_CHARS && createText.length <= MAX_SHEET_CHARS && (
+            <p className="hint">Long sheet: about {estimateTokens(createText)} tokens in every message.</p>
+          )}
+          <div className="row tight">
+            <button type="button" disabled={!createName.trim() || createText.length > MAX_SHEET_CHARS} onClick={handleCreate}>Create sheet</button>
+            <button type="button" className="ghost" onClick={() => setCreating(false)}>Cancel</button>
+          </div>
+        </div>
+      ) : selected ? (
+        <div className="stack mech-detail">
+          <button type="button" className="ghost mech-back" onClick={() => { setSelectedId(null); setEditing(false); }}>‹ All sheets</button>
+          <div className="mech-nameplate">
+            <h3>{selected.name}</h3>
+            <span>{selected.isProtagonist ? 'Protagonist' : selected.status === 'waiting' ? 'Not in the story yet' : selected.status === 'archived' ? 'Archived' : 'Active'} · {selected.origin}</span>
+          </div>
+
+          {editing ? (
+            <div className="stack">
+              <Field label="Sheet text" hint="Prefix any line or Section: with ! so Sheet AI never modifies it.">
+                <textarea className="mono" rows={16} value={draftText} autoFocus onChange={(e) => setDraftText(e.target.value)} />
+              </Field>
+              {draftText.length > MAX_SHEET_CHARS && <p className="warn" role="alert">Exceeds {MAX_SHEET_CHARS.toLocaleString()} characters and cannot be saved. Shorten it first.</p>}
+              {draftText.length > WARN_SHEET_CHARS && draftText.length <= MAX_SHEET_CHARS && (
+                <p className="hint">Long sheet: about {estimateTokens(draftText)} tokens in every message.</p>
+              )}
+              <div className="row tight">
+                <button
+                  type="button"
+                  disabled={draftText.length > MAX_SHEET_CHARS}
+                  onClick={() => {
+                    updateSheetOne(selected.id, { text: draftText }, `${selected.name}: sheet edited by hand`);
+                    setEditing(false);
+                  }}
+                >
+                  Save
+                </button>
+                <button type="button" className="ghost" onClick={() => setEditing(false)}>Cancel</button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="card">
+                <RenderedTextSheet text={selected.text} />
+              </div>
+              <div className="row tight wrap">
+                <button type="button" onClick={() => { setDraftText(selected.text); setEditing(true); }}>Edit as text</button>
+                {selected.status === 'waiting' && (
+                  <button type="button" className="ghost" onClick={() => updateSheetOne(selected.id, { status: 'active' })}>Activate now</button>
+                )}
+                {!selected.isProtagonist && (
+                  <button type="button" className="ghost" onClick={() => updateSheetOne(selected.id, { status: selected.status === 'archived' ? 'active' : 'archived' })}>
+                    {selected.status === 'archived' ? 'Restore from archive' : 'Archive'}
+                  </button>
+                )}
+                <button type="button" className="ghost danger" onClick={() => handleDelete(selected)}>Delete</button>
+              </div>
+
+              <details className="settings-section">
+                <summary><span>Sheet options</span></summary>
+                <div className="settings-section-body stack">
+                  <label className="switch">
+                    <span>AI updates</span>
+                    <input type="checkbox" role="switch" checked={selected.aiUpdates} onChange={(e) => updateSheetOne(selected.id, { aiUpdates: e.target.checked })} />
+                  </label>
+                  <Field label="Send to the narrator">
+                    <select value={selected.send} disabled={selected.isProtagonist} onChange={(e) => updateSheetOne(selected.id, { send: e.target.value as SheetSendMode })}>
+                      <option value="auto">Auto (when in scene)</option>
+                      <option value="always">Always</option>
+                      <option value="never">Never</option>
+                    </select>
+                  </Field>
+                  <Field label="Also called (one alias per line)">
+                    <textarea
+                      rows={2}
+                      value={selected.aliases.join('\n')}
+                      onChange={(e) => updateSheetOne(selected.id, { aliases: e.target.value.split(/\r?\n/).map((a) => a.trim()).filter(Boolean) })}
+                    />
+                  </Field>
+                  {!selected.castId && (
+                    <div className="stack tight">
+                      <p className="hint">This sheet is not linked to a cast profile.</p>
+                      <div className="row tight wrap">
+                        <button type="button" className="ghost small-btn" onClick={() => handleCreateProfileFromSheet(selected)}>Create profile</button>
+                        <select
+                          aria-label="Link to cast member"
+                          value=""
+                          onChange={(e) => {
+                            const cid = e.target.value;
+                            const cm = story.cast.find((c) => c.id === cid);
+                            if (cm) updateSheetOne(selected.id, { castId: cm.id, name: cm.name, ...(cm.isPlayer ? { isProtagonist: true } : {}) });
+                          }}
+                        >
+                          <option value="">Link to…</option>
+                          {story.cast.filter((c) => !list.some((s) => s.castId === c.id)).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                        </select>
+                      </div>
+                      {list.length > 1 && (
+                        <div className="row tight">
+                          <select aria-label="Merge into sheet" value={mergeTargetId} onChange={(e) => setMergeTargetId(e.target.value)}>
+                            <option value="">Merge into…</option>
+                            {list.filter((s) => s.id !== selected.id).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                          </select>
+                          <button type="button" className="ghost small-btn" disabled={!mergeTargetId} onClick={() => handleMerge(selected, mergeTargetId)}>Merge</button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </details>
+            </>
+          )}
+        </div>
+      ) : tab === 'changes' ? (
+        <div className="stack">
+          {st.history.length === 0 ? (
+            <p className="hint">No recorded sheet changes yet.</p>
+          ) : (
+            [...st.history].reverse().map((c) => (
+              <div key={c.id} className="card row tight" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <strong>{c.sheetName}</strong> <span className="tag">{c.by}</span> <span className="hint">{c.result}</span>
+                  <div className="hint" style={{ overflowWrap: 'anywhere' }}>
+                    {c.before && c.after ? `${c.before} → ${c.after}` : c.after ?? c.before ?? ''}
+                  </div>
+                </div>
+                {!c.undone && ['added', 'changed', 'removed', 'created'].includes(c.result) && (
+                  <button type="button" className="ghost small-btn" onClick={() => handleUndoChange(c.id)}>Undo</button>
+                )}
+                {c.undone && <span className="hint">Undone</span>}
+              </div>
+            ))
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="mech-roster-tools">
+            <input type="search" aria-label="Find a sheet" placeholder="Find a name or alias" value={search} onChange={(e) => setSearch(e.target.value)} />
+            <button type="button" className="mech-primary" onClick={() => { setCreating(true); setCreateCastId(''); setCreateName(''); setCreateText(''); }}>New sheet</button>
+          </div>
+          {!list.length ? (
+            <div className="mech-empty stack">
+              <h3>No sheet yet. It is created after the next reply.</h3>
+              <div className="row tight wrap">
+                {onUpdateNow && <button type="button" disabled={busy || updatingSheets} onClick={onUpdateNow}>Create now</button>}
+                {onBuildFromStory && story.turns.length > 0 && (
+                  <button type="button" className="ghost" disabled={busy || updatingSheets} onClick={onBuildFromStory}>Build sheets from the story</button>
+                )}
+                <button type="button" className="ghost" onClick={() => setCreating(true)}>Write it myself</button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {!filtered.length && <p className="note">No sheets match that name or alias.</p>}
+              {renderGroup('In this scene', inScene)}
+              {renderGroup('Others', others)}
+              {renderGroup('Not in the story yet', waiting)}
+              {renderGroup('Archived', archived)}
+              {onUpdateNow && (
+                <div className="row tight wrap">
+                  <button type="button" className="ghost" disabled={busy || updatingSheets} onClick={onUpdateNow}>
+                    {updatingSheets ? 'Updating sheets…' : 'Update now'}
+                  </button>
+                  {onBuildFromStory && story.turns.length > 0 && (
+                    <button type="button" className="ghost" disabled={busy || updatingSheets} onClick={onBuildFromStory}>Build sheets from the story</button>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
 }

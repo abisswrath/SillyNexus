@@ -11,7 +11,47 @@ import { lstat, mkdir, readdir, readFile, rename, rm, unlink, writeFile } from '
 import { join } from 'node:path';
 import { MAX_MEDIA_COUNT_V2, MAX_MEDIA_ITEM_BYTES, MAX_MEDIA_TOTAL_BYTES_V2, MEDIA_ID_RE } from '../src/core/vaultEnvelope.ts';
 import { sniffImage } from '../src/core/media.ts';
-import { DEFAULT_MAX_STORY_BYTES, STORY_ID } from './library.ts';
+import { DEFAULT_MAX_STORY_BYTES, MEDIA_GRACE_MS, STORY_ID } from './library.ts';
+
+const metaCache = new Map<string, { mtimeMs: number; size: number; meta: PlainStoryMeta }>();
+
+/** Collects every 32-hex media id referenced by a plain story JSON document for orphan GC. */
+function referencedPlainMedia(doc: unknown): Set<string> {
+  const refs = new Set<string>();
+  const add = (v: unknown) => { if (typeof v === 'string' && MEDIA_ID_RE.test(v)) refs.add(v); };
+  if (!isObj(doc)) return refs;
+  add(doc.cover);
+  if (Array.isArray(doc.cast)) for (const c of doc.cast) if (isObj(c)) add(c.portrait);
+  if (Array.isArray(doc.backgrounds)) for (const b of doc.backgrounds) if (isObj(b)) add(b.media);
+  if (Array.isArray(doc.foregrounds)) for (const f of doc.foregrounds) if (isObj(f)) add(f.media);
+  return refs;
+}
+
+async function sweepUnusedPlainMedia(mdir: string, keep: Set<string>): Promise<void> {
+  const nowMs = Date.now();
+  try {
+    const dirSt = await lstat(mdir);
+    if (!dirSt.isDirectory() || dirSt.isSymbolicLink()) return;
+    for (const name of await readdir(mdir)) {
+      const m = MEDIA_FILE_RE.exec(name);
+      if (!m?.[1] || keep.has(m[1])) continue;
+      const fp = join(mdir, name);
+      const st = await lstat(fp).catch(() => null);
+      if (st && st.isFile() && !st.isSymbolicLink() && nowMs - st.mtimeMs >= MEDIA_GRACE_MS) {
+        await unlink(fp).catch(() => undefined);
+      }
+    }
+  } catch { /* no media dir yet */ }
+}
+
+async function isUsableMediaDir(mdir: string): Promise<'ok' | 'absent' | 'bad'> {
+  try {
+    const st = await lstat(mdir);
+    return st.isDirectory() && !st.isSymbolicLink() ? 'ok' : 'bad';
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'bad';
+  }
+}
 
 export interface PlainStoryMeta {
   id: string;
@@ -139,11 +179,24 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
     for (const name of names) {
       const m = STORY_FILE_RE.exec(name);
       if (!m?.[1]) continue;
-      const raw = await safeReadFile(join(dir, name), DEFAULT_MAX_STORY_BYTES);
+      const fp = join(dir, name);
+      const st = await lstat(fp).catch(() => null);
+      if (!st || !st.isFile() || st.isSymbolicLink() || st.size > DEFAULT_MAX_STORY_BYTES) continue;
+      const cached = metaCache.get(fp);
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        stories.push(cached.meta);
+        seen.add(cached.meta.id);
+        continue;
+      }
+      const raw = await readFile(fp).catch(() => null);
       if (!raw) continue;
       try {
         const meta = extractMeta(JSON.parse(raw.toString('utf8')), m[1]);
-        if (meta) { stories.push(meta); seen.add(meta.id); }
+        if (meta) {
+          metaCache.set(fp, { mtimeMs: st.mtimeMs, size: st.size, meta });
+          stories.push(meta);
+          seen.add(meta.id);
+        }
       } catch { /* ignore unreadable file */ }
     }
     const deleted: PlainTombstone[] = [];
@@ -225,7 +278,9 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
           }
         }
         await atomicWrite(storyFile, serialized);
+        metaCache.delete(storyFile);
         await unlink(tombstoneFile).catch(() => undefined);
+        await sweepUnusedPlainMedia(mdir, referencedPlainMedia(body.story));
         return kit.send(res, 200, { ok: true, updatedAt: meta.updatedAt });
       });
     }
@@ -240,6 +295,7 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
             return kit.fail(res, 500, 'io', 'Could not delete the story file on the server.');
           }
         }
+        metaCache.delete(storyFile);
         const at = Date.now();
         await atomicWrite(tombstoneFile, JSON.stringify({ id, at }));
         await rm(mdir, { recursive: true, force: true }).catch(() => undefined);
@@ -276,8 +332,9 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
 
     if (method === 'GET') {
       if (!kit.readAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
-      const usage = await mediaUsage(mdir);
-      if (usage.bad) return kit.fail(res, 500, 'io', 'Story media directory is unusable.');
+      const dirState = await isUsableMediaDir(mdir);
+      if (dirState === 'bad') return kit.fail(res, 500, 'io', 'Story media directory is unusable.');
+      if (dirState === 'absent') return kit.fail(res, 404, 'not_found', 'Image not found.');
       const bytes = await safeReadFile(mediaPath, MAX_MEDIA_ITEM_BYTES);
       if (!bytes) return kit.fail(res, 404, 'not_found', 'Image not found.');
       const sn = sniffImage(new Uint8Array(bytes));

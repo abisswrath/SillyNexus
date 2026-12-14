@@ -10,7 +10,6 @@ import {
   parseStudioDraft,
   type StudioConcept,
   type StudioDraft,
-  type StudioMechanicsPack,
   type StudioMediaBundle,
 } from '../core/storyStudio.ts';
 import { requestGenerate, requestGenerateImage } from '../api.ts';
@@ -302,14 +301,14 @@ export function StoryStudio({
             </Field>
           </div>
           <PlayStyleEditor label="Play style" value={concept.playStyle} onChange={(playStyle) => setConcept((c) => ({ ...c, playStyle }))} />
-          <Field label="Optional mechanics pack" hint="Off by default so gameplay stays fast and inexpensive. You can enable or customize functions anytime.">
-            <select value={concept.mechanicsPack} onChange={(e) => setConcept((c) => ({ ...c, mechanicsPack: e.target.value as StudioMechanicsPack }))}>
-              <option value="none">Narration only (recommended, 0 extra tokens)</option>
-              <option value="sheets_only">Sheets only (manual stats, narrator sees them)</option>
-              <option value="rpg_affinity">RPG Sheets + NPC Affinity custom function</option>
-              <option value="investigation">Investigation Sheets + Clues &amp; Progress Clocks custom functions</option>
-            </select>
-          </Field>
+          <label className="switch">
+            <span>Enable character sheets (free-text, background Sheet AI)</span>
+            <input type="checkbox" role="switch" checked={concept.sheetsEnabled === true || concept.mechanicsPack !== 'none'} onChange={(e) => setConcept((c) => ({ ...c, sheetsEnabled: e.target.checked, mechanicsPack: e.target.checked ? 'sheets_only' : 'none' }))} />
+          </label>
+          <label className="switch">
+            <span>Game-style menus</span>
+            <input type="checkbox" role="switch" checked={concept.menusEnabled !== false} onChange={(e) => setConcept((c) => ({ ...c, menusEnabled: e.target.checked }))} />
+          </label>
           {genError && <p className="warn" role="alert">{genError}</p>}
           <div className="row tight wrap">
             {generating ? (
@@ -361,14 +360,14 @@ export function StoryStudio({
             </Field>
           </div>
           <PlayStyleEditor label="Play style" value={draft.playStyle} onChange={(playStyle) => setDraft({ ...draft, playStyle })} />
-          <Field label="Mechanics pack">
-            <select value={draft.mechanicsPack} onChange={(e) => setDraft({ ...draft, mechanicsPack: e.target.value as StudioMechanicsPack })}>
-              <option value="none">Narration only (0 extra tokens)</option>
-              <option value="sheets_only">Sheets only (manual)</option>
-              <option value="rpg_affinity">RPG Sheets + NPC Affinity custom function</option>
-              <option value="investigation">Investigation Sheets + Clues &amp; Clocks custom functions</option>
-            </select>
-          </Field>
+          <label className="switch">
+            <span>Enable character sheets (free-text, background Sheet AI)</span>
+            <input type="checkbox" role="switch" checked={draft.sheetsEnabled === true || draft.mechanicsPack !== 'none'} onChange={(e) => setDraft({ ...draft, sheetsEnabled: e.target.checked, mechanicsPack: e.target.checked ? 'sheets_only' : 'none' })} />
+          </label>
+          <label className="switch">
+            <span>Game-style menus</span>
+            <input type="checkbox" role="switch" checked={draft.menusEnabled !== false} onChange={(e) => setDraft({ ...draft, menusEnabled: e.target.checked })} />
+          </label>
         </div>
       )}
 
@@ -388,6 +387,7 @@ export function StoryStudio({
               <Field label="Appearance"><textarea rows={2} value={c.appearance} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, appearance: e.target.value } : x)) })} /></Field>
               <Field label="Personality"><textarea rows={2} value={c.personality} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, personality: e.target.value } : x)) })} /></Field>
               <Field label="Notes"><textarea rows={2} value={c.notes} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, notes: e.target.value } : x)) })} /></Field>
+              <Field label="Character Sheet (optional)"><textarea rows={3} maxLength={8000} placeholder={'Vitals:\nHP: 20/20'} value={c.sheet ?? ''} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, sheet: e.target.value || undefined } : x)) })} /></Field>
               <div className="row tight wrap">
                 <label className="check">
                   <input type="checkbox" checked={c.isPlayer} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => ({ ...x, isPlayer: idx === i ? e.target.checked : e.target.checked ? false : x.isPlayer })) })} />

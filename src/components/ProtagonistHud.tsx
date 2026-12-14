@@ -1,55 +1,51 @@
-import type { Mechanics, MechReceipt, Story } from '../core/types.ts';
+import type { CSSProperties } from 'react';
+import type { MechReceipt, Story } from '../core/types.ts';
+import { barColor, parseLine, pctOf } from '../core/lines.ts';
+import { parseSheet } from '../core/sheets.ts';
+import { getProtagonistSheet, replayPanelActions } from '../core/panelActions.ts';
 
-export interface HudDestination { sheetId?: string; castId?: string; tab?: 'sheets' | 'stores' | 'functions' }
+export interface HudDestination { sheetId?: string; castId?: string; tab?: 'sheets' | 'changes' }
 
-function pctClass(val: number, max: number): string {
-  if (max <= 0) return '';
-  const ratio = val / max;
-  if (ratio <= 0.25) return ' low';
-  if (ratio <= 0.55) return ' warn';
-  return '';
-}
-
-/** Compact protagonist status HUD rendered above the composer when Sheets are enabled. */
+/** Compact protagonist status HUD rendered above the composer when Character sheets are enabled and the panel is closed (PAN-26). */
 export function ProtagonistHud({ story, onOpen }: { story: Story; onOpen: (dest?: HudDestination) => void }) {
-  const m: Mechanics | undefined = story.mechanics;
-  if (!m?.settings.enabled) return null;
-  const hero = m.sheets.find((s) => s.kind === 'protagonist') ?? m.sheets.find((s) => s.status === 'active');
-  const storeCount = m.customStores?.length ?? 0;
-  const fnCount = (m.customFunctions ?? []).filter((f) => f.enabled).length;
-  const activeQuests = m.settings.journal ? (m.journal?.quests.filter((q) => q.status === 'active').length ?? 0) : 0;
-  if (!hero && !storeCount && !fnCount && !activeQuests) return null;
+  if (!story.sheets?.settings.enabled) return null;
+  const heroHit = getProtagonistSheet(story);
+  if (!heroHit) return null;
+  const hero = heroHit.sheet;
+  const text = story.sheets.pendingActions.length
+    ? replayPanelActions(hero.text, story.sheets.pendingActions).text
+    : hero.text;
+  const secs = parseSheet(text);
+  const vitals = secs.find((s) => s.key === 'Vitals')?.lines ?? [];
+  const gauges = vitals
+    .map((l) => parseLine(l.replace(/^!\s*/, ''), 'stats'))
+    .filter((p): p is Extract<ReturnType<typeof parseLine>, { kind: 'gauge' }> => p.kind === 'gauge')
+    .slice(0, 4);
+  const conditions = (secs.find((s) => s.key === 'Conditions')?.lines ?? []).slice(0, 3).map((l) => l.replace(/^!\s*/, ''));
+  if (!gauges.length && !conditions.length) return null;
 
   return (
-    <div className="protag-hud" aria-label="Character HUD">
-      {hero && <span className="hud-name">{hero.name}</span>}
+    <button type="button" className="protag-hud ghost" aria-label="Open character panel" onClick={() => onOpen({ sheetId: hero.id })}>
+      <span className="hud-name">{hero.name}</span>
       <div className="hud-gauges">
-        {hero?.stats.slice(0, 4).map((st) => {
-          const isGauge = typeof st.value === 'number' && typeof st.max === 'number' && st.max > 0;
-          const pct = isGauge ? Math.max(0, Math.min(100, Math.round((st.value as number / st.max!) * 100))) : 0;
+        {gauges.map((g) => {
+          const pct = pctOf(g.value, g.max);
+          const fill = barColor(g.label, pct);
           return (
-            <span key={st.name} className="hud-gauge">
-              <span className="hud-gauge-label">{st.name}</span>
-              <span className="hud-gauge-val">{isGauge ? `${st.value}/${st.max}` : String(st.value)}</span>
-              {isGauge && (
-                <span className={`hud-bar${pctClass(st.value as number, st.max!)}`} aria-hidden="true">
-                  <span style={{ width: `${pct}%` }} />
-                </span>
-              )}
+            <span key={g.label} className="hud-gauge">
+              <span className="hud-gauge-label">{g.label}</span>
+              <span className="hud-gauge-val">{`${g.value}/${g.max}`}</span>
+              <span className="hud-bar" aria-hidden="true">
+                <span style={{ width: `${pct}%`, background: fill } as CSSProperties} />
+              </span>
             </span>
           );
         })}
-        {hero?.conditions.slice(0, 3).map((c) => (
-          <span key={c.name} className="hud-cond" title={c.note}>{c.name}</span>
+        {conditions.map((c) => (
+          <span key={c} className="hud-cond">{c}</span>
         ))}
-        {activeQuests > 0 && <span className="tag">{activeQuests} {activeQuests === 1 ? 'quest' : 'quests'}</span>}
       </div>
-      <div className="hud-quick">
-        {hero && <button type="button" className="ghost" onClick={() => onOpen({ sheetId: hero.id })}>Sheet</button>}
-        {storeCount > 0 && <button type="button" className="ghost" onClick={() => onOpen({ tab: 'stores' })}>Tables ({storeCount})</button>}
-        <button type="button" className="ghost" onClick={() => onOpen({ tab: 'functions' })}>Functions{fnCount ? ` (${fnCount})` : ''}</button>
-      </div>
-    </div>
+    </button>
   );
 }
 

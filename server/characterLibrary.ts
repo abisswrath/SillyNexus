@@ -12,6 +12,7 @@ import {
   MAX_ENVELOPE_V2_BYTES,
   MAX_MEDIA_COUNT_V2,
   MAX_MEDIA_ITEM_BYTES,
+  MAX_MEDIA_TOTAL_BYTES_V2,
   MEDIA_BLOB_OVERHEAD,
   MEDIA_ID_RE,
   parseEnvelope,
@@ -87,6 +88,26 @@ async function readCurrent(dir: string): Promise<{ ok: true; data: { envelope: s
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, data: null };
     return { ok: false, message: 'Could not read the stored character library.' };
   }
+}
+
+async function charMediaUsage(mdir: string): Promise<{ ids: Map<string, number>; totalBytes: number; bad: boolean }> {
+  const ids = new Map<string, number>();
+  let totalBytes = 0;
+  try {
+    const st = await lstat(mdir);
+    if (!st.isDirectory() || st.isSymbolicLink()) return { ids, totalBytes, bad: true };
+    for (const f of await readdir(mdir)) {
+      const m = /^([0-9a-f]{32})\.bin$/.exec(f);
+      if (!m?.[1]) continue;
+      const fst = await lstat(join(mdir, f)).catch(() => null);
+      if (!fst || !fst.isFile() || fst.isSymbolicLink()) continue;
+      ids.set(m[1], fst.size);
+      totalBytes += fst.size;
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return { ids, totalBytes, bad: true };
+  }
+  return { ids, totalBytes, bad: false };
 }
 
 async function sweepUnusedCharMedia(mdir: string, keep: Set<string>): Promise<void> {
@@ -196,7 +217,7 @@ export async function characterLibraryRoute(req: IncomingMessage, res: ServerRes
       return void await serial(async () => {
         try {
           const st = await lstat(file);
-          if (!st.isFile() || st.size > MAX_BLOB) return kit.fail(res, 404, 'not_found', 'Image not found.');
+          if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_BLOB) return kit.fail(res, 404, 'not_found', 'Image not found.');
           const bytes = await readFile(file);
           res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': bytes.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
           res.end(bytes);
@@ -212,6 +233,14 @@ export async function characterLibraryRoute(req: IncomingMessage, res: ServerRes
     if (bytes === null) return kit.fail(res, 413, 'payload_too_large', 'Encrypted image exceeds server limit.');
     if (!isMediaBlob(new Uint8Array(bytes))) return kit.fail(res, 400, 'invalid_media', 'Not a valid encrypted image blob.');
     return void await serial(async () => {
+      const usage = await charMediaUsage(mdir);
+      if (usage.bad) return kit.fail(res, 500, 'io', 'Character media directory is unusable.');
+      const prevSize = usage.ids.get(mid) ?? 0;
+      const nextCount = usage.ids.has(mid) ? usage.ids.size : usage.ids.size + 1;
+      const nextTotal = usage.totalBytes - prevSize + bytes.byteLength;
+      if (nextCount > MAX_MEDIA_COUNT_V2 || nextTotal > MAX_MEDIA_TOTAL_BYTES_V2) {
+        return kit.fail(res, 413, 'payload_too_large', 'The Character Library has reached its image storage limit.');
+      }
       await atomicWrite(mdir, `${mid}.bin`, bytes);
       return kit.send(res, 200, { ok: true });
     });
@@ -345,6 +374,14 @@ export async function plainCharacterLibraryRoute(req: IncomingMessage, res: Serv
     const sn = sniffImage(new Uint8Array(bytes));
     if (!sn.ok) return kit.fail(res, 400, 'invalid_media', sn.reason);
     return void await serial(async () => {
+      const usage = await charMediaUsage(mdir);
+      if (usage.bad) return kit.fail(res, 500, 'io', 'Character media directory is unusable.');
+      const prevSize = usage.ids.get(mid) ?? 0;
+      const nextCount = usage.ids.has(mid) ? usage.ids.size : usage.ids.size + 1;
+      const nextTotal = usage.totalBytes - prevSize + bytes.byteLength;
+      if (nextCount > MAX_MEDIA_COUNT_V2 || nextTotal > MAX_MEDIA_TOTAL_BYTES_V2) {
+        return kit.fail(res, 413, 'payload_too_large', 'The Character Library has reached its image storage limit.');
+      }
       await atomicWrite(mdir, `${mid}.bin`, bytes);
       return kit.send(res, 200, { ok: true, id: mid, type: sn.type });
     });

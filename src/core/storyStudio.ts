@@ -11,12 +11,11 @@ import type {
   Story,
 } from './types.ts';
 import { CODEX_CATEGORIES } from './types.ts';
-import { DEFAULT_PROMPTS, defaultPlay } from './defaults.ts';
+import { DEFAULT_PROMPTS, defaultMemory, defaultPlay } from './defaults.ts';
 import { defaultRpg, MAX_CAST, newCharacter, uniqueSlug } from './factory.ts';
 import { newId } from './ids.ts';
 import { DEFAULT_PLAY_STYLE } from './playStyle.ts';
-import { CUSTOM_PRESETS, defaultMechanics } from './mechanics/index.ts';
-import { mint } from './mechanics/common.ts';
+import { defaultStorySheets, migrateLegacyMechanics } from './sheets.ts';
 import { providerParameter } from './providers.ts';
 
 export type StudioMechanicsPack = 'none' | 'sheets_only' | 'rpg_affinity' | 'investigation';
@@ -29,6 +28,8 @@ export interface StudioConcept {
   openingCount: 1 | 2 | 3;
   playStyle: PlayStyle;
   mechanicsPack: StudioMechanicsPack;
+  sheetsEnabled?: boolean;
+  menusEnabled?: boolean;
 }
 
 export interface StudioCharacterDraft {
@@ -37,6 +38,7 @@ export interface StudioCharacterDraft {
   appearance: string;
   personality: string;
   notes: string;
+  sheet?: string;
   isPlayer: boolean;
   hue: number;
   /** Present when linked from Character Library so unlinking never deletes a manually authored character with the same name. */
@@ -71,7 +73,9 @@ export interface StudioDraft {
   time: SceneTime;
   playStyle: PlayStyle;
   mechanicsPack: StudioMechanicsPack;
-  /** Optional full custom mechanics object (sheets, rules, customStores, customFunctions) authored by the Story Architect. */
+  sheetsEnabled?: boolean;
+  menusEnabled?: boolean;
+  /** Optional legacy custom mechanics object (automatically converted to text sheets when creating). */
   customMechanics?: Mechanics;
   cast: StudioCharacterDraft[];
   codex: StudioCodexDraft[];
@@ -444,62 +448,16 @@ export function buildStoryFromStudio(
       }))
     : undefined;
 
-  let mechanics: Mechanics | undefined;
-  if (draft.customMechanics) {
-    mechanics = structuredClone(draft.customMechanics);
-    // Link any sheet created by Story Architect to its matching Story cast member so presence sync works cleanly.
-    const castByName = new Map(cast.map((c) => [c.name.trim().toLowerCase(), c]));
-    for (const sh of mechanics.sheets) {
-      if (!sh.castId) {
-        const match = castByName.get(sh.name.trim().toLowerCase());
-        if (match) sh.castId = match.id;
-      }
-    }
-  } else if (draft.mechanicsPack !== 'none') {
-    let m = defaultMechanics();
-    m.settings.enabled = true;
-    m.settings.functions = draft.mechanicsPack !== 'sheets_only';
-    m.settings.journal = true;
-    m.journal = { situation: draft.premise.slice(0, 500), objectives: [], quests: [], rev: 0 };
-    const usedIds = new Set<string>();
-    for (const c of cast) {
-      const shId = mint('sh', usedIds);
-      usedIds.add(shId);
-      m.sheets.push({
-        id: shId,
-        name: c.name,
-        aliases: [],
-        kind: c.isPlayer ? 'protagonist' : 'npc',
-        castId: c.id,
-        status: 'active',
-        stats: c.isPlayer ? [{ name: 'HP', value: 20, max: 20 }, { name: 'Gold', value: 15 }] : [{ name: 'HP', value: 15, max: 15 }],
-        items: [],
-        abilities: [],
-        conditions: [],
-        notes: c.role,
-        rev: 1,
-        createdBy: 'player',
-        createdAt: now,
-        updatedAt: now,
-      });
-    }
-    if (draft.mechanicsPack === 'rpg_affinity') {
-      const affinity = CUSTOM_PRESETS.find((p) => p.id === 'npc_affinity');
-      if (affinity) m = affinity.apply(m);
-    } else if (draft.mechanicsPack === 'investigation') {
-      const clues = CUSTOM_PRESETS.find((p) => p.id === 'clue_board');
-      const clocks = CUSTOM_PRESETS.find((p) => p.id === 'progress_clocks');
-      if (clues) m = clues.apply(m);
-      if (clocks) m = clocks.apply(m);
-    }
-    mechanics = m;
-  }
-
   const media = opts.media;
   const backgrounds = (media?.backgrounds ?? []).map((b) => ({ label: b.label, media: b.id }));
   const foregrounds = (media?.foregrounds ?? []).map((f) => ({ label: f.label, media: f.id, ...(f.character ? { character: f.character } : {}) }));
 
-  return {
+  const wantSheets = draft.sheetsEnabled === true
+    || draft.mechanicsPack !== 'none'
+    || draft.cast.some((c) => !!c.sheet?.trim())
+    || !!draft.customMechanics;
+
+  let baseStory: Story = {
     id: newId('s'),
     title: draft.title.trim() || 'Untitled Story',
     engine: 'api',
@@ -519,17 +477,50 @@ export function buildStoryFromStudio(
     codex,
     rpg: defaultRpg(false),
     chapters: [],
+    memory: { ...defaultMemory(), auto: true, suggestCodex: true },
     play: {
       ...defaultPlay(opts.mediaPicker ?? (backgrounds.length > 0 || foregrounds.length > 0), opts.endpoint),
       ...draft.playStyle,
       notes: true,
+      menus: { enabled: draft.menusEnabled !== false },
     },
     backgrounds,
     foregrounds,
     ...(media?.cover ? { cover: media.cover.id } : {}),
     ...(openings ? { openings } : {}),
-    ...(mechanics ? { mechanics } : {}),
     createdAt: now,
     updatedAt: now,
   };
+
+  if (draft.customMechanics) {
+    baseStory = migrateLegacyMechanics({ ...baseStory, mechanics: structuredClone(draft.customMechanics) }, opts.endpoint);
+    baseStory.mechanics = undefined;
+  } else if (wantSheets) {
+    const st = defaultStorySheets(true, opts.endpoint);
+    st.list = cast
+      .map((c, idx) => {
+        const authoredSheet = draft.cast[idx]?.sheet?.trim() ?? '';
+        if (!authoredSheet && !c.isPlayer && draft.mechanicsPack === 'none') return null;
+        const starterText = authoredSheet || (c.isPlayer
+          ? 'Vitals:\nHP: 20/20\n\nMoney:\nGold: 15\n\nInventory:\n- Pack'
+          : 'Vitals:\nHP: 15/15');
+        return {
+          id: newId('sh'),
+          name: c.name,
+          aliases: [],
+          castId: c.id,
+          ...(c.isPlayer ? { isProtagonist: true } : {}),
+          text: starterText,
+          status: (c.isPlayer || c.present ? 'active' : 'waiting') as 'active' | 'waiting',
+          send: 'auto' as const,
+          aiUpdates: true,
+          origin: authoredSheet ? ('imported' as const) : ('user' as const),
+          updatedAt: now,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+    baseStory.sheets = st;
+  }
+
+  return baseStory;
 }

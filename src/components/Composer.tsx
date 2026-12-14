@@ -1,13 +1,11 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
-import type { DiceResult, MechanicsSettings, PresentationSettings, Story } from '../core/types.ts';
+import type { PresentationSettings, Story } from '../core/types.ts';
 import { composerPlaceholder, presetOf, styleOf } from '../core/playStyle.ts';
 import { oocInput } from '../core/actions.ts';
 import { liveFrom } from '../core/prompts.ts';
 import { defaultPlay } from '../core/defaults.ts';
-import { functionsOn, mechanicsOn } from '../core/mechanics/index.ts';
-import { DiceRoller } from './DiceRoller.tsx';
+import { computeNetPanelDiff, formatPanelPills, getProtagonistSheet, hasNetPanelDiff, replayPanelActions } from '../core/panelActions.ts';
 import { ProtagonistHud } from './ProtagonistHud.tsx';
-import type { SheetDestination } from './SheetsPanel.tsx';
 
 export interface ComposerHandle {
   getDraft(): string;
@@ -26,9 +24,10 @@ interface ComposerProps {
   sceneMode: boolean;
   error: string | null;
   retryableLast: boolean;
-  diceSettings: MechanicsSettings | null;
-  playerRolls: DiceResult[];
-  setPlayerRolls: (rolls: DiceResult[]) => void;
+  /** True when the Protagonist Panel is currently open (hides redundant compact HUD strip). */
+  characterPanelOpen: boolean;
+  /** Non-null when user clicked Send while Sheet AI is still finishing (ACT-3: 8s wait + Send now). */
+  waitingForSheetUpdate?: { onSendNow: () => void } | null;
   onSend: (text: string) => void;
   onSendOoc: (oocText: string, rawDraft: string) => void;
   onContinue: () => void;
@@ -37,7 +36,7 @@ interface ComposerProps {
   onEraseLast: () => void;
   onStop: () => void;
   onOpenMenu: () => void;
-  onOpenSheets: (dest?: SheetDestination) => void;
+  onToggleCharacterPanel: () => void;
   onOpenGallery: () => void;
   onOpenMemory: () => void;
   onOpenInspector: () => void;
@@ -55,9 +54,8 @@ export function Composer({
   sceneMode,
   error,
   retryableLast,
-  diceSettings,
-  playerRolls,
-  setPlayerRolls,
+  characterPanelOpen,
+  waitingForSheetUpdate,
   onSend,
   onSendOoc,
   onContinue,
@@ -65,7 +63,7 @@ export function Composer({
   onEraseLast,
   onStop,
   onOpenMenu,
-  onOpenSheets,
+  onToggleCharacterPanel,
   onOpenGallery,
   onOpenMemory,
   onOpenInspector,
@@ -73,7 +71,6 @@ export function Composer({
   const [draft, setDraft] = useState('');
   const [expandedInput, setExpandedInput] = useState(false);
   const [commandsOpen, setCommandsOpen] = useState(false);
-  const [rollerOpen, setRollerOpen] = useState(false);
   const draftRef = useRef<HTMLTextAreaElement>(null);
   const draftValRef = useRef(draft);
   draftValRef.current = draft;
@@ -84,7 +81,6 @@ export function Composer({
     clearIfMatches: (submitted: string) => setDraft((current) => (current.trim() === submitted.trim() ? '' : current)),
     resetForStory: () => {
       setDraft('');
-      setRollerOpen(false);
       setCommandsOpen(false);
     },
     focus: () => draftRef.current?.focus(),
@@ -114,15 +110,27 @@ export function Composer({
   }, [commandsOpen]);
 
   const last = story.turns[story.turns.length - 1];
-  const sheetsOn = mechanicsOn(story);
+  const sheetsOn = story.sheets?.settings.enabled === true;
   const play = story.play ?? defaultPlay(false);
   const styleLabel = presetOf(styleOf(play))?.label ?? 'Custom';
-  const modeMeta = functionsOn(story) ? `${styleLabel} · DM functions` : sheetsOn ? `${styleLabel} · Sheets` : `${styleLabel} · Narrator only`;
+  const modeMeta = sheetsOn ? `${styleLabel} · Sheets` : `${styleLabel} · Narrator only`;
+
+  // Pending protagonist panel changes count + send-without-text eligibility (PAN-19, PAN-20)
+  const heroHit = sheetsOn ? getProtagonistSheet(story) : null;
+  const pendingActions = story.sheets?.pendingActions ?? [];
+  const pendingCount = (() => {
+    if (!heroHit || !pendingActions.length) return 0;
+    const played = replayPanelActions(heroHit.sheet.text, pendingActions).text;
+    const diff = computeNetPanelDiff(heroHit.sheet.text, played);
+    return hasNetPanelDiff(diff) ? formatPanelPills(diff).length : 0;
+  })();
+  const canSendChangesOnly = pendingCount > 0 && story.sheets?.settings.narrate !== false;
 
   const guided = !!draft.trim();
+  const canSend = (!!draft.trim() || canSendChangesOnly) && !blockedTurn;
   const send = () => {
     const text = draft.trim();
-    if (!text || busy) return;
+    if ((!text && !canSendChangesOnly) || busy) return;
     onSend(text);
     setCommandsOpen(false);
   };
@@ -146,11 +154,22 @@ export function Composer({
     <div className={`director${expandedInput ? ' expanded' : ''}`} inert={sceneMode}>
       {error && <p className="warn" role="alert">{error}</p>}
       {blockedTurn && <p className="warn" role="alert">The turn template has no {'{{input}}'} placeholder. Fix it in Settings → Overview → Custom prompts.</p>}
-      {sheetsOn && presentation.showHud !== false && <ProtagonistHud story={story} onOpen={onOpenSheets} />}
+      {waitingForSheetUpdate && (
+        <div className="row tight" role="status" style={{ alignItems: 'center', justifyContent: 'space-between', padding: '4px 8px', borderRadius: 8, background: 'var(--ink3)', border: '1px solid var(--line)' }}>
+          <span className="hint">Finishing the sheet update…</span>
+          <button type="button" className="ghost small-btn" onClick={waitingForSheetUpdate.onSendNow}>Send now</button>
+        </div>
+      )}
+      {sheetsOn && !characterPanelOpen && presentation.showHud !== false && (
+        <ProtagonistHud story={story} onOpen={() => onToggleCharacterPanel()} />
+      )}
       <div className="composer-toolbar" role="toolbar" aria-label="Story shortcuts">
         <button type="button" className="ghost composer-settings" aria-label="Story settings" title="Story settings" disabled={busy} onClick={onOpenMenu}>⚒</button>
-        {sheetsOn && <button type="button" className="ghost" disabled={busy} onClick={() => onOpenSheets()}>Sheets</button>}
-        {diceSettings && <button type="button" className="ghost" disabled={busy} aria-expanded={rollerOpen} onClick={() => setRollerOpen(!rollerOpen)}>Roll dice</button>}
+        {sheetsOn && (
+          <button type="button" className="ghost" disabled={busy} aria-expanded={characterPanelOpen} onClick={onToggleCharacterPanel}>
+            Character
+          </button>
+        )}
         <button type="button" className="ghost" disabled={busy || blockedTurn || !last} title="Start a new turn and let the narrator choose what your protagonist does next" onClick={onContinue}><span aria-hidden="true">✦</span> Continue</button>
         <button type="button" className="ghost" disabled={busy || !retryableLast} aria-label={guided ? 'Retry + with your text' : 'Retry last reply'} title={guided ? 'Rewrite the same scene with the changes you typed; your last message goes with it' : 'Write the last reply again. Type what to change first to turn this into Retry +'} onClick={() => onRetry(draft.trim())}><span aria-hidden="true">↻</span> {guided ? 'Retry +' : 'Retry'}</button>
         <button type="button" className="ghost" disabled={busy || !draft.trim()} title="Send the current draft as [OOC: your direction]" onClick={sendOoc}>OOC</button>
@@ -165,11 +184,9 @@ export function Composer({
       {commandsOpen && <div className="command-list" id="command-list">
         <button type="button" onClick={() => { onOpenGallery(); setCommandsOpen(false); }}>Gallery</button>
         <button type="button" onClick={() => { onOpenMemory(); setCommandsOpen(false); }}>Chapters and memory</button>
-        {sheetsOn && <button type="button" onClick={() => { onOpenSheets({ tab: 'functions' }); setCommandsOpen(false); }}>Custom functions &amp; tables</button>}
         <button type="button" onClick={() => { onOpenInspector(); setCommandsOpen(false); }}>Inspect request</button>
         <button type="button" disabled={!draft.trim()} onClick={() => { sendOoc(); setCommandsOpen(false); }}>Send OOC direction</button>
       </div>}
-      {diceSettings && <DiceRoller settings={diceSettings} rolls={playerRolls} onChange={setPlayerRolls} disabled={busy} open={rollerOpen} onClose={() => setRollerOpen(false)} />}
       <label className="sr" htmlFor="draft">What do you do, or what happens next?</label>
       <div className="composer-surface">
         <div className="composer-line">
@@ -178,13 +195,19 @@ export function Composer({
             ref={draftRef}
             rows={1}
             value={draft}
-            placeholder={composerPlaceholder(story.play?.protagonistControl ?? 'directed')}
+            placeholder={canSendChangesOnly ? 'Add a message, or send your pending character changes…' : composerPlaceholder(story.play?.protagonistControl ?? 'directed')}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => { if (!e.nativeEvent.isComposing && e.key === 'Enter' && (e.ctrlKey || e.metaKey || (presentation.sendOnEnter && !e.shiftKey))) { e.preventDefault(); send(); } }}
           />
-          <div className="send-area">{busy
-            ? <button type="button" className="danger send-button" onClick={onStop} aria-label="Stop request">■</button>
-            : <button type="button" className="send-button" onClick={send} disabled={!draft.trim() || blockedTurn} aria-label="Send message" title="Send (Ctrl+Enter)">➤</button>}
+          <div className="send-area">
+            {pendingCount > 0 && !busy && (
+              <button type="button" className="ghost small-btn" onClick={onToggleCharacterPanel} title="Review pending character panel changes">
+                {pendingCount} {pendingCount === 1 ? 'change' : 'changes'}
+              </button>
+            )}
+            {busy
+              ? <button type="button" className="danger send-button" onClick={onStop} aria-label="Stop request">■</button>
+              : <button type="button" className="send-button" onClick={send} disabled={!canSend} aria-label="Send message" title="Send (Ctrl+Enter)">➤</button>}
             <span className="send-hint">Ctrl + Enter</span>
           </div>
         </div>

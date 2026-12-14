@@ -2,12 +2,16 @@ import { Fragment, useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { parseNarration } from '../core/markdown.ts';
 import type { Block, PanelItem, Run } from '../core/markdown.ts';
+import { parseMenuHeader, type CustomMenuTemplate } from '../core/menus.ts';
+import { MenuCard } from './MenuCard.tsx';
 
 interface Ctx {
   /** Wrap each word in a reveal span (live replies). */
   words: boolean;
   /** Words and panels at or after this source offset are new in this reveal and animate once. */
   from: number;
+  partial: boolean;
+  customMenus?: readonly CustomMenuTemplate[];
 }
 
 function classes(r: Run): string {
@@ -61,6 +65,18 @@ function panelItem(it: PanelItem, ctx: Ctx): ReactNode {
   );
 }
 
+const hasLegacyPanelFeatures = (items: PanelItem[]): boolean =>
+  items.some((it) => it.kind === 'panel' || (it.kind === 'line' && it.runs.some((r) => r.key)));
+
+function shouldUseMenuCard(raw: string | undefined, items: PanelItem[], custom?: readonly CustomMenuTemplate[]): boolean {
+  if (!raw) return false;
+  const firstLine = raw.split('\n').map((l) => l.replace(/^\s*>\s?/, '').trim()).find(Boolean) ?? '';
+  if (parseMenuHeader(firstLine, custom)) return true;
+  if (hasLegacyPanelFeatures(items)) return false;
+  // Untagged blocks with structured lines (gauges, diffs, items, checkboxes, A -> B, gains) upgrade automatically to MenuCard.
+  return /(?:=>|⇒|→|➜|\s->\s|\b\d+\s*\/\s*\d+\b|\[[ xX✓✔]\]\s+|\b[x×]\s?\d+\b|\[[^\]]+\]\s+\S)/.test(raw);
+}
+
 function block(b: Block, ctx: Ctx): ReactNode {
   const key = `b${b.start}`;
   switch (b.kind) {
@@ -84,17 +100,22 @@ function block(b: Block, ctx: Ctx): ReactNode {
       );
     }
     case 'panel':
-      return filled(b.items) ? <Panel key={key} start={b.start} items={b.items} label={b.label} ctx={ctx} /> : null;
+      if (!filled(b.items)) return null;
+      if (shouldUseMenuCard(b.raw, b.items, ctx.customMenus)) {
+        return <MenuCard key={key} raw={b.raw!} custom={ctx.customMenus} enter={ctx.words && b.start >= ctx.from} partial={ctx.partial} />;
+      }
+      return <Panel key={key} start={b.start} items={b.items} label={b.label} ctx={ctx} />;
   }
 }
 
 /**
- * A reply rendered from its Markdown (SN-023). Static by default; with `words`, every word is a reveal span and
- * `partial` keeps markers in the last line open while the reply is still arriving.
+ * A reply rendered from its Markdown (SN-023) and game-style menu cards (MEN-1..33).
+ * Static by default; with `words`, every word is a reveal span and `partial` keeps
+ * markers in the last line open while the reply is still arriving.
  */
-export function Markdown({ text, words = false, from = Number.POSITIVE_INFINITY, partial = false }: { text: string; words?: boolean; from?: number; partial?: boolean }) {
-  const blocks = useMemo(() => parseNarration(text, { partial }), [text, partial]);
-  const ctx: Ctx = { words, from };
+export function Markdown({ text, words = false, from = Number.POSITIVE_INFINITY, partial = false, customMenus }: { text: string; words?: boolean; from?: number; partial?: boolean; customMenus?: readonly CustomMenuTemplate[] }) {
+  const blocks = useMemo(() => parseNarration(text, { partial, customMenus }), [text, partial, customMenus]);
+  const ctx: Ctx = { words, from, partial, customMenus };
   const groups: Array<{ compact: boolean; start: number; blocks: Block[] }> = [];
   for (const b of blocks) {
     const g = groups[groups.length - 1];

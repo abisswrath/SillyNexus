@@ -64,10 +64,11 @@ The outer object requires `format`, `version` and `story`; its optional `$schema
 | `openings` | 1..20 starting scenarios to choose from. Each has a `title` (1..80), a `narration` (1..100000), and optionally `scene` and `present` (section 9). |
 | `prompts` | Only the package-editable templates in section 6; each is a string ≤20000. Do not put runtime mechanics templates here. |
 | `scene` | `time`: `dusk`/`night`/`dawn`/`storm`; `scenery`: `harbor`/`woods`/`rooftops`/`hall`. Unknown sky words (≤40) warn and fall back. `background` (≤80) and `foreground` (≤120) must resolve to labels in their own galleries (labels themselves ≤80), not paths or cast names; omit for no selected image. This is visual setup, not narration context: put plot-relevant details in the prose. |
-| `cast` | ≤40 characters (sections 7 and 8) |
+| `cast` | ≤40 characters (sections 7 and 8). Each cast entry may include an optional plain-text `sheet` (≤8000 chars) for free-text character sheets. |
 | `turns` | 1..2000 history items `{kind?: "opening"\|"action", input?: ≤20000, narration: 1..100000}`; omit rather than sending `[]`. No runtime `continue` kind in a package (section 9). |
 | `codex` | ≤500 `{slug ≤60, title ≤200, description ≤300, content ≤20000, category, writable, origin author/ai, pinned, revealed, keywords ≤20×60}`; categories: lore, character, location, faction, item, event, rule, record, quest, creature, ability (section 8) |
-| `play` | model ≤200, temperature ≤10 chars, maxTokens ≤10 chars, perspective first/second/third, tense present/past, language ≤60 chars, protagonistControl directed/own/free/player, responseLength auto/short/medium/long or a range such as 3-6, streaming, media {enabled, model ≤200, prompt ≤20000, turnTemplate ≤10000} (section 11) |
+| `play` | model ≤200, temperature ≤10 chars, maxTokens ≤10 chars, perspective first/second/third, tense present/past, language ≤60 chars, protagonistControl directed/own/free/player, responseLength auto/short/medium/long or a number/range such as `4` or `3-6`, streaming, `notes`, `menus` (`enabled`, `custom` entries with `name`, `look`, `tone`, `hint`), `sheets` (`enabled`, `updates`, `every`, `others`, `narrate`), `media` `{enabled, model ≤200, prompt ≤20000, turnTemplate ≤10000}` (section 11) |
+| `memory` | Optional chapter summary preferences: `auto` (automatic background chapters, default true on new imports), `chapterTurns` (5..100), `compression` (`high` / `medium` / `detailed`), `suggestCodex` (propose up to 3 unpinned codex entries per chapter). |
 | `cover`, `coverPrompt` | Optional story cover file path (1..240); optional art prompt (≤2000) documents how it was made but is not saved. |
 | `backgrounds` | ≤200 `{label ≤80, image path, prompt? ≤2000}` (section 10) |
 | `foregrounds` | ≤200 `{label ≤80, image path, character? ≤120, prompt? ≤2000}` (section 10) |
@@ -125,14 +126,26 @@ Omit `prompts`, or individual keys, to keep the app defaults. An authored overri
 | `memory` | System, once chapters exist. | `{{chapters}}` |
 | `state` | Newest message only; pinned-codex changes. They are appended even if a custom template omits their slot. | `{{codex}}`; legacy `{{cast}}` renders empty |
 | `reminder` | Newest message only, after the state. The default repeats the selected paragraph budget close to the action. | Optional: `{{paragraphRange}}`, `{{paragraphMax}}`, `{{previousOverrun}}` (a count when the previous generated passage exceeded this maximum; empty otherwise) |
-| `summary` | Separate request when SillyNexus packages turns into a chapter (Balanced level). | `{{turns}}`, `{{fromTurn}}`, `{{toTurn}}`, `{{maxWords}}`, `{{previousChapter}}` |
+| `summary` | Separate request when SillyNexus packages turns into a chapter (Balanced level). | `{{turns}}`, `{{fromTurn}}`, `{{toTurn}}`, `{{maxWords}}`, `{{earlierMemory}}` |
 | `summaryHigh` | Same, for the High compression level. | same as `summary` |
 | `summaryDetailed` | Same, for the Detailed level. | same as `summary` |
+| `summaryExtras` | Appended to chapter summary requests to return title, open threads and codex suggestions in the same call. | `{{threads}}`, `{{maxLore}}`, `{{knownLore}}` |
+| `summaryArc` | Folds 5 loose chapters into one Part summary (turns `{{fromTurn}}`–`{{toTurn}}`). | `{{fromTurn}}`, `{{toTurn}}`, `{{maxWords}}`, `{{chapters}}` |
+| `summaryGuidance` | Appended when the user rewrites a chapter or Part with direction. | `{{guidance}}` |
 | `advance` | Composer **Continue**: a separate turn in which the narrator plays the protagonist. This instruction, not the editor draft, stays with the turn in history and Retry. | — |
 | `continue` | Inline **Extend**: append to the current reply without starting another turn. Existing packages keep their extension instruction. | — |
-| `retry` | **Retry+**: sent right after the reply it rewrites, so the scene stays and only the user's guidance changes it. | `{{guidance}}`; optional `{{functions}}` (a reminder to call DM functions again, empty when they are off) |
+| `retry` | **Retry+**: sent right after the reply it rewrites, so the scene stays and only the user's guidance changes it. | `{{guidance}}` |
+| `notes` | System, when Narrator's notes are on: asks for a short private plan (`<notes>…</notes>` including a `Now:` line). | — |
+| `notesTurn` | Newest message only, carrying the previous turn's private note back to the narrator. | `{{notes}}` |
+| `menus` | System, when game-style menus are on: lists available `[template]` cards (`[status]`, `[quest]`, `[inventory]`, etc.). | `{{templates}}` |
+| `sheets` | System, when free-text character sheets are on: explains how the narrator reads them. | — |
+| `sheetsTurn` | Newest message only, carrying in-scene character sheets (protagonist first, others budgeted). | `{{sheets}}` |
+| `panelNarrated` | Appended to the user message when protagonist panel changes should be narrated. | `{{name}}`, `{{changes}}` |
+| `panelSettled` | Appended to the user message when protagonist panel changes are already settled off-screen. | `{{name}}`, `{{changes}}` |
+| `sheetUpdate` | System prompt for the cheap background Sheet AI that updates free-text sheets after narration. | `{{sections}}`, `{{name}}`, `{{maxNew}}` |
+| `sheetUpdateTurn` | User prompt for the background Sheet AI. | `{{memory}}`, `{{world}}`, `{{sheets}}`, `{{profiles}}`, `{{recorded}}`, `{{passage}}` |
 
-**Narrator's notes** are an app setting, not a package field. They are on in imported stories: the narrator ends each reply with a short private plan between `<notes>` and `</notes>`, the reader hides it, and only the newest one goes back (the app fills `{{notes}}` in its own template). Do not write prompts that ask for notes, hidden blocks or plans of their own.
+**Narrator's notes** (`play.notes`, default on for new imports) ask the narrator to close each reply with `<notes>…</notes>` including a `Now:` line; the reader hides it, and `prompts.notesTurn` feeds only the newest one back (`{{notes}}`). Do not write prompts that ask for notes, hidden blocks or plans of their own.
 
 The image picker has its own prompts (section 10).
 

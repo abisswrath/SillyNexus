@@ -93,6 +93,8 @@ export interface RemoteDeps {
   lanFingerprint: string | null;
   tailscale: Runner | null;
   persist: (name: string, value: string | undefined) => Promise<void>;
+  /** Optional multi-key atomic transaction (preferred over sequential persist calls). */
+  persistMany?: (entries: ReadonlyArray<readonly [string, string | undefined]>) => Promise<void>;
   envOverrides: string[];
   restart: () => void;
   addresses?: () => string[];
@@ -177,15 +179,18 @@ export function createRemoteControl(d: RemoteDeps) {
       tailscaleHost = null;
     }
 
-    if (clearPass) await d.persist('SILLYNEXUS_PASSPHRASE', undefined);
-    else if (passphrase !== undefined) await d.persist('SILLYNEXUS_PASSPHRASE', passphrase);
+    const batch: Array<readonly [string, string | undefined]> = [];
+    if (clearPass) batch.push(['SILLYNEXUS_PASSPHRASE', undefined]);
+    else if (passphrase !== undefined) batch.push(['SILLYNEXUS_PASSPHRASE', passphrase]);
     if (req.noAuth !== undefined || clearPass) {
       const saveNoAuth = !willHavePass && wantsNoAuth && exposed;
-      await d.persist('SILLYNEXUS_NO_AUTH', saveNoAuth ? 'on' : undefined);
+      batch.push(['SILLYNEXUS_NO_AUTH', saveNoAuth ? 'on' : undefined]);
     }
-    await d.persist('SILLYNEXUS_LAN', lan ? 'on' : undefined);
-    await d.persist('SILLYNEXUS_LAN_PORT', lan && lanPort !== DEFAULT_LAN_PORT ? String(lanPort) : undefined);
-    await d.persist('SILLYNEXUS_TAILSCALE_HOST', tailscaleHost ?? undefined);
+    batch.push(['SILLYNEXUS_LAN', lan ? 'on' : undefined]);
+    batch.push(['SILLYNEXUS_LAN_PORT', lan && lanPort !== DEFAULT_LAN_PORT ? String(lanPort) : undefined]);
+    batch.push(['SILLYNEXUS_TAILSCALE_HOST', tailscaleHost ?? undefined]);
+    if (d.persistMany) await d.persistMany(batch);
+    else for (const [name, value] of batch) await d.persist(name, value);
     pendingRestart = true;
     if (d.launcher) setTimeout(d.restart, 400);
     return { ok: true, restarting: d.launcher, tailscaleUrl: tsUrl(tailscaleHost) };

@@ -27,11 +27,62 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.11.0',
+    headline: 'Game-style menus, free-text sheets, Protagonist Panel & multi-level memory',
+    summary:
+      'Brings 17 game-style system menus, free-text character sheets tracked by a cheap background Sheet AI (replacing narrator tool-calling/dice), an interactive Protagonist Side Panel, automatic multi-level chapter/Part memory with Open Threads and Codex suggestions, plus security, sync and performance hardening.',
+    status: 'current',
+    highlights: [
+      '17 game-style system menus, 4 tones, and custom templates rendered inline in narration',
+      'Free-text character sheets updated by a cheap background Sheet AI — 100% tool-free narration & full KV prompt caching',
+      'Interactive Protagonist Side Panel: spend points, equip/unequip, mark to sell, drop items with Undo & pending pills',
+      'Automatic or manual chapter summaries with 5-chapter Parts (Arcs), Open Threads and zero-extra-call Codex suggestions',
+      'Server SSRF/quota/health hardening, faster passwordless sync with orphan GC, and sync conflict protection',
+    ],
+    items: [
+      {
+        category: 'feature',
+        title: 'Game-style system menus & unified line grammar',
+        detail:
+          'Tagged blockquotes like > [status], > [quest], > [inventory], > [combat], > [shop], > [message], and 11 more render as RPG cards with color bars, rarity badges, checklists and icons. Supports 4 tone modifiers (warning, urgent, rare, success) and user-defined custom menu templates in Story Settings → Menus.',
+        tags: ['Reader', 'Menus'],
+      },
+      {
+        category: 'feature',
+        title: 'Free-text character sheets & background Sheet AI',
+        detail:
+          'Narration stays a single tool-free request with 95%+ KV cache reuse. After each reply, a cheap background model updates free-text character sheets with ! lock protection, quantity/currency math, concurrent edit merging, mass-delete review guards, per-line Undo, and automatic conversion of legacy mechanics.',
+        tags: ['Sheets', 'Cost & Cache'],
+      },
+      {
+        category: 'feature',
+        title: 'Interactive Protagonist Side Panel',
+        detail:
+          'Manage points, equipment, items to sell and drops directly from a collapsible left panel (drawer on tablet/Theater, full-screen on phone). Changes batch into undoable pills, reconcile automatically if the Sheet AI edits the base sheet, and flow into your next turn either narrated or already settled.',
+        tags: ['Reader', 'Sheets'],
+      },
+      {
+        category: 'feature',
+        title: 'Multi-level memory: Parts (Arcs), Open Threads & Codex suggestions',
+        detail:
+          'Switch chapter summaries between Automatic and Manual. Every 10 loose chapters fold the oldest 5 into a Part (reversible via Split). Summaries also maintain numbered Open Threads and propose up to 3 unpinned keyword Codex entries per chapter at zero extra API requests.',
+        tags: ['Memory', 'Codex'],
+      },
+      {
+        category: 'security',
+        title: 'Backend SSRF, health endpoint, quota & sync hardening',
+        detail:
+          'Fixed proxy-aware direct-local checks and added DNS private-IP SSRF checks on remote endpoints and HTTP MCP servers, minimized unauthenticated /api/health output, enforced Character Library media quotas, added mtime metadata caching and orphan media GC to plain stories, and fixed in-flight sync races and conflict handling.',
+        tags: ['Security', 'Sync', 'Performance'],
+      },
+    ],
+  },
+  {
     version: '0.10.0',
     headline: 'Narrator\'s notes and a Retry+ that keeps the scene',
     summary:
       'The narrator can keep a short private plan between replies, Retry+ rewrites the scene you are looking at instead of starting over, and your message and the reply each have their own menu.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Narrator\'s notes: a private plan after each reply, hidden while you read',
       'Retry+ gets the reply on screen and changes only what you ask for',

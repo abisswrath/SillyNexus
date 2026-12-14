@@ -1,5 +1,8 @@
 export type SceneTime = 'dusk' | 'night' | 'dawn' | 'storm';
 export type Scenery = 'harbor' | 'woods' | 'rooftops' | 'hall';
+import type { MenuSettings } from './menus.ts';
+export type { BuiltinMenuId, CustomMenuTemplate, MenuColorId, MenuSettings, MenuTone } from './menus.ts';
+
 export type Engine = 'api';
 /** Media id of a blob stored locally in IndexedDB. An empty string means "label only, no image". */
 export type MediaRef = string;
@@ -395,6 +398,8 @@ export interface CodexEntry {
 
 export interface Chapter {
   id: string;
+  /** Stable chapter number (1, 2, 3...) that never renumbers when an earlier chapter is deleted (RES-27). */
+  number?: number;
   title: string;
   summary: string;
   /** Turn indexes (inclusive from, exclusive to) the chapter replaces. */
@@ -405,10 +410,137 @@ export interface Chapter {
   level?: CompressionLevel;
   model?: string;
   usage?: Usage | null;
+  /** True when the user split this chapter out of an arc so it won't auto-join again (RES-8, RES-28). */
+  noAutoJoin?: boolean;
   /** SN-034: the turn versions and receipts this summary was written from. */
   provenance?: ChapterSource[];
   /** Bounded factual record from the selected versions, independent of the model-written summary. */
   mechanicsEvidence?: string;
+}
+
+/** Five consecutive chapters merged into one higher-level summary (RES-8..13). Original chapters stay preserved inside. */
+export interface StoryArc {
+  id: string;
+  number: number;
+  title: string;
+  summary: string;
+  fromTurn: number;
+  toTurn: number;
+  chapters: Chapter[];
+  createdAt: number;
+  model?: string;
+  usage?: Usage | null;
+}
+
+/** A middle range whose chapter summary was deleted so its turns go verbatim in chronological order (RES-31..32). */
+export interface VerbatimRange {
+  id: string;
+  fromTurn: number;
+  toTurn: number;
+}
+
+/** Uncompressed open plot thread tracked across chapters (RES-20..24). */
+export interface OpenThread {
+  id: string;
+  /** Stable display number (T1, T2...). */
+  num: number;
+  text: string;
+  status: 'open' | 'closed';
+  openedInChapter?: string | null;
+  closedInChapter?: string | null;
+  userTouched?: boolean;
+  createdAt: number;
+}
+
+/** Codex suggestion proposed by the chapter summarizer with zero extra requests (LOR-1..7). */
+export interface CodexSuggestion {
+  id: string;
+  chapterId: string;
+  chapterLabel: string;
+  category: Exclude<CodexCategory, 'character'>;
+  title: string;
+  keywords: string[];
+  content: string;
+  createdAt: number;
+}
+
+export type TextSheetStatus = 'waiting' | 'active' | 'archived';
+export type SheetSendMode = 'auto' | 'always' | 'never';
+export type SheetOrigin = 'ai' | 'user' | 'imported' | 'converted';
+export type SheetFrequency = 'every' | 'interval' | 'manual';
+
+export interface TextSheet {
+  id: string;
+  name: string;
+  aliases: string[];
+  castId: string | null;
+  isProtagonist?: boolean;
+  text: string;
+  status: TextSheetStatus;
+  send: SheetSendMode;
+  aiUpdates: boolean;
+  origin: SheetOrigin;
+  firstReadDone?: boolean;
+  updatedAt: number;
+}
+
+export interface SheetChangeLog {
+  id: string;
+  at: number;
+  turnId?: string;
+  sheetId: string;
+  sheetName: string;
+  by: 'ai' | 'panel' | 'user';
+  result: 'added' | 'changed' | 'removed' | 'created' | 'moved' | 'locked' | 'unchanged' | 'not applied' | 'nothing to remove';
+  before?: string;
+  after?: string;
+  section?: string;
+  why?: string;
+  undone?: boolean;
+}
+
+export type SheetUpdateStatus = 'pending' | 'updating' | 'updated' | 'no_changes' | 'failed' | 'review';
+
+export interface SheetUpdateRecord {
+  status: SheetUpdateStatus;
+  changes: SheetChangeLog[];
+  rejected: Array<{ line: string; why: string }>;
+  proposed?: TextSheet[];
+  sheets?: TextSheet[];
+  error?: string;
+  rawResponse?: string;
+  usage?: Usage | null;
+  model?: string;
+}
+
+export type PanelAction =
+  | { id: string; type: 'point'; name: string; by: 1 | -1 }
+  | { id: string; type: 'equip'; item: string; slot: string }
+  | { id: string; type: 'unequip'; item: string }
+  | { id: string; type: 'sell'; item: string; on: boolean }
+  | { id: string; type: 'drop'; item: string };
+
+export interface TextSheetsSettings {
+  enabled: boolean;
+  updates: SheetFrequency;
+  every: number;
+  model: string;
+  maxTokens: string;
+  provider?: ProviderChoice;
+  reasoning?: ReasoningPreference;
+  others: boolean;
+  narrate: boolean;
+}
+
+export interface StorySheets {
+  settings: TextSheetsSettings;
+  list: TextSheet[];
+  excluded: string[];
+  readToTurn: number;
+  history: SheetChangeLog[];
+  pendingActions: PanelAction[];
+  manualFixes: string[];
+  convertedNotice?: { customFunctions?: string[]; editedPrompts?: string[] } | null;
 }
 
 export const MAX_CHAPTER_EVIDENCE = 3000;
@@ -432,8 +564,12 @@ export interface MemorySettings {
   model: string;
   reasoning?: ReasoningPreference;
   maxTokens: string;
-  /** Upstream provider for manual summaries; never inherited from the narrator. Absent means Auto. */
+  /** Upstream provider for summaries; never inherited from the narrator. Absent means Auto. */
   provider?: ProviderChoice;
+  /** RES-1..7: Automatic background summaries vs manual Package now. Existing stories default to false; new stories true. */
+  auto?: boolean;
+  /** LOR-7: Ask chapter summarizer for codex suggestions (default true). */
+  suggestCodex?: boolean;
 }
 
 export interface Prompts {
@@ -467,6 +603,26 @@ export interface Prompts {
   notes: string;
   /** End of the newest user message when notes are on. Variable: {{notes}}. */
   notesTurn: string;
+  /** Cached system section enabling game-style menus, when on. Variable: {{templates}}. */
+  menus: string;
+  /** Cached system section explaining text character sheets, when on (FIC-31). */
+  sheets: string;
+  /** Newest user message block carrying in-scene text sheets (FIC-29). Variable: {{sheets}}. */
+  sheetsTurn: string;
+  /** Appended to user message when panel changes are narrated (PAN-12). Variables: {{name}} {{changes}}. */
+  panelNarrated: string;
+  /** Appended to user message when panel changes are already settled (PAN-12). Variables: {{name}} {{changes}}. */
+  panelSettled: string;
+  /** System instructions for the background Sheet AI (ACT-7.2). Variables: {{sections}} {{name}} {{maxNew}}. */
+  sheetUpdate: string;
+  /** User message template for the background Sheet AI (ACT-7.2). */
+  sheetUpdateTurn: string;
+  /** Extra sections appended to chapter summary request (title, threads, lore) (RES-9.4). */
+  summaryExtras: string;
+  /** Merges 5 chapters into one Part/Arc summary (RES-9.4). */
+  summaryArc: string;
+  /** User direction appended when rewriting a summary (RES-9.7). */
+  summaryGuidance: string;
   /** SN-034 system section when sheets are enabled. Variables: {{rules}}. */
   mechanics: string;
   /** SN-034 system section when DM functions are enabled. Variable: {{dice}}. */
@@ -528,6 +684,8 @@ export interface PlaySettings {
   streaming?: boolean;
   /** The narrator keeps private notes between replies. Absent (stories from before notes) means off. */
   notes?: boolean;
+  /** Game-style menus (`> [template] Title`). Absent (stories from before 0.11) means off. */
+  menus?: MenuSettings;
   reasoning?: ReasoningPreference;
   /**
    * Fixed NanoGPT provider for narration. Undefined: a story that inherits the model uses the Settings provider.
@@ -752,13 +910,17 @@ export interface Swipe {
   source?: 'author';
   /** SN-035: the `Story.openings` entry this authored alternative shows. */
   openingId?: string;
+  /** Sheet AI result belonging to this alternative (FIC-36, ACT-31). */
+  sheetUpdate?: SheetUpdateRecord;
 }
 
 export interface Snapshot {
   cast: Character[];
   codex: CodexEntry[];
   scene: Scene;
-  /** Sheets and journal; absent on snapshots saved before SN-034 or when mechanics were never enabled. */
+  /** Text character sheets prior to this turn (FIC-37). */
+  sheets?: TextSheet[];
+  /** Legacy mechanics snapshot; kept inertly on old saves. */
   mechanics?: Mechanics | null;
 }
 
@@ -787,12 +949,24 @@ export interface Turn {
   swipes?: Swipe[];
   swipeIndex?: number;
   media?: MediaOutcome;
-  /** SN-034 receipts of the active alternative (mirrored like narration). */
+  /** SN-034 legacy receipts of the active alternative (read-only display on old turns, RET-14). */
   receipts?: MechReceipt[];
-  /** SN-034 rolls the player made in the app before sending; part of the input, shared by every alternative. */
+  /** SN-034 legacy player rolls (read-only on old turns). */
   playerRolls?: DiceResult[];
   /** Keyword-lore blocks sent with this turn's input, exactly as sent (see core/lore.ts). */
   lore?: string[];
+  /** Exact panel note frozen into this turn's user message forever for cache stability (PAN-17). */
+  panelNote?: string;
+  /** Human-readable summary of panel changes for Sheet AI ALREADY RECORDED (ACT-13). */
+  panelSummary?: string;
+  /** Concise visual pill line rendered under the user bubble (PAN-18). */
+  panelPills?: string;
+  /** Original panel actions submitted with this turn (restored on failure/stop, PAN-21). */
+  panelActions?: PanelAction[];
+  /** Text sheets after applying panel actions and before narration (Retry/Delete-reply baseline, 7.7). */
+  preReplySheets?: TextSheet[];
+  /** Background Sheet AI update record of the active alternative (FIC-36). */
+  sheetUpdate?: SheetUpdateRecord;
 }
 
 export interface Background {
@@ -816,6 +990,8 @@ export interface SpendLedger {
   narration: SpendBucket;
   media: SpendBucket;
   summary: SpendBucket;
+  /** Sheet AI requests (AJU-5). Absent on saves prior to 0.11.0 (treated as zero). */
+  sheets?: SpendBucket;
 }
 
 export type StoryLogLevel = 'off' | 'metrics' | 'full';
@@ -830,7 +1006,7 @@ export interface StoryTelemetrySettings {
 
 export interface TelemetryRoundEntry {
   round: number;
-  purpose: 'narration' | 'media' | 'summary';
+  purpose: 'narration' | 'media' | 'summary' | 'sheets';
   model: string;
   provider?: string | null;
   serviceTier?: string | null;
@@ -918,7 +1094,19 @@ export interface Story {
    * revealed, re-described, re-pinned or deleted after it travel in the current state instead.
    */
   codexBase?: CodexBaseEntry[];
-  /** SN-034 optional sheets, dice and DM functions. Absent: off. Legacy rpg, legacy.tools and Character.sheet never enable it. */
+  /** Free-text character sheets tracked by the optional Sheet AI (Entrega 2 & 3). */
+  sheets?: StorySheets;
+  /** Higher-level 5-chapter Arcs (Parts) keeping original chapters inside (RES-8..13). */
+  arcs?: StoryArc[];
+  /** Middle turn ranges whose chapter summary was deleted and now go verbatim in memory (RES-31..32). */
+  deletedRanges?: VerbatimRange[];
+  /** Uncompressed open/closed plot threads tracked across chapters (RES-20..24). */
+  threads?: OpenThread[];
+  /** Pending codex suggestions proposed by the chapter summarizer (LOR-1..7). */
+  codexSuggestions?: CodexSuggestion[];
+  /** Titles of codex suggestions the user ignored so the summarizer does not propose them again (LOR-5). */
+  ignoredSuggestions?: string[];
+  /** Legacy SN-034 mechanics data kept inertly after conversion (RET-13). Never executed. */
   mechanics?: Mechanics;
   /**
    * SN-035 creator-written starting points (at most MAX_OPENINGS), offered while the story has no turns. Choosing one

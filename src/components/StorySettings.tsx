@@ -1,19 +1,22 @@
 import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { Catalog, CatalogResult } from '../core/models.ts';
-import type { MechanicsSettings, PlaySettings, PresentationSettings, Settings, Story } from '../core/types.ts';
+import type { PlaySettings, PresentationSettings, Settings, Story, TextSheetsSettings } from '../core/types.ts';
 import { DEFAULT_MEDIA_MODEL, DEFAULT_PICKER_OUTPUT_LIMIT, DEFAULT_PRESENTATION, PICKER_OUTPUT_LIMITS, defaultPlay, pickerOutputLimit } from '../core/defaults.ts';
 import { isOpenRouter } from '../core/endpoint.ts';
-import { DEFAULT_MECHANICS_SETTINGS, defaultMechanics, toolCatalogue } from '../core/mechanics/index.ts';
+import { defaultStorySheets } from '../core/sheets.ts';
+import { sheetAiModel } from '../core/sheetAi.ts';
+import { summaryModelCost } from '../core/chapters.ts';
 import { buildRequest, estimateTokens } from '../core/prompts.ts';
 import { TIMES } from '../core/scene.ts';
 import { Field, Thumb } from './common.tsx';
-import { newCampaignJournal, type SheetDestination } from './SheetsPanel.tsx';
+import type { SheetDestination } from './SheetsPanel.tsx';
 import { ReasoningControls } from './ReasoningControls.tsx';
 import { ProviderPicker } from './ProviderPicker.tsx';
 import type { ProviderResult } from '../core/providers.ts';
 import { ModelBadge } from './ModelBadge.tsx';
 import { StoryPolicySection } from './AppPolicyPanel.tsx';
+import { MenusSettingsSection } from './MenusPanel.tsx';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
 import { presetOf, styleOf } from '../core/playStyle.ts';
 import { levelToSlider, sliderToLevel, TELEMETRY_META, telemetryOf } from '../core/telemetryLog.ts';
@@ -25,92 +28,140 @@ const TABS: Array<[Tab, string]> = [
   ['interface', 'UI / UX'], ['history', 'History'], ['connection', 'Connection'],
 ];
 
-export const FUNCTION_PROVIDER_NOTE = 'A live sheet purchase succeeded on the official OpenRouter routes for DeepSeek Flash and Pro, MiMo 2.6 Pro and GLM 5.3 (19 Nov 2026). Other routes and NanoGPT are unverified.';
-
-const descriptionCatalogue = toolCatalogue({ ...DEFAULT_MECHANICS_SETTINGS, enabled: true, functions: true, dice: 'dm', journal: true });
-
-function descriptionFields(path: string, schema: Record<string, unknown>): Array<[string, string]> {
-  const fields: Array<[string, string]> = [];
-  const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
-  const properties = (isObject(schema.items) ? schema.items : schema).properties;
-  if (isObject(properties)) for (const [name, node] of Object.entries(properties)) {
-    if (!isObject(node)) continue;
-    const key = `${path}.${name}`;
-    fields.push([key, typeof node.description === 'string' ? node.description : ''], ...descriptionFields(key, node));
-  }
-  return fields;
-}
-
-function FunctionDescriptions({ settings, change }: { settings: MechanicsSettings; change: (key: string, text?: string) => void }) {
-  const [name, setName] = useState('roll_dice');
-  const [path, setPath] = useState(name);
-  const tool = descriptionCatalogue.find((t) => t.function.name === name)!.function;
-  const fields: Array<[string, string]> = [[name, tool.description], ...descriptionFields(name, tool.parameters)];
-  return <details className="prompt-block">
-    <summary>Function descriptions</summary>
-    <div className="stack">
-      <p className="hint">Edit the instructions sent with each function. The request inspector shows the descriptions used on each request.</p>
-      <div className="row">
-        <Field label="Function"><select value={name} onChange={(e) => { setName(e.target.value); setPath(e.target.value); }}>
-          {descriptionCatalogue.map(({ function: f }) => <option key={f.name}>{f.name}</option>)}
-        </select></Field>
-        <Field label="Description for"><select value={path} onChange={(e) => setPath(e.target.value)}>
-          {fields.map(([key]) => <option key={key} value={key}>{key === name ? 'Function itself' : key.slice(name.length + 1)}</option>)}
-        </select></Field>
-      </div>
-      <Field label={`Description: ${path}`}><textarea className="mono" rows={3} maxLength={2000}
-        value={settings.descriptions[path] ?? fields.find(([key]) => key === path)?.[1] ?? ''} onChange={(e) => change(path, e.target.value)} /></Field>
-      <button type="button" className="ghost small-btn" disabled={!Object.hasOwn(settings.descriptions, path)} onClick={() => change(path)}>Reset description</button>
-    </div>
-  </details>;
-}
-
-function MechanicsSection({ story, update, openSheets }: { story: Story; update: (f: (s: Story) => Story) => void; openSheets?: (where?: SheetDestination) => void }) {
-  const cfg = story.mechanics?.settings ?? DEFAULT_MECHANICS_SETTINGS;
-  const mode = !cfg.enabled ? 'off' : cfg.functions ? 'functions' : 'sheets';
-  const set = (patch: Partial<MechanicsSettings> | ((s: MechanicsSettings) => Partial<MechanicsSettings>)) => update((s) => {
-    const m = s.mechanics ?? defaultMechanics();
-    const settings = { ...m.settings, ...(typeof patch === 'function' ? patch(m.settings) : patch) };
-    return { ...s, mechanics: { ...m, settings, ...(settings.journal && !m.journal ? { journal: newCampaignJournal() } : {}) } };
+function CharacterSheetsSection({
+  story,
+  update,
+  endpoint,
+  catalog,
+  loadModels,
+  loadProviders,
+  onBrowseSheetsModel,
+  openSheets,
+  onBuildFromStory,
+}: {
+  story: Story;
+  update: (f: (s: Story) => Story) => void;
+  endpoint: string;
+  catalog?: Catalog;
+  loadModels: (signal: AbortSignal) => Promise<CatalogResult>;
+  loadProviders: (model: string, signal: AbortSignal) => Promise<ProviderResult>;
+  onBrowseSheetsModel?: () => void;
+  openSheets?: (where?: SheetDestination) => void;
+  onBuildFromStory?: () => void;
+}) {
+  const st = story.sheets ?? defaultStorySheets(false, endpoint);
+  const cfg = st.settings;
+  const setCfg = (patch: Partial<TextSheetsSettings>) => update((s) => {
+    const cur = s.sheets ?? defaultStorySheets(false, endpoint);
+    // FIC-33: Enabling for the first time in an already-started story marks prior turns as read.
+    const firstEnable = patch.enabled === true && !s.sheets;
+    return {
+      ...s,
+      sheets: {
+        ...cur,
+        settings: { ...cur.settings, ...patch },
+        ...(firstEnable ? { readToTurn: s.turns.length } : {}),
+      },
+    };
   });
-  return <details className="settings-section">
-    <summary><span>Sheets &amp; dice</span><span className="section-detail">{mode === 'off' ? 'Off' : mode === 'sheets' ? 'Sheets only' : 'DM functions on'}</span></summary>
-    <div className="settings-section-body stack">
-      <Choice label="Story mechanics" value={mode} options={[['off', 'Off'], ['sheets', 'Sheets only'], ['functions', 'Sheets + DM functions']]}
-        onChange={(v) => set({ enabled: v !== 'off', functions: v === 'functions' })} />
-      <p className="hint">{mode === 'off' ? 'Play with narration alone. Your sheets stay saved and are not sent.' : mode === 'sheets' ? 'You edit the sheets. The narrator sees them but cannot call functions.' : 'The narrator can request local sheet changes and rolls before writing the outcome. It can also create a sheet for your designated protagonist if it has none; a duplicate is refused and the existing sheet is never replaced.'}</p>
-      {cfg.enabled && <>
-        {openSheets && (
-          <div className="row tight wrap">
-            <button type="button" className="ghost" onClick={() => openSheets({ tab: 'sheets' })}>Open sheets</button>
-            <button type="button" className="ghost" onClick={() => openSheets({ tab: 'stores' })}>Custom tables &amp; notes</button>
-            <button type="button" className="ghost" onClick={() => openSheets({ tab: 'functions' })}>Custom functions</button>
-          </div>
+
+  const activeModel = sheetAiModel(story, endpoint);
+  const descriptor = catalog?.models.find((m) => m.id === activeModel);
+  const costLines = summaryModelCost(descriptor);
+  const sheetsTokens = estimateTokens(st.list.map((s) => s.text).join('\n') + story.prompts.sheetUpdate);
+
+  return (
+    <details className="settings-section" data-testid="character-sheets-settings">
+      <summary>
+        <span>Character sheets</span>
+        <span className="section-detail">{cfg.enabled ? (cfg.updates === 'manual' ? 'On · Manual' : cfg.updates === 'interval' ? `On · Every ${cfg.every}` : 'On · Every reply') : 'Off'}</span>
+      </summary>
+      <div className="settings-section-body stack">
+        <Toggle
+          label="Character sheets"
+          checked={cfg.enabled}
+          onChange={(enabled) => setCfg({ enabled })}
+          hint="A second AI reads each reply and keeps everyone's health, skills, items and money up to date."
+        />
+        {cfg.enabled && (
+          <>
+            {openSheets && (
+              <div className="row tight wrap">
+                <button type="button" className="ghost" onClick={() => openSheets({ tab: 'sheets' })}>Open sheets ({st.list.length})</button>
+                {onBuildFromStory && story.turns.length > 0 && (
+                  <button type="button" className="ghost" onClick={onBuildFromStory}>Build sheets from the story</button>
+                )}
+              </div>
+            )}
+            <Choice
+              label="Update the sheets"
+              value={cfg.updates}
+              options={[['every', 'After every reply'], ['interval', `Every ${cfg.every} replies`], ['manual', 'Only when I ask']]}
+              onChange={(updates) => setCfg({ updates })}
+            />
+            {cfg.updates === 'interval' && (
+              <Field label="Replies between updates" hint="2 to 5 replies batched into one cheap request.">
+                <input
+                  type="number"
+                  min={2}
+                  max={5}
+                  value={cfg.every}
+                  onChange={(e) => {
+                    const n = Math.max(2, Math.min(5, Math.round(Number(e.target.value) || 3)));
+                    setCfg({ every: n });
+                  }}
+                />
+              </Field>
+            )}
+            {onBrowseSheetsModel && (
+              <button type="button" className="model-card" onClick={onBrowseSheetsModel}>
+                <ModelBadge small id={activeModel} />
+                <span>
+                  <strong>{activeModel || 'Same as narration model'}</strong>
+                  <span>{costLines.length ? costLines.join(' · ') : 'Browse models for Sheet AI'}</span>
+                </span>
+                <span className="model-chevron" aria-hidden="true">›</span>
+              </button>
+            )}
+            <ProviderPicker
+              label="Sheet AI"
+              model={activeModel}
+              endpoint={endpoint}
+              choice={cfg.provider}
+              descriptor={descriptor}
+              onChange={(provider) => setCfg({ provider: provider ?? undefined })}
+              load={loadProviders}
+              limits={{ maxTokens: cfg.maxTokens ? Number(cfg.maxTokens) : 4096, effort: cfg.reasoning?.effort ?? '' }}
+            />
+            <ReasoningControls
+              modelId={activeModel}
+              endpoint={endpoint}
+              model={descriptor}
+              preference={cfg.reasoning}
+              onChange={(reasoning) => setCfg({ reasoning })}
+              loadModels={loadModels}
+            />
+            <Field label="Sheet AI output limit" hint="Default 4096 tokens.">
+              <input inputMode="numeric" value={cfg.maxTokens} placeholder="4096" onChange={(e) => setCfg({ maxTokens: e.target.value.replace(/\D/g, '') })} />
+            </Field>
+            <Toggle
+              label="Create sheets for other characters"
+              checked={cfg.others}
+              onChange={(others) => setCfg({ others })}
+              hint="When off, only the protagonist and sheets you create by hand are tracked."
+            />
+            <Toggle
+              label="Narrate changes made in the panel"
+              checked={cfg.narrate}
+              onChange={(narrate) => setCfg({ narrate })}
+              hint="The same toggle shown inside the Protagonist panel."
+            />
+            <p className="hint">One extra request per update: about {sheetsTokens.toLocaleString()} tokens with the current sheets.</p>
+          </>
         )}
-        <Field label="Dice mode"><select value={cfg.dice} onChange={(e) => set({ dice: e.target.value as MechanicsSettings['dice'] })}>
-          <option value="off">Off</option><option value="dm">DM discretion</option><option value="rules">Campaign rules</option><option value="player">Player request</option>
-        </select></Field>
-        {cfg.dice !== 'off' && <Choice label="A roll succeeds when the total is" value={cfg.target} options={[['atLeast', 'At least the target'], ['atMost', 'At most the target']]} onChange={(target) => set({ target })} />}
-        <Field label="Campaign rules" hint="Use your own triggers, checks and modifiers. Leave blank for no campaign rules."><textarea rows={3} maxLength={20000} value={cfg.rules} onChange={(e) => set({ rules: e.target.value })} /></Field>
-        <div className="row">
-          <Field label="Sheet context budget" hint="Characters per request. The protagonist is always included."><input type="number" min={1} max={100000} step={1} defaultValue={cfg.contextBudget}
-            onChange={(e) => { if (e.currentTarget.value && e.currentTarget.validity.valid) set({ contextBudget: e.currentTarget.valueAsNumber }); }}
-            onBlur={(e) => { e.currentTarget.value = String(cfg.contextBudget); }} /></Field>
-          <Field label="Currency stat" hint="The default counter used for purchases."><input maxLength={60} value={cfg.currency} onChange={(e) => set({ currency: e.target.value })}
-            onBlur={() => { const currency = cfg.currency.trim() || DEFAULT_MECHANICS_SETTINGS.currency; if (currency !== cfg.currency) set({ currency }); }} /></Field>
-        </div>
-        <Toggle label="Campaign journal" checked={cfg.journal} onChange={(journal) => set({ journal })} hint="Keep the current situation, objectives and quests with your sheets." />
-        {cfg.functions && <>
-          <p className="note">{FUNCTION_PROVIDER_NOTE}</p>
-          <FunctionDescriptions settings={cfg} change={(key, text) => set((s) => {
-            const descriptions = { ...s.descriptions };
-            if (text === undefined) delete descriptions[key]; else descriptions[key] = text;
-            return { descriptions };
-          })} />
-        </>}
-      </>}
-    </div>
-  </details>;
+      </div>
+    </details>
+  );
 }
 
 function Choice<T extends string>({ label, value, options, onChange }: {
@@ -141,7 +192,7 @@ function Toggle({ label, checked, onChange, hint }: { label: string; checked: bo
   );
 }
 
-export function StorySettings({ story, update, settings, setSettings, initial, panels, loadModels, onInspect, onUndo, onEditLast, onOpenSheets, undoable, catalog, onBrowseModels, loadProviders, policy }: {
+export function StorySettings({ story, update, settings, setSettings, initial, panels, loadModels, onInspect, onUndo, onEditLast, onOpenSheets, onBuildSheetsFromStory, undoable, catalog, onBrowseModels, loadProviders, policy }: {
   /** App global policy section; absent where a story cannot carry one (lab). */
   policy?: { unencrypted: boolean; busy: boolean };
   loadProviders: (model: string, signal: AbortSignal) => Promise<ProviderResult>;
@@ -156,9 +207,10 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
   onUndo: () => void;
   onEditLast: () => void;
   onOpenSheets?: (where?: SheetDestination) => void;
+  onBuildSheetsFromStory?: () => void;
   undoable: boolean;
   catalog?: Catalog;
-  onBrowseModels: (target: 'narration' | 'media') => void;
+  onBrowseModels: (target: 'narration' | 'media' | 'sheets') => void;
 }) {
   const [tab, setTab] = useState<Tab>(initial === 'gallery' ? 'gallery' : initial === 'visuals' ? 'visuals' : initial === 'settings' ? 'connection' : 'overview');
   const uid = useId();
@@ -233,7 +285,18 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
                 </div>
               </div>
             </details>
-            <MechanicsSection story={story} update={update} openSheets={onOpenSheets} />
+            <MenusSettingsSection story={story} onChange={(menus) => setPlay({ menus })} />
+            <CharacterSheetsSection
+              story={story}
+              update={update}
+              endpoint={settings.baseUrl}
+              catalog={catalog}
+              loadModels={loadModels}
+              loadProviders={loadProviders}
+              onBrowseSheetsModel={() => onBrowseModels('sheets')}
+              openSheets={onOpenSheets}
+              onBuildFromStory={onBuildSheetsFromStory}
+            />
             {(() => {
               const tel = telemetryOf(story);
               const meta = TELEMETRY_META[tel.level];
