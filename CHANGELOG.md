@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 — narrator's notes and a Retry+ that keeps the scene
 
 - **Narrator's notes.** After each reply the narrator can leave itself a short private plan, so a story keeps its direction from one reply to the next instead of starting its thinking over. Only the newest notes go back, the plan follows what you do, and characters do not know it. The reader hides it; edit a reply to read or change it. On in new stories; in existing ones turn it on in **Settings → Chat settings**.
 - **Retry+ rewrites the same scene.** The narrator now gets your last message, the reply on screen and your guidance, and changes only what you ask for. Before, it got the guidance alone and started over.

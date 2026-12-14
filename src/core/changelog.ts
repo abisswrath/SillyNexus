@@ -27,11 +27,54 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.10.0',
+    headline: 'Narrator\'s notes and a Retry+ that keeps the scene',
+    summary:
+      'The narrator can keep a short private plan between replies, Retry+ rewrites the scene you are looking at instead of starting over, and your message and the reply each have their own menu.',
+    status: 'current',
+    highlights: [
+      'Narrator\'s notes: a private plan after each reply, hidden while you read',
+      'Retry+ gets the reply on screen and changes only what you ask for',
+      'One Retry button: plain with the box empty, Retry+ with text in it',
+      'Edit, retry and delete your message and the reply separately',
+    ],
+    items: [
+      {
+        category: 'feature',
+        title: 'Narrator\'s notes',
+        detail:
+          'After each reply the narrator can leave itself a few lines: where the story is heading, what people want and what is still open. Only the newest notes go back, the plan follows what you do, and characters do not know it. Edit a reply to read or change them. On in new stories; in existing ones turn them on in Settings → Chat settings. Replies get about 100 words longer, which you pay for.',
+        tags: ['Story', 'Prompts'],
+      },
+      {
+        category: 'improvement',
+        title: 'Retry+ rewrites the same scene',
+        detail:
+          'The narrator now gets your last message, the reply on screen and your guidance, and changes only what you ask for. Before, it got the guidance alone and started over. In the composer it is the Retry button with text in the box; the text stays if the request fails or you stop it.',
+        tags: ['Story'],
+      },
+      {
+        category: 'improvement',
+        title: 'Your message and the reply have their own menus',
+        detail:
+          'Edit, retry and delete each one on its own: for example, edit what you wrote and retry to get a reply for the new text. Erase removes the reply first and your message next.',
+        tags: ['Reader'],
+      },
+      {
+        category: 'fix',
+        title: 'Scrolling stays where you leave it',
+        detail:
+          'The animation that follows a new reply never quite finished, so it could pull the text back down afterwards and kept working in the background. It now ends.',
+        tags: ['Reader'],
+      },
+    ],
+  },
+  {
     version: '0.9.0',
     headline: 'App global policy and your own reply length',
     summary:
       'One encrypted text of your own that any story can carry, two new ways to choose how long replies are, and a system prompt without its three contradictions.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'App global policy: write it once, attach it to any story, new or existing',
       'Sent exactly as written at the very end of the system message',
