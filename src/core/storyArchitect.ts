@@ -19,6 +19,7 @@ import type {
   ToolSchema,
 } from './types.ts';
 import { parseResponseLength } from './defaults.ts';
+import { visibleNarration } from './notes.ts';
 import { CODEX_CATEGORIES } from './types.ts';
 import type { ClientResult, ClientMcpServer, ScaffoldMcpRequest, WebBrowserPage } from '../api.ts';
 import type { StudioCharacterDraft, StudioDraft, StudioMechanicsPack } from './storyStudio.ts';
@@ -927,7 +928,7 @@ function summarizeExistingStory(story: Story, include: Set<string>, turnsRange?:
       turn: start + i + 1,
       kind: t.kind,
       input: t.input.slice(0, 600),
-      narration: t.narration.slice(0, 1600),
+      narration: visibleNarration(t.narration).slice(0, 1600),
     }));
   }
   return out;

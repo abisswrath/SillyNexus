@@ -427,7 +427,7 @@ test('create_sheet gives the designated protagonist a sheet; Erase keeps the req
   expect(await requests(p)).toHaveLength(2);
   await queue(p, create);
   await button(p, 'More actions for turn 1').click();
-  await turn(p, 1).getByRole('group', { name: 'Message actions for turn 1' }).getByRole('button', { name: 'Retry', exact: true }).click();
+  await turn(p, 1).getByRole('group', { name: 'Actions for your message in turn 1' }).getByRole('button', { name: 'Retry', exact: true }).click();
   await expect((await openMechanicalOutcomes(turn(p, 1))).getByText('Created Ada', { exact: true })).toBeVisible();
   await expect(p.locator('.pending-turn')).toHaveCount(0);
   await expect(p.locator('#draft')).toHaveValue('A different, unsent action.');

@@ -269,7 +269,8 @@ describe('version identity, manual edits and free openings', () => {
     const next = committed(await retryLast(reopen(cont.story), settings, script(calling(debit('fresh')), reply('A different toll.')).transport, 'Use the ferry.'));
     expect(next.turn.receipts!.map((r) => [r.id, r.code])).toEqual([['1', undefined]]); expect(gold(next.story)).toBe(4);
     expect(next.requests[0]!.body.messages.at(-1)!.content).toContain('Use the ferry.');
-    expect(next.requests[0]!.body.messages.at(-1)!.content).toContain('Climb:');
+    expect(next.requests[0]!.body.messages.at(-3)!.content).toContain('Climb:');
+    expect(next.requests[0]!.body.messages.at(-1)!.content).toContain('Call again the functions');
     expect(next.turn.playerRolls).toEqual([roll]);
     const switched = selectSwipe(reopen(next.story), 0, 0)!;
     expect(switched.turns[0]!.receipts).toEqual(cont.turn.receipts); expect(gold(switched)).toBe(3);

@@ -32,7 +32,7 @@ describe('SN-038 player-facing mechanical outcomes', () => {
 
   describe('reader placement of mechanical outcomes', () => {
     const noop = () => {};
-    const actions: TurnActions = { retry: noop, extend: noop, swipe: noop, edit: noop, deleteFrom: noop, deleteOnly: noop };
+    const actions: TurnActions = { retry: async () => false, extend: noop, swipe: noop, edit: noop, deleteFrom: noop, deleteMessage: noop };
     const turn = authoredOpening('The glass tern takes flight.', 1);
     const renderTurn = (props: Partial<Parameters<typeof TurnView>[0]>) => renderToStaticMarkup(createElement(TurnView, {
       turn, index: 0, latest: true, busy: false, retryable: false, actions, ...props,

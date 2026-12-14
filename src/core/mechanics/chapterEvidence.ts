@@ -1,3 +1,4 @@
+import { visibleNarration } from '../notes.ts';
 import { MAX_CHAPTER_EVIDENCE, type DiceResult, type MechReceipt, type SheetFieldChange, type Turn } from '../types.ts';
 import { isObj } from './common.ts';
 import { diceLine } from './dice.ts';
@@ -153,7 +154,7 @@ export function captureEvidence(turns: readonly Turn[], from: number) {
       for (const f of receiptFacts(r)) rows.push({ ref, ...f });
       if (r.ok && r.rolls?.length) for (const roll of r.rolls) check(roll, ref);
     }
-    for (const issue of conflicts(t.narration, checks, 'narration')) { rows.push(issue); narrationConflicts.push(issue); }
+    for (const issue of conflicts(visibleNarration(t.narration), checks, 'narration')) { rows.push(issue); narrationConflicts.push(issue); }
     for (const c of checks) capturedChecks.push(c);
   }
   return {

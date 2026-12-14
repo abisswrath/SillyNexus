@@ -565,8 +565,6 @@ html[data-motion="reduced"] .fn-card, html[data-motion="reduced"] .toast, html[d
 .command-list { position: absolute; left: max(12px, calc((100% - 960px) / 2)); bottom: calc(100% + 8px); z-index: 4; width: 240px; padding: 6px; display: grid; background: var(--ink2); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: 0 12px 32px #000a; transform-origin: 0 100%; animation: pop var(--dur-fast) var(--ease-out); }
 .command-list button { background: transparent; border: 0; color: var(--paper); text-align: left; min-height: 44px; font-size: 13px; font-weight: 500; border-radius: 9px; }
 .command-list button:hover:not(:disabled) { background: var(--ink3); }
-.retry-banner { display: flex; align-items: center; gap: 12px; max-width: 960px; margin: auto; padding: 6px 12px; color: var(--amber2); font-size: 12px; }
-.retry-banner button { margin-left: auto; }
 .story-start { padding: 10vh 0 12vh; }
 .story-start h2 { font: 600 clamp(24px, 3vw, 36px)/1.25 var(--serif); color: var(--paper); text-wrap: balance; }
 .story-start > p:not(.hint) { color: var(--dim); max-width: 62ch; font-size: 16px; line-height: 1.8; margin: 24px 0; }
@@ -752,6 +750,8 @@ html[data-motion="reduced"] .fn-card, html[data-motion="reduced"] .toast, html[d
 .turn:focus-visible { outline-offset: 7px; border-radius: 6px; }
 .turn:not(.pending-turn) .prose, .turn:not(.pending-turn) .you { cursor: text; }
 .message-menu { margin-top: 12px; padding: 10px 0 2px; border-top: 1px solid var(--ink4); animation: rise .18s ease-out; }
+.message-menu.input-menu { margin: -8px 0 22px; padding: 0; border: 0; }
+.input-menu .message-menu-buttons { justify-content: flex-end; }
 .message-menu-buttons { display: flex; flex-wrap: wrap; gap: 7px; }
 .message-menu button { min-height: 40px; font-size: 12px; padding: 7px 11px; }
 .message-menu .hint { margin-top: 8px; }

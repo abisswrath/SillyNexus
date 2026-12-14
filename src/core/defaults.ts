@@ -169,6 +169,8 @@ export const PRE_PACING_CONTROL = [
 ].join('\n');
 export const PRE_PACING_REMINDER = 'For a direct out-of-character question, answer as the writer without advancing the scene. For narration, show the requested action and its consequences within the selected viewpoint, protagonist control and paragraph target. End on a natural beat; never close by laying out the protagonist\'s options or asking what they do next.';
 export const PRE_PACING_ADVANCE = '[Continue the story with a new scene beat. For this turn you control the protagonist: choose a natural next action for them and narrate it, including their dialogue when appropriate. Build on what just happened without repeating the previous passage. Keep the established viewpoint, pace and character.]';
+/** Shipped through 0.9.0, when Retry+ sent the guidance without the reply it was about. */
+export const V090_RETRY = '[Direction for this response: {{guidance}}]';
 export const PRE_PACING_EXTEND = '[Writing mode: CONTINUE. Progress the story autonomously from where the narration stopped, without repeating earlier text, following the narrative preferences about the protagonist.]';
 
 const SYSTEM_NOTICES = 'System notices: use a short Markdown blockquote (> on each line) where a change is confirmed, not before the action. Open with one only if the first beat needs it. Group related effects (XP and the level it unlocks); a separate later event gets another notice in the same reply, such as a new skill. Otherwise omit notices unless the user requests a readout. State known gains and values in the notice; narrate actions and reactions without repeating the numbers.';
@@ -269,7 +271,27 @@ export const DEFAULT_PROMPTS: Prompts = {
   characters: '## Characters\nProfiles of the story\'s characters.\n{{profiles}}',
   advance: '[Continue the story from this instant. For this turn only, you play the protagonist freely in keeping with their profile, personality, voice and how the user has been playing them: narrate their actions, reactions, thoughts and full spoken dialogue in double quotes (never summarizing their speech or actions), make ordinary choices as the scene develops, and show how the world and other characters respond. Advance the scene naturally rather than stopping after a tiny beat; pause only when a genuinely important, consequential or hard-to-undo decision comes up for the user, ending on another character or the situation so the user can step in.]',
   continue: '[Extend the current reply from its last line. Add to this same moment without retelling it or taking the protagonist into a new decision. The paragraph budget is for the addition only.]',
-  retry: '[Direction for this response: {{guidance}}]',
+  retry: [
+    '[Rewrite your reply above. This is the same scene: keep its events, their order, its dialogue and its length, and change what the direction below asks for and whatever that affects. The rule about fresh wording is for earlier replies, not for this one: reuse what already worked. Write the whole reply again from its beginning and do not mention the change.',
+    '{{functions}}',
+    'Direction: {{guidance}}]',
+  ].join('\n'),
+  notes: [
+    '## Your notes',
+    'After the last line of every narrated reply, leave yourself private notes between <notes> and </notes>. The reader does not see them and your next reply receives them. This block is the one exception to the rules above about tags, meta information and text outside the story, and it does not count as narration length. An out-of-character answer carries no notes.',
+    'Write where you, as the narrator, want the story to go: a few clear lines, at most 100 words.',
+    '- Direction: where this is heading, and the next beat or two you would like to reach.',
+    '- People: what someone here wants, plans or hides right now.',
+    '- Open threads: promises, dangers and details worth bringing back.',
+    'Fit the plan to this story and this moment. Some stories build toward something epic; others live on a shared meal, a slow trust or a running joke. A calm scene does not need a twist or a threat waiting behind it.',
+    'The notes are a plan, not facts and not a script. What the user does comes first. When they head somewhere else, see whether the thread can be picked up from there, mended, joined to the new direction or turned into something better; otherwise let it go. Never push the protagonist back toward the plan. Do not overthink it: keep the lines that still work, change the rest and move on.',
+    'Nobody in the story knows the notes. What they say has not happened and is not known until it takes place on the page, and a character acts only on what they have seen, heard or worked out there. Do not let anyone act on, hint at or sense something that exists only in the notes.',
+  ].join('\n'),
+  notesTurn: [
+    'Your private notes so far, a plan that nobody in the story knows:',
+    '{{notes}}',
+    'Follow them while they still fit. End a narrated reply with your updated notes between <notes> and </notes>.',
+  ].join('\n'),
   mechanics: [
     '## Game mechanics',
     'The app keeps character sheets for this story: stats, resources, items, equipment, abilities and conditions. The sheets are the current recorded baseline, not a veto on what happens in the story. Give numbers and possessions in the narration only as the sheets and confirmed results state them.',
@@ -441,7 +463,9 @@ export const PROMPT_LABELS: Record<keyof Prompts, { label: string; hint: string 
   characters: { label: 'Character profiles', hint: 'System section. Variable: {{profiles}} (the current cast). Editing a profile replaces its old text on the next request.' },
   advance: { label: 'Continue request', hint: 'Starts a new turn. The narrator controls the protagonist for this turn only; your draft is not sent.' },
   continue: { label: 'Extend reply request', hint: 'Sent by Extend on the latest reply. The result is appended to that reply, not saved as a new turn.' },
-  retry: { label: 'Retry+ direction', hint: 'Wraps your one-off guidance. Variable: {{guidance}}.' },
+  retry: { label: 'Retry+ request', hint: 'Sent after the reply it rewrites, so the scene stays and only your guidance changes it. Variables: {{guidance}} and {{functions}} (a reminder to call DM functions again, only when they are on).' },
+  notes: { label: 'Narrator\'s notes', hint: 'Cached system section, right after the System prompt, only when Narrator\'s notes are on in Chat settings. Asks for a short private plan after each reply.' },
+  notesTurn: { label: 'Narrator\'s notes — each turn', hint: 'End of the newest user message, only when notes are on. Variable: {{notes}} (the newest notes; "(none yet)" at first).' },
   mechanics: { label: 'Game mechanics', hint: 'Cached system section, only when sheets are on. Variable: {{rules}} (the campaign rules from the story\'s Mechanics settings).' },
   mechanicsTools: { label: 'DM functions', hint: 'Cached system section, only when DM functions are on. Variable: {{dice}} (the instruction of the selected dice mode).' },
   diceDm: { label: 'Dice — DM decides', hint: 'Inserted as {{dice}} when the DM decides when to roll.' },

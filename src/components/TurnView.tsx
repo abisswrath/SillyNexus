@@ -1,20 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
+import type { KeyboardEvent } from 'react';
 import type { AuthoredOpening, PresentationSettings, Turn } from '../core/types.ts';
 import type { LiveFunctionActivity } from '../core/runTurn.ts';
 import { TurnOutcomes } from './MechanicalOutcomes.tsx';
 import { OutcomeChips } from './ProtagonistHud.tsx';
 import { Narration } from './Narration.tsx';
+import type { MessagePart } from '../core/actions.ts';
+import { narratorNotes, visibleNarration } from '../core/notes.ts';
 import { DEFAULT_PRESENTATION } from '../core/defaults.ts';
 import { fmtPct, fmtTokens, hasModelRequests, statsOf } from './stats.ts';
 import { allVersionsTotal, fmtTotal, fmtUsd, usdOf } from '../core/spend.ts';
 
 export interface TurnActions {
-  retry: (guidance: string) => void;
+  /** Resolves to false when nothing was replaced (failed, stopped or cancelled), so the guidance can be given back. */
+  retry: (guidance: string) => Promise<boolean>;
   extend: () => void;
   swipe: (to: number) => void;
   edit: (patch: { input?: string; narration?: string }) => void;
-  deleteFrom: () => void;
-  deleteOnly: () => void;
+  deleteFrom: (part: MessagePart) => void;
+  /** Without a part, the last message of the turn: its reply, or the input once it has none. */
+  deleteMessage: (part?: MessagePart) => void;
 }
 
 interface Props {
@@ -77,13 +82,14 @@ function StatsFooter({ t }: { t: Turn }) {
 const noop = () => {};
 
 export function TurnView({ turn: t, openings, index, latest, busy, retryable, actions, authoredInput = false, presentation = DEFAULT_PRESENTATION, revealFrom, onRevealDone = noop, onRevealProgress = noop, revealKey, streaming, round, activity, pending = false, editable = true, rewindable = true, reducedMotion = false }: Props) {
-  const [editing, setEditing] = useState(false);
+  // A turn holds two messages, the player's input and the reply; each opens its own menu and its own editor.
+  const [editing, setEditing] = useState<MessagePart | null>(null);
   const playerInput = t.kind === 'action' ? t.input : '';
   const [input, setInput] = useState(playerInput);
   const [narration, setNarration] = useState(t.narration);
   const [guiding, setGuiding] = useState(false);
   const [guidance, setGuidance] = useState('');
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState<MessagePart | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -91,7 +97,7 @@ export function TurnView({ turn: t, openings, index, latest, busy, retryable, ac
     menuRef.current?.scrollIntoView({ block: 'nearest', behavior: reducedMotion ? 'instant' : 'smooth' });
     const outside = (e: PointerEvent) => {
       const target = e.target as Node;
-      if (!articleRef.current?.contains(target)) setMenuOpen(false);
+      if (!articleRef.current?.contains(target)) setMenuOpen(null);
     };
     document.addEventListener('pointerdown', outside);
     return () => document.removeEventListener('pointerdown', outside);
@@ -110,28 +116,31 @@ export function TurnView({ turn: t, openings, index, latest, busy, retryable, ac
   const canRegen = retryable && !busy;
   const stats = statsOf(t);
 
-  const startEdit = () => {
+  // With its reply deleted, the input is the only message left in the turn.
+  const mainPart: MessagePart = t.narration || !playerInput ? 'reply' : 'input';
+  const toggleMenu = (part: MessagePart) => setMenuOpen((open) => (open === part ? null : part));
+  const startEdit = (part: MessagePart) => {
     setInput(playerInput);
     setNarration(t.narration);
-    setEditing(true);
-    setMenuOpen(false);
+    setEditing(part);
+    setMenuOpen(null);
   };
   const saveEdit = () => {
     const patch: { input?: string; narration?: string } = {};
-    if (t.kind === 'action' && input !== t.input) patch.input = input;
-    if (narration !== t.narration && narration.trim()) patch.narration = narration;
+    if (editing === 'input' && input.trim() && input !== t.input) patch.input = input;
+    if (editing === 'reply' && narration.trim() && narration !== t.narration) patch.narration = narration;
     if (Object.keys(patch).length) actions.edit(patch);
-    setEditing(false);
+    setEditing(null);
   };
   const submitGuidance = () => {
     const g = guidance.trim();
     if (!g) return;
-    actions.retry(g);
+    void actions.retry(g).then((done) => { if (!done) { setGuidance(g); setGuiding(true); } });
     setGuiding(false);
     setGuidance('');
   };
 
-  const items = () => {
+  const items = (part: MessagePart) => {
     const item = (label: string, fn: () => void, opts: { disabled?: boolean; danger?: boolean } = {}) => (
       <button
         key={label}
@@ -139,7 +148,7 @@ export function TurnView({ turn: t, openings, index, latest, busy, retryable, ac
         className={`ghost${opts.danger ? ' danger-text' : ''}`}
         disabled={opts.disabled}
         onClick={() => {
-          setMenuOpen(false);
+          setMenuOpen(null);
           fn();
         }}
       >
@@ -147,13 +156,32 @@ export function TurnView({ turn: t, openings, index, latest, busy, retryable, ac
       </button>
     );
     return [
-      item('Edit', startEdit, { disabled: busy || !editable }),
-      item(latest ? 'Retry' : 'Retry from here', () => actions.retry(''), { disabled: !canRegen }),
-      item('Retry with guidance…', () => setGuiding(true), { disabled: !canRegen }),
-      item('Delete message', actions.deleteOnly, { disabled: busy || !editable || !t.narration, danger: true }),
-      item('Delete from here', actions.deleteFrom, { disabled: busy || !rewindable, danger: true }),
+      item('Edit', () => startEdit(part), { disabled: busy || !editable }),
+      item(latest ? 'Retry' : 'Retry from here', () => void actions.retry(''), { disabled: !canRegen }),
+      ...(part === 'reply' ? [item('Retry with guidance…', () => setGuiding(true), { disabled: !canRegen })] : []),
+      item('Delete message', () => actions.deleteMessage(part), { disabled: busy || !editable, danger: true }),
+      item('Delete from here', () => actions.deleteFrom(part), { disabled: busy || !rewindable, danger: true }),
     ];
   };
+  const menu = (part: MessagePart) => menuOpen === part && !pending && !editing && (
+    <div ref={menuRef} id={`turn-menu-${t.id}`} className={`message-menu${part === 'input' ? ' input-menu' : ''}`} role="group"
+      aria-label={part === 'input' ? `Actions for your message in turn ${index + 1}` : `Message actions for turn ${index + 1}`}>
+      <div className="message-menu-buttons">{items(part)}</div>
+      {!editable && <p className="hint">This turn belongs to a frozen chapter. Unfreeze it under Memory in story settings before editing.</p>}
+      {editable && !retryable && <p className="hint">Retry is unavailable because the pre-turn state is no longer retained. Editing and deleting its text remain available.</p>}
+    </div>
+  );
+  const editKeys = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveEdit(); }
+    if (e.key === 'Escape') setEditing(null);
+  };
+  const editButtons = (empty: boolean, hint: string) => <>
+    <p className="hint">{hint}</p>
+    <div className="row tight">
+      <button type="button" disabled={empty} onClick={saveEdit}>Save edit</button>
+      <button type="button" className="ghost" onClick={() => setEditing(null)}>Cancel</button>
+    </div>
+  </>;
 
   return (
     <article ref={articleRef} className={`turn${latest ? ' latest' : ''}${editing ? ' editing' : ''}${pending ? ' pending-turn' : ''}${menuOpen ? ' menu-open' : ''}`} aria-label={`Turn ${index + 1}`}
@@ -175,44 +203,41 @@ export function TurnView({ turn: t, openings, index, latest, busy, retryable, ac
       }}
       onClick={(event) => {
         const target = event.target as HTMLElement;
-        if (!pending && !editing && target.closest('.prose, .you') && !target.closest('button') && !window.getSelection()?.toString()) setMenuOpen((open) => !open);
+        if (pending || editing || target.closest('button') || window.getSelection()?.toString()) return;
+        if (target.closest('.you')) toggleMenu('input');
+        else if (target.closest('.prose')) toggleMenu('reply');
       }}
       onKeyDown={(event) => {
-        if (event.key === 'Escape') setMenuOpen(false);
-        if (!pending && event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); setMenuOpen((open) => !open); }
+        if (event.key === 'Escape') setMenuOpen(null);
+        const own = event.target === event.currentTarget;
+        const onInput = (event.target as HTMLElement).classList.contains('you');
+        if (!pending && (own || onInput) && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); toggleMenu(onInput ? 'input' : mainPart); }
       }}>
-      {editing ? (
+      {editing === 'input' ? (
         <div className="turn-edit">
-          {t.kind === 'action' && (
-            <label className="field">
-              <span>Your input</span>
-              <textarea rows={2} value={input} onChange={(e) => setInput(e.target.value)} />
-            </label>
-          )}
+          <label className="field">
+            <span>Your input</span>
+            <textarea autoFocus rows={Math.min(10, Math.max(2, Math.ceil(input.length / 80)))} value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={editKeys} />
+          </label>
+          {editButtons(!input.trim(), 'The reply stays as it is. Use Retry to get a new one for the edited message.')}
+        </div>
+      ) : playerInput && <p className={authoredInput ? 'you authored' : 'you'} tabIndex={pending ? undefined : 0}>{playerInput}</p>}
+      {menu('input')}
+      {editing === 'reply' ? (
+        <div className="turn-edit">
           <label className="field">
             <span>Narration</span>
             <textarea
               rows={Math.min(16, Math.max(5, Math.ceil(narration.length / 80)))}
               value={narration}
               onChange={(e) => setNarration(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                  e.preventDefault();
-                  saveEdit();
-                }
-                if (e.key === 'Escape') setEditing(false);
-              }}
+              onKeyDown={editKeys}
             />
           </label>
-          <p className="hint">Editing changes the text only. The story context stays as it is.</p>
-          <div className="row tight">
-            <button type="button" disabled={!narration.trim() && !!t.narration} onClick={saveEdit}>Save edit</button>
-            <button type="button" className="ghost" onClick={() => setEditing(false)}>Cancel</button>
-          </div>
+          {editButtons(!narration.trim(), `Editing changes the text only. The story context stays as it is.${narratorNotes(narration) ? ' The text between <notes> and </notes> is the narrator\'s private plan; the reader hides it.' : ''}`)}
         </div>
       ) : (
         <>
-          {playerInput && <p className={authoredInput ? "you authored" : "you"}>{playerInput}</p>}
           {pending && activity && <p className="hint" role="status">{streaming && round !== undefined
             ? `Round ${round + 1} · live preview` : 'Turn preview · not saved yet'}</p>}
           {reasoning && (
@@ -226,8 +251,8 @@ export function TurnView({ turn: t, openings, index, latest, busy, retryable, ac
           <TurnOutcomes activity={pending ? activity : undefined}
             receipts={pending ? undefined : swipe ? swipe.receipts : t.receipts} rolls={pending ? undefined : t.playerRolls} />
           {t.narration || pending
-            ? <Narration key={revealKey ?? 'saved'} text={t.narration} from={revealFrom} speed={presentation.wordsPerMinute} onDone={onRevealDone} onProgress={onRevealProgress} streaming={streaming} />
-            : <p className="hint reply-deleted">Reply deleted. Your input was kept.</p>}
+            ? <Narration key={revealKey ?? 'saved'} text={visibleNarration(t.narration, streaming)} from={revealFrom} speed={presentation.wordsPerMinute} onDone={onRevealDone} onProgress={onRevealProgress} streaming={streaming} />
+            : <p className="hint reply-deleted">Reply deleted. Your message was kept: Retry writes a new reply for it.</p>}
           {!pending && <OutcomeChips receipts={swipe ? swipe.receipts : t.receipts} />}
         </>
       )}
@@ -274,7 +299,7 @@ export function TurnView({ turn: t, openings, index, latest, busy, retryable, ac
                   className="icon-btn"
                   aria-label={si === swipes - 1 ? 'Generate another alternative' : 'Next alternative'}
                   disabled={busy || (si === swipes - 1 && !canRegen)}
-                  onClick={() => (si === swipes - 1 ? actions.retry('') : actions.swipe(si + 1))}
+                  onClick={() => (si === swipes - 1 ? void actions.retry('') : actions.swipe(si + 1))}
                 >
                   ›
                 </button>
@@ -282,23 +307,17 @@ export function TurnView({ turn: t, openings, index, latest, busy, retryable, ac
             )}
             {latest && generated && (
               <span>
-                <button type="button" className="ghost sm" disabled={!canRegen} onClick={() => actions.retry('')} title="Generate another version of this reply">↻ Retry</button>
+                <button type="button" className="ghost sm" disabled={!canRegen} onClick={() => void actions.retry('')} title="Generate another version of this reply">↻ Retry</button>
               </span>
             )}
             {latest && (
               <button type="button" className="ghost sm" disabled={busy || !editable || !t.narration} onClick={actions.extend} title="Add more narration to this reply">Extend</button>
             )}
-            <button type="button" className="ghost sm" aria-label={`More actions for turn ${index + 1}`} aria-expanded={menuOpen} aria-controls={`turn-menu-${t.id}`} onClick={() => setMenuOpen((open) => !open)}>⋯</button>
+            <button type="button" className="ghost sm" aria-label={`More actions for turn ${index + 1}`} aria-expanded={menuOpen === mainPart} aria-controls={`turn-menu-${t.id}`} onClick={() => toggleMenu(mainPart)}>⋯</button>
           </div>
         </div>
       )}
-      {menuOpen && !pending && !editing && (
-        <div ref={menuRef} id={`turn-menu-${t.id}`} className="message-menu" role="group" aria-label={`Message actions for turn ${index + 1}`}>
-          <div className="message-menu-buttons">{items()}</div>
-          {!editable && <p className="hint">This turn belongs to a frozen chapter. Unfreeze it under Memory in story settings before editing.</p>}
-          {editable && !retryable && <p className="hint">Retry is unavailable because the pre-turn state is no longer retained. Editing and deleting its text remain available.</p>}
-        </div>
-      )}
+      {menu('reply')}
     </article>
   );
 }

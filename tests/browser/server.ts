@@ -42,6 +42,8 @@ let releaseGate: (() => void) | null = null;
 let holdToolFragment = false;
 let releaseToolFragment: (() => void) | undefined;
 let malformedNext = false;
+/** Narration to answer with, one per ordinary request; then the usual prose. */
+let says: string[] = [];
 let limitedReasoning = false;
 let omitCurrency = false;
 const DEFAULT_MEDIA_REPLY = '{"foreground":"unlisted","background":"simple:hall","name":"Rowan"}';
@@ -111,7 +113,7 @@ const provider = createServer(async (req, res) => {
     toolReplies.length = 0;
     longPicker = false;
     holdToolFragment = false; releaseToolFragment?.(); releaseToolFragment = undefined;
-    calls.length = 0; malformedNext = false; limitedReasoning = false; omitCurrency = false; mediaReply = DEFAULT_MEDIA_REPLY; summaryMode = 'ok'; summaryDelay = 0; summaryFailAt = 0; summarySeen = 0; summaryCount = 0; summaryGated = false; releaseSummaries(); gated = false; releaseGate?.(); releaseGate = null; balanceUsd = DEFAULT_BALANCE_USD; balanceCalls = 0;
+    calls.length = 0; malformedNext = false; says = []; limitedReasoning = false; omitCurrency = false; mediaReply = DEFAULT_MEDIA_REPLY; summaryMode = 'ok'; summaryDelay = 0; summaryFailAt = 0; summarySeen = 0; summaryCount = 0; summaryGated = false; releaseSummaries(); gated = false; releaseGate?.(); releaseGate = null; balanceUsd = DEFAULT_BALANCE_USD; balanceCalls = 0;
     res.end('{}'); return;
   }
   if (req.url === '/__test/gate' && req.method === 'POST') { gated = true; res.end('{}'); return; }
@@ -119,6 +121,11 @@ const provider = createServer(async (req, res) => {
   if (req.url === '/__test/gate-tool' && req.method === 'POST') { holdToolFragment = true; res.end('{}'); return; }
   if (req.url === '/__test/release-tool' && req.method === 'POST') { holdToolFragment = false; releaseToolFragment?.(); res.end('{}'); return; }
   if (req.url === '/__test/fail-next' && req.method === 'POST') { malformedNext = true; res.end('{}'); return; }
+  if (req.url === '/__test/say' && req.method === 'POST') {
+    let text = '';
+    for await (const chunk of req) text += String(chunk);
+    says.push(text); res.end('{}'); return;
+  }
   if (req.url === '/__test/omit-currency' && req.method === 'POST') { omitCurrency = true; res.end('{}'); return; }
   if (req.url === '/__test/restrict-reasoning' && req.method === 'POST') { limitedReasoning = true; res.end('{}'); return; }
   // Queue one reply for the next tool-enabled request. Ordinary narration never consumes the queue.
@@ -199,7 +206,7 @@ const provider = createServer(async (req, res) => {
   const finishReason = limitedPicker ? 'length' : toolReply?.tool_calls.length ? 'tool_calls' : 'stop';
   const message = {
     role: 'assistant',
-    content: limitedPicker ? '' : toolReply?.content ?? (media ? mediaReply : sheet ? systemSheet : prose),
+    content: limitedPicker ? '' : toolReply?.content ?? (media ? mediaReply : sheet ? systemSheet : says.shift() ?? prose),
     ...(toolReply?.tool_calls.length ? { tool_calls: toolReply.tool_calls } : {}),
     reasoning_content: media || body.reasoning_effort === 'none' ? undefined : toolReply?.reasoning ?? 'Synthetic provider reasoning for display verification.',
   };

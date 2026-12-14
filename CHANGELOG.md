@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.0 — narrator's notes and a Retry+ that keeps the scene
+
+- **Narrator's notes.** After each reply the narrator can leave itself a short private plan, so a story keeps its direction from one reply to the next instead of starting its thinking over. Only the newest notes go back, the plan follows what you do, and characters do not know it. The reader hides it; edit a reply to read or change it. On in new stories; in existing ones turn it on in **Settings → Chat settings**.
+- **Retry+ rewrites the same scene.** The narrator now gets your last message, the reply on screen and your guidance, and changes only what you ask for. Before, it got the guidance alone and started over.
+- **One Retry button in the composer.** It is **Retry** with the box empty and **Retry+** with text in it. The text stays if the request fails or you stop it.
+- **Your message and the reply have their own menus.** Edit, retry and delete each one on its own: for example, edit what you wrote and retry to get a reply for the new text.
+- **Erase works message by message.** It removes the reply first and your input next. Before, the button switched off after the reply and your input could not be removed.
+- **Scrolling stays where you leave it.** The animation that follows a new reply never quite finished, so it could pull the text back down afterwards and kept working in the background. It now ends.
+
 ## 0.9.0 — app global policy and your own reply length
 
 - **App global policy.** One text of your own, encrypted with its own password, that you can attach to any story: when you create or import it, or later in its settings. It is sent exactly as written, at the end of the system message. Stories without it send nothing extra. It replaces the **Extra storyteller prompt**; text saved there opens with the same password.

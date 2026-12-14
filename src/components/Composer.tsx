@@ -32,7 +32,8 @@ interface ComposerProps {
   onSend: (text: string) => void;
   onSendOoc: (oocText: string, rawDraft: string) => void;
   onContinue: () => void;
-  onRetryGuided: (guidance: string) => void;
+  /** Rewrites the latest reply: plainly without text, or with the draft as guidance. */
+  onRetry: (guidance: string) => void;
   onEraseLast: () => void;
   onStop: () => void;
   onOpenMenu: () => void;
@@ -60,7 +61,7 @@ export function Composer({
   onSend,
   onSendOoc,
   onContinue,
-  onRetryGuided,
+  onRetry,
   onEraseLast,
   onStop,
   onOpenMenu,
@@ -70,8 +71,6 @@ export function Composer({
   onOpenInspector,
 }: ComposerProps) {
   const [draft, setDraft] = useState('');
-  const [retryDraft, setRetryDraft] = useState('');
-  const [composerMode, setComposerMode] = useState<'message' | 'retry'>('message');
   const [expandedInput, setExpandedInput] = useState(false);
   const [commandsOpen, setCommandsOpen] = useState(false);
   const [rollerOpen, setRollerOpen] = useState(false);
@@ -79,17 +78,12 @@ export function Composer({
   const draftValRef = useRef(draft);
   draftValRef.current = draft;
 
-  const composerText = composerMode === 'retry' ? retryDraft : draft;
-  const setComposerText = composerMode === 'retry' ? setRetryDraft : setDraft;
-
   useImperativeHandle(ref, () => ({
     getDraft: () => draftValRef.current,
-    setDraft: (text: string) => { setComposerMode('message'); setDraft(text); },
+    setDraft: (text: string) => setDraft(text),
     clearIfMatches: (submitted: string) => setDraft((current) => (current.trim() === submitted.trim() ? '' : current)),
     resetForStory: () => {
       setDraft('');
-      setRetryDraft('');
-      setComposerMode('message');
       setRollerOpen(false);
       setCommandsOpen(false);
     },
@@ -102,7 +96,7 @@ export function Composer({
       input.style.height = 'auto';
       input.style.height = `${expandedInput ? 220 : Math.min(110, input.scrollHeight)}px`;
     }
-  }, [composerText, story.id, expandedInput]);
+  }, [draft, story.id, expandedInput]);
 
   useEffect(() => {
     if (!commandsOpen) return;
@@ -125,30 +119,25 @@ export function Composer({
   const styleLabel = presetOf(styleOf(play))?.label ?? 'Custom';
   const modeMeta = functionsOn(story) ? `${styleLabel} · DM functions` : sheetsOn ? `${styleLabel} · Sheets` : `${styleLabel} · Narrator only`;
 
+  const guided = !!draft.trim();
   const send = () => {
-    const text = composerText.trim();
+    const text = draft.trim();
     if (!text || busy) return;
-    if (composerMode === 'retry') {
-      onRetryGuided(text);
-      setComposerMode('message');
-      setRetryDraft('');
-    } else {
-      onSend(text);
-    }
+    onSend(text);
     setCommandsOpen(false);
   };
 
   const sendOoc = () => {
-    if (busy || composerMode !== 'message') return;
+    if (busy) return;
     const text = oocInput(draft);
     if (text) onSendOoc(text, draft);
   };
 
   const wrapDraft = (before: string, after = before) => {
     const input = draftRef.current;
-    const start = input?.selectionStart ?? composerText.length;
+    const start = input?.selectionStart ?? draft.length;
     const end = input?.selectionEnd ?? start;
-    setComposerText(composerText.slice(0, start) + before + composerText.slice(start, end) + after + composerText.slice(end));
+    setDraft(draft.slice(0, start) + before + draft.slice(start, end) + after + draft.slice(end));
     requestAnimationFrame(() => { input?.focus(); input?.setSelectionRange(start + before.length, end + before.length); });
     setCommandsOpen(false);
   };
@@ -161,11 +150,11 @@ export function Composer({
       <div className="composer-toolbar" role="toolbar" aria-label="Story shortcuts">
         <button type="button" className="ghost composer-settings" aria-label="Story settings" title="Story settings" disabled={busy} onClick={onOpenMenu}>⚒</button>
         {sheetsOn && <button type="button" className="ghost" disabled={busy} onClick={() => onOpenSheets()}>Sheets</button>}
-        {diceSettings && <button type="button" className="ghost" disabled={busy || composerMode !== 'message'} aria-expanded={rollerOpen && composerMode === 'message'} onClick={() => setRollerOpen(!rollerOpen)}>Roll dice</button>}
-        <button type="button" className="ghost" disabled={busy || blockedTurn || !last || composerMode !== 'message'} title="Start a new turn and let the narrator choose what your protagonist does next" onClick={onContinue}><span aria-hidden="true">✦</span> Continue</button>
-        <button type="button" className="ghost" disabled={busy || !retryableLast} aria-pressed={composerMode === 'retry'} onClick={() => { setComposerMode(composerMode === 'retry' ? 'message' : 'retry'); setRetryDraft(''); requestAnimationFrame(() => draftRef.current?.focus()); }}><span aria-hidden="true">↻</span> Retry +</button>
-        <button type="button" className="ghost" disabled={busy || !draft.trim() || composerMode !== 'message'} title="Send the current draft as [OOC: your direction]" onClick={sendOoc}>OOC</button>
-        <button type="button" className="ghost" disabled={busy || !last || story.turns.length <= liveFrom(story) || (last.kind === 'action' && !last.narration)} title="Delete the latest reply after confirmation; your input stays" aria-label="Erase last message" onClick={onEraseLast}><span aria-hidden="true">⌫</span> Erase</button>
+        {diceSettings && <button type="button" className="ghost" disabled={busy} aria-expanded={rollerOpen} onClick={() => setRollerOpen(!rollerOpen)}>Roll dice</button>}
+        <button type="button" className="ghost" disabled={busy || blockedTurn || !last} title="Start a new turn and let the narrator choose what your protagonist does next" onClick={onContinue}><span aria-hidden="true">✦</span> Continue</button>
+        <button type="button" className="ghost" disabled={busy || !retryableLast} aria-label={guided ? 'Retry + with your text' : 'Retry last reply'} title={guided ? 'Rewrite the same scene with the changes you typed; your last message goes with it' : 'Write the last reply again. Type what to change first to turn this into Retry +'} onClick={() => onRetry(draft.trim())}><span aria-hidden="true">↻</span> {guided ? 'Retry +' : 'Retry'}</button>
+        <button type="button" className="ghost" disabled={busy || !draft.trim()} title="Send the current draft as [OOC: your direction]" onClick={sendOoc}>OOC</button>
+        <button type="button" className="ghost" disabled={busy || !last || story.turns.length <= liveFrom(story)} title="Delete the latest message: first the reply, then your own" aria-label="Erase last message" onClick={onEraseLast}><span aria-hidden="true">⌫</span> Erase</button>
         <span className="toolbar-divider" aria-hidden="true" />
         <button type="button" className="format-button" aria-label="Insert quoted dialogue" title="Dialogue" disabled={busy} onClick={() => wrapDraft('"')}>❞</button>
         <button type="button" className="format-button" aria-label="Insert emphasis" title="Emphasis" disabled={busy} onClick={() => wrapDraft('*')}>✳</button>
@@ -178,25 +167,24 @@ export function Composer({
         <button type="button" onClick={() => { onOpenMemory(); setCommandsOpen(false); }}>Chapters and memory</button>
         {sheetsOn && <button type="button" onClick={() => { onOpenSheets({ tab: 'functions' }); setCommandsOpen(false); }}>Custom functions &amp; tables</button>}
         <button type="button" onClick={() => { onOpenInspector(); setCommandsOpen(false); }}>Inspect request</button>
-        <button type="button" disabled={!draft.trim() || composerMode !== 'message'} onClick={() => { sendOoc(); setCommandsOpen(false); }}>Send OOC direction</button>
+        <button type="button" disabled={!draft.trim()} onClick={() => { sendOoc(); setCommandsOpen(false); }}>Send OOC direction</button>
       </div>}
-      {diceSettings && composerMode === 'message' && <DiceRoller settings={diceSettings} rolls={playerRolls} onChange={setPlayerRolls} disabled={busy} open={rollerOpen} onClose={() => setRollerOpen(false)} />}
-      {composerMode === 'retry' && <div className="retry-banner"><span>Retry the last reply with your guidance. Your ordinary draft is kept.</span><button type="button" className="ghost" onClick={() => setComposerMode('message')}>Cancel</button></div>}
-      <label className="sr" htmlFor="draft">{composerMode === 'retry' ? 'Guidance for retry' : 'What do you do, or what happens next?'}</label>
+      {diceSettings && <DiceRoller settings={diceSettings} rolls={playerRolls} onChange={setPlayerRolls} disabled={busy} open={rollerOpen} onClose={() => setRollerOpen(false)} />}
+      <label className="sr" htmlFor="draft">What do you do, or what happens next?</label>
       <div className="composer-surface">
         <div className="composer-line">
           <textarea
             id="draft"
             ref={draftRef}
             rows={1}
-            value={composerText}
-            placeholder={composerMode === 'retry' ? 'How should this version differ?' : composerPlaceholder(story.play?.protagonistControl ?? 'directed')}
-            onChange={(e) => setComposerText(e.target.value)}
+            value={draft}
+            placeholder={composerPlaceholder(story.play?.protagonistControl ?? 'directed')}
+            onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => { if (!e.nativeEvent.isComposing && e.key === 'Enter' && (e.ctrlKey || e.metaKey || (presentation.sendOnEnter && !e.shiftKey))) { e.preventDefault(); send(); } }}
           />
           <div className="send-area">{busy
             ? <button type="button" className="danger send-button" onClick={onStop} aria-label="Stop request">■</button>
-            : <button type="button" className="send-button" onClick={send} disabled={!composerText.trim() || blockedTurn} aria-label={composerMode === 'retry' ? 'Generate guided retry' : 'Send message'} title="Send (Ctrl+Enter)">➤</button>}
+            : <button type="button" className="send-button" onClick={send} disabled={!draft.trim() || blockedTurn} aria-label="Send message" title="Send (Ctrl+Enter)">➤</button>}
             <span className="send-hint">Ctrl + Enter</span>
           </div>
         </div>

@@ -5,6 +5,7 @@ import { normalizeUsage } from './usage.ts';
 import { newId } from './ids.ts';
 import { statsFromRounds } from './stats.ts';
 import { DEFAULT_PROMPTS } from './defaults.ts';
+import { visibleNarration } from './notes.ts';
 import { applyMediaResponse, buildMediaRequest, mediaFailureMessage } from './mediaPicker.ts';
 import { providerParameter } from './providers.ts';
 import { executeCalls, functionsOn, MAX_RECEIPTS, mechanicsOn, ReceiptLimitError, renderSheetsBlock } from './mechanics/index.ts';
@@ -228,7 +229,7 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
       if (!narration) return fail('The model returned no narration. Nothing was saved; try again.');
       if (tools && work.mechanics) {
         if (unresolvedRequest(work.mechanics, receipts, priorCount)) return fail(REPAIR_FAILED, 'unresolved_function');
-        if (story.mechanics && unconfirmedTrade(story.mechanics, context.playerInput, narration, receipts.slice(priorCount))) {
+        if (story.mechanics && unconfirmedTrade(story.mechanics, context.playerInput, visibleNarration(narration), receipts.slice(priorCount))) {
           return fail('The narrator described a trade without confirming payment and transfer. Nothing from this turn was saved. Try the action again.', 'unconfirmed_trade');
         }
       }
@@ -276,7 +277,7 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
   }
   if (finalOnly && work.play?.media?.enabled) media = { status: 'error', message: 'Visual selection was skipped at the function limit. Your previous visuals were kept.' };
   const mediaBody = !finalOnly && mediaFixed.ok
-    ? buildMediaRequest(work, [opts.mediaPrefix, narration].filter(Boolean).join('\n\n'), first.model, first.include_usage === true)
+    ? buildMediaRequest(work, [opts.mediaPrefix, visibleNarration(narration)].filter(Boolean).join('\n\n'), first.model, first.include_usage === true)
     : null;
   if (mediaBody && mediaFixed.ok) Object.assign(mediaBody, mediaFixed.params);
   if (mediaBody) {
