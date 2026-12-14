@@ -118,4 +118,10 @@ describe('self-update', () => {
     // Without the launcher the server cannot restart itself, so installing is refused.
     expect((await fetch(`${origin}/api/update`, { method: 'POST', headers: { origin } })).status).toBe(409);
   });
+
+  it('disables in-app installation inside Docker with a Docker update note even if launcher is set', async () => {
+    const u = createUpdater({ appDir: await appDir(), currentVersion: '0.1.0', launcher: true, docker: true, fetchImpl: fakeGitHub(RELEASE).fetchImpl });
+    expect(await u.check()).toMatchObject({ newer: true, canInstall: false, installNote: expect.stringContaining('docker compose pull') });
+    expect(await u.install()).toMatchObject({ ok: false, code: 'update_unavailable', message: expect.stringContaining('Docker') });
+  });
 });

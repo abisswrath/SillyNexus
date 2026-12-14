@@ -43,7 +43,19 @@ The interface is in English. The screenshots show a demo story; its art is not b
    - **Connect your AI** appears in the library: pick your provider, paste a key if it needs one, test the connection and choose a model.
 3. Keep the black window open while you play. Close it to stop the app.
 
-The full walkthrough, including macOS/Linux, API keys and updating, is in **[docs/SETUP.md](docs/SETUP.md)**.
+## Quick start (Docker — Linux & servers)
+
+Pre-built multi-architecture images (`linux/amd64` and `linux/arm64`) are published to GitHub Container Registry on every release:
+
+1. Download [`docker-compose.yml`](docker-compose.yml) into an empty folder.
+2. Create a `.env` file next to it with a login passphrase (12+ characters):
+   ```
+   SILLYNEXUS_PASSPHRASE=replace-with-a-long-passphrase
+   ```
+3. Run `docker compose up -d` and open `http://127.0.0.1:5173`.
+4. To update later without losing stories or saved keys: `docker compose pull && docker compose up -d`.
+
+The full walkthrough, including macOS/Linux without Docker, reverse proxies, API keys and updating, is in **[docs/SETUP.md](docs/SETUP.md)**.
 
 ## Learn the app
 

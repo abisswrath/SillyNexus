@@ -24,6 +24,8 @@ export interface UpdateOptions {
   repo?: string;
   /** Started by the launcher, which restarts the app on RESTART_EXIT_CODE. */
   launcher: boolean;
+  /** Running inside a Docker container, where updates happen by pulling a new image instead of overlaying files. */
+  docker?: boolean;
   /** Test seams. */
   apiOrigin?: string;
   fetchImpl?: typeof fetch;
@@ -78,6 +80,7 @@ export function createUpdater(opts: UpdateOptions) {
 
   const installNote = (newer: boolean, tarball: string | null): string | null => {
     if (!newer) return null;
+    if (opts.docker) return 'This instance runs in Docker. Update by pulling the latest image and recreating the container (for example: docker compose pull && docker compose up -d).';
     if (gitCheckout) return 'This copy is a Git checkout. Update it with git pull.';
     if (!opts.launcher) return 'Install from the app works when SillyNexus is started with Start SillyNexus.bat. Otherwise download the release and replace the app files.';
     if (!tarball) return 'This release has no downloadable source.';

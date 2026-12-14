@@ -1,0 +1,271 @@
+name: Docker Publish
+
+on:
+  release:
+    types: [published]
+  pull_request:
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'docker-compose.yml'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'index.html'
+      - 'vite.config.ts'
+      - 'tsconfig.json'
+      - 'tsconfig.node.json'
+      - 'public/**'
+      - 'server/**'
+      - 'src/**'
+      - '.github/workflows/docker-publish.yml'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Image tag to publish (leave blank to use package.json version)'
+        required: false
+        type: string
+        default: ''
+      publish_latest:
+        description: 'Also update the :latest tag'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  verify:
+    name: Build & Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate docker-compose.yml
+        run: SILLYNEXUS_PASSPHRASE=ci-smoke-passphrase-1234 docker compose config --quiet
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build linux/amd64 test image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: sillynexus:ci-test
+          cache-from: type=gha
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
+
+      - name: Smoke test container lifecycle & persistence
+        run: |
+          set -euo pipefail
+
+          # 1. Fail-safe: container must refuse to start without passphrase or explicit no-auth.
+          if docker run --rm sillynexus:ci-test >/dev/null 2>&1; then
+            echo "Expected container to refuse starting without SILLYNEXUS_PASSPHRASE or SILLYNEXUS_NO_AUTH=on"
+            exit 1
+          fi
+
+          # 2. Non-root runtime user check.
+          uid="$(docker run --rm --entrypoint id sillynexus:ci-test -u)"
+          if [ "$uid" != "1000" ]; then
+            echo "Expected non-root UID 1000, got: $uid"
+            exit 1
+          fi
+
+          # 3. Start container with persistent named volume.
+          docker volume create sn-ci-data >/dev/null
+          docker run -d --name sn-ci-1 \
+            -p 127.0.0.1:5173:5173 \
+            -v sn-ci-data:/data \
+            -e SILLYNEXUS_PASSPHRASE=ci-smoke-passphrase-1234 \
+            -e SILLYNEXUS_UPDATES=off \
+            sillynexus:ci-test >/dev/null
+
+          node -e '
+            const fs = require("node:fs");
+            const assert = require("node:assert/strict");
+            const expectedVersion = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+            const origin = "http://127.0.0.1:5173";
+            async function waitHealth() {
+              for (let i = 0; i < 60; i++) {
+                try {
+                  const r = await fetch(`${origin}/api/health`);
+                  if (r.ok) return await r.json();
+                } catch {}
+                await new Promise((r) => setTimeout(r, 500));
+              }
+              throw new Error("Timed out waiting for /api/health");
+            }
+            (async () => {
+              const health = await waitHealth();
+              assert.equal(health.ok, true);
+              assert.equal(health.auth, "required");
+              assert.equal(health.session, false);
+              assert.equal(health.serverKey, undefined, "Unauthenticated /api/health must not leak key status");
+
+              const html = await (await fetch(`${origin}/`)).text();
+              assert.ok(html.includes("<div id=\"root\">"), "SPA root missing");
+              const exampleRes = await fetch(`${origin}/story-authoring/example-package.zip`);
+              assert.equal(exampleRes.status, 200, "example-package.zip missing from built image");
+
+              const loginRes = await fetch(`${origin}/api/login`, {
+                method: "POST",
+                headers: { "content-type": "application/json", origin },
+                body: JSON.stringify({ passphrase: "ci-smoke-passphrase-1234" }),
+              });
+              assert.equal(loginRes.status, 200);
+              const cookie = (loginRes.headers.get("set-cookie") || "").split(";")[0];
+              assert.ok(cookie.startsWith("sn_session="), "session cookie missing");
+
+              const authedHealth = await (await fetch(`${origin}/api/health`, { headers: { origin, cookie } })).json();
+              assert.equal(authedHealth.version, expectedVersion);
+              assert.equal(authedHealth.serverKey, false);
+
+              const keyRes = await fetch(`${origin}/api/server-key`, {
+                method: "PUT",
+                headers: { "content-type": "application/json", origin, cookie },
+                body: JSON.stringify({ apiKey: "sk-ci-smoke-test-key-12345" }),
+              });
+              assert.equal(keyRes.status, 200);
+
+              const storyRes = await fetch(`${origin}/api/plain-stories/ci-smoke-story`, {
+                method: "PUT",
+                headers: { "content-type": "application/json", origin, cookie },
+                body: JSON.stringify({ story: { id: "ci-smoke-story", title: "CI Smoke", createdAt: 1, updatedAt: 1, turns: [] } }),
+              });
+              assert.equal(storyRes.status, 200);
+            })().catch((e) => { console.error(e); process.exit(1); });
+          '
+
+          # 4. Graceful SIGTERM stop & recreate against the same volume.
+          docker stop -t 5 sn-ci-1 >/dev/null
+          exit_code="$(docker inspect --format '{{.State.ExitCode}}' sn-ci-1)"
+          if [ "$exit_code" != "0" ]; then
+            echo "Expected clean exit code 0 on SIGTERM, got: $exit_code"
+            docker logs sn-ci-1 || true
+            exit 1
+          fi
+          docker rm sn-ci-1 >/dev/null
+
+          docker run -d --name sn-ci-2 \
+            -p 127.0.0.1:5173:5173 \
+            -v sn-ci-data:/data \
+            -e SILLYNEXUS_PASSPHRASE=ci-smoke-passphrase-1234 \
+            -e SILLYNEXUS_UPDATES=off \
+            sillynexus:ci-test >/dev/null
+
+          node -e '
+            const assert = require("node:assert/strict");
+            const origin = "http://127.0.0.1:5173";
+            async function waitHealth() {
+              for (let i = 0; i < 60; i++) {
+                try {
+                  const r = await fetch(`${origin}/api/health`);
+                  if (r.ok) return await r.json();
+                } catch {}
+                await new Promise((r) => setTimeout(r, 500));
+              }
+              throw new Error("Timed out waiting for recreated container /api/health");
+            }
+            (async () => {
+              const health = await waitHealth();
+              assert.equal(health.ok, true);
+
+              const loginRes = await fetch(`${origin}/api/login`, {
+                method: "POST",
+                headers: { "content-type": "application/json", origin },
+                body: JSON.stringify({ passphrase: "ci-smoke-passphrase-1234" }),
+              });
+              assert.equal(loginRes.status, 200);
+              const cookie = (loginRes.headers.get("set-cookie") || "").split(";")[0];
+
+              const authedHealth = await (await fetch(`${origin}/api/health`, { headers: { origin, cookie } })).json();
+              assert.equal(authedHealth.serverKey, true, "Saved API key in /data/.env.local did not survive recreate");
+
+              const list = await (await fetch(`${origin}/api/plain-stories`, { headers: { origin, cookie } })).json();
+              assert.equal(list.ok, true);
+              assert.ok(list.stories.some((s) => s.id === "ci-smoke-story"), "Saved story in /data/plain did not survive recreate");
+            })().catch((e) => { console.error(e); process.exit(1); });
+          '
+
+      - name: Clean up smoke test resources
+        if: always()
+        run: |
+          docker rm -f sn-ci-1 sn-ci-2 >/dev/null 2>&1 || true
+          docker volume rm -f sn-ci-data >/dev/null 2>&1 || true
+
+  publish:
+    name: Build & Push Multi-Arch Image (GHCR)
+    needs: verify
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve dispatch tag
+        id: dispatch_tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          pkg_version="$(node -p "JSON.parse(require('node:fs').readFileSync('package.json','utf8')).version")"
+          tag="${INPUT_TAG:-$pkg_version}"
+          if [[ ! "$tag" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+            echo "Invalid Docker tag: $tag"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          flavor: |
+            latest=false
+          tags: |
+            type=semver,pattern={{version}},enable=${{ github.event_name == 'release' }}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ github.event_name == 'release' }}
+            type=raw,value=latest,enable=${{ github.event_name == 'release' && !github.event.release.prerelease }}
+            type=raw,value=${{ steps.dispatch_tag.outputs.tag || 'manual' }},enable=${{ github.event_name == 'workflow_dispatch' }}
+            type=raw,value=latest,enable=${{ github.event_name == 'workflow_dispatch' && inputs.publish_latest }}
+
+      - name: Build and push multi-arch Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

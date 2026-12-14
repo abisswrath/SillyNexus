@@ -64,7 +64,9 @@ The card stores its choices in `.env.local`. You can also set them yourself and 
 | `SILLYNEXUS_TAILSCALE_HOST` | The Tailscale name SillyNexus is published at, with `:port` unless it is 443. |
 | `SILLYNEXUS_ALLOWED_HOSTS` | Other host names (optionally `host:port`) that browsers use to reach the server, comma-separated. No wildcards. |
 | `SILLYNEXUS_HOST` | Interface for the main (HTTP) port. Keep `127.0.0.1`: the home-network address and Tailscale do not need anything else. |
-| `SILLYNEXUS_DATA_DIR` | Folder for the synced library. Default `data`. |
+| `SILLYNEXUS_DATA_DIR` | Folder for the synced library. Default `data` (`/data` in Docker). |
+| `SILLYNEXUS_ENV_FILE` | Path to the local settings/keys file. Default `.env.local` (`/data/.env.local` in Docker). |
+| `SILLYNEXUS_TLS_DIR` | Folder for the self-signed LAN HTTPS certificate. Default `.tls` (`/data/.tls` in Docker). |
 | `PORT` | Main port. Default `5173`. |
 
 The server refuses to start with remote access and neither `SILLYNEXUS_PASSPHRASE` nor `SILLYNEXUS_NO_AUTH=on`. A passphrase alone (no other changes) adds a login on the same computer.
