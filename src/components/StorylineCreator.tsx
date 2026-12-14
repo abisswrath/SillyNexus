@@ -10,7 +10,6 @@ import {
   parseStudioDraft,
   type StudioConcept,
   type StudioDraft,
-  type StudioMechanicsPack,
   type StudioMediaBundle,
 } from '../core/storyStudio.ts';
 import { characterLibrary, type LibraryCharacter } from '../core/characterLibrary.ts';
@@ -382,6 +381,7 @@ export function StorylineCreator({
             appearance: lc.appearance,
             personality: lc.personality,
             notes,
+            ...(lc.sheet ? { sheet: lc.sheet } : {}),
             isPlayer: lc.isPersona,
             hue: lc.hue,
             sourceCharId: lc.id,
@@ -988,6 +988,9 @@ export function StorylineCreator({
                     <Field label="Personality"><textarea rows={2} value={c.personality} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, personality: e.target.value } : x)) })} /></Field>
                   </div>
                   <Field label="Backstory & AI Notes"><textarea rows={2} value={c.notes} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, notes: e.target.value } : x)) })} /></Field>
+                  <Field label="Character Sheet (optional)" hint="Plain-text stats, equipment or inventory (turns on Character Sheets automatically).">
+                    <textarea rows={3} maxLength={8000} placeholder={'Vitals:\nHP: 20/20'} value={c.sheet ?? ''} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, sheet: e.target.value || undefined } : x)) })} />
+                  </Field>
                   <button type="button" className="ghost small-btn danger-text" onClick={() => setDraft({ ...draft, cast: draft.cast.filter((_, idx) => idx !== i) })}>Remove from storyline</button>
                 </div>
               </details>
@@ -996,35 +999,32 @@ export function StorylineCreator({
         </div>
       )}
 
-      {/* TAB 4: ADVANCED (Custom Functions Pack + Keyword Lorebook) */}
+      {/* TAB 4: ADVANCED (Sheets, Menus & Keyword Lorebook) */}
       {tab === 'advanced' && (
         <div className="stack sc-tab-panel is-active">
-          <div className="iz-card">
-            <h3>Custom Functions &amp; Mechanics (Optional · 0 bloat by default)</h3>
+          <div className="iz-card stack">
+            <h3>Character Sheets &amp; Game-Style Menus</h3>
             <p className="hint">
-              Leave off for pure, low-cost narrative roleplay. Turn on a starter pack only if you want structured tables or custom AI functions — you can add or edit custom functions &amp; tables any time inside the story.
+              Sheets live as simple plain text updated by a cheap background model — never extra narrator tool calls or dice prompts. Menus render automatically when the narrator uses game-style cards.
             </p>
-            <Field label="Starter mechanics pack">
-              <select
-                value={draft.mechanicsPack}
-                onChange={(e) => setDraft({ ...draft, mechanicsPack: e.target.value as StudioMechanicsPack, customMechanics: undefined })}
-              >
-                <option value="none">Off — Pure roleplay (0 extra tokens)</option>
-                <option value="sheets_only">Character Sheets only (Stats, Inventory, Skills)</option>
-                <option value="rpg_affinity">RPG + Relationships &amp; Quests (Sheets + Custom Functions)</option>
-                <option value="investigation">Investigation &amp; Clues (Evidence Board + Suspicion tracker)</option>
-              </select>
-            </Field>
-            {draft.customMechanics && (
-              <div className="row between wrap" style={{ padding: '8px 12px', borderRadius: 8, background: 'var(--ink3)', border: '1px solid var(--line)' }}>
-                <span className="hint">
-                  Custom mechanics authored by AI Architect: <strong>{draft.customMechanics.sheets.length}</strong> sheet{draft.customMechanics.sheets.length === 1 ? '' : 's'}, <strong>{draft.customMechanics.customStores?.length ?? 0}</strong> table/note store{(draft.customMechanics.customStores?.length ?? 0) === 1 ? '' : 's'}, <strong>{draft.customMechanics.customFunctions?.length ?? 0}</strong> custom function{(draft.customMechanics.customFunctions?.length ?? 0) === 1 ? '' : 's'}. (Overrides starter pack above.)
-                </span>
-                <button type="button" className="ghost small-btn danger-text" onClick={() => setDraft({ ...draft, customMechanics: undefined })}>
-                  Clear custom mechanics
-                </button>
-              </div>
-            )}
+            <label className="switch">
+              <span>Character sheets (off by default for pure roleplay)</span>
+              <input
+                type="checkbox"
+                role="switch"
+                checked={draft.sheetsEnabled === true || draft.mechanicsPack !== 'none' || draft.cast.some((c) => !!c.sheet?.trim())}
+                onChange={(e) => setDraft({ ...draft, sheetsEnabled: e.target.checked, mechanicsPack: e.target.checked ? 'sheets_only' : 'none', customMechanics: undefined })}
+              />
+            </label>
+            <label className="switch">
+              <span>Game-style menus (RPG cards, status, quests, messages)</span>
+              <input
+                type="checkbox"
+                role="switch"
+                checked={draft.menusEnabled !== false}
+                onChange={(e) => setDraft({ ...draft, menusEnabled: e.target.checked })}
+              />
+            </label>
           </div>
 
           <div className="iz-card">

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
-import type { AuthoredOpening, PresentationSettings, Turn } from '../core/types.ts';
+import type { AuthoredOpening, CustomMenuTemplate, PresentationSettings, SheetUpdateRecord, Turn } from '../core/types.ts';
 import type { LiveFunctionActivity } from '../core/runTurn.ts';
 import { TurnOutcomes } from './MechanicalOutcomes.tsx';
 import { OutcomeChips } from './ProtagonistHud.tsx';
@@ -45,6 +45,17 @@ interface Props {
   editable?: boolean;
   rewindable?: boolean;
   reducedMotion?: boolean;
+  customMenus?: readonly CustomMenuTemplate[];
+  /** Sheet AI status for this turn (ACT-28). */
+  sheetUpdate?: SheetUpdateRecord;
+  sheetUpdating?: boolean;
+  sheetPendingCount?: number;
+  onCancelSheetUpdate?: () => void;
+  onRunSheetUpdate?: () => void;
+  onUndoSheetChange?: (changeId: string) => void;
+  onUndoAllSheetChanges?: (changeIds: string[]) => void;
+  onApplyReviewSheets?: () => void;
+  onDiscardReviewSheets?: () => void;
 }
 
 export function reasoningOf(t: Turn): string {
@@ -81,7 +92,13 @@ function StatsFooter({ t }: { t: Turn }) {
 
 const noop = () => {};
 
-export function TurnView({ turn: t, openings, index, latest, busy, retryable, actions, authoredInput = false, presentation = DEFAULT_PRESENTATION, revealFrom, onRevealDone = noop, onRevealProgress = noop, revealKey, streaming, round, activity, pending = false, editable = true, rewindable = true, reducedMotion = false }: Props) {
+export function TurnView({
+  turn: t, openings, index, latest, busy, retryable, actions, authoredInput = false, presentation = DEFAULT_PRESENTATION,
+  revealFrom, onRevealDone = noop, onRevealProgress = noop, revealKey, streaming, round, activity, pending = false,
+  editable = true, rewindable = true, reducedMotion = false, customMenus,
+  sheetUpdate, sheetUpdating = false, sheetPendingCount = 0,
+  onCancelSheetUpdate, onRunSheetUpdate, onUndoSheetChange, onUndoAllSheetChanges, onApplyReviewSheets, onDiscardReviewSheets,
+}: Props) {
   // A turn holds two messages, the player's input and the reply; each opens its own menu and its own editor.
   const [editing, setEditing] = useState<MessagePart | null>(null);
   const playerInput = t.kind === 'action' ? t.input : '';
@@ -221,13 +238,23 @@ export function TurnView({ turn: t, openings, index, latest, busy, retryable, ac
           </label>
           {editButtons(!input.trim(), 'The reply stays as it is. Use Retry to get a new one for the edited message.')}
         </div>
-      ) : playerInput && <p className={authoredInput ? 'you authored' : 'you'} tabIndex={pending ? undefined : 0}>{playerInput}</p>}
+      ) : (playerInput || t.panelPills) && (
+        <p className={authoredInput ? 'you authored' : 'you'} tabIndex={pending ? undefined : 0}>
+          {playerInput}
+          {t.panelPills && (
+            <span style={{ display: 'block', marginTop: playerInput ? 6 : 0, paddingTop: playerInput ? 6 : 0, borderTop: playerInput ? '1px solid rgb(228 212 255 / 0.18)' : undefined, fontSize: '0.84em', color: '#cbb8ea' }}>
+              {t.panelPills}
+            </span>
+          )}
+        </p>
+      )}
       {menu('input')}
       {editing === 'reply' ? (
         <div className="turn-edit">
           <label className="field">
             <span>Narration</span>
             <textarea
+              autoFocus
               rows={Math.min(16, Math.max(5, Math.ceil(narration.length / 80)))}
               value={narration}
               onChange={(e) => setNarration(e.target.value)}
@@ -251,9 +278,100 @@ export function TurnView({ turn: t, openings, index, latest, busy, retryable, ac
           <TurnOutcomes activity={pending ? activity : undefined}
             receipts={pending ? undefined : swipe ? swipe.receipts : t.receipts} rolls={pending ? undefined : t.playerRolls} />
           {t.narration || pending
-            ? <Narration key={revealKey ?? 'saved'} text={visibleNarration(t.narration, streaming)} from={revealFrom} speed={presentation.wordsPerMinute} onDone={onRevealDone} onProgress={onRevealProgress} streaming={streaming} />
+            ? <Narration key={revealKey ?? 'saved'} text={visibleNarration(t.narration, streaming)} from={revealFrom} speed={presentation.wordsPerMinute} onDone={onRevealDone} onProgress={onRevealProgress} streaming={streaming} customMenus={customMenus} />
             : <p className="hint reply-deleted">Reply deleted. Your message was kept: Retry writes a new reply for it.</p>}
           {!pending && <OutcomeChips receipts={swipe ? swipe.receipts : t.receipts} />}
+          {!pending && (() => {
+            const rec = sheetUpdate ?? (swipe ? swipe.sheetUpdate : t.sheetUpdate);
+            const appliedChanges = (rec?.changes ?? []).filter((c) => ['added', 'changed', 'removed', 'created'].includes(c.result) && !c.undone);
+            const pills = appliedChanges.slice(0, 3).map((c) =>
+              c.result === 'created' ? `+ ${c.sheetName}`
+                : c.result === 'added' ? `+ ${(c.after ?? '').slice(0, 32)}`
+                : c.result === 'removed' ? `− ${(c.before ?? '').slice(0, 32)}`
+                : `${(c.before ?? '').slice(0, 22)} → ${(c.after ?? '').slice(0, 22)}`,
+            );
+            if (sheetUpdating) {
+              return (
+                <details className="turn-metrics" style={{ marginTop: 8 }}>
+                  <summary><span>Updating sheets…</span></summary>
+                  {onCancelSheetUpdate && <button type="button" className="ghost small-btn" onClick={onCancelSheetUpdate}>Cancel</button>}
+                </details>
+              );
+            }
+            if (rec?.status === 'review') {
+              return (
+                <div className="card stack tight" style={{ marginTop: 8 }} role="alert">
+                  <strong>Sheet changes need your review</strong>
+                  <p className="hint">More than half of a sheet would be removed. Inspect the proposed changes before applying.</p>
+                  <div className="stack tight">
+                    {rec.changes.slice(0, 12).map((c) => (
+                      <div key={c.id} className="hint">{c.sheetName}: {c.result} {c.before ?? ''} {c.after ? `→ ${c.after}` : ''}</div>
+                    ))}
+                  </div>
+                  <div className="row tight">
+                    {onApplyReviewSheets && <button type="button" className="small-btn" onClick={onApplyReviewSheets}>Apply</button>}
+                    {onDiscardReviewSheets && <button type="button" className="ghost small-btn" onClick={onDiscardReviewSheets}>Discard</button>}
+                  </div>
+                </div>
+              );
+            }
+            if (rec?.status === 'failed') {
+              return (
+                <details className="turn-metrics" style={{ marginTop: 8 }}>
+                  <summary>
+                    <span style={{ color: 'var(--danger)' }}>Sheets not updated</span>
+                    {latest && onRunSheetUpdate && (
+                      <button type="button" className="ghost small-btn" style={{ marginLeft: 8 }} onClick={(e) => { e.preventDefault(); onRunSheetUpdate(); }}>Try again</button>
+                    )}
+                  </summary>
+                  <p className="hint">{rec.error || 'The sheet model could not update this reply.'}</p>
+                </details>
+              );
+            }
+            if (appliedChanges.length > 0) {
+              const cost = rec?.usage ? usdOf(rec.usage) : null;
+              return (
+                <details className="turn-metrics" style={{ marginTop: 8 }}>
+                  <summary>
+                    <span>{appliedChanges.length} sheet {appliedChanges.length === 1 ? 'change' : 'changes'}</span>
+                    {pills.map((p, idx) => <span key={idx} className="tag" style={{ marginLeft: 6 }}>{p}</span>)}
+                  </summary>
+                  <div className="stack tight" style={{ paddingTop: 6 }}>
+                    {appliedChanges.map((c) => (
+                      <div key={c.id} className="row tight" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span className="hint" style={{ overflowWrap: 'anywhere' }}>
+                          <strong>{c.sheetName}</strong> · {c.before && c.after ? `${c.before} → ${c.after}` : c.after ?? c.before ?? c.result}
+                        </span>
+                        {onUndoSheetChange && <button type="button" className="ghost small-btn" onClick={() => onUndoSheetChange(c.id)}>Undo</button>}
+                      </div>
+                    ))}
+                    <div className="row tight wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                      {rec?.usage && (
+                        <span className="hint">
+                          Sheet update · {fmtTokens(rec.usage.promptTokens)} tokens in · {fmtTokens(rec.usage.completionTokens)} out · {fmtUsd(cost)}
+                        </span>
+                      )}
+                      {onUndoAllSheetChanges && appliedChanges.length > 1 && (
+                        <button type="button" className="ghost small-btn" onClick={() => onUndoAllSheetChanges(appliedChanges.map((c) => c.id))}>Undo all</button>
+                      )}
+                    </div>
+                  </div>
+                </details>
+              );
+            }
+            if (latest && sheetPendingCount > 0 && onRunSheetUpdate) {
+              return (
+                <div className="row tight" style={{ marginTop: 8, alignItems: 'center' }}>
+                  <span className="hint">Sheets: {sheetPendingCount} {sheetPendingCount === 1 ? 'reply' : 'replies'} waiting</span>
+                  <button type="button" className="ghost small-btn" onClick={onRunSheetUpdate}>Update now</button>
+                </div>
+              );
+            }
+            if (latest && rec?.status === 'no_changes') {
+              return <p className="hint" style={{ marginTop: 6, opacity: 0.72 }}>No sheet changes</p>;
+            }
+            return null;
+          })()}
         </>
       )}
 

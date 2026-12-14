@@ -1,12 +1,14 @@
 import type {
-  AppGlobalPolicy, Background, Chapter, Character, CodexCategory, CodexEntry, CodexViewEntry, Engine, Foreground, InventoryItem, ItemChange, Prompts,
-  Progression, RoundInfo, RpgSchema, Swipe, Scene, SceneTime, Scenery, Settings, Sheet, SheetChange, SheetStat, Skill, SkillChange, Snapshot, StatChange, StatDef,
-  StatValue, Story, SpendBucket, SpendLedger, LegacyMessage, LegacyData, ToolEvent, ToolView, Turn, Usage, PlaySettings, PresentationSettings, MediaOutcome, ReasoningPreference, ProviderChoice, ProfileBase, CodexBaseEntry,
-  AuthoredOpening, ChapterSource, Mechanics, RoundMechanics,
+  AppGlobalPolicy, Background, Chapter, Character, CodexCategory, CodexEntry, CodexSuggestion, CodexViewEntry, Engine, Foreground, InventoryItem, ItemChange, OpenThread, PanelAction, Prompts,
+  Progression, RoundInfo, RpgSchema, Swipe, Scene, SceneTime, Scenery, Settings, Sheet, SheetChange, SheetChangeLog, SheetStat, SheetUpdateRecord, Skill, SkillChange, Snapshot, StatChange, StatDef,
+  StatValue, Story, StoryArc, StorySheets, SpendBucket, SpendLedger, LegacyMessage, LegacyData, TextSheet, TextSheetsSettings, ToolEvent, ToolView, Turn, Usage, PlaySettings, PresentationSettings, MediaOutcome, ReasoningPreference, ProviderChoice, ProfileBase, CodexBaseEntry,
+  AuthoredOpening, ChapterSource, Mechanics, RoundMechanics, VerbatimRange,
 } from './types.ts';
 import { CODEX_CATEGORIES, COMPRESSION_LEVELS, MAX_CHAPTER_EVIDENCE, MAX_OPENINGS, MAX_POLICIES, OPENING_TITLE_MAX } from './types.ts';
 import type { DiceRollView, MemorySettings } from './types.ts';
-import { LEGACY_SUMMARY, V090_RETRY, SN029_CODEX, SN029_MEDIA_PROMPT, SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM, V070_SYSTEM, LEGACY_STORYTELLERS, SN035_REMINDER, SN039_MECHANICS_RECORD, SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_CHARACTERS, SN051_MECHANICS, SN051_MECHANICS_TOOLS, SN052_MECHANICS_TOOLS, defaultMemory } from './defaults.ts';
+import { LEGACY_SUMMARY, V010_NOTES, V010_RETRY, V010_SUMMARY, V010_SUMMARY_DETAILED, V010_SUMMARY_HIGH, V090_RETRY, SN029_CODEX, SN029_MEDIA_PROMPT, SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM, V070_SYSTEM, LEGACY_STORYTELLERS, SN035_REMINDER, SN039_MECHANICS_RECORD, SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_CHARACTERS, SN051_MECHANICS, SN051_MECHANICS_TOOLS, SN052_MECHANICS_TOOLS, defaultMemory } from './defaults.ts';
+import { parseMenuSettings } from './menus.ts';
+import { defaultSheetsSettings, MAX_HISTORY_ENTRIES, migrateLegacyMechanics } from './sheets.ts';
 import { DEFAULTS_VERSION, parseResponseLength, DEFAULT_MEDIA_MODEL, DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, LEGACY_CONTROL, LEGACY_MEDIA_PROMPT, LEGACY_MEDIA_TURN, LEGACY_OPENING, LEGACY_REMINDER, SN021_REMINDER, SN046_CONTROL, PRE_PACING_ADVANCE, PRE_PACING_CONTROL, PRE_PACING_EXTEND, PRE_PACING_REMINDER, SN060_CONTROL, SN060_REMINDER, V050_ADVANCE, V050_CONTROL, defaultPlay, validPickerLimit } from './defaults.ts';
 import { SCENERIES, TIMES } from './scene.ts';
 import { newId } from './ids.ts';
@@ -25,7 +27,7 @@ import { parseReceipts, parseRolls, remapReceipt, remapRoll } from './mechanics/
 export const LIBRARY_KEY = 'sillynexus.v1';
 export const SETTINGS_KEY = 'sillynexus.settings.v1';
 export const SAVE_FORMAT = 'sillynexus.save';
-export const SAVE_VERSION = 2;
+export const SAVE_VERSION = 3;
 export const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
 const MAX_STORIES = 100;
 /** Undo snapshots are kept only on the most recent turns to bound localStorage use. */
@@ -115,13 +117,16 @@ function parsePrompts(v: unknown, version: number): Prompts {
   for (const k of Object.keys(DEFAULT_PROMPTS) as (keyof Prompts)[]) out[k] = txt(r[k], DEFAULT_PROMPTS[k]);
   if (version < 2) out.context = migrateContext(out.context);
   out.narrator = upgradeLegacy(out.narrator, LEGACY_STORYTELLERS, DEFAULT_PROMPTS.narrator);
-  out.summary = upgradeLegacy(out.summary, LEGACY_SUMMARY, DEFAULT_PROMPTS.summary);
+  out.summary = upgradeLegacy(out.summary, [LEGACY_SUMMARY, V010_SUMMARY], DEFAULT_PROMPTS.summary);
+  out.summaryHigh = upgradeLegacy(out.summaryHigh, V010_SUMMARY_HIGH, DEFAULT_PROMPTS.summaryHigh);
+  out.summaryDetailed = upgradeLegacy(out.summaryDetailed, V010_SUMMARY_DETAILED, DEFAULT_PROMPTS.summaryDetailed);
   out.reminder = upgradeLegacy(out.reminder, [LEGACY_REMINDER, SN021_REMINDER, SN035_REMINDER, PRE_PACING_REMINDER, SN060_REMINDER], DEFAULT_PROMPTS.reminder);
   out.opening = upgradeLegacy(out.opening, LEGACY_OPENING, DEFAULT_PROMPTS.opening);
   out.control = upgradeLegacy(out.control, [LEGACY_CONTROL, SN046_CONTROL, PRE_PACING_CONTROL, SN060_CONTROL, V050_CONTROL], DEFAULT_PROMPTS.control);
   out.advance = upgradeLegacy(out.advance, [PRE_PACING_ADVANCE, V050_ADVANCE], DEFAULT_PROMPTS.advance);
   out.continue = upgradeLegacy(out.continue, PRE_PACING_EXTEND, DEFAULT_PROMPTS.continue);
-  out.retry = upgradeLegacy(out.retry, V090_RETRY, DEFAULT_PROMPTS.retry);
+  out.retry = upgradeLegacy(out.retry, [V090_RETRY, V010_RETRY], DEFAULT_PROMPTS.retry);
+  out.notes = upgradeLegacy(out.notes, V010_NOTES, DEFAULT_PROMPTS.notes);
   out.system = upgradeLegacy(out.system, [SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM, V070_SYSTEM], DEFAULT_PROMPTS.system);
   out.codex = upgradeLegacy(out.codex, SN029_CODEX, DEFAULT_PROMPTS.codex);
   out.mechanicsTools = upgradeLegacy(out.mechanicsTools, [SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_MECHANICS_TOOLS, SN052_MECHANICS_TOOLS], DEFAULT_PROMPTS.mechanicsTools);
@@ -144,6 +149,8 @@ export function parseMemory(v: unknown): MemorySettings {
     maxTokens: str(r.maxTokens, 10, d.maxTokens),
     ...(reasoning ? { reasoning } : {}),
     ...(provider ? { provider } : {}),
+    ...(typeof r.auto === 'boolean' ? { auto: r.auto } : {}),
+    ...(typeof r.suggestCodex === 'boolean' ? { suggestCodex: r.suggestCodex } : {}),
   };
 }
 
@@ -437,39 +444,139 @@ function parseProvenance(v: unknown): ChapterSource[] | undefined {
   }
   return out;
 }
+function parseChapterOne(raw: unknown, turnCount?: number): Chapter | null {
+  const r = rec(raw);
+  if (!r || typeof r.summary !== 'string') return null;
+  const fromTurn = Math.floor(nnum(r.fromTurn) ?? 0);
+  const toTurn = Math.floor(nnum(r.toTurn) ?? 0);
+  if (fromTurn < 0 || toTurn <= fromTurn) return null;
+  if (turnCount !== undefined && turnCount > 0 && toTurn > turnCount) return null;
+  const level = COMPRESSION_LEVELS.find((l) => l === r.level);
+  const usage = parseUsage(r.usage);
+  const provenance = parseProvenance(r.provenance);
+  const num = nnum(r.number);
+  return {
+    id: idOf(r, 'ch'),
+    ...(num !== null && num >= 1 ? { number: Math.floor(num) } : {}),
+    title: str(r.title, 200, 'Chapter'),
+    summary: r.summary,
+    fromTurn,
+    toTurn,
+    frozenAt: nnum(r.frozenAt) ?? Date.now(),
+    ...(level ? { level } : {}),
+    ...(typeof r.model === 'string' && r.model ? { model: r.model.slice(0, 200) } : {}),
+    ...(usage ? { usage } : {}),
+    ...(r.noAutoJoin === true ? { noAutoJoin: true } : {}),
+    ...(provenance ? { provenance } : {}),
+    ...(typeof r.mechanicsEvidence === 'string' && r.mechanicsEvidence ? { mechanicsEvidence: r.mechanicsEvidence.slice(0, MAX_CHAPTER_EVIDENCE) } : {}),
+  };
+}
+
 function parseChapters(v: unknown, turnCount?: number): Chapter[] {
   const out: Chapter[] = [];
-  // No cap: a chapter beyond a cap would be dropped on the next save, and the live history it covers would be hidden.
   for (const x of Array.isArray(v) ? v : []) {
-    const r = rec(x);
+    const ch = parseChapterOne(x, turnCount);
+    if (ch) out.push(ch);
+  }
+  const sorted = out.sort((a, b) => a.fromTurn - b.fromTurn || a.toTurn - b.toTurn);
+  // Keep non-overlapping sorted chapters (may start after an arc or span around a deleted middle range).
+  const valid: Chapter[] = [];
+  let cursor = 0;
+  for (const ch of sorted) {
+    if (ch.fromTurn >= cursor && ch.toTurn > ch.fromTurn) {
+      valid.push(ch);
+      cursor = ch.toTurn;
+    }
+  }
+  return valid;
+}
+
+function parseArcs(v: unknown, turnCount?: number): StoryArc[] | undefined {
+  if (!Array.isArray(v) || !v.length) return undefined;
+  const out: StoryArc[] = [];
+  for (const raw of v) {
+    const r = rec(raw);
     if (!r || typeof r.summary !== 'string') continue;
     const fromTurn = Math.floor(nnum(r.fromTurn) ?? 0);
     const toTurn = Math.floor(nnum(r.toTurn) ?? 0);
     if (fromTurn < 0 || toTurn <= fromTurn) continue;
     if (turnCount !== undefined && turnCount > 0 && toTurn > turnCount) continue;
-    const level = COMPRESSION_LEVELS.find((l) => l === r.level);
+    const chapters = parseChapters(r.chapters, turnCount);
     const usage = parseUsage(r.usage);
-    const provenance = parseProvenance(r.provenance);
     out.push({
-      id: idOf(r, 'ch'), title: str(r.title, 200, 'Chapter'), summary: r.summary, fromTurn, toTurn, frozenAt: nnum(r.frozenAt) ?? Date.now(),
-      ...(level ? { level } : {}),
+      id: idOf(r, 'arc'),
+      number: Math.max(1, Math.floor(nnum(r.number) ?? out.length + 1)),
+      title: str(r.title, 200, `Part ${out.length + 1}`),
+      summary: r.summary,
+      fromTurn,
+      toTurn,
+      chapters,
+      createdAt: nnum(r.createdAt) ?? Date.now(),
       ...(typeof r.model === 'string' && r.model ? { model: r.model.slice(0, 200) } : {}),
       ...(usage ? { usage } : {}),
-      ...(provenance ? { provenance } : {}),
-      ...(typeof r.mechanicsEvidence === 'string' && r.mechanicsEvidence ? { mechanicsEvidence: r.mechanicsEvidence.slice(0, MAX_CHAPTER_EVIDENCE) } : {}),
     });
   }
-  const sorted = out.sort((a, b) => a.fromTurn - b.fromTurn || a.toTurn - b.toTurn);
-  // Keep a valid contiguous prefix starting at turn 0 (chapters are 0-based [fromTurn, toTurn) ranges).
-  const contiguous: Chapter[] = [];
-  let expectedFrom = 0;
-  for (const ch of sorted) {
-    if (ch.fromTurn === expectedFrom && ch.toTurn > ch.fromTurn) {
-      contiguous.push(ch);
-      expectedFrom = ch.toTurn;
-    }
+  return out.length ? out.sort((a, b) => a.fromTurn - b.fromTurn) : undefined;
+}
+
+function parseDeletedRanges(v: unknown, turnCount?: number): VerbatimRange[] | undefined {
+  if (!Array.isArray(v) || !v.length) return undefined;
+  const out: VerbatimRange[] = [];
+  for (const raw of v) {
+    const r = rec(raw);
+    if (!r) continue;
+    const fromTurn = Math.floor(nnum(r.fromTurn) ?? 0);
+    const toTurn = Math.floor(nnum(r.toTurn) ?? 0);
+    if (fromTurn < 0 || toTurn <= fromTurn) continue;
+    if (turnCount !== undefined && turnCount > 0 && toTurn > turnCount) continue;
+    out.push({ id: idOf(r, 'vr'), fromTurn, toTurn });
   }
-  return contiguous;
+  return out.length ? out.sort((a, b) => a.fromTurn - b.fromTurn) : undefined;
+}
+
+function parseThreads(v: unknown): OpenThread[] | undefined {
+  if (!Array.isArray(v) || !v.length) return undefined;
+  const out: OpenThread[] = [];
+  for (const raw of v.slice(0, 500)) {
+    const r = rec(raw);
+    if (!r || typeof r.text !== 'string' || !r.text.trim()) continue;
+    const openedIn = typeof r.openedInChapter === 'string' ? (refOf(r.openedInChapter, 'ch') ?? r.openedInChapter) : null;
+    const closedIn = typeof r.closedInChapter === 'string' ? (refOf(r.closedInChapter, 'ch') ?? r.closedInChapter) : null;
+    out.push({
+      id: idOf(r, 'th'),
+      num: Math.max(1, Math.floor(nnum(r.num) ?? out.length + 1)),
+      text: r.text.trim().slice(0, 400),
+      status: r.status === 'closed' ? 'closed' : 'open',
+      ...(openedIn ? { openedInChapter: openedIn } : {}),
+      ...(closedIn ? { closedInChapter: closedIn } : {}),
+      ...(r.userTouched === true ? { userTouched: true } : {}),
+      createdAt: nnum(r.createdAt) ?? Date.now(),
+    });
+  }
+  return out.length ? out : undefined;
+}
+
+function parseCodexSuggestions(v: unknown): CodexSuggestion[] | undefined {
+  if (!Array.isArray(v) || !v.length) return undefined;
+  const out: CodexSuggestion[] = [];
+  for (const raw of v.slice(0, 100)) {
+    const r = rec(raw);
+    if (!r || typeof r.title !== 'string' || !r.title.trim() || typeof r.content !== 'string' || !r.content.trim()) continue;
+    const cat = CODEX_CATEGORIES.includes(r.category as CodexCategory) && r.category !== 'character'
+      ? (r.category as Exclude<CodexCategory, 'character'>) : 'lore';
+    const chapterId = typeof r.chapterId === 'string' ? (refOf(r.chapterId, 'ch') ?? r.chapterId) : '';
+    out.push({
+      id: idOf(r, 'sug'),
+      chapterId,
+      chapterLabel: str(r.chapterLabel, 80),
+      category: cat,
+      title: r.title.trim().slice(0, 160),
+      keywords: cleanKeys(r.keywords),
+      content: r.content.trim().slice(0, 4000),
+      createdAt: nnum(r.createdAt) ?? Date.now(),
+    });
+  }
+  return out.length ? out : undefined;
 }
 
 /** Retired function settings are kept verbatim as inert data; nothing reads them. */
@@ -660,12 +767,157 @@ function storedMechanics(raw: unknown, rawCast: unknown): Mechanics | undefined 
   if (!m || keepIds) return m;
   return remapIds(m, new Map(m.sheets.map((s) => [s.id, idOf({ id: s.id }, 'sh')])), castMap);
 }
+function parseTextSheetsList(v: unknown): TextSheet[] {
+  const out: TextSheet[] = [];
+  for (const raw of arr(v, 200)) {
+    const r = rec(raw);
+    if (!r || typeof r.name !== 'string') continue;
+    const castId = typeof r.castId === 'string' ? (refOf(r.castId, 'c') ?? r.castId) : null;
+    const status = r.status === 'waiting' || r.status === 'archived' ? r.status : 'active';
+    const send = r.send === 'always' || r.send === 'never' ? r.send : 'auto';
+    const origin = r.origin === 'ai' || r.origin === 'imported' || r.origin === 'converted' ? r.origin : 'user';
+    out.push({
+      id: idOf(r, 'sh'),
+      name: str(r.name, 120) || 'Character',
+      aliases: strs(r.aliases, 20, 80),
+      castId,
+      ...(r.isProtagonist === true ? { isProtagonist: true } : {}),
+      text: txt(r.text),
+      status,
+      send,
+      aiUpdates: r.aiUpdates !== false,
+      origin,
+      ...(r.firstReadDone === true ? { firstReadDone: true } : {}),
+      updatedAt: nnum(r.updatedAt) ?? Date.now(),
+    });
+  }
+  return out;
+}
+
+function parseSheetChangeLogs(v: unknown): SheetChangeLog[] {
+  const out: SheetChangeLog[] = [];
+  const validResults = new Set(['added', 'changed', 'removed', 'created', 'moved', 'locked', 'unchanged', 'not applied', 'nothing to remove']);
+  for (const raw of arr(v, MAX_HISTORY_ENTRIES)) {
+    const r = rec(raw);
+    if (!r || typeof r.sheetId !== 'string' || typeof r.result !== 'string' || !validResults.has(r.result)) continue;
+    const sheetId = refOf(r.sheetId, 'sh') ?? r.sheetId;
+    const turnId = typeof r.turnId === 'string' ? (refOf(r.turnId, 't') ?? r.turnId) : undefined;
+    out.push({
+      id: idOf(r, 'sc'),
+      at: nnum(r.at) ?? Date.now(),
+      ...(turnId ? { turnId } : {}),
+      sheetId,
+      sheetName: str(r.sheetName, 120),
+      by: r.by === 'panel' || r.by === 'user' ? r.by : 'ai',
+      result: r.result as SheetChangeLog['result'],
+      ...(typeof r.before === 'string' ? { before: r.before } : {}),
+      ...(typeof r.after === 'string' ? { after: r.after } : {}),
+      ...(typeof r.section === 'string' ? { section: r.section.slice(0, 80) } : {}),
+      ...(typeof r.why === 'string' ? { why: r.why.slice(0, 200) } : {}),
+      ...(r.undone === true ? { undone: true } : {}),
+    });
+  }
+  return out;
+}
+
+function parsePanelActionsList(v: unknown): PanelAction[] {
+  const out: PanelAction[] = [];
+  for (const raw of arr(v, 100)) {
+    const r = rec(raw);
+    if (!r || typeof r.type !== 'string') continue;
+    const id = str(r.id, 64) || newId('pa');
+    if (r.type === 'point' && typeof r.name === 'string' && (r.by === 1 || r.by === -1)) {
+      out.push({ id, type: 'point', name: r.name.slice(0, 80), by: r.by });
+    } else if (r.type === 'equip' && typeof r.item === 'string') {
+      out.push({ id, type: 'equip', item: r.item.slice(0, 120), slot: str(r.slot, 60) });
+    } else if (r.type === 'unequip' && typeof r.item === 'string') {
+      out.push({ id, type: 'unequip', item: r.item.slice(0, 120) });
+    } else if (r.type === 'sell' && typeof r.item === 'string' && typeof r.on === 'boolean') {
+      out.push({ id, type: 'sell', item: r.item.slice(0, 120), on: r.on });
+    } else if (r.type === 'drop' && typeof r.item === 'string') {
+      out.push({ id, type: 'drop', item: r.item.slice(0, 120) });
+    }
+  }
+  return out;
+}
+
+function parseSheetUpdateRecord(v: unknown): SheetUpdateRecord | undefined {
+  const r = rec(v);
+  if (!r || typeof r.status !== 'string') return undefined;
+  const statuses = new Set(['pending', 'updating', 'updated', 'no_changes', 'failed', 'review']);
+  if (!statuses.has(r.status)) return undefined;
+  const rejected: Array<{ line: string; why: string }> = [];
+  for (const x of arr(r.rejected, 100)) {
+    const o = rec(x);
+    if (o && typeof o.line === 'string' && typeof o.why === 'string') {
+      rejected.push({ line: o.line.slice(0, 400), why: o.why.slice(0, 120) });
+    }
+  }
+  const usage = parseUsage(r.usage);
+  return {
+    status: (r.status === 'updating' ? 'pending' : r.status) as SheetUpdateRecord['status'],
+    changes: parseSheetChangeLogs(r.changes),
+    rejected,
+    ...(Array.isArray(r.proposed) ? { proposed: parseTextSheetsList(r.proposed) } : {}),
+    ...(Array.isArray(r.sheets) ? { sheets: parseTextSheetsList(r.sheets) } : {}),
+    ...(typeof r.error === 'string' ? { error: r.error.slice(0, 500) } : {}),
+    ...(typeof r.rawResponse === 'string' ? { rawResponse: r.rawResponse } : {}),
+    ...(usage ? { usage } : {}),
+    ...(typeof r.model === 'string' ? { model: r.model.slice(0, 200) } : {}),
+  };
+}
+
+function parseStorySheets(v: unknown, turnCount: number): StorySheets | undefined {
+  const r = rec(v);
+  if (!r) return undefined;
+  const sr = rec(r.settings) ?? {};
+  const d = defaultSheetsSettings(sr.enabled === true);
+  const updates = sr.updates === 'interval' || sr.updates === 'manual' ? sr.updates : 'every';
+  const every = Math.max(2, Math.min(5, Math.floor(fnum(sr.every, d.every))));
+  const reasoning = parseReasoning(sr.reasoning);
+  const provider = parseProviderChoice(sr.provider);
+  const settings: TextSheetsSettings = {
+    enabled: sr.enabled === true,
+    updates,
+    every,
+    model: str(sr.model, 200, d.model),
+    maxTokens: str(sr.maxTokens, 10),
+    ...(provider ? { provider } : {}),
+    ...(reasoning ? { reasoning } : {}),
+    others: sr.others !== false,
+    narrate: sr.narrate !== false,
+  };
+  const conv = rec(r.convertedNotice);
+  const convertedNotice = conv
+    ? {
+        ...(Array.isArray(conv.customFunctions) ? { customFunctions: strs(conv.customFunctions, 30, 80) } : {}),
+        ...(Array.isArray(conv.editedPrompts) ? { editedPrompts: strs(conv.editedPrompts, 30, 80) } : {}),
+      }
+    : undefined;
+  return {
+    settings,
+    list: parseTextSheetsList(r.list),
+    excluded: strs(r.excluded, 100, 120),
+    readToTurn: Math.min(turnCount, Math.max(0, Math.floor(nnum(r.readToTurn) ?? 0))),
+    history: parseSheetChangeLogs(r.history),
+    pendingActions: parsePanelActionsList(r.pendingActions),
+    manualFixes: strs(r.manualFixes, 50, 300),
+    ...(convertedNotice ? { convertedNotice } : {}),
+  };
+}
+
 function parseSnapshot(v: unknown): Snapshot | null {
   const r = rec(v);
   if (!r) return null;
   const mechanics = storedMechanics(r.mechanics, r.cast);
-  return { cast: parseCast(r.cast), codex: parseCodex(r.codex), scene: parseScene(r.scene),
-    ...(mechanics || r.mechanics === null ? { mechanics: mechanics ?? null } : {}) };
+  const sheets = Array.isArray(r.sheets) ? parseTextSheetsList(r.sheets) : undefined;
+  return {
+    cast: parseCast(r.cast),
+    codex: parseCodex(r.codex),
+    scene: parseScene(r.scene),
+    ...(sheets ? { sheets } : {}),
+    ...(mechanics || r.mechanics === null ? { mechanics: mechanics ?? null } : {}),
+  };
 }
 
 function parseMediaOutcome(v: unknown): MediaOutcome | undefined {
@@ -681,10 +933,12 @@ function parseSwipes(v: unknown, keepAfter: boolean, customTools?: ReadonlySet<s
     if (!r || typeof r.narration !== 'string') continue;
     const openingId = r.source === 'author' ? refOf(r.openingId, 'op') : null;
     const receipts = parseReceipts(r.receipts, MAX_IMPORT_BYTES, customTools);
+    const sheetUpdate = parseSheetUpdateRecord(r.sheetUpdate);
     out.push({
       ...(r.source === 'author' ? { source: 'author' as const } : {}),
       ...(openingId ? { openingId } : {}),
       ...(receipts ? { receipts } : {}),
+      ...(sheetUpdate ? { sheetUpdate } : {}),
       narration: txt(r.narration),
       reasoning: optTxt(r.reasoning),
       toolEvents: parseToolEvents(r.toolEvents),
@@ -721,6 +975,9 @@ function parseTurns(v: unknown, customTools?: ReadonlySet<string>): Turn[] {
     const rounds = parseRounds(r.rounds);
     const swipes = parseSwipes(r.swipes, keep, customTools);
     const si = nnum(r.swipeIndex);
+    const sheetUpdate = parseSheetUpdateRecord(r.sheetUpdate);
+    const panelActions = Array.isArray(r.panelActions) ? parsePanelActionsList(r.panelActions) : undefined;
+    const preReplySheets = Array.isArray(r.preReplySheets) ? parseTextSheetsList(r.preReplySheets) : undefined;
     out.push({
       id: idOf(r, 't'),
       kind: r.kind === 'opening' || r.kind === 'continue' ? r.kind : 'action',
@@ -742,6 +999,12 @@ function parseTurns(v: unknown, customTools?: ReadonlySet<string>): Turn[] {
       ...(swipes.length ? { swipes, swipeIndex: Math.min(swipes.length - 1, Math.floor(si ?? swipes.length - 1)) } : {}),
       ...(receipts ? { receipts } : {}), ...(playerRolls ? { playerRolls } : {}),
       ...(parseLore(r.lore) ? { lore: parseLore(r.lore) } : {}),
+      ...(typeof r.panelNote === 'string' && r.panelNote ? { panelNote: r.panelNote } : {}),
+      ...(typeof r.panelSummary === 'string' && r.panelSummary ? { panelSummary: r.panelSummary } : {}),
+      ...(typeof r.panelPills === 'string' && r.panelPills ? { panelPills: r.panelPills } : {}),
+      ...(panelActions?.length ? { panelActions } : {}),
+      ...(preReplySheets ? { preReplySheets } : {}),
+      ...(sheetUpdate ? { sheetUpdate } : {}),
     });
   });
   return out;
@@ -828,6 +1091,7 @@ export function parsePlay(v: unknown): PlaySettings {
     ...(cleanLanguage(r.language) ? { language: cleanLanguage(r.language) } : {}),
     streaming: r.streaming !== false,
     ...(typeof r.notes === 'boolean' ? { notes: r.notes } : {}),
+    ...(parseMenuSettings(r.menus) ? { menus: parseMenuSettings(r.menus) } : {}),
     ...(parseReasoning(r.reasoning) ? { reasoning: parseReasoning(r.reasoning) } : {}),
     ...(r.provider === null ? { provider: null } : parseProviderChoice(r.provider) ? { provider: parseProviderChoice(r.provider) } : {}),
     media: {
@@ -909,13 +1173,20 @@ function readStory(raw: unknown, version: number): Story | null {
   const turns = parseTurns(r.turns, customTools);
   if (mintedIds) remapTurnMechanics(turns, mintedIds);
   const openings = parseOpenings(r.openings, cast);
+  const chapters = parseChapters(r.chapters, turns.length);
+  const arcs = parseArcs(r.arcs, turns.length);
+  const deletedRanges = parseDeletedRanges(r.deletedRanges, turns.length);
+  const threads = parseThreads(r.threads);
+  const codexSuggestions = parseCodexSuggestions(r.codexSuggestions);
+  const ignoredSuggestions = Array.isArray(r.ignoredSuggestions) && r.ignoredSuggestions.length ? strs(r.ignoredSuggestions, 200, 160) : undefined;
+  const sheets = parseStorySheets(r.sheets, turns.length);
   // Only the app's own saved stories may carry a policy: an imported file could otherwise bring hidden instructions.
   const policy = keepIds ? parsePolicy(r.app_global_policy) : undefined;
   const telemetry = parseTelemetrySettings(r.telemetry);
   const telemetryLog = parseTelemetryLog(r.telemetryLog);
   const createdAt = nnum(r.createdAt) ?? now;
   migrateForegrounds(foregrounds, scene, cast, legacy, !Array.isArray(r.foregrounds));
-  return {
+  const built: Story = {
     id: idOf(r, 's'),
     title: str(r.title, 200, 'Untitled story') || 'Untitled story',
     engine,
@@ -927,7 +1198,12 @@ function readStory(raw: unknown, version: number): Story | null {
     turns,
     codex: parseCodex(r.codex),
     rpg,
-    chapters: parseChapters(r.chapters, turns.length),
+    chapters,
+    ...(arcs ? { arcs } : {}),
+    ...(deletedRanges ? { deletedRanges } : {}),
+    ...(threads ? { threads } : {}),
+    ...(codexSuggestions ? { codexSuggestions } : {}),
+    ...(ignoredSuggestions ? { ignoredSuggestions } : {}),
     memory: parseMemory(r.memory),
     ...(legacy2 ? { legacy: legacy2 } : {}),
     play: parsePlay(r.play),
@@ -938,12 +1214,14 @@ function readStory(raw: unknown, version: number): Story | null {
     ...(keepIds && Array.isArray(r.profileBase) ? { profileBase: parseProfileBase(r.profileBase) } : {}),
     ...(keepIds && Array.isArray(r.codexBase) ? { codexBase: parseCodexBase(r.codexBase) } : {}),
     ...(openings ? { openings } : {}),
+    ...(sheets ? { sheets } : {}),
     ...(mechanics ? { mechanics } : {}),
     ...(telemetry ? { telemetry } : {}),
     ...(telemetryLog ? { telemetryLog } : {}),
     createdAt,
     updatedAt: nnum(r.updatedAt) ?? now,
   };
+  return migrateLegacyMechanics(built);
 }
 
 function remapTurnMechanics(turns: Turn[], memo: Map<string, string>): void {
@@ -1013,8 +1291,9 @@ function parseSpend(v: unknown, turns: Turn[], createdAt: number): SpendLedger {
   const narration = parseBucket(r?.narration);
   const media = parseBucket(r?.media);
   const summary = parseBucket(r?.summary);
+  const sheets = parseBucket(r?.sheets);
   if (r && narration && media && summary) {
-    return { since: nnum(r.since) ?? createdAt, backfilled: r.backfilled === true, narration, media, summary };
+    return { since: nnum(r.since) ?? createdAt, backfilled: r.backfilled === true, narration, media, summary, sheets: sheets ?? { usd: 0, requests: 0, unknown: 0 } };
   }
   return backfillLedger(turns, createdAt);
 }
@@ -1038,7 +1317,7 @@ export function parseSave(text: string): ImportResult {
   }
   const r = rec(data);
   if (!r || r.format !== SAVE_FORMAT) return { ok: false, reason: 'Not a SillyNexus save file.' };
-  if (r.version !== 1 && r.version !== 2) return { ok: false, reason: 'Unsupported save version.' };
+  if (r.version !== 1 && r.version !== 2 && r.version !== 3) return { ok: false, reason: 'Unsupported save version.' };
   if (!Array.isArray(r.stories) || r.stories.length === 0) return { ok: false, reason: 'The save contains no stories.' };
   if (r.stories.length > MAX_STORIES) return { ok: false, reason: `Too many stories (max ${MAX_STORIES}).` };
   const stories: Story[] = [];

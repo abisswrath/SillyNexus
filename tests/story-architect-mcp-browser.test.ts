@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../server/app.ts';
@@ -460,7 +460,7 @@ describe('Story Architect agent batch engine, vault peekStory & cache stability'
       }],
     };
     const built = buildStoryFromStudio(draft, { endpoint: 'https://api.nano-gpt.com/api/v1' });
-    expect(built.mechanics?.sheets[0]?.castId).toBe(built.cast[0]?.id);
+    expect(built.sheets?.list.find((sh) => sh.name === 'Lyra Vance')?.castId).toBe(built.cast[0]?.id);
 
     // 4. Persistent mcpImageCache survives across separate runArchitectTurn calls & matches server by name
     const sharedCache = new Map<string, { type: string; base64: string }>([
@@ -514,7 +514,8 @@ describe('Story Architect agent batch engine, vault peekStory & cache stability'
     expect(calledServerId).toBe('srv_real_id');
 
     // 5. Changelog filtering finds security, highlight, and version entries cleanly
-    expect(CHANGELOG_RELEASES[0]?.version).toBe('0.10.1');
+    const pkgVersion = (JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as { version: string }).version;
+    expect(CHANGELOG_RELEASES[0]?.version).toBe(pkgVersion);
     const secOnly = filterChangelog(CHANGELOG_RELEASES, '', 'security');
     expect(secOnly.length).toBeGreaterThanOrEqual(2);
     expect(secOnly.every((r) => r.items.every((i) => i.category === 'security'))).toBe(true);

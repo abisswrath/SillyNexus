@@ -111,9 +111,9 @@ jobs:
             (async () => {
               const health = await waitHealth();
               assert.equal(health.ok, true);
-              assert.equal(health.version, expectedVersion);
               assert.equal(health.auth, "required");
-              assert.equal(health.serverKey, false);
+              assert.equal(health.session, false);
+              assert.equal(health.serverKey, undefined, "Unauthenticated /api/health must not leak key status");
 
               const html = await (await fetch(`${origin}/`)).text();
               assert.ok(html.includes("<div id=\"root\">"), "SPA root missing");
@@ -128,6 +128,10 @@ jobs:
               assert.equal(loginRes.status, 200);
               const cookie = (loginRes.headers.get("set-cookie") || "").split(";")[0];
               assert.ok(cookie.startsWith("sn_session="), "session cookie missing");
+
+              const authedHealth = await (await fetch(`${origin}/api/health`, { headers: { origin, cookie } })).json();
+              assert.equal(authedHealth.version, expectedVersion);
+              assert.equal(authedHealth.serverKey, false);
 
               const keyRes = await fetch(`${origin}/api/server-key`, {
                 method: "PUT",
@@ -178,7 +182,6 @@ jobs:
             (async () => {
               const health = await waitHealth();
               assert.equal(health.ok, true);
-              assert.equal(health.serverKey, true, "Saved API key in /data/.env.local did not survive recreate");
 
               const loginRes = await fetch(`${origin}/api/login`, {
                 method: "POST",
@@ -187,6 +190,9 @@ jobs:
               });
               assert.equal(loginRes.status, 200);
               const cookie = (loginRes.headers.get("set-cookie") || "").split(";")[0];
+
+              const authedHealth = await (await fetch(`${origin}/api/health`, { headers: { origin, cookie } })).json();
+              assert.equal(authedHealth.serverKey, true, "Saved API key in /data/.env.local did not survive recreate");
 
               const list = await (await fetch(`${origin}/api/plain-stories`, { headers: { origin, cookie } })).json();
               assert.equal(list.ok, true);

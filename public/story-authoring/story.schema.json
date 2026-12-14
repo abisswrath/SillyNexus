@@ -110,6 +110,16 @@
         "play": {
           "$ref": "#/definitions/play"
         },
+        "memory": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "auto": { "type": "boolean" },
+            "chapterTurns": { "type": "integer", "minimum": 5, "maximum": 100 },
+            "compression": { "enum": ["high", "medium", "detailed"] },
+            "suggestCodex": { "type": "boolean" }
+          }
+        },
         "cover": {
           "$ref": "#/definitions/imagePath"
         },
@@ -242,6 +252,54 @@
         "retry": {
           "type": "string",
           "maxLength": 20000
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "notesTurn": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "menus": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "sheets": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "sheetsTurn": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "panelNarrated": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "panelSettled": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "sheetUpdate": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "sheetUpdateTurn": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "summaryExtras": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "summaryArc": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "summaryGuidance": {
+          "type": "string",
+          "maxLength": 20000
         }
       }
     },
@@ -294,6 +352,10 @@
         "notes": {
           "type": "string",
           "maxLength": 4000
+        },
+        "sheet": {
+          "type": "string",
+          "maxLength": 8000
         },
         "present": {
           "type": "boolean"
@@ -447,10 +509,46 @@
         },
         "responseLength": {
           "type": "string",
-          "pattern": "^(auto|short|medium|long|[1-9][0-9]?-[1-9][0-9]?)$"
+          "pattern": "^(auto|short|medium|long|[1-9][0-9]?(-[1-9][0-9]?)?)$"
         },
         "streaming": {
           "type": "boolean"
+        },
+        "notes": {
+          "type": "boolean"
+        },
+        "menus": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "custom": {
+              "type": "array",
+              "maxItems": 20,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "look"],
+                "properties": {
+                  "name": { "type": "string", "minLength": 1, "maxLength": 30, "pattern": "^[a-z][a-z0-9-]{0,29}$" },
+                  "look": { "enum": ["status", "quest", "inventory", "system", "combat", "message", "lore", "map", "dialogue", "shop", "relationship", "craft", "level", "loot", "diary", "calendar", "stats"] },
+                  "tone": { "enum": ["default", "warning", "urgent", "rare", "success"] },
+                  "hint": { "type": "string", "maxLength": 160 }
+                }
+              }
+            }
+          }
+        },
+        "sheets": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "updates": { "enum": ["every", "interval", "manual"] },
+            "every": { "type": "integer", "minimum": 2, "maximum": 20 },
+            "others": { "type": "boolean" },
+            "narrate": { "type": "boolean" }
+          }
         },
         "media": {
           "type": "object",

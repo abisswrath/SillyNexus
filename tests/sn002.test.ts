@@ -61,10 +61,10 @@ describe('save migration v1 → v2', () => {
     expect(s.turns[0]!.exchange).toEqual([]);
     const again = parseSave(serializeSave(res.stories));
     expect(again.ok && again.stories[0]!.title).toBe('Old tale');
-    expect(JSON.parse(serializeSave(res.stories)).version).toBe(2);
+    expect(JSON.parse(serializeSave(res.stories)).version).toBe(3);
   });
   it('rejects unknown versions', () => {
-    expect(parseSave(JSON.stringify({ format: 'sillynexus.save', version: 3, stories: [{}] })).ok).toBe(false);
+    expect(parseSave(JSON.stringify({ format: 'sillynexus.save', version: 4, stories: [{}] })).ok).toBe(false);
   });
 });
 

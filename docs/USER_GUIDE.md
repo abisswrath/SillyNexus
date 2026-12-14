@@ -83,7 +83,8 @@ What the narrator does with your text depends on **Who writes your character** i
 
 | Button | What it does |
 | --- | --- |
-| **⚒** | Story shortcuts: **Sheets**, **Roll dice**, OOC. |
+| **Character** | Opens the collapsible **Protagonist Side Panel** (or **Sheets** when no protagonist sheet exists) to inspect vitals, spend points, equip/unequip gear, mark items to sell or drop items. |
+| **⚒** | Story shortcuts: **Sheets**, OOC, gallery, memory and request inspector. |
 | **Continue** | A new turn where the narrator decides what your character does next. Your draft is not sent. |
 | **Retry** / **Retry+** | With the box empty, **Retry** writes the last reply again. Type what to change ("shorter", "she lies instead") and it becomes **Retry+**: the narrator gets your last message, the reply on screen and your text, and rewrites the same scene with that change. Your text stays in the box if the request fails or you stop it. |
 | **OOC** | Sends your draft as an out-of-character note: `[OOC: …]`. Use it for questions or instructions to the narrator. |

@@ -1,0 +1,350 @@
+/* Protagonist side panel (Entrega 3: PAN-1..29).
+ * Wide desktop (>=1200px Classic Reader): fixed 304px left column, collapsible.
+ * Medium (820–1199px) or Theater Mode: slide-over overlay from the left.
+ * Phone (<820px): full-screen sheet with >=44px touch targets and zero overflow at 360px. */
+
+.protag-panel-fixed {
+  width: 304px;
+  flex: none;
+  height: 100%;
+  overflow-y: auto;
+  background: var(--surface-card);
+  border-right: 1px solid var(--line);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.protag-panel-scrim {
+  position: fixed;
+  inset: 0;
+  background: rgb(4 6 15 / 0.72);
+  z-index: 60;
+  display: flex;
+  justify-content: flex-start;
+  animation: fade-in var(--dur-fast) ease-out;
+}
+
+.protag-panel-drawer {
+  width: min(340px, 100vw);
+  height: 100%;
+  overflow-y: auto;
+  background: var(--surface-card);
+  border-right: 1px solid var(--line-strong);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-variant-numeric: tabular-nums;
+  animation: protag-slide-in 0.22s var(--ease-out);
+}
+
+@keyframes protag-slide-in {
+  from { transform: translateX(-24px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+.pp-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pp-hero {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-width: 0;
+}
+
+.pp-pic {
+  flex: none;
+  width: 62px;
+  height: 80px;
+  border-radius: 11px;
+  background: linear-gradient(160deg, #4b3388, #23173e 62%, #683b56);
+  border: 1px solid var(--line-strong);
+  overflow: hidden;
+  display: grid;
+  place-items: end center;
+}
+
+.pp-pic img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+}
+
+.pp-pic svg {
+  width: 56px;
+  height: 64px;
+  color: var(--amber2);
+  opacity: 0.78;
+}
+
+.pp-identity {
+  min-width: 0;
+  flex: 1;
+}
+
+.pp-identity b {
+  display: block;
+  font: 600 1.12rem var(--serif);
+  color: var(--paper);
+  overflow-wrap: anywhere;
+}
+
+.pp-identity small {
+  display: block;
+  color: var(--dim);
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+
+.pp-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pp-sec > h3 {
+  margin: 0;
+  font: 600 0.78rem var(--sans);
+  color: var(--dim);
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.pp-bars {
+  display: grid;
+  gap: 8px;
+}
+
+.pp-bar-row {
+  display: grid;
+  grid-template-columns: 18px 1fr auto;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.86rem;
+}
+
+.pp-bar-row .sn-bar {
+  grid-column: 1 / -1;
+  height: 7px;
+}
+
+.pp-bar-row svg {
+  width: 15px;
+  height: 15px;
+}
+
+.pp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pp-chip {
+  font-size: 0.8rem;
+  padding: 2px 10px;
+  border-radius: 999px;
+  color: #ffc8c2;
+  border: 1px solid rgb(255 164 156 / 0.45);
+  background: rgb(255 164 156 / 0.1);
+}
+
+.pp-points {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #ffe2a4;
+  background: rgb(255 215 122 / 0.11);
+  border: 1px solid rgb(255 215 122 / 0.36);
+  padding: 3px 10px;
+  border-radius: 999px;
+  width: fit-content;
+}
+
+.pp-list {
+  display: grid;
+  gap: 5px;
+}
+
+.pp-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.88rem;
+  min-height: 32px;
+  min-width: 0;
+}
+
+.pp-row svg {
+  width: 15px;
+  height: 15px;
+  color: var(--amber);
+  flex: none;
+}
+
+.pp-row .nm {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pp-row .nm small {
+  display: block;
+  color: var(--dim);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+.pp-row .nm .sell-tag {
+  display: inline;
+  margin-left: 5px;
+  color: #ffe0a0;
+  font-weight: 600;
+}
+
+.pp-row .val {
+  min-width: 2.2ch;
+  text-align: center;
+  font-weight: 650;
+}
+
+.pp-row .val.up { color: var(--ok); }
+
+.pp-row button {
+  min-height: 30px;
+  padding: 2px 9px;
+  font-size: 0.78rem;
+  border-radius: 8px;
+}
+
+.pp-row button.sq {
+  width: 30px;
+  padding: 0;
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.pp-slots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 10px;
+  font-size: 0.8rem;
+  color: var(--dim);
+  align-items: center;
+}
+
+.pp-slots input {
+  width: 120px;
+  min-height: 30px;
+  padding: 3px 7px;
+  font-size: 0.8rem;
+}
+
+.pp-pending {
+  border: 1px solid #7c5cd6;
+  border-radius: 12px;
+  padding: 11px 12px;
+  background: #1b1537;
+  display: grid;
+  gap: 8px;
+}
+
+.pp-pending-title {
+  font-size: 0.86rem;
+  font-weight: 650;
+  color: var(--amber2);
+}
+
+.pp-pending-item {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 0.84rem;
+}
+
+.pp-pending-item span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pp-pending-item button {
+  min-height: 28px;
+  padding: 2px 9px;
+  font-size: 0.76rem;
+}
+
+.pp-preview-text {
+  font: 0.76rem/1.5 ui-monospace, Consolas, monospace;
+  background: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--dim);
+}
+
+.pp-scene-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--surface-field);
+  border: 1px solid var(--line);
+}
+
+.pp-scene-card:hover {
+  border-color: var(--amber);
+}
+
+.pp-footer {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pp-footer button {
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: 0.78rem;
+}
+
+/* Mobile (<820px): full-screen sheet with >=44px touch targets (PAN-24) */
+@media (max-width: 819px) {
+  .protag-panel-drawer {
+    width: 100vw;
+    max-width: 100vw;
+    border-right: 0;
+    padding: 16px;
+  }
+  .pp-row button,
+  .pp-pending-item button,
+  .pp-footer button,
+  .pp-slots button {
+    min-height: 44px;
+    padding: 6px 12px;
+    font-size: 0.86rem;
+  }
+  .pp-row button.sq {
+    width: 44px;
+    min-height: 44px;
+  }
+}

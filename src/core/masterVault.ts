@@ -144,6 +144,10 @@ export interface MasterVaultController {
   removeVault(): void;
   /** Syncs the opaque encrypted Master Vault envelope with the server. */
   sync(): Promise<SyncResult>;
+  /** True when a local conflict backup envelope exists after a cross-device password rotation conflict. */
+  hasConflictBackup(): boolean;
+  /** Removes any stored local conflict backup envelope. */
+  discardConflictBackup(): void;
   /** Clears only local browser state (used by "Clear this browser"). */
   clearLocal(): void;
 }
@@ -495,6 +499,15 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
 
     sync,
 
+    hasConflictBackup() {
+      return !!getStorage()?.getItem(`${MASTER_VAULT_STORAGE_KEY}.conflict`);
+    },
+
+    discardConflictBackup() {
+      getStorage()?.removeItem(`${MASTER_VAULT_STORAGE_KEY}.conflict`);
+      emit();
+    },
+
     clearLocal() {
       sessionGen++;
       sessionKey = null;
@@ -502,6 +515,7 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
       sessionRing = null;
       const s = getStorage();
       s?.removeItem(MASTER_VAULT_STORAGE_KEY);
+      s?.removeItem(`${MASTER_VAULT_STORAGE_KEY}.conflict`);
       emit();
     },
   };

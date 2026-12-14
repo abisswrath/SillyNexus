@@ -59,9 +59,9 @@ describe('Story Studio core', () => {
     expect(story.cast).toHaveLength(2);
     expect(story.codex[0]!.keywords).toEqual(['spire', 'beacon']);
     expect(story.openings).toHaveLength(1);
-    expect(story.mechanics?.settings.enabled).toBe(true);
-    expect(story.mechanics?.settings.functions).toBe(true);
-    expect(story.mechanics?.customFunctions?.some((f) => f.name === 'update_relationship')).toBe(true);
+    expect(story.sheets?.settings.enabled).toBe(true);
+    expect(story.sheets?.list.length).toBeGreaterThanOrEqual(1);
+    expect(story.mechanics).toBeUndefined();
   });
 
   it('ships valid starter blueprints ready for 0-token creation', () => {

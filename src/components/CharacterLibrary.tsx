@@ -300,6 +300,15 @@ function CharacterEditor({
             <div className="row tight">
               <button type="button" className="iz-token-chip" onClick={() => insertToken('description')}>{'{{user}}'}</button>
             </div>
+            <Field label="Character Sheet (optional)" hint="Free-text stats, inventory or status copied into any story that imports this character (e.g. HP: 20/20, Equipment:, Inventory:).">
+              <textarea
+                rows={5}
+                maxLength={8000}
+                placeholder={'Vitals:\nHP: 20/20\n\nEquipment:\nWeapon: Iron sword\n\nInventory:\n- Torch (x2)'}
+                value={char.sheet ?? ''}
+                onChange={(e) => setChar({ ...char, sheet: e.target.value || undefined })}
+              />
+            </Field>
           </div>
         </div>
       )}

@@ -13,6 +13,8 @@
  * character and is contiguous in the source, so a gradual reveal can animate exactly the new words.
  */
 
+import { isKnownBracketHeader, type CustomMenuTemplate } from './menus.ts';
+
 export interface Run {
   text: string;
   /** Source offset of text[0]. */
@@ -40,11 +42,13 @@ export type Block =
   | { kind: 'heading'; start: number; compact: boolean; level: number; runs: Run[] }
   | { kind: 'rule'; start: number; compact: boolean }
   | { kind: 'list'; start: number; compact: boolean; ordered: boolean; first: number; items: Array<{ start: number; runs: Run[] }> }
-  | { kind: 'panel'; start: number; compact: boolean; items: PanelItem[]; label: string };
+  | { kind: 'panel'; start: number; compact: boolean; items: PanelItem[]; label: string; raw?: string };
 
 export interface ParseOptions {
   /** The text may stop mid-reply (streaming or a gradual reveal): markers opened in its last line stay open. */
   partial?: boolean;
+  /** Optional custom menu templates so MEN-6 bracket-outside detection recognizes them. */
+  customMenus?: readonly CustomMenuTemplate[];
 }
 
 interface Line {
@@ -370,15 +374,26 @@ export function parseNarration(source: string, opts: ParseOptions = {}): Block[]
       i++;
       continue;
     }
-    if (QUOTE.test(l.text)) {
+    const outsideHeader = !QUOTE.test(l.text)
+      && i + 1 < all.length
+      && QUOTE.test(stripLead(all[i + 1]!).text)
+      && isKnownBracketHeader(l.text, opts.customMenus);
+    if (QUOTE.test(l.text) || outsideHeader) {
       const inner: Line[] = [];
+      const rawLines: string[] = [];
       let j = i;
       let last = l;
+      if (outsideHeader) {
+        inner.push({ text: l.text.trim(), start: l.start });
+        rawLines.push(`> ${l.text.trim()}`);
+        j = i + 1;
+      }
       while (j < all.length) {
         const x = stripLead(all[j]!);
         const q = QUOTE.exec(x.text);
         if (q) {
           inner.push({ text: x.text.slice(q[0].length), start: x.start + q[0].length });
+          rawLines.push(x.text);
           last = x;
           j++;
           continue;
@@ -389,6 +404,7 @@ export function parseNarration(source: string, opts: ParseOptions = {}): Block[]
           while (k < all.length && blank(stripLead(all[k]!))) k++;
           if (k < all.length && QUOTE.test(stripLead(all[k]!).text)) {
             inner.push({ text: '', start: x.start });
+            rawLines.push('>');
             j = k;
             continue;
           }
@@ -396,7 +412,7 @@ export function parseNarration(source: string, opts: ParseOptions = {}): Block[]
         break;
       }
       const items = panelItems(text, inner, open);
-      blocks.push({ kind: 'panel', start: l.start, compact: compact(l.start, endOf(last)), items, label: labelOf(items) });
+      blocks.push({ kind: 'panel', start: l.start, compact: compact(l.start, endOf(last)), items, label: labelOf(items), raw: rawLines.join('\n') });
       i = j;
       continue;
     }

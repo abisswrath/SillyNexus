@@ -1,0 +1,399 @@
+/**
+ * Game-style menu templates (17 built-in + 4 tones + up to 20 user custom templates).
+ * Pure logic: header parsing, synonym resolution, block parsing, streaming partial filter,
+ * validation, and prompt template rendering.
+ */
+import { fold, parseCells, parseLine, rarityColor, squash, type LineShape, type MenuIconId } from './lines.ts';
+
+export const BUILTIN_MENU_IDS = [
+  'attack', 'defense', 'enemy', 'skill', 'effect', 'status', 'stats', 'levelup',
+  'item', 'loot', 'inventory', 'shop', 'quest', 'place', 'notice', 'message', 'generic',
+] as const;
+
+export type BuiltinMenuId = (typeof BUILTIN_MENU_IDS)[number];
+
+export const MENU_TONES = ['corrupted', 'holy', 'danger', 'quiet'] as const;
+export type MenuTone = (typeof MENU_TONES)[number];
+
+export const CUSTOM_MENU_ICONS: readonly MenuIconId[] = [
+  'sword', 'shield', 'skull', 'spark', 'ghost', 'person', 'bars', 'up',
+  'gem', 'chest', 'bag', 'coin', 'scroll', 'pin', 'star', 'envelope', 'page',
+  'heart', 'drop', 'bolt', 'boot', 'brain', 'eye', 'talk', 'clover', 'target',
+  'clock', 'flame', 'gift', 'alert', 'lock', 'potion',
+];
+
+export const CUSTOM_MENU_COLORS = {
+  red: '#ff9a86',
+  pink: '#ff8fa8',
+  orange: '#f2b872',
+  gold: '#ffd77a',
+  green: '#86d6a8',
+  teal: '#8fe3cf',
+  blue: '#93c5ff',
+  violet: '#c4a6ff',
+  magenta: '#e69bf5',
+  grey: '#c9bddc',
+} as const;
+export type MenuColorId = keyof typeof CUSTOM_MENU_COLORS;
+
+export interface CustomMenuTemplate {
+  name: string;
+  use: string;
+  base: BuiltinMenuId;
+  icon: MenuIconId;
+  color: MenuColorId;
+}
+
+export interface MenuSettings {
+  enabled: boolean;
+  off?: BuiltinMenuId[];
+  uses?: Partial<Record<BuiltinMenuId, string>>;
+  custom?: CustomMenuTemplate[];
+}
+
+export interface BuiltinMenuSpec {
+  id: BuiltinMenuId;
+  label: string;
+  icon: MenuIconId;
+  color: string;
+  defaultUse: string;
+  sample: string;
+}
+
+export const MAX_CUSTOM_TEMPLATES = 20;
+export const MAX_TEMPLATE_USE_CHARS = 120;
+
+export const BUILTIN_MENUS: readonly BuiltinMenuSpec[] = [
+  { id: 'attack', label: 'Attack', icon: 'sword', color: '#ff9a86', defaultUse: 'a strike or offensive skill (A -> B, damage, HP change, effect)', sample: '> [attack] Quick Slash\n> Bruna -> Bandit Captain\n> Damage: 18 fire\n> HP 64/80 => 46/80\n> Effect: bleeding, 2 turns' },
+  { id: 'defense', label: 'Defense', icon: 'shield', color: '#93c5ff', defaultUse: 'a block, dodge or resistance (A -> B, what it stopped, cost)', sample: '> [defense] Frost Wall\n> Bandit Captain -> Bruna\n> Blocked 22/30\n> MP 40/60 => 28/60\n> Shield: cracked' },
+  { id: 'enemy', label: 'Enemy', icon: 'skull', color: '#ff8fa8', defaultUse: 'a foe seen or analysed (level, HP, traits)', sample: '> [enemy] Hollow Warden\n> Level 14\n> HP 210/260\n> Weak: light\n> Resists: slashes\n> It has no eyes, yet turns toward your voice.' },
+  { id: 'skill', label: 'Skill', icon: 'spark', color: '#c4a6ff', defaultUse: 'a skill learned, used or explained (rank, cost)', sample: '> [skill] Ash Step\n> Rank: D => C\n> Cost: 12 MP\n> Cooldown: 3 turns\n> You scatter into smoke and reappear ten paces away.' },
+  { id: 'effect', label: 'Effect', icon: 'ghost', color: '#e69bf5', defaultUse: 'a poison, curse or blessing (what it does, how it ends)', sample: '> [effect] Fen Venom\n> HP -4 per turn\n> Agility 12 => 9\n> Ends: with an antidote' },
+  { id: 'status', label: 'Status', icon: 'person', color: '#9fd0e6', defaultUse: 'how someone is now (bars, conditions)', sample: '> [status] Bruna\n> Level 12\n> HP 46/80\n> MP 28/60\n> Stamina 31/50\n> XP 340/500\n> Status: poisoned' },
+  { id: 'stats', label: 'Stats', icon: 'bars', color: '#b898ff', defaultUse: 'several values that change together', sample: '> [stats] Equip: Guard Armor\n> Max HP 1977 => 2372\n> Max MP 388 => 310\n> Attack 128 => 134\n> Agility 103 => 77\n> Critical 5%' },
+  { id: 'levelup', label: 'Level up', icon: 'up', color: '#ffd77a', defaultUse: 'a level or rank gained (points, unlocks)', sample: '> [levelup] Level 13\n> Level 12 => 13\n> Unspent points 0 => 3\n> Max HP 80 => 92\n> Unlocks: Second Wind' },
+  { id: 'item', label: 'Item', icon: 'gem', color: '#8fe3cf', defaultUse: 'one object in detail (rarity, effect)', sample: '> [item] Ash Dagger\n> Rarity: Rare\n> Damage: 14-18\n> Burns on contact, but only when held by a liar.' },
+  { id: 'loot', label: 'Loot', icon: 'chest', color: '#f4c38a', defaultUse: 'objects or money gained or lost', sample: '> [loot] Captain\'s Spoils\n> [Rare] Ash Dagger x1\n> [Common] Minor Potion x3\n> Rusted Key x1 - fits nothing here\n> Gold 340 => 415' },
+  { id: 'inventory', label: 'Inventory', icon: 'bag', color: '#d8c6a0', defaultUse: 'what someone carries or wears', sample: '> [inventory] Pack\n> Equipped:\n> [Rare] Ash Dagger x1\n> Guard Armor x1\n> Carried:\n> Minor Potion x3\n> Rope x1\n> Rations x4' },
+  { id: 'shop', label: 'Shop', icon: 'coin', color: '#f2b872', defaultUse: 'goods with prices', sample: '> [shop] Mira\'s Forge\n> [Common] Short Sword x2 - 45 gold\n> [Uncommon] Oak Shield x1 - 120 gold\n> [Epic] Pocket Anvil x1 - 900 gold - weighs like a feather\n> Your gold: 415' },
+  { id: 'quest', label: 'Quest', icon: 'scroll', color: '#b5dc86', defaultUse: 'a task (goals, reward, limit)', sample: '> [quest] The Sealed Mine\n> - [x] Speak with the foreman\n> - [ ] Find the second entrance\n> - [ ] Return before dawn\n> Reward: 200 gold\n> Limit: until sunrise' },
+  { id: 'place', label: 'Place', icon: 'pin', color: '#86d6a8', defaultUse: 'an area (danger, features)', sample: '> [place] Flooded Gallery\n> Danger: high\n> Exits: 2\n> Water reaches the knees, and someone left a lantern burning.' },
+  { id: 'notice', label: 'Notice', icon: 'star', color: '#e4d4ff', defaultUse: 'a System message', sample: '> [notice] Sealed Zone\n> No one may leave until dawn.' },
+  { id: 'message', label: 'Message', icon: 'envelope', color: '#a8d8ff', defaultUse: 'a letter, note, sign or phone text', sample: '> [message] Mira\n> Date: last night\n> Don\'t come to the forge tonight.\n> Someone has been asking for you.' },
+  { id: 'generic', label: 'Generic', icon: 'page', color: '#c9bddc', defaultUse: 'anything else', sample: '> [generic] Elevator Log\n> Floor -3: no access\n> Floor -4: does not exist\n> Last stop: floor -4' },
+];
+
+export const BUILTIN_MENU_MAP = new Map<BuiltinMenuId, BuiltinMenuSpec>(BUILTIN_MENUS.map((m) => [m.id, m]));
+
+export const MENU_ALIASES: Record<BuiltinMenuId, readonly string[]> = {
+  attack: ['combat', 'strike', 'hit', 'damage', 'ataque', 'golpe', 'dano'],
+  defense: ['defence', 'block', 'dodge', 'parry', 'guard', 'resist', 'defensa', 'bloqueo', 'esquiva'],
+  enemy: ['monster', 'boss', 'foe', 'creature', 'enemigo', 'monstruo', 'jefe', 'criatura'],
+  skill: ['ability', 'spell', 'technique', 'power', 'habilidad', 'hechizo', 'tecnica', 'poder'],
+  effect: ['buff', 'debuff', 'curse', 'poison', 'blessing', 'condition', 'efecto', 'maldicion', 'veneno', 'bendicion'],
+  status: ['state', 'sheet', 'character', 'profile', 'estado', 'ficha', 'personaje', 'perfil'],
+  stats: ['stat', 'attributes', 'statchange', 'equipmentchange', 'estadisticas', 'atributos'],
+  levelup: ['level', 'lvlup', 'rankup', 'promotion', 'subidadenivel', 'nivel', 'ascenso'],
+  item: ['object', 'weapon', 'armor', 'armour', 'artifact', 'gear', 'objeto', 'arma', 'armadura', 'artefacto'],
+  loot: ['reward', 'rewards', 'drop', 'treasure', 'gold', 'botin', 'recompensa', 'recompensas', 'tesoro'],
+  inventory: ['bag', 'backpack', 'equipment', 'inventario', 'mochila', 'equipo'],
+  shop: ['store', 'market', 'merchant', 'trade', 'tienda', 'mercado', 'mercader'],
+  quest: ['mission', 'objective', 'objectives', 'task', 'contract', 'mision', 'objetivo', 'encargo'],
+  place: ['location', 'area', 'room', 'zone', 'dungeon', 'lugar', 'zona', 'sala', 'mazmorra'],
+  notice: ['system', 'alert', 'warning', 'announcement', 'aviso', 'sistema', 'alerta', 'anuncio'],
+  message: ['letter', 'note', 'text', 'sms', 'sign', 'mail', 'chat', 'mensaje', 'carta', 'nota', 'cartel', 'correo'],
+  generic: ['other', 'misc', 'info', 'menu', 'log', 'generico', 'otro', 'registro'],
+};
+
+const BY_NAME = new Map<string, BuiltinMenuId>(BUILTIN_MENU_IDS.map((n) => [n, n]));
+for (const [id, list] of Object.entries(MENU_ALIASES) as Array<[BuiltinMenuId, readonly string[]]>) {
+  for (const alias of list) BY_NAME.set(alias, id);
+}
+
+const TONE_SET = new Set<string>(MENU_TONES);
+
+export function defaultMenusSettings(enabled = true): MenuSettings {
+  return { enabled };
+}
+
+/** Validates a user custom template name (MEN-30). Returns null if valid or exact error text. */
+export function validateCustomTemplateName(
+  rawName: string,
+  existing: readonly CustomMenuTemplate[] = [],
+  ignoreName?: string,
+): string | null {
+  const n = rawName.trim().toLowerCase();
+  if (!/^[a-z0-9-]{2,20}$/.test(n)) return 'Use one word: letters a–z, numbers or hyphens.';
+  const sq = squash(n);
+  if (BY_NAME.has(sq) || TONE_SET.has(n)) return 'That name is already in use.';
+  const ignore = ignoreName ? squash(ignoreName) : null;
+  if (existing.some((c) => squash(c.name) === sq && squash(c.name) !== ignore)) return 'That name is already in use.';
+  return null;
+}
+
+export interface ParsedMenuHeader {
+  template: string;
+  base: BuiltinMenuId;
+  tone: MenuTone | '';
+  tag: string;
+  title: string;
+  unknown?: boolean;
+  custom?: CustomMenuTemplate;
+}
+
+function customLookup(custom?: readonly CustomMenuTemplate[]): Map<string, CustomMenuTemplate> {
+  const m = new Map<string, CustomMenuTemplate>();
+  for (const c of custom ?? []) m.set(squash(c.name), c);
+  return m;
+}
+
+/** "[attack] Quick Slash" -> template, tone, tag, title (MEN-1..4). */
+export function parseMenuHeader(raw: string, custom?: readonly CustomMenuTemplate[]): ParsedMenuHeader | null {
+  const line = raw.trim().replace(/^\*\*(.+)\*\*$/u, '$1');
+  const m = /^(?:\*\*)?\[([^\]]{1,40})\](?:\*\*)?\s*(.*)$/u.exec(line);
+  if (!m) return null;
+  const cmap = customLookup(custom);
+  const find = (s: string): { id: string; base: BuiltinMenuId; custom?: CustomMenuTemplate } | null => {
+    const sq = squash(s);
+    const c = cmap.get(sq);
+    if (c) return { id: c.name, base: c.base, custom: c };
+    const b = BY_NAME.get(sq);
+    return b ? { id: b, base: b } : null;
+  };
+  const title = m[2]!.replace(/\*\*/g, '').trim();
+  const inner = m[1]!.trim();
+  if (/^[xX✓✔]?$/.test(inner)) return null;
+  const whole = find(inner);
+  if (whole) return { template: whole.id, base: whole.base, tone: '', tag: '', title, ...(whole.custom ? { custom: whole.custom } : {}) };
+  const parts = inner.split(/\s+/);
+  const last = fold(parts.at(-1) ?? '');
+  if (TONE_SET.has(last)) {
+    const tone = last as MenuTone;
+    const head = parts.slice(0, -1).join(' ');
+    const known = head ? find(head) : (tone === 'danger' ? { id: 'notice', base: 'notice' as BuiltinMenuId } : { id: 'generic', base: 'generic' as BuiltinMenuId });
+    if (known) return { template: known.id, base: known.base, tone, tag: '', title, ...(known.custom ? { custom: known.custom } : {}) };
+    return { template: 'generic', base: 'generic', tone, tag: head, title };
+  }
+  const first = find(parts[0]!);
+  if (first && parts.length > 1) {
+    return { template: first.id, base: first.base, tone: '', tag: parts.slice(1).join(' '), title, ...(first.custom ? { custom: first.custom } : {}) };
+  }
+  return { template: 'generic', base: 'generic', tone: '', tag: title ? inner : '', title: title || inner, unknown: true };
+}
+
+/** MEN-6: True when a line outside `>` is a known `[template] Title` header. */
+export function isKnownBracketHeader(line: string, custom?: readonly CustomMenuTemplate[]): boolean {
+  const h = parseMenuHeader(line, custom);
+  return !!h && !h.unknown;
+}
+
+const ENVELOPE = /^(from|to|date|subject|sent|de|para|fecha|asunto|enviado|hora|firmado|signed)$/;
+const LEVEL = /^(nivel|level|lv|rango|rank|grado|grade)$/;
+
+export interface ParsedMenu {
+  template: string;
+  base: BuiltinMenuId;
+  icon: MenuIconId;
+  color: string;
+  label: string;
+  tone: MenuTone | '';
+  title: string;
+  tag: string;
+  named: boolean;
+  pills: string[];
+  rarityColor?: string;
+  rows: LineShape[];
+}
+
+/** Parses a complete `>` menu block into card metadata and structured rows (MEN-1..10). */
+export function parseMenuBlock(text: string, custom?: readonly CustomMenuTemplate[]): ParsedMenu | null {
+  const lines = text.split('\n').map((l) => l.replace(/^\s*>\s?/, '').replace(/\s+$/, ''));
+  while (lines.length && !lines[0]!.trim()) lines.shift();
+  while (lines.length && !lines.at(-1)!.trim()) lines.pop();
+  if (!lines.length) return null;
+
+  const h = parseMenuHeader(lines[0]!, custom);
+  let template = 'generic';
+  let base: BuiltinMenuId = 'generic';
+  let customSpec: CustomMenuTemplate | undefined;
+  let tone: MenuTone | '' = '';
+  let title = '';
+  let tag = '';
+  let named = false;
+
+  const firstShape = parseLine(lines[0]!);
+  if (h && !(h.unknown && lines.length > 1 && firstShape.kind === 'item' && firstShape.qty !== null)) {
+    template = h.template;
+    base = h.base;
+    customSpec = h.custom;
+    tone = h.tone;
+    title = h.title;
+    tag = h.tag;
+    named = !h.unknown;
+    lines.shift();
+  } else {
+    if (
+      firstShape.kind === 'head'
+      || (firstShape.kind === 'text' && lines.length > 1 && !lines[1]!.trim())
+      || (firstShape.kind === 'text' && lines.length > 1 && !/[.!?…]$/.test(lines[0]!.trim()) && !['text', 'gap'].includes(parseLine(lines[1]!).kind))
+    ) {
+      title = firstShape.text;
+      lines.shift();
+    }
+  }
+
+  let rows: LineShape[] = lines.map((l) => parseCells(l, base));
+  if (base === 'message') {
+    let top = true;
+    rows = rows.map((r, i) => {
+      if (r.kind === 'gap' || r.kind === 'check' || r.kind === 'list') return r;
+      if (top && r.kind === 'key' && ENVELOPE.test(fold(r.label))) return r;
+      top = false;
+      const rawLine = lines[i]!.trim();
+      const plain = rawLine.replace(/\*\*|__/g, '');
+      return { kind: 'text', text: plain, ...(rawLine !== plain ? { rawText: rawLine } : {}) };
+    });
+  }
+
+  // Bold-only lines are section headings after a gap and bold rows elsewhere (matches SN-023).
+  rows = rows.map((x, i) =>
+    x.kind === 'head'
+      ? (x.bold && rows[i - 1]?.kind !== 'gap' ? { kind: 'text', bold: true, text: x.text } : { kind: 'head', text: x.text })
+      : x,
+  );
+
+  // Short non-sentence text after a gap and right before data is a section heading (GRA-11).
+  for (let i = 1; i < rows.length - 1; i++) {
+    const r = rows[i]!;
+    if (
+      r.kind === 'text'
+      && rows[i - 1]!.kind === 'gap'
+      && !['text', 'gap', 'list'].includes(rows[i + 1]!.kind)
+      && r.text.length <= 40
+      && !/[.!?…]$/.test(r.text)
+    ) {
+      rows[i] = { kind: 'head', text: r.text };
+    }
+  }
+
+  while (rows.length && rows[0]!.kind === 'gap') rows.shift();
+
+  const pills: string[] = tag ? [tag] : [];
+  if (base === 'enemy' || base === 'status' || base === 'item' || base === 'skill') {
+    rows = rows.filter((r) => {
+      if ((r.kind === 'stat' || r.kind === 'key') && LEVEL.test(fold(r.label)) && r.value.length < 14) {
+        pills.push(`${r.label} ${r.value}`);
+        return false;
+      }
+      return true;
+    });
+  }
+  if (base === 'quest') {
+    const checks = rows.filter((r): r is Extract<LineShape, { kind: 'check' }> => r.kind === 'check');
+    if (checks.length) pills.push(`${checks.filter((c) => c.done).length}/${checks.length}`);
+  }
+  let itemRarity: string | undefined;
+  if (base === 'item') {
+    const rr = rows.find((x): x is Extract<LineShape, { kind: 'key' }> => x.kind === 'key' && /^(rareza|rarity)$/.test(fold(x.label)));
+    if (rr) {
+      itemRarity = rarityColor(rr.value);
+      pills.push(rr.value);
+      rows = rows.filter((x) => x !== rr);
+    }
+  }
+  while (rows.length && rows[0]!.kind === 'gap') rows.shift();
+
+  const spec = BUILTIN_MENU_MAP.get(base) ?? BUILTIN_MENU_MAP.get('generic')!;
+  return {
+    template,
+    base,
+    icon: customSpec ? customSpec.icon : spec.icon,
+    color: customSpec ? CUSTOM_MENU_COLORS[customSpec.color] : spec.color,
+    label: customSpec ? customSpec.name : spec.label,
+    tone,
+    title,
+    tag,
+    named,
+    pills,
+    ...(itemRarity ? { rarityColor: itemRarity } : {}),
+    rows,
+  };
+}
+
+/**
+ * MEN-14 & MEN-15: Filters a partial (streaming) menu block so an unfinished header `[...`
+ * or half-typed short data line never flashes raw syntax. Long prose lines (>48 chars) reveal live.
+ */
+export function partialMenuText(raw: string): string {
+  const at = raw.lastIndexOf('\n');
+  const last = raw.slice(at + 1).replace(/^\s*>\s?/, '');
+  if (at < 0) {
+    if (/^\s*\[[^\]]*$/.test(last) || last.trim().length < 3) return '';
+    return raw;
+  }
+  return last.length > 48 ? raw : raw.slice(0, at);
+}
+
+/** Builds the `{{templates}}` variable for `prompts.menus` (MEN-11, MEN-25..26). */
+export function renderMenuTemplates(settings?: MenuSettings): string {
+  const off = new Set<BuiltinMenuId>((settings?.off ?? []).filter((id) => id !== 'generic'));
+  const uses = settings?.uses ?? {};
+  const lines: string[] = [];
+  for (const spec of BUILTIN_MENUS) {
+    if (spec.id === 'generic') continue;
+    if (off.has(spec.id)) continue;
+    const use = (uses[spec.id]?.trim() || spec.defaultUse).slice(0, MAX_TEMPLATE_USE_CHARS);
+    lines.push(`${spec.id}: ${use}`);
+  }
+  for (const c of (settings?.custom ?? []).slice(0, MAX_CUSTOM_TEMPLATES)) {
+    const use = c.use.trim().slice(0, MAX_TEMPLATE_USE_CHARS);
+    if (c.name && use) lines.push(`${c.name}: ${use}`);
+  }
+  const gen = BUILTIN_MENU_MAP.get('generic')!;
+  const genUse = (uses.generic?.trim() || gen.defaultUse).slice(0, MAX_TEMPLATE_USE_CHARS);
+  lines.push(`generic: ${genUse}`);
+  return lines.join('\n');
+}
+
+/** Sanitizes persisted MenuSettings (used by storage.ts and storyImport.ts). */
+export function parseMenuSettings(v: unknown): MenuSettings | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const r = v as Record<string, unknown>;
+  const enabled = r.enabled === true;
+  const off = Array.isArray(r.off)
+    ? [...new Set(r.off.filter((x): x is BuiltinMenuId => typeof x === 'string' && x !== 'generic' && BUILTIN_MENU_MAP.has(x as BuiltinMenuId)))]
+    : undefined;
+  let uses: Partial<Record<BuiltinMenuId, string>> | undefined;
+  if (r.uses && typeof r.uses === 'object' && !Array.isArray(r.uses)) {
+    const next: Partial<Record<BuiltinMenuId, string>> = {};
+    for (const [k, val] of Object.entries(r.uses as Record<string, unknown>)) {
+      if (BUILTIN_MENU_MAP.has(k as BuiltinMenuId) && typeof val === 'string' && val.trim()) {
+        next[k as BuiltinMenuId] = val.trim().slice(0, MAX_TEMPLATE_USE_CHARS);
+      }
+    }
+    if (Object.keys(next).length) uses = next;
+  }
+  let custom: CustomMenuTemplate[] | undefined;
+  if (Array.isArray(r.custom)) {
+    const list: CustomMenuTemplate[] = [];
+    for (const item of r.custom.slice(0, MAX_CUSTOM_TEMPLATES)) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const o = item as Record<string, unknown>;
+      const name = typeof o.name === 'string' ? o.name.trim().toLowerCase() : '';
+      if (validateCustomTemplateName(name, list) !== null) continue;
+      const use = typeof o.use === 'string' ? o.use.trim().slice(0, MAX_TEMPLATE_USE_CHARS) : '';
+      if (!use) continue;
+      const base = typeof o.base === 'string' && BUILTIN_MENU_MAP.has(o.base as BuiltinMenuId) ? (o.base as BuiltinMenuId) : 'generic';
+      const icon = typeof o.icon === 'string' && CUSTOM_MENU_ICONS.includes(o.icon as MenuIconId) ? (o.icon as MenuIconId) : (BUILTIN_MENU_MAP.get(base)?.icon ?? 'page');
+      const color = typeof o.color === 'string' && Object.hasOwn(CUSTOM_MENU_COLORS, o.color) ? (o.color as MenuColorId) : 'violet';
+      list.push({ name, use, base, icon, color });
+    }
+    if (list.length) custom = list;
+  }
+  return {
+    enabled,
+    ...(off?.length ? { off } : {}),
+    ...(uses ? { uses } : {}),
+    ...(custom ? { custom } : {}),
+  };
+}

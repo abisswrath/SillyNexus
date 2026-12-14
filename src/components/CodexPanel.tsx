@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { CodexCategory, CodexEntry, Story } from '../core/types.ts';
+import type { CodexCategory, CodexEntry, CodexSuggestion, Story } from '../core/types.ts';
 import { CODEX_CATEGORIES } from '../core/types.ts';
 import { newId } from '../core/ids.ts';
 import { uniqueSlug } from '../core/factory.ts';
@@ -12,11 +12,64 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
   const [q, setQ] = useState('');
   const [open, setOpen] = useState<string | null>(null);
   const set = (id: string, p: Partial<CodexEntry>) => update((s) => ({ ...s, codex: s.codex.map((e) => (e.id === id ? { ...e, ...p } : e)) }));
+  const suggestions = story.codexSuggestions ?? [];
+
+  const acceptSuggestion = (sug: CodexSuggestion, openEditor: boolean) => {
+    const id = newId('x');
+    update((s) => ({
+      ...s,
+      // LOR-4: Added unpinned with keywords so the cached prefix never changes.
+      codex: [...s.codex, {
+        id,
+        slug: uniqueSlug(s.codex, sug.title),
+        title: sug.title,
+        description: `From ${sug.chapterLabel}`,
+        content: sug.content,
+        category: sug.category,
+        writable: true,
+        origin: 'ai',
+        pinned: false,
+        revealed: true,
+        keywords: sug.keywords,
+      }],
+      codexSuggestions: (s.codexSuggestions ?? []).filter((x) => x.id !== sug.id),
+    }));
+    if (openEditor) setOpen(id);
+  };
+
+  const ignoreSuggestion = (sug: CodexSuggestion) => {
+    update((s) => ({
+      ...s,
+      codexSuggestions: (s.codexSuggestions ?? []).filter((x) => x.id !== sug.id),
+      ignoredSuggestions: [...new Set([...(s.ignoredSuggestions ?? []), sug.title])],
+    }));
+  };
+
   const needle = q.trim().toLowerCase();
   const shown = story.codex.filter((e) => !needle || `${e.title} ${e.slug} ${e.description} ${e.content}`.toLowerCase().includes(needle));
   const groups = CODEX_CATEGORIES.map((cat) => ({ cat, items: shown.filter((e) => e.category === cat) })).filter((g) => g.items.length);
   return (
     <div className="stack">
+      {suggestions.length > 0 && (
+        <section className="card stack" aria-label="Codex suggestions">
+          <h3>Suggested from chapters ({suggestions.length})</h3>
+          <p className="hint">Nothing enters your codex without your click. Added entries stay unpinned with keywords, so prompt caching stays intact.</p>
+          {suggestions.map((sug) => (
+            <div key={sug.id} className="stack tight" style={{ paddingTop: 8, borderTop: '1px solid var(--line)' }}>
+              <div className="row tight" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                <span><strong>{sug.title}</strong> <span className="tag">{sug.category}</span> <span className="hint">· {sug.chapterLabel}</span></span>
+              </div>
+              <p className="note">{sug.content}</p>
+              {sug.keywords.length > 0 && <p className="hint">Keywords: {sug.keywords.join(', ')}</p>}
+              <div className="row tight">
+                <button type="button" className="small-btn" onClick={() => acceptSuggestion(sug, false)}>Add</button>
+                <button type="button" className="ghost small-btn" onClick={() => acceptSuggestion(sug, true)}>Edit</button>
+                <button type="button" className="ghost small-btn" onClick={() => ignoreSuggestion(sug)}>Ignore</button>
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
       <p className="note">
         Entries are reference text you write and edit. Pinned entries are sent to the narrator in full with every request. An unpinned entry with trigger words is sent once, with the message that mentions one of them (yours or the latest reply), and stays in the story history from then on; it is sent again only after that part of the story leaves the context. Other entries stay here for you.
       </p>

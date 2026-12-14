@@ -57,6 +57,8 @@ function mirror(turn: Turn, s: Swipe): void {
   turn.media = s.media;
   if (s.receipts) turn.receipts = s.receipts;
   else delete turn.receipts;
+  if (s.sheetUpdate) turn.sheetUpdate = s.sheetUpdate;
+  else delete turn.sheetUpdate;
 }
 
 /** Keeps every authored alternative and at most MAX_SWIPES generated ones, dropping the oldest generated first. */
@@ -118,13 +120,18 @@ export async function retryLast(story: Story, settings: Settings, transport: Tra
   const before = clone(story);
   before.turns.pop();
   restoreSnapshot(before, old.snapshot!);
+  // 7.7: Retry starts from pre-reply state (panel actions already applied, never doubled or undone).
+  if (old.preReplySheets && before.sheets) {
+    before.sheets = { ...before.sheets, list: clone(old.preReplySheets), readToTurn: Math.min(before.sheets.readToTurn, index) };
+  }
   const built = buildRequest(before, settings, old.kind === 'opening' ? null : old.input, {
-    playerRolls: old.playerRolls, advance: old.kind === 'continue' ? old.input : undefined,
+    advance: old.kind === 'continue' ? old.input : undefined,
+    panelNote: old.panelNote,
   });
   if (!built.ok) return { ok: false, aborted: false, message: built.reason, requests: [] };
   const g = guidance.trim();
   const first = g ? guidedRetry(before, built.body, old.narration, g) : built.body;
-  const r = await runLoop(before, first, transport, { ...opts, baseUrl: settings.baseUrl }, { sheets: built.sheets, playerInput: old.kind === 'action' ? old.input : null });
+  const r = await runLoop(before, first, transport, { ...opts, baseUrl: settings.baseUrl });
   if (!r.ok) return r;
   const work = r.work;
   const now = Date.now();
@@ -141,7 +148,6 @@ export async function retryLast(story: Story, settings: Settings, transport: Tra
     guidance: g,
     after: takeSnapshot(work),
     media: r.media,
-    ...(built.sheets ? { receipts: r.receipts } : {}),
   });
   evictSwipes(swipes);
   const turn: Turn = {
@@ -165,7 +171,7 @@ export function swipeUnavailableReason(story: Story, turnIndex: number, swipeInd
   const t = story.turns[turnIndex];
   const s = t?.swipes?.[swipeIndex];
   if (!s || !Number.isInteger(swipeIndex) || turnIndex !== story.turns.length - 1 || !isLive(story, turnIndex)) return 'This version cannot be selected.';
-  if (!s.after && (s.receipts?.length || (!t?.snapshot && (story.mechanics || t?.receipts?.length)))) return "This version's state was not kept.";
+  if (!s.after && s.receipts?.length) return "This version's state was not kept.";
   return null;
 }
 
@@ -182,6 +188,14 @@ export function selectSwipe(story: Story, turnIndex: number, swipeIndex: number)
     const present = chosen.openingId ? next.openings?.find((o) => o.id === chosen.openingId)?.present : undefined;
     if (present) for (const c of next.cast) c.present = present.includes(c.id);
   }
+  // 7.7: Restore this alternative's saved sheets directly without spending another Sheet AI call.
+  if (next.sheets) {
+    if (chosen.sheetUpdate?.sheets) {
+      next.sheets = { ...next.sheets, list: clone(chosen.sheetUpdate.sheets), readToTurn: Math.max(next.sheets.readToTurn, turnIndex + 1) };
+    } else if (turn.preReplySheets) {
+      next.sheets = { ...next.sheets, list: clone(turn.preReplySheets), readToTurn: Math.min(next.sheets.readToTurn, turnIndex) };
+    }
+  }
   next.updatedAt = Date.now();
   return next;
 }
@@ -197,8 +211,7 @@ export async function continueLast(story: Story, settings: Settings, transport: 
   const first = built.body;
   const old = story.turns[index]!;
   if (!old.narration) return { ok: false, aborted: false, message: 'The reply was deleted; retry the turn instead.', requests: [] };
-  const r = await runLoop(story, first, transport, { ...opts, baseUrl: settings.baseUrl, mediaPrefix: visibleNarration(old.narration) },
-    { sheets: built.sheets, priorReceipts: old.receipts });
+  const r = await runLoop(story, first, transport, { ...opts, baseUrl: settings.baseUrl, mediaPrefix: visibleNarration(old.narration) });
   if (!r.ok) return r;
   const work = r.work;
   const turn = work.turns[index]!;
@@ -211,14 +224,10 @@ export async function continueLast(story: Story, settings: Settings, transport: 
   turn.stats = statsFromRounds(turn.rounds);
   turn.model = r.model;
   turn.media = r.media;
-  if (built.sheets || turn.receipts) turn.receipts = r.receipts;
   const si = turn.swipeIndex ?? -1;
   const active = turn.swipes?.[si];
   if (active) {
     turn.swipes![si] = swipeOf(turn, active.guidance, takeSnapshot(work), active.createdAt, active);
-  } else if (built.sheets) {
-    turn.swipes = [swipeOf(turn, '', takeSnapshot(work))];
-    turn.swipeIndex = 0;
   }
   work.updatedAt = Date.now();
   return { ok: true, story: work, turn, requests: r.requests, lastBody: r.lastBody };
@@ -241,6 +250,7 @@ export function deleteFrom(story: Story, index: number, part: MessagePart = 'inp
   }
   next.turns = next.turns.slice(0, index);
   restoreSnapshot(next, snap);
+  if (next.sheets) next.sheets = { ...next.sheets, readToTurn: Math.min(next.sheets.readToTurn, index) };
   next.updatedAt = Date.now();
   return next;
 }
@@ -248,8 +258,7 @@ export function deleteFrom(story: Story, index: number, part: MessagePart = 'inp
 /**
  * Deletes one message of turn `index`: the player's input and the reply are two. Without `part` it takes the last one:
  * the reply, or the input once it has no reply. Turns without a player input (opening, Continue) go whole, so no phantom
- * turn remains. Deleting the latest reply also discards its effects, when its snapshot is kept. Ledger spend is untouched
- * and nothing is generated.
+ * turn remains. Deleting the latest reply restores pre-reply sheets (keeping panel changes); deleting the turn restores pre-turn snapshot (7.7).
  */
 export function deleteMessage(story: Story, index: number, part?: MessagePart): Story | null {
   if (!isLive(story, index)) return null;
@@ -261,17 +270,31 @@ export function deleteMessage(story: Story, index: number, part?: MessagePart): 
     turn.kind = index === 0 ? 'opening' : 'continue';
     turn.input = index === 0 ? '' : story.prompts.advance;
     delete turn.playerRolls;
+    delete turn.panelNote;
+    delete turn.panelSummary;
+    delete turn.panelPills;
+    delete turn.panelActions;
     next.updatedAt = Date.now();
     return next;
   }
   const latest = index === next.turns.length - 1;
-  // An input whose reply is already gone has no effects left to discard, unless that reply was deleted while later
-  // turns still depended on them. Sheets edited by hand in between stay.
-  const rewind = latest && !!turn.snapshot && (!!turn.narration || !!turn.receipts?.length);
-  if (rewind) restoreSnapshot(next, turn.snapshot!);
-  if (turn.kind !== 'action' || !turn.narration) {
+  const hadReply = Boolean(turn.narration);
+  const deletingWhole = turn.kind !== 'action' || !hadReply;
+  if (deletingWhole) {
+    if (latest && turn.snapshot) {
+      if (hadReply) restoreSnapshot(next, turn.snapshot);
+      else if (turn.snapshot.sheets && next.sheets) next.sheets = { ...next.sheets, list: clone(turn.snapshot.sheets) };
+    }
     next.turns.splice(index, 1);
+    if (next.sheets) next.sheets = { ...next.sheets, readToTurn: Math.min(next.sheets.readToTurn, next.turns.length) };
   } else {
+    // Deleting the reply only: keep player input + panel changes (preReplySheets)
+    if (latest && turn.snapshot) {
+      restoreSnapshot(next, turn.snapshot);
+      if (turn.preReplySheets && next.sheets) {
+        next.sheets = { ...next.sheets, list: clone(turn.preReplySheets), readToTurn: Math.min(next.sheets.readToTurn, index) };
+      }
+    }
     turn.narration = '';
     turn.reasoning = null;
     turn.toolEvents = [];
@@ -286,8 +309,8 @@ export function deleteMessage(story: Story, index: number, part?: MessagePart): 
     delete turn.swipes;
     delete turn.swipeIndex;
     delete turn.media;
-    // When later turns still depend on this state, its mechanical facts remain true without the prose.
-    if (rewind) delete turn.receipts;
+    delete turn.sheetUpdate;
+    if (latest) delete turn.receipts;
   }
   next.updatedAt = Date.now();
   return next;

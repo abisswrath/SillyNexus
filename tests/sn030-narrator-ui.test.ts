@@ -19,11 +19,11 @@ describe('SN-030 narrator-only UI', () => {
     for (const { f, text } of sources) expect(text, f).not.toMatch(banned);
   });
 
-  it('does not offer obsolete prompt fields or automatic packaging', () => {
+  it('does not offer obsolete prompt fields and supports Automatic/Manual packaging', () => {
     const prompts = sources.find((s) => s.f === 'PromptsPanel.tsx')!.text;
     expect(prompts).not.toMatch(/functionsFirst|finalRound|'rpg'/);
     const memory = sources.find((s) => s.f === 'MemoryPanel.tsx')!.text;
-    expect(memory).not.toMatch(/Package automatically|setMemory\(\{ auto/);
+    expect(memory).toMatch(/Chapter summaries:/);
     expect(memory).toMatch(/Package now/);
   });
 });

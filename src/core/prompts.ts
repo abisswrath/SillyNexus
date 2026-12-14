@@ -1,11 +1,12 @@
-import type { ChatBody, ChatMessage, Character, PlaySettings, CodexBaseEntry, CodexEntry, DiceResult, ProfileBase, ResponseLength, Settings, Story, Turn } from './types.ts';
+import type { ChatBody, ChatMessage, Character, PlaySettings, CodexBaseEntry, CodexEntry, ProfileBase, ResponseLength, Settings, Story, Turn } from './types.ts';
 import { PARAGRAPH_BUDGET, POLICY_MAX_CHARS, paragraphBounds, paragraphRange, defaultPlay } from './defaults.ts';
 import { parseNarration } from './markdown.ts';
 import { latestNotes, notesOn, visibleNarration } from './notes.ts';
+import { renderMenuTemplates } from './menus.ts';
 import { reasoningParameters } from './reasoning.ts';
 import { providerParameter } from './providers.ts';
-import { functionsOn, mechanicsOn, renderRecord, renderRules, renderSheetsBlock, toolCatalogue } from './mechanics/index.ts';
-import { chapterAccount } from './mechanics/render.ts';
+import { selectSceneSheets, type SceneSheetsSelection } from './sheets.ts';
+import { buildMemoryText, hasMemoryContent, memoryEndTurn } from './chapters.ts';
 import { cleanLanguage } from './playStyle.ts';
 import { renderLore, triggeredLore } from './lore.ts';
 
@@ -149,9 +150,20 @@ Story language: write all narration, dialogue, System notices and OOC answers in
  * deliberately changes this prefix: sending an old profile alongside a correction is worse than a cache miss.
  * Continue turns keep this prefix byte-identical so prompt caching never invalidates on Continue.
  */
+export function menusSection(story: Story): string {
+  const m = story.play?.menus;
+  if (!m?.enabled) return '';
+  return render(story.prompts.menus, { templates: renderMenuTemplates(m) }).trim();
+}
+
+export function sheetsSection(story: Story): string {
+  return story.sheets?.settings.enabled ? story.prompts.sheets.trim() : '';
+}
+
 export function buildSystem(story: Story): string {
   const parts: string[] = [story.prompts.system.trim(), notesOn(story) ? story.prompts.notes.trim() : '', story.prompts.narrator.trim(), story.prompts.avoid.trim()];
   parts.push(narrativePreferences(story));
+  parts.push(menusSection(story));
   parts.push(
     render(story.prompts.context, {
       title: story.title,
@@ -164,10 +176,10 @@ export function buildSystem(story: Story): string {
   const stillPinned = new Set(story.codex.filter((e) => e.pinned).map((e) => e.id));
   const pinnedBase = codexBaseOf(story).flatMap((b) => (b.pinned !== null && stillPinned.has(b.id) ? [b.pinned] : [])).join('\n\n');
   if (pinnedBase) parts.push(tidy(render(story.prompts.codex, { pinned: pinnedBase })));
-  if (mechanicsOn(story)) parts.push(renderRules(story.mechanics.settings, story.prompts));
-  if (story.chapters.length) {
-    const chapters = story.chapters.map((c, i) => `### Chapter ${i + 1}: ${c.title}\n${chapterAccount(c, mechanicsOn(story))}`).join('\n\n');
-    parts.push(render(story.prompts.memory, { chapters }).trim());
+  parts.push(sheetsSection(story));
+  if (hasMemoryContent(story)) {
+    const chapters = buildMemoryText(story);
+    if (chapters) parts.push(render(story.prompts.memory, { chapters }).trim());
   }
   // Always last and exactly as written: no template variables, no wrapper. Nothing may be added after it.
   parts.push(story.app_global_policy?.text.trim() ?? '');
@@ -178,23 +190,23 @@ export function userText(story: Story, input: string | null): string {
   return input === null ? render(story.prompts.opening, {}) : render(story.prompts.turn, { input });
 }
 
-/** Index of the first turn not covered by a frozen chapter. */
+/** Index of the first turn not covered by a frozen chapter, arc, or middle deleted verbatim range. */
 export function liveFrom(story: Story): number {
-  return story.chapters.reduce((m, c) => Math.max(m, c.toTurn), 0);
+  return memoryEndTurn(story);
 }
 
-/** Turns still sent verbatim: those after the last frozen chapter, then the history limit. */
+/** Turns still sent verbatim: those after the last frozen chapter/arc, then the history limit. */
 export function historyTurns(story: Story, limit: number): Turn[] {
   const live = story.turns.slice(liveFrom(story));
   return limit > 0 ? live.slice(-limit) : live;
 }
 
-export type SheetsTail = ReturnType<typeof renderSheetsBlock>;
-/** lore: keyword-lore blocks attached to the newest message; store them on the turn it creates. */
-export type BuildResult = { ok: true; body: ChatBody; sheets?: SheetsTail; lore?: string[] } | { ok: false; reason: string };
+/** lore: keyword-lore blocks attached to the newest message; sceneSheets: inspector diagnostics for sheets sent. */
+export type BuildResult = { ok: true; body: ChatBody; sceneSheets?: SceneSheetsSelection; lore?: string[] } | { ok: false; reason: string };
 
-function sheetsTail(story: Story): SheetsTail | undefined {
-  return mechanicsOn(story) ? renderSheetsBlock(story.mechanics, story.prompts) : undefined;
+function sheetsBlock(story: Story, sceneSheets?: SceneSheetsSelection): string {
+  if (!story.sheets?.settings.enabled || !sceneSheets?.text) return '';
+  return render(story.prompts.sheetsTurn, { sheets: sceneSheets.text }).trim();
 }
 
 function previousOverrun(story: Story, max: number): string {
@@ -223,19 +235,20 @@ function notesTail(story: Story): string {
   return notesOn(story) ? render(story.prompts.notesTurn, { notes: latestNotes(story) || '(none yet)' }).trim() : '';
 }
 
-export function closingParts(story: Story, playerRolls?: readonly DiceResult[], sheets = sheetsTail(story)): string[] {
-  return [buildStateBlock(story), sheets?.text ?? '', sheets ? renderRecord([], playerRolls, story.prompts) : '', outputReminder(story), notesTail(story)].filter(Boolean);
-}
-
-function turnRecord(story: Story, turn: Turn): string {
-  return mechanicsOn(story) ? renderRecord(turn.receipts, turn.playerRolls, story.prompts) : '';
+export function closingParts(story: Story, sceneSheets?: SceneSheetsSelection): string[] {
+  return [buildStateBlock(story), sheetsBlock(story, sceneSheets), outputReminder(story), notesTail(story)].filter(Boolean);
 }
 
 /**
  * Builds the exact chat body for a pending turn (action input, or null for an opening).
- * Layout: [system: stable] → history (append-only) → [user: turn + volatile state].
+ * Layout: [system: stable] → history (append-only) → [user: lore + turn + panelNote + volatile state/sheets/reminder/notes].
  */
-export function buildRequest(story: Story, settings: Settings, input: string | null, options: { playerRolls?: readonly DiceResult[]; continue?: boolean; advance?: string } = {}): BuildResult {
+export function buildRequest(
+  story: Story,
+  settings: Settings,
+  input: string | null,
+  options: { continue?: boolean; advance?: string; panelNote?: string } = {},
+): BuildResult {
   const model = (story.play?.model || settings.model).trim();
   if (!model) return { ok: false, reason: 'Set a model ID in Settings first.' };
   if (!story.prompts.turn.includes('{{input}}')) {
@@ -257,16 +270,17 @@ export function buildRequest(story: Story, settings: Settings, input: string | n
   const history = historyTurns(story, settings.historyLimit);
   for (const t of history) {
     const text = t.kind === 'continue' ? t.input : userText(story, t.kind === 'opening' ? null : t.input);
-    appendUser([renderLore(t.lore), text, turnRecord(story, t)].filter(Boolean).join('\n\n'));
+    appendUser([renderLore(t.lore), text, t.panelNote ?? ''].filter(Boolean).join('\n\n'));
     // Notes stay out of the history: old plans would pile up, and dropping them later would break the cached prefix.
     if (t.narration) messages.push({ role: 'assistant', content: visibleNarration(t.narration) });
   }
-  const sheets = sheetsTail(story);
-  const newest = options.advance ?? (options.continue ? story.prompts.continue : userText(story, input));
+  const pendingText = options.advance === undefined ? (input ?? '') : '';
+  const sceneSheets = selectSceneSheets(story, [pendingText, options.panelNote ?? ''].filter(Boolean).join('\n'));
+  const newest = options.advance ?? (options.continue ? story.prompts.continue : (input === '' && options.panelNote ? '' : userText(story, input)));
   // Extend adds to the latest reply instead of starting a turn, so it brings no lore of its own.
-  const scan = options.continue ? '' : [options.advance === undefined ? input ?? '' : '', visibleNarration(story.turns.at(-1)?.narration ?? '')].join('\n');
+  const scan = options.continue ? '' : [pendingText, visibleNarration(story.turns.at(-1)?.narration ?? '')].join('\n');
   const lore = triggeredLore(story.codex, history, scan);
-  appendUser([renderLore(lore), newest, ...closingParts(story, options.playerRolls, sheets)].filter(Boolean).join('\n\n'));
+  appendUser([renderLore(lore), newest, options.panelNote ?? '', ...closingParts(story, sceneSheets)].filter(Boolean).join('\n\n'));
   const body: ChatBody = { model, messages };
   const inherits = !story.play?.model?.trim();
   const ownReasoning = story.play?.reasoning;
@@ -280,7 +294,7 @@ export function buildRequest(story: Story, settings: Settings, input: string | n
   Object.assign(body, reasoning.params);
   const ownProvider = story.play?.provider;
   const providerChoice = ownProvider === null ? undefined : ownProvider ?? (inherits ? settings.provider : undefined);
-  const fixed = providerParameter(providerChoice, model, settings.baseUrl, functionsOn(story) ? toolCatalogue(story.mechanics.settings, story.mechanics.customFunctions) : undefined);
+  const fixed = providerParameter(providerChoice, model, settings.baseUrl);
   if (!fixed.ok) {
     return ownProvider || !providerChoice
       ? fixed
@@ -296,10 +310,8 @@ export function buildRequest(story: Story, settings: Settings, input: string | n
   const max = (story.play?.maxTokens || settings.maxTokens).trim();
   if (max !== '' && Number.isInteger(Number(max)) && Number(max) > 0) body.max_tokens = Number(max);
   if (settings.includeUsage) body.include_usage = true;
-  return { ok: true, body, ...(sheets ? { sheets } : {}), ...(lore.length ? { lore } : {}) };
+  return { ok: true, body, ...(story.sheets?.settings.enabled ? { sceneSheets } : {}), ...(lore.length ? { lore } : {}) };
 }
-
-const RETRY_FUNCTIONS = 'Nothing of that reply is recorded: the sheets are as they were before it. Call again the functions the scene still needs.';
 
 /**
  * Turns the request of a turn into its Retry+: the reply being rewritten goes back as the narrator's own message, then the
@@ -311,7 +323,7 @@ export function guidedRetry(story: Story, body: ChatBody, previous: string, guid
     const last = body.messages.at(-1) as ChatMessage;
     return { ...body, messages: [...body.messages.slice(0, -1), { ...last, content: `${last.content ?? ''}\n\n[${guidance}]` }] };
   }
-  const request = render(story.prompts.retry, { guidance, functions: functionsOn(story) ? RETRY_FUNCTIONS : '' }).replace(/\n{2,}/g, '\n').trim();
+  const request = render(story.prompts.retry, { guidance, functions: '' }).replace(/\n{2,}/g, '\n').trim();
   return { ...body, messages: [...body.messages,
     { role: 'assistant', content: notesOn(story) ? previous : visibleNarration(previous) }, { role: 'user', content: request }] };
 }
@@ -369,7 +381,7 @@ export function summaryTurnsText(story: Story, from: number = liveFrom(story), t
     .map((t, i) => {
       const director = t.kind === 'action' && t.input ? ` Director: ${t.input}` : '';
       const narration = t.narration ? `${director ? '\n' : ' '}Narration: ${visibleNarration(t.narration)}` : '';
-      return [`[${from + i + 1}]${director}${narration}`, turnRecord(story, t)].filter(Boolean).join('\n');
+      return `[${from + i + 1}]${director}${narration}`;
     })
     .join('\n\n');
 }

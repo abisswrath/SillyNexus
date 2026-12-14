@@ -1,6 +1,6 @@
 import { visibleNarration } from '../core/notes.ts';
 import { useState } from 'react';
-import type { ChatBody, ChatMessage, DiceResult, MechReceipt, RoundMechanics, Settings, SpendBucket, Story, ToolCall, Turn, Usage } from '../core/types.ts';
+import type { ChatBody, ChatMessage, MechReceipt, RoundMechanics, Settings, SpendBucket, Story, ToolCall, Turn, Usage } from '../core/types.ts';
 import { MechanicalOutcomes } from './MechanicalOutcomes.tsx';
 import { fmtTotal, fmtUsd, ledgerTotal, usdOf } from '../core/spend.ts';
 import type { SessionSpend } from '../core/spend.ts';
@@ -89,7 +89,12 @@ function Totals({ story }: { story: Story }) {
 function Spending({ story, session }: { story: Story; session: SessionSpend }) {
   const l = story.spend;
   const total = ledgerTotal(l);
-  const rows: Array<[string, SpendBucket | undefined]> = [['Narration', l?.narration], ['Image picker', l?.media], ['Chapter summaries', l?.summary]];
+  const rows: Array<[string, SpendBucket | undefined]> = [
+    ['Narration', l?.narration],
+    ['Image picker', l?.media],
+    ['Sheets', l?.sheets],
+    ['Chapter summaries', l?.summary],
+  ];
   return (
     <section className="stack" aria-label="Spending">
       <h3>Spending</h3>
@@ -275,9 +280,9 @@ function TelemetrySection({ story, update }: { story: Story; update?: (f: (s: St
   );
 }
 
-export function InspectorPanel({ story, update, settings, hasKey, draft, playerRolls, lastSent, prevBody, session }: { story: Story; update?: (f: (s: Story) => Story) => void; settings: Settings; hasKey: boolean; draft: string; playerRolls?: readonly DiceResult[]; lastSent: LastSent | null; prevBody: ChatBody | null; session: SessionSpend }) {
+export function InspectorPanel({ story, update, settings, hasKey, draft, lastSent, prevBody, session }: { story: Story; update?: (f: (s: Story) => Story) => void; settings: Settings; hasKey: boolean; draft: string; lastSent: LastSent | null; prevBody: ChatBody | null; session: SessionSpend }) {
   const ep = validateEndpoint(settings.baseUrl);
-  const built = buildRequest(story, settings, draft.trim() || '(your next director input)', { playerRolls });
+  const built = buildRequest(story, settings, draft.trim() || '(your next director input)');
   // What is shown, never what is sent: the app global policy appears as a placeholder.
   const shown = built.ok ? hidePolicy(built.body, story.app_global_policy?.text) : null;
   const [picked, setPicked] = useState('');
@@ -298,6 +303,16 @@ export function InspectorPanel({ story, update, settings, hasKey, draft, playerR
               <span>Prefix hash</span><code>{prefixHash(built.body)}</code>
               <span>Size</span><span>≈ {estimateTokens(JSON.stringify(built.body)).toLocaleString()} tokens (estimate)</span>
               <span>Changed vs last sent</span><span>{prevBody ? firstDiff(prevBody, built.body) : 'nothing sent yet in this session'}</span>
+              {built.sceneSheets && (
+                <>
+                  <span>Sheets sent</span>
+                  <span>
+                    {built.sceneSheets.included.length ? `Full: ${built.sceneSheets.included.join(', ')}` : 'None'}
+                    {built.sceneSheets.shortened.length ? ` · Short: ${built.sceneSheets.shortened.join(', ')}` : ''}
+                    {built.sceneSheets.omitted.length ? ` · Omitted (budget): ${built.sceneSheets.omitted.join(', ')}` : ''}
+                  </span>
+                </>
+              )}
             </div>
             <Messages body={shown} />
             <details><summary>Full JSON body</summary><pre>{JSON.stringify(shown, null, 2)}</pre></details>

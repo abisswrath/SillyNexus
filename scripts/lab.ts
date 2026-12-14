@@ -173,14 +173,12 @@ async function postLog(call: Call, id: string, events: LabEvent[]): Promise<void
 }
 
 async function playTurn(env: LabEnv, cookie: string, call: Call, id: string, input: string | null): Promise<void> {
-  const { story, updatedAt, pendingRolls } = await load(call, id);
-  const consumeRolls = input !== null && mechanicsOn(story) && pendingRolls.length > 0;
+  const { story, updatedAt } = await load(call, id);
   const turnId = newId('t');
   const started = Date.now();
   await postLog(call, id, [turnStartEvent(turnId, input === null ? 'opening' : 'new', input)]);
   const settings = { ...DEFAULT_SETTINGS, ...(env.upstream ? { baseUrl: env.upstream, provider: undefined, reasoning: undefined } : {}) };
-  const res = await runTurn(story, settings, input, makeLabTransport(env, cookie, id, turnId), { baseUrl: settings.baseUrl, turnId,
-    playerRolls: consumeRolls ? pendingRolls : undefined });
+  const res = await runTurn(story, settings, input, makeLabTransport(env, cookie, id, turnId), { baseUrl: settings.baseUrl, turnId });
   const ledgerBefore = ledgerTotal(story.spend);
   if (!res.ok) {
     await postLog(call, id, [...roundEvents(turnId, res.requests), errorEvent(turnId, res.aborted ? 'Stopped.' : res.message, res.aborted ? undefined : res.detail)]);
@@ -199,7 +197,7 @@ async function playTurn(env: LabEnv, cookie: string, call: Call, id: string, inp
   // Only this turn's requests decide whether its cost is known; an earlier unknown request does not.
   const unknown = total.unknown - ledgerBefore.unknown;
   await postLog(call, id, roundEvents(turnId, res.requests));
-  await save(call, next, updatedAt, consumeRolls ? [] : undefined);
+  await save(call, next, updatedAt);
   await postLog(call, id, [commitEvent(res.turn, Date.now() - started, unknown ? null : spent)]);
   env.out(`cost: ${fmtTotal({ usd: spent, requests: res.requests.length, unknown })} (${((Date.now() - started) / 1000).toFixed(1)}s)`);
   env.out('');

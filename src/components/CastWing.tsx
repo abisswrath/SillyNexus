@@ -1,7 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { Character, Story } from '../core/types.ts';
 import { MAX_CAST, newCharacter } from '../core/factory.ts';
-import { mechanicsOn } from '../core/mechanics/index.ts';
+import { fold } from '../core/lines.ts';
+import { defaultStorySheets, syncCastRenameInSheets } from '../core/sheets.ts';
+import { newId } from '../core/ids.ts';
 import { mediaUrl, putImage } from '../core/media.ts';
 import { characterLibrary, newLibraryCharacter, type LibraryCharacter } from '../core/characterLibrary.ts';
 import { masterVault } from '../core/masterVault.ts';
@@ -24,20 +26,41 @@ function CoverEditor({ c, patch }: { c: Character; patch: (p: Partial<Character>
   );
 }
 
-export function CastWing({ story, update, onRemove, onSheet, onPresence }: { story: Story; update: Update; onRemove: (c: Character) => void;
-  onSheet?: (where: SheetDestination) => void; onPresence?: (id: string, present: boolean) => void }) {
+export function CastWing({ story, update, onRemove, onSheet }: { story: Story; update: Update; onRemove: (c: Character) => void;
+  onSheet?: (where: SheetDestination) => void }) {
   const master = useSyncExternalStore(masterVault.subscribe, masterVault.getSnapshot);
   const libSnap = useSyncExternalStore(characterLibrary.subscribe, characterLibrary.getSnapshot);
   const [libNotice, setLibNotice] = useState<string | null>(null);
   const [libBusy, setLibBusy] = useState(false);
+  const [includeSheetIds, setIncludeSheetIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (master.unlocked) void characterLibrary.ensureUnlocked(false);
   }, [master.unlocked]);
 
-  const patch = (id: string, p: Partial<Character>) => update((s) => ({ ...s, cast: s.cast.map((c) => (c.id === id ? { ...c, ...p } : c)) }));
-  const sheets = story.mechanics?.sheets ?? [];
-  const playerSheet = sheets.find((s) => s.kind === 'protagonist');
+  const patch = (id: string, p: Partial<Character>) => update((s) => {
+    const oldChar = s.cast.find((c) => c.id === id);
+    const nextCast = s.cast.map((c) => (c.id === id ? { ...c, ...p } : c));
+    // FIC-19: Renaming a cast member keeps the linked sheet's name in sync and saves the old name as an alias.
+    const nextSheets = p.name !== undefined && oldChar
+      ? syncCastRenameInSheets(s.sheets, id, oldChar.name, p.name)
+      : s.sheets;
+    return { ...s, cast: nextCast, ...(nextSheets ? { sheets: nextSheets } : {}) };
+  });
+
+  const sheetsOn = story.sheets?.settings.enabled === true;
+  const textSheets = story.sheets?.list ?? [];
+  const excludedSet = new Set((story.sheets?.excluded ?? []).map(fold));
+
+  const toggleExcluded = (c: Character, dontKeep: boolean) => {
+    update((s) => {
+      const st = s.sheets ?? defaultStorySheets(false);
+      const ex = dontKeep
+        ? [...new Set([...st.excluded, c.id, c.name])]
+        : st.excluded.filter((x) => fold(x) !== fold(c.id) && fold(x) !== fold(c.name));
+      return { ...s, sheets: { ...st, excluded: ex } };
+    });
+  };
 
   const linkFromLibrary = async (lc: LibraryCharacter) => {
     if (story.cast.length >= MAX_CAST) return;
@@ -65,6 +88,7 @@ export function CastWing({ story, update, onRemove, onSheet, onPresence }: { sto
       const notes = [lc.description, lc.notes].filter(Boolean).join('\n\n').slice(0, 6000);
       update((s) => {
         const hasPlayer = s.cast.some((x) => x.isPlayer);
+        const isHero = lc.isPersona && !hasPlayer;
         const char = newCharacter({
           name: lc.name,
           role: lc.role,
@@ -73,14 +97,36 @@ export function CastWing({ story, update, onRemove, onSheet, onPresence }: { sto
           notes,
           hue: lc.hue,
           portrait,
-          isPlayer: lc.isPersona && !hasPlayer,
+          isPlayer: isHero,
           present: true,
         });
+        // IMP-8: Copy library character's optional sheet as waiting (or active if protagonist).
+        let nextSheets = s.sheets;
+        if (lc.sheet !== undefined) {
+          const st = s.sheets ?? defaultStorySheets(false);
+          nextSheets = {
+            ...st,
+            list: [...st.list, {
+              id: newId('sh'),
+              name: char.name,
+              aliases: [],
+              castId: char.id,
+              ...(isHero ? { isProtagonist: true } : {}),
+              text: lc.sheet,
+              status: isHero ? 'active' : 'waiting',
+              send: 'auto',
+              aiUpdates: true,
+              origin: 'imported',
+              updatedAt: Date.now(),
+            }],
+          };
+        }
         return {
           ...s,
           cast: [...s.cast, char],
           foregrounds: [...s.foregrounds, ...addedFg],
           backgrounds: [...s.backgrounds, ...addedBg],
+          ...(nextSheets ? { sheets: nextSheets } : {}),
         };
       });
       setLibNotice(`Linked “${lc.name}” (+${addedFg.length} sprites, +${addedBg.length} backgrounds).`);
@@ -111,6 +157,7 @@ export function CastWing({ story, update, onRemove, onSheet, onPresence }: { sto
         const lid = await readBlob(fg.media);
         if (lid) foregrounds.push({ label: fg.label, media: lid });
       }
+      const linkedSheet = includeSheetIds[c.id] ? textSheets.find((sh) => sh.castId === c.id) : undefined;
       await characterLibrary.upsert(newLibraryCharacter({
         name: c.name || 'Unnamed character',
         role: c.role,
@@ -122,8 +169,9 @@ export function CastWing({ story, update, onRemove, onSheet, onPresence }: { sto
         hue: c.hue,
         cover,
         foregrounds,
+        ...(linkedSheet ? { sheet: linkedSheet.text } : {}),
       }));
-      setLibNotice(`Saved “${c.name}” (+${foregrounds.length} sprites) to Character Library.`);
+      setLibNotice(`Saved “${c.name}” (+${foregrounds.length} sprites${linkedSheet ? ', with sheet' : ''}) to Character Library.`);
     } catch {
       setLibNotice('Could not save character to Character Library.');
     } finally {
@@ -156,8 +204,8 @@ export function CastWing({ story, update, onRemove, onSheet, onPresence }: { sto
         </details>
       )}
       {story.cast.map((c) => {
-        const sheet = sheets.find((s) => s.castId === c.id);
-        const lockRole = !!playerSheet?.castId || !!sheet;
+        const sheet = textSheets.find((s) => s.castId === c.id);
+        const isExcluded = excludedSet.has(fold(c.id)) || excludedSet.has(fold(c.name));
         return (
         <details key={c.id} className="sheet">
           <summary>
@@ -165,19 +213,22 @@ export function CastWing({ story, update, onRemove, onSheet, onPresence }: { sto
             <span className="swatch" style={{ background: `hsl(${c.hue} 75% 60%)` }} aria-hidden="true" />
             <span className="cast-name">{c.name || 'Unnamed'}</span>
             {c.isPlayer && <span className="tag you">you</span>}
-            {onSheet && mechanicsOn(story) && sheet && <button type="button" className="ghost mech-badge" aria-label={`Open linked sheet: ${sheet.name}`} onClick={(e) => {
+            {onSheet && sheetsOn && sheet && <button type="button" className="ghost mech-badge" aria-label={`Open linked sheet: ${sheet.name}`} onClick={(e) => {
               e.preventDefault(); e.stopPropagation(); onSheet({ sheetId: sheet.id });
             }}>Sheet ›</button>}
           </summary>
           <div className="stack">
             <div className="row tight">
               <label className="check">
-                <input type="checkbox" checked={c.isPlayer} disabled={lockRole} onChange={(e) => update((s) => ({ ...s, cast: s.cast.map((x) => ({ ...x, isPlayer: x.id === c.id ? e.target.checked : e.target.checked ? false : x.isPlayer })) }))} /> Protagonist (you)
+                <input type="checkbox" checked={c.isPlayer} onChange={(e) => update((s) => ({ ...s, cast: s.cast.map((x) => ({ ...x, isPlayer: x.id === c.id ? e.target.checked : e.target.checked ? false : x.isPlayer })) }))} /> Protagonist (you)
               </label>
             </div>
-            {lockRole && <p className="hint">Change or unlink the associated sheet before changing the protagonist.</p>}
-            {mechanicsOn(story) && onPresence && !c.isPlayer && <label className="check"><input type="checkbox" checked={!!c.present} onChange={(e) => onPresence(c.id, e.target.checked)} /> Present in scene</label>}
-            {mechanicsOn(story) && onSheet && !sheet && <button type="button" className="ghost small-btn" onClick={() => onSheet({ castId: c.id })}>Create linked sheet</button>}
+            {sheetsOn && !c.isPlayer && (
+              <label className="check">
+                <input type="checkbox" checked={isExcluded} onChange={(e) => toggleExcluded(c, e.target.checked)} /> Don't keep a sheet for this character
+              </label>
+            )}
+            {sheetsOn && onSheet && !sheet && !isExcluded && <button type="button" className="ghost small-btn" onClick={() => onSheet({ castId: c.id })}>Create sheet</button>}
             <label className="field"><span className="label">Name</span><input value={c.name} maxLength={120} onChange={(e) => patch(c.id, { name: e.target.value })} /></label>
             <label className="field"><span className="label">Role</span><input value={c.role} maxLength={200} onChange={(e) => patch(c.id, { role: e.target.value })} /></label>
             <label className="field"><span className="label">Appearance</span><textarea rows={2} value={c.appearance} onChange={(e) => patch(c.id, { appearance: e.target.value })} /></label>
@@ -186,12 +237,22 @@ export function CastWing({ story, update, onRemove, onSheet, onPresence }: { sto
             <label className="field"><span className="label">Hue</span><input type="range" min={0} max={359} value={c.hue} onChange={(e) => patch(c.id, { hue: Number(e.target.value) })} /></label>
             {!c.isPlayer && <CoverEditor c={c} patch={(p) => patch(c.id, p)} />}
             {master.unlocked && (
-              <button type="button" className="ghost small-btn" disabled={libBusy} onClick={() => void saveToLibrary(c)}>
-                Save to Character Library
-              </button>
+              <div className="stack tight">
+                {sheet && (
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={!!includeSheetIds[c.id]}
+                      onChange={(e) => setIncludeSheetIds((prev) => ({ ...prev, [c.id]: e.target.checked }))}
+                    /> Include the current sheet
+                  </label>
+                )}
+                <button type="button" className="ghost small-btn" disabled={libBusy} onClick={() => void saveToLibrary(c)}>
+                  Save to Character Library
+                </button>
+              </div>
             )}
-            <button type="button" className="ghost danger" disabled={!!sheet} onClick={() => onRemove(c)}>Remove {c.name || 'character'}</button>
-            {sheet && <p className="hint">To remove this cast profile, first unlink or delete its sheet.</p>}
+            <button type="button" className="ghost danger" onClick={() => onRemove(c)}>Remove {c.name || 'character'}</button>
           </div>
         </details>
       ); })}

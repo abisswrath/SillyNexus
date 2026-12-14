@@ -73,7 +73,7 @@ function describe(e: ErrorObject): string {
     case 'maximum':
       return `${at}: must be ${e.keyword === 'minimum' ? '>=' : '<='} ${String(p.limit)}`;
     case 'pattern':
-      return `${at}: must not be blank`;
+      return p.pattern === '\\S' ? `${at}: must not be blank` : `${at}: does not match the expected format`;
     case 'uniqueItems':
       return `${at}: must not contain duplicates`;
     case 'propertyNames':
@@ -115,12 +115,16 @@ const PROMPT_VARS: Record<string, string[]> = {
   summary: ['turns', 'fromTurn', 'toTurn', 'maxWords', 'previousChapter'],
   summaryHigh: ['turns', 'fromTurn', 'toTurn', 'maxWords', 'previousChapter'],
   summaryDetailed: ['turns', 'fromTurn', 'toTurn', 'maxWords', 'previousChapter'],
+  summaryArc: ['chapters', 'maxWords'],
+  summaryGuidance: ['guidance'],
   retry: ['guidance'],
-  mechanics: ['rules'],
-  mechanicsTools: ['dice'],
-  mechanicsState: ['sheets', 'others', 'journal'],
-  mechanicsRolls: ['rolls'],
-  mechanicsRecord: ['applied', 'rejected'],
+  notesTurn: ['notes'],
+  menus: ['templates'],
+  sheetsTurn: ['sheets'],
+  panelNarrated: ['name', 'changes'],
+  panelSettled: ['name', 'changes'],
+  sheetUpdate: ['sections', 'name', 'maxNew'],
+  sheetUpdateTurn: ['passage'],
 };
 const MEDIA_VARS: Record<string, string[]> = {
   prompt: ['foregroundOptions', 'backgroundOptions'],
@@ -241,7 +245,7 @@ function stripRetired(data: Record<string, unknown>): { warning: string | null; 
   if (isRecord(story.prompts)) {
     for (const key of ['rpg', 'functionsFirst', 'finalRound']) if (key in story.prompts) saved.prompts[key] = story.prompts[key];
   }
-  if (Array.isArray(story.cast)) story.cast.forEach((c, i) => { if (isRecord(c) && 'sheet' in c) saved.sheets.set(i, c.sheet); });
+  if (Array.isArray(story.cast)) story.cast.forEach((c, i) => { if (isRecord(c) && 'sheet' in c && typeof c.sheet !== 'string') saved.sheets.set(i, c.sheet); });
   const gone: string[] = [];
   // Authored templates carry no mechanics (SN-030). Saves keep such records inert; see parseSave/parseLegacy.
   for (const key of ['rpg', 'tools']) {
@@ -253,7 +257,7 @@ function stripRetired(data: Record<string, unknown>): { warning: string | null; 
   if (Array.isArray(story.cast)) {
     let sheets = false;
     story.cast = story.cast.map((c) => {
-      if (!isRecord(c) || !('sheet' in c)) return c;
+      if (!isRecord(c) || !('sheet' in c) || typeof c.sheet === 'string') return c;
       sheets = true;
       const { sheet: _s, ...rest } = c;
       return rest;
@@ -419,8 +423,8 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
   const play = isRecord(story.play) ? story.play : {};
   const media = isRecord(play.media) ? play.media : {};
   if (endpoint && media.model === undefined) raw.play = { ...play, media: { ...media, model: initialPickerModel(endpoint) } };
-  // An imported story is a new one: it starts with the narrator's notes, like those created here.
-  raw.play = { notes: true, ...(raw.play as Record<string, unknown> | undefined ?? play) };
+  // An imported story is a new one: it starts with the narrator's notes and game-style menus, like those created here.
+  raw.play = { notes: true, menus: { enabled: true }, ...(raw.play as Record<string, unknown> | undefined ?? play) };
   // Play-style fields the package leaves out follow the player's own default style.
   if (style) raw.play = { ...Object.fromEntries(Object.entries(style).filter(([k]) => play[k] === undefined)), ...(raw.play as Record<string, unknown> | undefined ?? play) };
   delete raw.opening;
@@ -438,12 +442,22 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
     ...(typeof f.character === 'string' ? { character: sameName(castNames, f.character) ?? f.character } : {}),
   }));
   const castIds = new Map<string, string>();
+  const textSheets: Array<{ castId: string; name: string; isPlayer: boolean; present: boolean; text: string }> = [];
   if (Array.isArray(story.cast)) {
     raw.cast = (story.cast as Record<string, unknown>[]).map((c, i) => {
-      const { cover, coverPrompt: _p, ...rest } = c;
+      const { cover, coverPrompt: _p, sheet: rawSheet, ...rest } = c;
       // parseStory remints these temporary ids along with the references in openings[].present.
       const id = `cast_${i}`;
       castIds.set(keyOf(String(c.name)), id);
+      if (typeof rawSheet === 'string' && rawSheet.trim()) {
+        textSheets.push({
+          castId: id,
+          name: String(c.name).trim(),
+          isPlayer: c.isPlayer === true,
+          present: c.present !== false,
+          text: rawSheet.trim().slice(0, 8000),
+        });
+      }
       return { ...rest, id, portrait: ref(cover) };
     });
   }
@@ -454,8 +468,52 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
   if (Object.keys(saved.prompts).length) raw.prompts = { ...(isRecord(raw.prompts) ? raw.prompts : {}), ...saved.prompts };
   if (saved.sheets.size && Array.isArray(raw.cast)) raw.cast = raw.cast.map((c, i) => (saved.sheets.has(i) && isRecord(c) ? { ...c, sheet: saved.sheets.get(i) } : c));
 
-  const parsed = parseStory(raw, 2);
+  // IMP-1..4: Convert authored play.sheets + cast[].sheet strings into TextSheets and default auto memory for new imports.
+  const playSheets = isRecord(play.sheets) ? play.sheets : null;
+  if (textSheets.length > 0 || playSheets) {
+    raw.sheets = {
+      settings: {
+        enabled: playSheets?.enabled === true || (playSheets?.enabled !== false && textSheets.length > 0),
+        updates: playSheets?.updates ?? 'every',
+        every: playSheets?.every ?? 3,
+        model: initialPickerModel(endpoint),
+        maxTokens: '4096',
+        others: playSheets?.others !== false,
+        narrate: playSheets?.narrate !== false,
+      },
+      list: textSheets.map((ts, idx) => ({
+        id: `sh_${idx}`,
+        name: ts.name,
+        aliases: [],
+        castId: ts.castId,
+        ...(ts.isPlayer ? { isProtagonist: true } : {}),
+        text: ts.text,
+        status: ts.isPlayer || ts.present ? 'active' : 'waiting',
+        send: 'auto',
+        aiUpdates: true,
+        origin: 'imported',
+        updatedAt: Date.now(),
+      })),
+      excluded: [],
+      readToTurn: 0,
+      history: [],
+      pendingActions: [],
+      manualFixes: [],
+    };
+  }
+  const authoredMemory = isRecord(story.memory) ? story.memory : {};
+  raw.memory = { auto: true, suggestCodex: true, ...authoredMemory };
+
+  const parsed = parseStory(raw, 3);
   if (!parsed) return { ok: false, reason: 'The story could not be built.', errors: ['story: malformed'] };
+  // Remap temporary cast_N sheet links to parsed cast IDs.
+  if (parsed.sheets?.list.length) {
+    const idByName = new Map(parsed.cast.map((c) => [keyOf(c.name), c.id]));
+    parsed.sheets = {
+      ...parsed.sheets,
+      list: parsed.sheets.list.map((sh) => ({ ...sh, castId: idByName.get(keyOf(sh.name)) ?? sh.castId })),
+    };
+  }
   // Authored function settings are kept only as inert legacy data (see parseStory); nothing executes them.
   return { ok: true, stories: [parsed], media: [], warnings: [...(converted?.warnings ?? []), ...(retired ? [retired] : []), ...sem.warnings] };
 }

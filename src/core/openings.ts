@@ -1,4 +1,5 @@
 import { authoredOpening, clone, takeSnapshot } from './factory.ts';
+import { wakeWaitingSheets } from './sheets.ts';
 import type { AuthoredOpening, Story, Swipe, Turn } from './types.ts';
 
 export function hasOpeningChoice(story: Story): story is Story & { openings: AuthoredOpening[] } {
@@ -13,12 +14,20 @@ export function openingTurn(story: Story, openingId: string, at = Date.now()): {
   if (index < 0) return 'That opening is no longer available. Choose another opening.';
 
   const snapshot = takeSnapshot(story);
+  const allNames = [...new Set([...story.cast.map((c) => c.name), ...(story.sheets?.list.map((s) => s.name) ?? [])])];
   const swipes = story.openings.map((o) => {
     const after = clone(snapshot);
     if (o.scene) after.scene = clone(o.scene);
-    if (o.present) {
-      const present = new Set(o.present);
+    const present = o.present ? new Set(o.present) : null;
+    if (present) {
       for (const c of after.cast) c.present = present.has(c.id);
+    }
+    if (after.sheets) {
+      // FIC-16 & IMP-5: characters marked present or named in the opening wake immediately.
+      const woken = wakeWaitingSheets(after.sheets, allNames, o.narration).sheets.map((s) =>
+        s.status === 'waiting' && present && s.castId && present.has(s.castId) ? { ...s, status: 'active' as const } : s,
+      );
+      after.sheets = woken;
     }
     return {
       narration: o.narration, source: 'author', openingId: o.id, createdAt: at,
@@ -28,7 +37,14 @@ export function openingTurn(story: Story, openingId: string, at = Date.now()): {
   const chosen = swipes[index]!;
   const turn: Turn = { ...authoredOpening(chosen.narration, at), reasoning: null, snapshot, swipes, swipeIndex: index };
   return {
-    story: { ...story, cast: clone(chosen.after.cast), scene: clone(chosen.after.scene), turns: [turn], updatedAt: at },
+    story: {
+      ...story,
+      cast: clone(chosen.after.cast),
+      scene: clone(chosen.after.scene),
+      ...(story.sheets && chosen.after.sheets ? { sheets: { ...story.sheets, list: clone(chosen.after.sheets) } } : {}),
+      turns: [turn],
+      updatedAt: at,
+    },
     turn,
   };
 }

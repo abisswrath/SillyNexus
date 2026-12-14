@@ -1,6 +1,8 @@
 import { createServer as createHttp } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { existsSync, createReadStream, statSync } from 'node:fs';
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { isOpenRouter, localKeyApplies, validateEndpoint } from '../src/core/endpoint.ts';
 import {
@@ -12,7 +14,6 @@ import {
   fetchSiteOk,
   hostMatches,
   isDirectLocal,
-  isLoopback,
   originMatches,
   readCookie,
   sessionCookie,
@@ -399,8 +400,8 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
   return isPrivateIp(h);
 }
 
-function remoteEndpointBlocked(req: IncomingMessage, targetUrl: string, opts: AppOptions): boolean {
-  if (isLoopback(clientIp(req))) return false;
+async function remoteEndpointBlocked(req: IncomingMessage, targetUrl: string, opts: AppOptions): Promise<boolean> {
+  if (isDirectLocal(req)) return false;
   if (customKeyApplies(targetUrl, opts)) return false;
   try {
     const u = new URL(targetUrl);
@@ -408,7 +409,17 @@ function remoteEndpointBlocked(req: IncomingMessage, targetUrl: string, opts: Ap
       const saved = validateEndpoint(opts.customBaseUrl);
       if (saved.ok && saved.url === targetUrl) return false;
     }
-    return isPrivateOrLoopbackHost(u.hostname);
+    const host = u.hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (isPrivateOrLoopbackHost(host)) return true;
+    if (!isIP(host)) {
+      try {
+        const addrs = await lookup(host, { all: true });
+        if (addrs.some((a) => isPrivateIp(a.address))) return true;
+      } catch {
+        /* unresolvable hostnames fall through to normal upstream_unreachable */
+      }
+    }
+    return false;
   } catch {
     return true;
   }
@@ -517,7 +528,7 @@ async function modelsRoute(req: IncomingMessage, res: ServerResponse, opts: AppO
   res.on('close', () => { if (!res.writableEnded) ac.abort(); });
   if (typeof value.apiKey === 'string' && isPassphrase(opts, value.apiKey)) return fail(res, 400, 'invalid_key', PASSPHRASE_AS_KEY);
   const checkEp = validateEndpoint(value.baseUrl);
-  if (checkEp.ok && remoteEndpointBlocked(req, checkEp.url, opts)) {
+  if (checkEp.ok && await remoteEndpointBlocked(req, checkEp.url, opts)) {
     return fail(res, 403, 'forbidden', 'Private or local network endpoints cannot be queried from another device unless saved on this computer.');
   }
   const result = await loadModelCatalog(value.baseUrl, typeof value.apiKey === 'string' ? value.apiKey : '', {
@@ -587,7 +598,7 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
   }
   const ep = typeof parsed.baseUrl === 'string' ? validateEndpoint(parsed.baseUrl) : { ok: false as const, reason: 'baseUrl is required.' };
   if (!ep.ok) return fail(res, 400, 'invalid_endpoint', ep.reason);
-  if (remoteEndpointBlocked(req, ep.url, opts)) {
+  if (await remoteEndpointBlocked(req, ep.url, opts)) {
     return fail(res, 403, 'forbidden', 'Private or local network endpoints cannot be called from another device unless saved on this computer.');
   }
   const typed = typeof parsed.apiKey === 'string' ? parsed.apiKey : '';
@@ -1037,6 +1048,7 @@ export function createApp(opts: AppOptions = {}): Server {
         const path = (req.url ?? '/').split('?')[0] ?? '/';
         if (path === '/api/health' && req.method === 'GET') {
           const authed = !opts.passphrase || sessions.verify(readCookie(req, SESSION_COOKIE));
+          if (opts.passphrase && !authed) return send(res, 200, { ok: true, auth, session: false });
           return send(res, 200, { ok: true, version: opts.version ?? null, updates: !!opts.updater, serverKey: !!opts.serverApiKey, openRouterKey: !!opts.openRouterApiKey, customKeyUrl: opts.customApiKey && opts.customBaseUrl ? opts.customBaseUrl : null, openRouterManagementKey: !!opts.openRouterManagementKey, remote: !!opts.remote, auth, ...(opts.passphrase ? { session: authed } : {}) });
         }
         if (path === '/api/login') {

@@ -14,7 +14,7 @@ export interface ImageGenKit {
   readBody(req: IncomingMessage, max: number): Promise<string | null>;
   resolveKey(url: string, typedKey: string): string;
   isPassphrase(k: string): boolean;
-  remoteBlocked(req: IncomingMessage, url: string): boolean;
+  remoteBlocked(req: IncomingMessage, url: string): boolean | Promise<boolean>;
   timeoutMs?: number;
 }
 
@@ -60,7 +60,7 @@ export async function imageGenRoute(req: IncomingMessage, res: ServerResponse, k
 
   const ep = typeof parsed.baseUrl === 'string' ? validateEndpoint(parsed.baseUrl) : { ok: false as const, reason: 'baseUrl is required.' };
   if (!ep.ok) return kit.fail(res, 400, 'invalid_endpoint', ep.reason);
-  if (kit.remoteBlocked(req, ep.url)) {
+  if (await kit.remoteBlocked(req, ep.url)) {
     return kit.fail(res, 403, 'forbidden', 'Private or local network endpoints cannot be called from another device unless saved on this computer.');
   }
   const typed = typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';

@@ -86,7 +86,7 @@ describe('Docker deployment configuration & persistence', () => {
 
     const first = await startServer(work, sharedEnv);
     const h1 = await (await fetch(`${first.origin}/api/health`)).json() as Record<string, unknown>;
-    expect(h1).toMatchObject({ ok: true, version: '0.10.0', auth: 'required', serverKey: false, updates: false });
+    expect(h1).toEqual({ ok: true, auth: 'required', session: false });
 
     const login1 = await fetch(`${first.origin}/api/login`, {
       method: 'POST',
@@ -95,6 +95,9 @@ describe('Docker deployment configuration & persistence', () => {
     });
     expect(login1.status).toBe(200);
     const cookie1 = (login1.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+
+    const h1Authed = await (await fetch(`${first.origin}/api/health`, { headers: { origin: first.origin, cookie: cookie1 } })).json() as Record<string, unknown>;
+    expect(h1Authed).toMatchObject({ ok: true, version: '0.10.0', auth: 'required', session: true, serverKey: false, updates: false });
 
     const putKey = await fetch(`${first.origin}/api/server-key`, {
       method: 'PUT',
@@ -118,7 +121,7 @@ describe('Docker deployment configuration & persistence', () => {
     // Recreate server pointing at the same persistent volume folder.
     const second = await startServer(work, sharedEnv);
     const h2 = await (await fetch(`${second.origin}/api/health`)).json() as Record<string, unknown>;
-    expect(h2).toMatchObject({ ok: true, serverKey: true });
+    expect(h2).toEqual({ ok: true, auth: 'required', session: false });
 
     const login2 = await fetch(`${second.origin}/api/login`, {
       method: 'POST',
@@ -127,6 +130,9 @@ describe('Docker deployment configuration & persistence', () => {
     });
     expect(login2.status).toBe(200);
     const cookie2 = (login2.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+
+    const h2Authed = await (await fetch(`${second.origin}/api/health`, { headers: { origin: second.origin, cookie: cookie2 } })).json() as Record<string, unknown>;
+    expect(h2Authed).toMatchObject({ ok: true, session: true, serverKey: true });
 
     const list = await (await fetch(`${second.origin}/api/plain-stories`, { headers: { origin: second.origin, cookie: cookie2 } })).json() as {
       ok: boolean;

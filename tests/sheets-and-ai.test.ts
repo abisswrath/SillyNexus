@@ -1,0 +1,324 @@
+import { describe, expect, it } from 'vitest';
+import {
+  applySheetOps,
+  applySheetUpdate,
+  defaultStorySheets,
+  mergeManualEdits,
+  migrateLegacyMechanics,
+  parseSheet,
+  readSheetUpdate,
+  selectSceneSheets,
+  undoSheetChange,
+  wakeWaitingSheets,
+} from '../src/core/sheets.ts';
+import { buildSheetUpdateRequest, executeSheetUpdate, planPendingSheets, shouldAutoRunSheetAi } from '../src/core/sheetAi.ts';
+import { DEFAULT_SETTINGS } from '../src/core/defaults.ts';
+import { buildRequest, prefixHash } from '../src/core/prompts.ts';
+import { runTurn, undoLast, type Transport } from '../src/core/runTurn.ts';
+import { deleteMessage, retryLast, selectSwipe } from '../src/core/actions.ts';
+import { parseSave, serializeSave } from '../src/core/storage.ts';
+import { createSheet, defaultMechanics } from '../src/core/mechanics/index.ts';
+import type { GenerateOk, TextSheet } from '../src/core/types.ts';
+import { createSampleStory } from './fixtures.ts';
+
+const settings = { ...DEFAULT_SETTINGS, model: 'synthetic/narrator', provider: undefined, reasoning: undefined };
+
+const okReply = (content: string, model = settings.model): GenerateOk => ({
+  ok: true,
+  content,
+  model,
+  finishReason: 'stop',
+  usage: { prompt_tokens: 120, completion_tokens: 40, total_tokens: 160, cost: 0.0002 },
+  providerExtras: {},
+  requestId: null,
+  request: { url: 'mock:', body: '' },
+});
+
+function makeHeroSheet(text: string): TextSheet {
+  return {
+    id: 'sh_hero',
+    name: 'Kael',
+    aliases: ['The Wanderer'],
+    castId: null,
+    isProtagonist: true,
+    text,
+    status: 'active',
+    send: 'auto',
+    aiUpdates: true,
+    origin: 'user',
+    updatedAt: 1,
+  };
+}
+
+describe('Entrega 2 — Text sheet parsing and Table 7.4 operations', () => {
+  it('applies set, arrow syntax, + quantity/currency math, - partial/full removal, and ! lock protection', () => {
+    const base = [
+      'Vitals:',
+      'HP: 20/20',
+      '!Sanity: 10/10',
+      '',
+      'Money:',
+      'Gold: 30',
+      '',
+      'Inventory:',
+      '- Health potion (x3)',
+      '- Torch (x3)',
+      '- Rusty key',
+      '',
+      '!Secrets:',
+      'True name: Aerin',
+    ].join('\n');
+
+    const res = applySheetOps(base, [
+      { op: 'set', section: 'Vitals', line: 'HP: 20/20 -> 14/20' },
+      { op: 'set', section: 'Vitals', line: 'Sanity: 4/10' }, // locked line!
+      { op: 'add', section: 'Money', line: 'Gold: 12' }, // currency sum -> 42
+      { op: 'add', section: 'Inventory', line: '2x Health potion' }, // qty sum -> x5
+      { op: 'remove', section: 'Inventory', line: '1x Torch' }, // partial -> x2
+      { op: 'remove', section: 'Inventory', line: 'Rusty key' }, // full removal
+      { op: 'set', section: 'Secrets', line: 'True name: Nobody' }, // locked section!
+    ]);
+
+    expect(res.text).toContain('HP: 14/20');
+    expect(res.text).toContain('!Sanity: 10/10');
+    expect(res.text).toContain('Gold: 42');
+    expect(res.text).toContain('Health potion (x5)');
+    expect(res.text).toContain('Torch (x2)');
+    expect(res.text).not.toContain('Rusty key');
+    expect(res.text).toContain('True name: Aerin');
+
+    expect(res.log.some((l) => l.result === 'locked' && l.before?.includes('Sanity'))).toBe(true);
+    expect(res.log.some((l) => l.result === 'locked' && l.section === 'Secrets')).toBe(true);
+  });
+
+  it('creates new sheets respecting maxNew and excluded opt-outs, and flags >50% deletion for review (ACT-26)', () => {
+    const hero = makeHeroSheet('Vitals:\nHP: 20/20\nMP: 10/10\n\nInventory:\n- Rope\n- Dagger\n- Map\n- Lantern');
+    const created = applySheetUpdate(
+      [
+        '### Mira (new)',
+        'Vitals:',
+        'HP: 12/12',
+        '',
+        '### Ghost (new)',
+        'Vitals:',
+        'HP: 5/5',
+        '',
+        '### Extra (new)',
+        'Vitals:',
+        'HP: 8/8',
+      ].join('\n'),
+      [hero],
+      { maxNew: 1, excluded: ['Ghost'] },
+    );
+    expect(created.status).toBe('updated');
+    expect(created.sheets.some((s) => s.name === 'Mira')).toBe(true);
+    expect(created.sheets.some((s) => s.name === 'Ghost')).toBe(false);
+    expect(created.sheets.some((s) => s.name === 'Extra')).toBe(false);
+
+    // Mass-delete review guard (removing > 50% of lines in one update)
+    const wipe = applySheetUpdate(
+      [
+        '### Kael',
+        'Inventory:',
+        '- Rope',
+        '- Dagger',
+        '- Map',
+        '- Lantern',
+      ].join('\n'),
+      [hero],
+      { maxNew: 2 },
+    );
+    expect(wipe.status).toBe('review');
+    // Unapplied sheets stay intact until user confirms
+    expect(wipe.sheets[0]!.text).toBe(hero.text);
+    expect(wipe.proposed[0]!.text).not.toContain('Lantern');
+  });
+
+  it('merges concurrent manual edits without losing Sheet AI updates (ACT-27)', () => {
+    const started = [makeHeroSheet('Vitals:\nHP: 20/20\n\nMoney:\nGold: 10\n\nNotes:\nTired')];
+    const currentByUser = [makeHeroSheet('Vitals:\nHP: 20/20\n\nMoney:\nGold: 10\n\nNotes:\nFound a secret note')];
+    const aiProposed = [makeHeroSheet('Vitals:\nHP: 15/20\n\nMoney:\nGold: 25\n\nNotes:\nTired')];
+    const merged = mergeManualEdits(started, currentByUser, aiProposed);
+    expect(merged[0]!.text).toContain('HP: 15/20');
+    expect(merged[0]!.text).toContain('Gold: 25');
+    expect(merged[0]!.text).toContain('Found a secret note');
+  });
+
+  it('supports per-line Undo of added, changed, removed and created sheet log entries', () => {
+    const hero = makeHeroSheet('Vitals:\nHP: 20/20\n\nInventory:\n- Rope');
+    const applied = applySheetUpdate('### Kael\nVitals:\nHP: 12/20\nInventory:\n+ Torch\n- Rope', [hero], { maxNew: 2 });
+    expect(applied.status).toBe('updated');
+    const hpLog = applied.changes.find((c) => c.result === 'changed' && c.after?.includes('12/20'))!;
+    const addLog = applied.changes.find((c) => c.result === 'added' && c.after?.includes('Torch'))!;
+    const remLog = applied.changes.find((c) => c.result === 'removed' && c.before?.includes('Rope'))!;
+
+    let curSheets = applied.sheets;
+    let curHist = applied.changes;
+    for (const entry of [remLog, addLog, hpLog]) {
+      const r = undoSheetChange(curSheets, curHist, entry.id);
+      expect(r.ok).toBe(true);
+      if (r.ok) { curSheets = r.sheets; curHist = r.history; }
+    }
+    expect(curSheets[0]!.text).toContain('HP: 20/20');
+    expect(curSheets[0]!.text).toContain('Rope');
+    expect(curSheets[0]!.text).not.toContain('Torch');
+  });
+
+  it('wakes waiting sheets on mention (FIC-16) and enforces the 6,000-char non-protagonist scene budget (FIC-26..27)', () => {
+    const waiting: TextSheet = {
+      id: 'sh_w', name: 'Captain Odalys', aliases: ['Odalys'], castId: null,
+      text: 'Vitals:\nHP: 30/30', status: 'waiting', send: 'auto', aiUpdates: true, origin: 'imported', updatedAt: 1,
+    };
+    const woke = wakeWaitingSheets([waiting], ['Captain Odalys'], 'Odalys steps out of the fog.');
+    expect(woke.woken).toEqual(['sh_w']);
+    expect(woke.sheets[0]!.status).toBe('active');
+
+    const story = createSampleStory(false);
+    const hugeNote = 'Long backstory detail. '.repeat(170); // ~3,910 chars -> 1st fits in 6k, 2nd overflows -> (short)
+    story.sheets = {
+      ...defaultStorySheets(true),
+      list: [
+        makeHeroSheet('Vitals:\nHP: 20/20'),
+        {
+          id: 'sh_1', name: 'Lyra', aliases: [], castId: null,
+          text: `Vitals:\nHP: 18/18\n\nConditions:\n- Focused\n\nNotes:\n${hugeNote}`,
+          status: 'active', send: 'always', aiUpdates: true, origin: 'user', updatedAt: 1,
+        },
+        {
+          id: 'sh_2', name: 'Bram', aliases: [], castId: null,
+          text: `Vitals:\nHP: 25/25\n\nConditions:\n- Bruised\n\nNotes:\n${hugeNote}`,
+          status: 'active', send: 'always', aiUpdates: true, origin: 'user', updatedAt: 1,
+        },
+      ],
+    };
+    const sel = selectSceneSheets(story, 'We talk with Lyra and Bram.');
+    expect(sel.included).toContain('Kael');
+    expect(sel.included).toContain('Lyra');
+    // Second huge non-protagonist overflows 6,000-char budget -> shortened to Vitals + Conditions
+    expect(sel.shortened).toContain('Bram');
+    expect(sel.text).toContain('Bram (short)');
+    expect(sel.text).toContain('HP: 25/25');
+    expect(sel.text).toContain('Bruised');
+    expect(sel.text).not.toContain('Bram (short)\nVitals:\nHP: 25/25\n\nConditions:\n- Bruised\n\nNotes:');
+  });
+
+  it('migrates legacy Mechanics deterministically and idempotently while keeping story.mechanics inert (RET-8..16)', () => {
+    const story = createSampleStory(false);
+    const m = defaultMechanics();
+    Object.assign(m.settings, { enabled: true, functions: true, currency: 'Marks', rules: 'Lamp oil costs 5 Marks.' });
+    const withHero = createSheet(m, {
+      name: story.cast[0]!.name,
+      kind: 'protagonist',
+      stats: [{ name: 'HP', value: 18, max: 20 }, { name: 'Marks', value: 12 }],
+      items: [{ name: 'Lantern', qty: 1, equipped: true }, { name: 'Oil flask', qty: 2 }],
+      abilities: [{ name: 'Sounding Light', text: 'Reveals echoes (2 Mana)' }],
+      conditions: [{ name: 'Wet' }],
+    }, story.cast);
+    if (typeof withHero === 'string') throw new Error(withHero);
+    withHero.journal = { situation: 'Harbor fog', objectives: ['Find the watchman'], quests: [{ id: 'q1', title: 'Ring the bell', status: 'active', progress: 'At the pier' }], rev: 1 };
+    story.mechanics = withHero;
+
+    const first = migrateLegacyMechanics(story);
+    expect(first.sheets?.settings.enabled).toBe(true);
+    expect(first.sheets?.list).toHaveLength(1);
+    const text = first.sheets!.list[0]!.text;
+    expect(text).toContain('HP 18/20');
+    expect(text).toContain('Marks 12');
+    expect(text).toContain('Lantern');
+    expect(text).toContain('Oil flask x2');
+    expect(text).toContain('Sounding Light');
+    expect(text).toContain('Wet');
+    expect(text).toContain('Ring the bell');
+    expect(first.codex.some((c) => c.title === 'Campaign rules' && c.pinned)).toBe(true);
+    expect(first.mechanics).toBeTruthy(); // RET-13: kept inertly
+
+    // Idempotent second call returns identical reference
+    const second = migrateLegacyMechanics(first);
+    expect(second).toBe(first);
+  });
+
+  it('Anexo A E2E: 5-turn mock flow keeps narration tool-free, prefix 100% cache-stable, updates sheets in background, and survives Retry/Swipe/Delete/Save v3', async () => {
+    let story = createSampleStory(false);
+    story.sheets = {
+      ...defaultStorySheets(true),
+      settings: { ...defaultStorySheets(true).settings, model: 'cheap/sheet-ai' },
+      list: [makeHeroSheet('Vitals:\nHP: 20/20\n\nMoney:\nGold: 10\n\nInventory:\n- Dagger')],
+    };
+
+    const hashes: string[] = [];
+    const sheetDiffs = [
+      '### Kael\nVitals:\nHP: 17/20\nInventory:\n+ Brass key',
+      'No changes.',
+      '### Kael\nMoney:\n+ Gold: 5\n\n### Mira (new)\nVitals:\nHP: 14/14',
+      '### Kael\nVitals:\nHP: 20/20\nInventory:\n- Brass key',
+      '### Mira\nConditions:\n+ Grateful',
+    ];
+
+    for (let i = 0; i < 5; i++) {
+      const built = buildRequest(story, settings, `Action ${i + 1} with Mira`);
+      if (!built.ok) throw new Error(built.reason);
+      expect((built.body as unknown as Record<string, unknown>).tools).toBeUndefined();
+      hashes.push(prefixHash(built.body));
+
+      const narrTransport: Transport = async () => okReply(`Narration beat ${i + 1}. Mira nods.`);
+      const r = await runTurn(story, settings, `Action ${i + 1} with Mira`, narrTransport);
+      if (!r.ok) throw new Error(r.aborted ? 'aborted' : r.message);
+      story = r.story;
+
+      expect(shouldAutoRunSheetAi(story)).toBe(true);
+      const plan = planPendingSheets(story);
+      expect(plan.waitingTurns).toBe(1);
+
+      const sheetReq = buildSheetUpdateRequest(story, plan.fromTurn, plan.toTurn, 'https://api.example/v1', true, settings.model);
+      expect(sheetReq.ok).toBe(true);
+      if (sheetReq.ok) expect(sheetReq.body.model).toBe('cheap/sheet-ai');
+
+      const out = await executeSheetUpdate(story, plan.fromTurn, plan.toTurn, 'https://api.example/v1', {
+        includeUsage: true,
+        generate: async () => okReply(sheetDiffs[i]!, 'cheap/sheet-ai'),
+      });
+      expect(out.record.status === 'updated' || out.record.status === 'no_changes').toBe(true);
+      const nextList = out.record.sheets ?? story.sheets!.list;
+      story = {
+        ...story,
+        sheets: { ...story.sheets!, list: nextList, readToTurn: plan.toTurn, history: [...story.sheets!.history, ...out.record.changes] },
+        turns: story.turns.map((t, idx) => (idx === story.turns.length - 1 ? { ...t, sheetUpdate: out.record } : t)),
+      };
+    }
+
+    // KV cache prefix hash MUST stay 100% byte-identical across all 5 turns!
+    expect(new Set(hashes).size).toBe(1);
+    expect(story.sheets!.list.find((s) => s.name === 'Kael')!.text).toContain('Gold: 15');
+    expect(story.sheets!.list.find((s) => s.name === 'Kael')!.text).not.toContain('Brass key');
+    expect(story.sheets!.list.find((s) => s.name === 'Mira')!.text).toContain('Grateful');
+
+    // Retry + Swipe restores exact per-alternative sheet state (Table 7.7)
+    const retried = await retryLast(story, settings, async () => okReply('Alternate beat 5.'));
+    if (!retried.ok) throw new Error(retried.aborted ? 'aborted' : retried.message);
+    // Retried turn reverted to pre-reply sheets of turn 5 (before Mira became Grateful)
+    expect(retried.story.sheets!.list.find((s) => s.name === 'Mira')!.text).not.toContain('Grateful');
+    // Swiping back to swipe 0 restores Grateful without another AI call!
+    const swipedBack = selectSwipe(retried.story, retried.story.turns.length - 1, 0)!;
+    expect(swipedBack.sheets!.list.find((s) => s.name === 'Mira')!.text).toContain('Grateful');
+
+    // Delete reply only preserves input & reverts turn 5's sheet changes
+    const delReply = deleteMessage(swipedBack, swipedBack.turns.length - 1, 'reply')!;
+    expect(delReply.turns.at(-1)!.narration).toBe('');
+    expect(delReply.turns.at(-1)!.input).toContain('Action 5');
+    expect(delReply.sheets!.list.find((s) => s.name === 'Mira')!.text).not.toContain('Grateful');
+
+    // Save v3 round-trip preserves all TextSheets, history, and status
+    const reparsed = parseSave(serializeSave([swipedBack]));
+    expect(reparsed.ok).toBe(true);
+    if (reparsed.ok) {
+      expect(reparsed.stories[0]!.sheets?.list).toHaveLength(2);
+      expect(reparsed.stories[0]!.sheets?.readToTurn).toBe(5);
+    }
+
+    // Undo restores turn 4 cleanly
+    const undone = undoLast(swipedBack)!;
+    expect(undone.turns).toHaveLength(4);
+    expect(readSheetUpdate('No changes.', story.sheets!.list).blocks).toEqual([]);
+    expect(parseSheet(story.sheets!.list[0]!.text).length).toBeGreaterThan(0);
+  });
+});

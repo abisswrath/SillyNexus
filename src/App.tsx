@@ -1,12 +1,17 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
-import type { Character, ChatBody, DiceResult, MemorySettings, PlayStyle, Settings, Story, Turn } from './core/types.ts';
+import type { Character, ChatBody, GenerateResponse, MemorySettings, PlayStyle, Settings, SheetChangeLog, Story, TextSheet, Turn } from './core/types.ts';
 import type { Catalog, ModelDescriptor } from './core/models.ts';
 import type { ProviderChoice } from './core/types.ts';
 import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, defaultPlay } from './core/defaults.ts';
 import { liveFrom } from './core/prompts.ts';
-import { freezeChapters, memoryOf, packageBlocks, planBlocks } from './core/chapters.ts';
+import { buildMemoryText, freezeChapters, joinOldestFiveChapters, memoryEndTurn, memoryOf, nextChapterNumber, packageBlocks, planBlocks, restoreVerbatimRangeAsChapter, rewriteSummary } from './core/chapters.ts';
 import type { Block, RunResult as PackageResult } from './core/chapters.ts';
+import { defaultStorySheets, mergeManualEdits, undoSheetChange } from './core/sheets.ts';
+import { executeSheetUpdate, planPendingSheets, shouldAutoRunSheetAi } from './core/sheetAi.ts';
+import { buildPanelPromptNote, computeNetPanelDiff, getProtagonistSheet, hasNetPanelDiff, replayPanelActions } from './core/panelActions.ts';
+import { CharacterPanel } from './components/CharacterPanel.tsx';
+import type { RewriteDraft } from './components/MemoryPanel.tsx';
 import { isLocalModelEndpoint, isOpenRouter, localKeyApplies, validateEndpoint } from './core/endpoint.ts';
 import { newId } from './core/ids.ts';
 import { authoredOpening, defaultRpg, newCharacter } from './core/factory.ts';
@@ -47,8 +52,7 @@ import type { TurnActions } from './components/TurnView.tsx';
 import { HeaderMeter, BalancePill } from './components/HeaderMeter.tsx';
 import { useBalance, useOpenRouterBalance } from './components/useBalance.ts';
 import { Toasts, useToasts } from './components/Toasts.tsx';
-import { applyPlayerSheetEdit, canRetryFrom, continuedText, continueLast, deleteFrom, deleteMessage, editTurn, retryFrom, selectSwipe, setCastPresence, swipeUnavailableReason } from './core/actions.ts';
-import { mechanicsOn } from './core/mechanics/index.ts';
+import { canRetryFrom, continuedText, continueLast, deleteFrom, deleteMessage, editTurn, retryFrom, selectSwipe, swipeUnavailableReason } from './core/actions.ts';
 import { CastWing } from './components/CastWing.tsx';
 import type { SheetDestination } from './components/SheetsPanel.tsx';
 import { Composer, type ComposerHandle } from './components/Composer.tsx';
@@ -83,7 +87,7 @@ function blankStory(title: string, premise: string, opening: string, media: bool
     codex: [],
     rpg: defaultRpg(false),
     chapters: [],
-    play: { ...defaultPlay(media, endpoint), ...style, notes: true },
+    play: { ...defaultPlay(media, endpoint), ...style, notes: true, menus: { enabled: true } },
     backgrounds: [],
     foregrounds: [],
     createdAt: now,
@@ -231,6 +235,7 @@ export default function App() {
   useEffect(() => {
     setUnauthorizedHandler(() => {
       controller.setRemote(false);
+    localCtl.setRemote(false);
       setAuth('login');
       void dropOpenStory('You were signed out');
     });
@@ -291,7 +296,17 @@ export default function App() {
   const sceneBtnRef = useRef<HTMLButtonElement>(null);
   const [galleryFocus, setGalleryFocus] = useState<string | undefined>();
   const [sheetDestination, setSheetDestination] = useState<SheetDestination>();
-  const [playerRolls, setPlayerRolls] = useState<DiceResult[]>([]);
+  const [charPanelOpen, setCharPanelOpen] = useState<boolean>(() => {
+    try { return window.innerWidth >= 1200 && localStorage.getItem('sillynexus.charpanel.v1') !== 'closed'; } catch { return false; }
+  });
+  const [viewportW, setViewportW] = useState<number>(() => window.innerWidth);
+  const [sheetUpdating, setSheetUpdating] = useState<{ storyId: string; turnId: string } | null>(null);
+  const [waitingForSheetUpdate, setWaitingForSheetUpdate] = useState(false);
+  const [buildFromStoryPreview, setBuildFromStoryPreview] = useState<{ sheets: TextSheet[]; changes: SheetChangeLog[] } | null>(null);
+  const [rewriteDraft, setRewriteDraft] = useState<RewriteDraft | null>(null);
+  const sheetAbortRef = useRef<AbortController | null>(null);
+  const sheetPromiseRef = useRef<Promise<void> | null>(null);
+  const sheetSkipWaitRef = useRef<(() => void) | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState('');
@@ -299,7 +314,7 @@ export default function App() {
   const [revealing, setRevealing] = useState<{ id: string; from: number; key: string } | null>(null);
   const [pendingReply, setPendingReply] = useState<PendingReply | null>(null);
   const [catalog, setCatalog] = useState<{ endpoint: string; value: Catalog } | null>(null);
-  const [modelTarget, setModelTarget] = useState<'narration' | 'media' | 'summary'>('narration');
+  const [modelTarget, setModelTarget] = useState<'narration' | 'media' | 'summary' | 'sheets'>('narration');
   const [packaging, setPackaging] = useState<{ storyId: string; index: number; total: number; block: Block } | null>(null);
   const [pkg, setPkg] = useState<{ storyId: string; error: string | null; paused: boolean } | null>(null);
   const packagingRef = useRef<AbortController | null>(null);
@@ -315,8 +330,8 @@ export default function App() {
   const open = labSnap.open ?? localSnap.open ?? snap.open;
   const epoch = open?.epoch ?? -1;
   const story = open?.story ?? NO_STORY;
-  const sheetsOn = mechanicsOn(story);
-  const diceSettings = sheetsOn && story.mechanics.settings.dice !== 'off' ? story.mechanics.settings : null;
+  const sheetsOn = story.sheets?.settings.enabled === true;
+  const protagHit = sheetsOn ? getProtagonistSheet(story) : null;
   // Spend recorded in the open story (replies, image picker, chapters, or another device via sync) rechecks the balance once it settles.
   const spendCount = open ? ledgerTotal(story.spend).requests : 0;
   useEffect(() => {
@@ -353,9 +368,15 @@ export default function App() {
     abortRef.current?.abort();
     packagingRef.current?.abort();
     packagingRef.current = null;
+    sheetAbortRef.current?.abort();
+    sheetAbortRef.current = null;
+    sheetPromiseRef.current = null;
+    setSheetUpdating(null);
+    setWaitingForSheetUpdate(false);
+    setBuildFromStoryPreview(null);
+    setRewriteDraft(null);
     setPackaging(null);
     composerRef.current?.resetForStory();
-    setPlayerRolls([]);
     setSheetDestination(undefined);
     setPendingReply(null);
     setRevealing(null);
@@ -421,6 +442,7 @@ export default function App() {
     const change = () => setSystemReduced(query.matches);
     query.addEventListener('change', change);
     const resize = () => {
+      setViewportW(window.innerWidth);
       if (!window.visualViewport || window.visualViewport.scale === 1) {
         document.documentElement.style.setProperty('--app-height', `${window.visualViewport?.height ?? window.innerHeight}px`);
       }
@@ -464,14 +486,216 @@ export default function App() {
   const replaceStory = (next: Story) => { if (open && store().update(open.epoch, next).ok) revRef.current++; };
 
   const openSheets = (where?: SheetDestination) => { setSheetDestination(where); setPanel('sheets'); };
-  const savePlayerEdit = (next: Story | string): string | null => {
-    if (typeof next === 'string') return next;
-    const cur = openNow();
-    if (busyRef.current || !cur || cur.story !== story || cur.epoch !== epoch) return 'The story changed. Try this edit again.';
-    const result = store().update(epoch, next);
-    if (!result.ok) return result.message;
-    revRef.current++;
-    return null;
+  const toggleCharPanel = () => {
+    setCharPanelOpen((prev) => {
+      const next = !prev;
+      if (viewportW >= 1200 && !theaterMode) {
+        try { localStorage.setItem('sillynexus.charpanel.v1', next ? 'open' : 'closed'); } catch { /* ignore */ }
+      }
+      return next;
+    });
+  };
+
+  /** Runs the background Sheet AI over pending replies (or explicit turns / build-from-story). */
+  const runSheetAiNow = useCallback(async (
+    baseStory: Story,
+    opts?: { force?: boolean; fromStory?: boolean },
+  ) => {
+    const st = baseStory.sheets;
+    if (!st?.settings.enabled) return;
+    const total = baseStory.turns.length;
+    if (!total) return;
+
+    const plan = planPendingSheets(baseStory);
+    const fromTurn = opts?.fromStory ? Math.max(0, total - 10) : plan.fromTurn;
+    const toTurn = opts?.fromStory ? total : plan.toTurn;
+    if (toTurn <= fromTurn) return;
+
+    if (!opts?.force && !opts?.fromStory && plan.needsConfirm) {
+      if (!window.confirm(`Update sheets from ${plan.waitingTurns} waiting replies? This starts with the oldest ${toTurn - fromTurn} replies.`)) return;
+    }
+    const ep = validateEndpoint(settings.baseUrl);
+    if (!ep.ok) { toast.push(ep.reason, 'error'); return; }
+    if (!keyReady(ep.url)) { toast.push('Add your API key in Settings → Connection.', 'error'); return; }
+    const at = epoch;
+    const targetTurn = baseStory.turns[toTurn - 1]!;
+    const targetSwipe = targetTurn.swipeIndex ?? 0;
+
+    sheetAbortRef.current?.abort();
+    const ac = new AbortController();
+    sheetAbortRef.current = ac;
+    setSheetUpdating({ storyId: baseStory.id, turnId: targetTurn.id });
+    const startedSheets = st.list.map((s) => ({ ...s, aliases: [...s.aliases] }));
+
+    const job = (async () => {
+      const originLab = labRef.current.open ? { storyId: labRef.current.open.id, purpose: 'sheets' as const } : undefined;
+      const outcome = await executeSheetUpdate(
+        baseStory,
+        fromTurn,
+        toTurn,
+        ep.url,
+        {
+          includeUsage: settings.includeUsage,
+          fallbackModel: settings.model,
+          generate: (body, signal) => requestGenerate(ep.url, apiKey, body, signal, undefined, originLab),
+          onSent: (label, body, response) => { if (stillOpen(at)) setLastSent({ label, requests: [{ body, response }] }); },
+        },
+        {
+          signal: ac.signal,
+          buildFromStory: opts?.fromStory,
+          memoryText: opts?.fromStory ? buildMemoryText(baseStory) : undefined,
+          currentSheets: () => openNow()?.story.sheets?.list ?? startedSheets,
+        },
+      );
+      if (sheetAbortRef.current === ac) {
+        sheetAbortRef.current = null;
+        setSheetUpdating(null);
+      }
+      if (outcome.request.response || outcome.aborted) {
+        setSession((s) => sessionAdd(s, [outcome.request], outcome.aborted));
+        if (stillOpen(at)) {
+          updateStory((s) => applySpend(s, [outcome.request], outcome.aborted, 'sheets'));
+        }
+      }
+      if (outcome.aborted || ac.signal.aborted) return;
+      const cur = openNow();
+      if (!cur || cur.epoch !== at || cur.story.id !== baseStory.id) return;
+
+      if (opts?.fromStory) {
+        if (outcome.record.status === 'failed') {
+          toast.push(outcome.record.error || 'Could not build sheets from the story.', 'error');
+          return;
+        }
+        const proposed = outcome.record.proposed ?? outcome.record.sheets ?? cur.story.sheets?.list ?? [];
+        setBuildFromStoryPreview({ sheets: proposed, changes: outcome.record.changes });
+        return;
+      }
+
+      const latestTurnIdx = cur.story.turns.findIndex((t) => t.id === targetTurn.id);
+      const latestTurn = latestTurnIdx >= 0 ? cur.story.turns[latestTurnIdx]! : null;
+      if (!latestTurn || (latestTurn.swipeIndex ?? 0) !== targetSwipe) return;
+
+      const curSt = cur.story.sheets ?? defaultStorySheets(true);
+      const rec = outcome.record;
+      const nextList = rec.status === 'updated' || rec.status === 'no_changes'
+        ? mergeManualEdits(startedSheets, curSt.list, rec.sheets ?? curSt.list)
+        : curSt.list;
+      const markFirstRead = (list: TextSheet[]) => list.map((sh) => ({ ...sh, firstReadDone: true }));
+      const finalList = rec.status === 'updated' || rec.status === 'no_changes' ? markFirstRead(nextList) : curSt.list;
+
+      // PAN-11: Reconcile pending protagonist panel actions against the newly updated sheet.
+      let nextPending = curSt.pendingActions;
+      if (rec.status === 'updated' && curSt.pendingActions.length > 0) {
+        const nextProtag = finalList.find((sh) => sh.isProtagonist) ?? finalList.find((sh) => cur.story.cast.find((c) => c.isPlayer)?.id === sh.castId);
+        if (nextProtag) {
+          const replayed = replayPanelActions(nextProtag.text, curSt.pendingActions);
+          if (replayed.droppedNotices.length) {
+            for (const msg of replayed.droppedNotices) toast.push(msg, 'error');
+            nextPending = replayed.validActions;
+          }
+        }
+      }
+
+      const storedRecord = { ...rec, sheets: finalList };
+      updateStory((s) => {
+        const baseSt = s.sheets ?? defaultStorySheets(true);
+        const appliedLog = rec.changes.filter((c) => ['added', 'changed', 'removed', 'created', 'moved'].includes(c.result));
+        return {
+          ...s,
+          sheets: {
+            ...baseSt,
+            list: finalList,
+            readToTurn: rec.status === 'failed' || rec.status === 'review' ? baseSt.readToTurn : Math.max(baseSt.readToTurn, toTurn),
+            history: appliedLog.length ? [...baseSt.history, ...appliedLog] : baseSt.history,
+            pendingActions: nextPending,
+            manualFixes: rec.status === 'failed' || rec.status === 'review' ? baseSt.manualFixes : [],
+          },
+          turns: s.turns.map((t) => {
+            if (t.id !== targetTurn.id) return t;
+            const swipes = t.swipes?.map((sw, idx) => (idx === targetSwipe ? { ...sw, sheetUpdate: storedRecord } : sw));
+            return { ...t, sheetUpdate: storedRecord, ...(swipes ? { swipes } : {}) };
+          }),
+        };
+      });
+    })();
+    sheetPromiseRef.current = job;
+    try { await job; } finally {
+      if (sheetPromiseRef.current === job) sheetPromiseRef.current = null;
+    }
+  }, [settings, apiKey, epoch, toast, updateStory]);
+
+  const undoSheetChangeById = (changeId: string) => {
+    let reason: string | null = null;
+    updateStory((s) => {
+      const st = s.sheets;
+      if (!st) return s;
+      const undone = undoSheetChange(st.list, st.history, changeId);
+      if (!undone.ok) { reason = undone.reason; return s; }
+      const mark = (list?: SheetChangeLog[]) => list?.map((c) => (c.id === changeId ? { ...c, undone: true } : c));
+      return {
+        ...s,
+        sheets: { ...st, list: undone.sheets, history: undone.history },
+        turns: s.turns.map((t) => ({
+          ...t,
+          ...(t.sheetUpdate ? { sheetUpdate: { ...t.sheetUpdate, changes: mark(t.sheetUpdate.changes) ?? [] } } : {}),
+          ...(t.swipes ? { swipes: t.swipes.map((sw) => (sw.sheetUpdate ? { ...sw, sheetUpdate: { ...sw.sheetUpdate, changes: mark(sw.sheetUpdate.changes) ?? [] } } : sw)) } : {}),
+        })),
+      };
+    });
+    if (reason) toast.push(reason, 'error');
+    else toast.push('Sheet change undone.', 'ok');
+  };
+
+  const undoAllSheetChanges = (changeIds: string[]) => {
+    for (const id of [...changeIds].reverse()) undoSheetChangeById(id);
+  };
+
+  const applyReviewSheets = (turnId: string) => {
+    updateStory((s) => {
+      const st = s.sheets;
+      if (!st) return s;
+      const turnIdx = s.turns.findIndex((t) => t.id === turnId);
+      const turn = turnIdx >= 0 ? s.turns[turnIdx] : null;
+      const swIdx = turn?.swipeIndex ?? 0;
+      const rec = turn?.swipes?.[swIdx]?.sheetUpdate ?? turn?.sheetUpdate;
+      const proposed = rec?.proposed ?? rec?.sheets;
+      if (!rec || rec.status !== 'review' || !proposed) return s;
+      const nextRec = { ...rec, status: 'updated' as const, sheets: proposed };
+      const appliedLog = rec.changes.filter((c) => ['added', 'changed', 'removed', 'created', 'moved'].includes(c.result));
+      return {
+        ...s,
+        sheets: { ...st, list: proposed, readToTurn: Math.max(st.readToTurn, turnIdx + 1), history: [...st.history, ...appliedLog] },
+        turns: s.turns.map((t) => {
+          if (t.id !== turnId) return t;
+          const swipes = t.swipes?.map((sw, idx) => (idx === swIdx ? { ...sw, sheetUpdate: nextRec } : sw));
+          return { ...t, sheetUpdate: nextRec, ...(swipes ? { swipes } : {}) };
+        }),
+      };
+    });
+    toast.push('Sheet changes applied.', 'ok');
+  };
+
+  const discardReviewSheets = (turnId: string) => {
+    updateStory((s) => {
+      const st = s.sheets;
+      if (!st) return s;
+      const turnIdx = s.turns.findIndex((t) => t.id === turnId);
+      const turn = turnIdx >= 0 ? s.turns[turnIdx] : null;
+      const swIdx = turn?.swipeIndex ?? 0;
+      const rec = turn?.swipes?.[swIdx]?.sheetUpdate ?? turn?.sheetUpdate;
+      if (!rec || rec.status !== 'review') return s;
+      const nextRec = { ...rec, status: 'no_changes' as const, changes: [], sheets: st.list };
+      return {
+        ...s,
+        sheets: { ...st, readToTurn: Math.max(st.readToTurn, turnIdx + 1) },
+        turns: s.turns.map((t) => {
+          if (t.id !== turnId) return t;
+          const swipes = t.swipes?.map((sw, idx) => (idx === swIdx ? { ...sw, sheetUpdate: nextRec } : sw));
+          return { ...t, sheetUpdate: nextRec, ...(swipes ? { swipes } : {}) };
+        }),
+      };
+    });
+    toast.push('Proposed sheet changes discarded.', 'ok');
   };
 
   const chooseOpening = (id: string) => {
@@ -608,24 +832,75 @@ export default function App() {
     const advance = label === 'Continue';
     if (busyRef.current || (advance && !base.turns.length)) return;
     const at = epoch;
-    const rev = revRef.current;
     const t = transportFor();
     if ('error' in t) return setError(t.error);
+
+    // ACT-3: If the background Sheet AI is finishing a turn, wait up to 8s (or until "Send now") before building the prompt.
+    if (sheetPromiseRef.current) {
+      setWaitingForSheetUpdate(true);
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(resolve, 8000);
+        sheetSkipWaitRef.current = () => { window.clearTimeout(timer); resolve(); };
+        void sheetPromiseRef.current?.finally(() => { window.clearTimeout(timer); resolve(); });
+      });
+      sheetSkipWaitRef.current = null;
+      setWaitingForSheetUpdate(false);
+      const refreshed = openNow();
+      if (!refreshed || refreshed.epoch !== at) return;
+      base = refreshed.story;
+    }
+
+    const rev = revRef.current;
+    // PAN-8..17: Replay pending protagonist panel actions onto a working copy of sheets; only commit if narration succeeds.
+    let turnBase = base;
+    let panelNote: string | undefined;
+    let panelPillsText: string | undefined;
+    let panelSummaryText: string | undefined;
+    let prePanelSheets: TextSheet[] | undefined;
+    let postPanelSheets: TextSheet[] | undefined;
+    const baseSt = base.sheets;
+    const activeProtag = input !== null && label !== 'OOC' && baseSt?.settings.enabled ? getProtagonistSheet(base) : null;
+    if (activeProtag && baseSt && baseSt.pendingActions.length > 0) {
+      const replayed = replayPanelActions(activeProtag.sheet.text, baseSt.pendingActions);
+      const diff = computeNetPanelDiff(activeProtag.sheet.text, replayed.text);
+      if (hasNetPanelDiff(diff)) {
+        const builtNote = buildPanelPromptNote(base, activeProtag.sheet.name, diff);
+        if (builtNote) {
+          panelNote = builtNote.note;
+          panelPillsText = builtNote.pills || undefined;
+          panelSummaryText = builtNote.summary || undefined;
+          prePanelSheets = structuredClone(baseSt.list);
+          postPanelSheets = baseSt.list.map((sh) => (sh.id === activeProtag.sheet.id ? { ...sh, text: replayed.text, updatedAt: Date.now() } : sh));
+          turnBase = { ...base, sheets: { ...baseSt, list: postPanelSheets, pendingActions: [] } };
+        }
+      }
+    }
+
     busyRef.current = true;
     setBusy(true);
     setError(null);
     const kind = advance ? 'continue' : input === null ? 'opening' : 'action';
-    const preview = previewReply(base, kind, input);
+    const preview = previewReply(turnBase, kind, input);
     const started = Date.now();
     labTurnRef.current = preview.turnId;
-    labNote(turnStartEvent(preview.turnId, kind === 'action' ? (label === 'OOC' ? 'ooc' : 'new') : kind, advance ? base.prompts.advance : input));
+    labNote(turnStartEvent(preview.turnId, kind === 'action' ? (label === 'OOC' ? 'ooc' : 'new') : kind, advance ? turnBase.prompts.advance : input));
     setStatus('Waiting for the narrator…');
     const ac = new AbortController();
     abortRef.current = ac;
     let res: Awaited<ReturnType<typeof runTurn>>;
-    const attached = input !== null && diceSettings && playerRolls.length ? playerRolls : undefined;
     try {
-      res = await runTurn(base, t.settings, input, t.transport, { signal: ac.signal, baseUrl: t.settings.baseUrl, prevBody: prevBodies.current.get(base.id) ?? null, onRequest: reportPhase, ...preview, advance, ...(attached ? { playerRolls: attached } : {}) });
+      res = await runTurn(turnBase, t.settings, input, t.transport, {
+        signal: ac.signal,
+        baseUrl: t.settings.baseUrl,
+        prevBody: prevBodies.current.get(turnBase.id) ?? null,
+        onRequest: reportPhase,
+        ...preview,
+        advance,
+        panelNote,
+        panelPills: panelPillsText,
+        panelSummary: panelSummaryText,
+        preReplySheets: postPanelSheets,
+      });
     } catch (e) {
       labNote(errorEvent(preview.turnId, `Unexpected failure: ${e instanceof Error ? e.message : String(e)}`));
       setError(`The turn failed unexpectedly — ${e instanceof Error ? e.message : String(e)}`);
@@ -653,15 +928,30 @@ export default function App() {
       setStatus('The turn failed. Nothing was added to the story.');
       return;
     }
-    const okRun = commitWithSpend(base, res, at, rev, { label, kind, input: advance ? base.prompts.advance : input, started });
+    // Preserve pre-panel sheets in snapshot so Undo/Delete-turn restores state BEFORE panel clicks (7.7).
+    const finalStory: Story = prePanelSheets
+      ? {
+          ...res.story,
+          turns: res.story.turns.map((tItem, idx) =>
+            idx === res.story.turns.length - 1 && tItem.snapshot
+              ? { ...tItem, snapshot: { ...tItem.snapshot, sheets: prePanelSheets } }
+              : tItem,
+          ),
+        }
+      : res.story;
+    const okRun = commitWithSpend(base, { ...res, story: finalStory }, at, rev, { label, kind, input: advance ? base.prompts.advance : input, started });
     logRun(preview.turnId, res, started, okRun);
     if (!okRun) return;
-    if (attached) setPlayerRolls([]);
     prevBodies.current.set(base.id, res.lastBody);
     setPendingReply(null);
     if (res.turn.media?.status === 'error') toast.push(res.turn.media.message, 'error');
     if (submittedDraft !== null && (label === 'Turn' || label === 'OOC')) composerRef.current?.clearIfMatches(submittedDraft);
     setStatus('The narrator replied.');
+    // Auto-run Sheet AI in the background after narration finishes (ACT-1..4).
+    const afterCommit = openNow()?.story;
+    if (afterCommit && afterCommit.id === base.id && shouldAutoRunSheetAi(afterCommit)) {
+      void runSheetAiNow(afterCommit);
+    }
   };
 
   /** Shared runner for operations on an existing reply. */
@@ -721,6 +1011,10 @@ export default function App() {
     if (res.turn.media?.status === 'error') toast.push(res.turn.media.message, 'error');
     setStatus(`${label} done.`);
     toast.push(`${label} done.`, 'ok');
+    const afterCommit = openNow()?.story;
+    if (afterCommit && afterCommit.id === base.id && shouldAutoRunSheetAi(afterCommit)) {
+      void runSheetAiNow(afterCommit);
+    }
     return true;
   };
 
@@ -841,7 +1135,7 @@ export default function App() {
     const cur = openNow();
     let message = res.error ?? null;
     if (cur && cur.epoch === at && cur.story.id === base.id) {
-      const frozen = freezeChapters(cur.story, res.done);
+      const frozen = freezeChapters(cur.story, res.done, res.arc);
       const next = applySpend({ ...frozen.story, updatedAt: Date.now() }, res.requests, false, 'summary');
       if (next !== cur.story && store().update(at, next).ok) revRef.current++;
       setSession((s) => sessionAdd(s, res.requests));
@@ -850,9 +1144,14 @@ export default function App() {
         const last = frozen.frozen[frozen.frozen.length - 1]!;
         const spent = frozen.frozen.reduce((sum, c) => sum + (usdOf(c.usage) ?? 0), 0);
         const known = frozen.frozen.every((c) => usdOf(c.usage) !== null);
+        const extras: string[] = [];
+        if (frozen.arcFrozen) extras.push(`Part ${frozen.arcFrozen.number} created`);
+        const newSugs = (frozen.story.codexSuggestions?.length ?? 0) - (cur.story.codexSuggestions?.length ?? 0);
+        if (newSugs > 0) extras.push(`${newSugs} codex ${newSugs === 1 ? 'suggestion' : 'suggestions'}`);
+        const suffix = extras.length ? ` · ${extras.join(' · ')}` : '';
         toast.push(frozen.frozen.length === 1
-          ? `${last.title} packaged · turns ${last.fromTurn + 1}–${last.toTurn}${known ? ` · ${fmtUsd(spent)}` : ''}`
-          : `${frozen.frozen.length} chapters packaged · turns ${frozen.frozen[0]!.fromTurn + 1}–${last.toTurn}${known ? ` · ${fmtUsd(spent)}` : ''}`, 'ok');
+          ? `${last.title} packaged · turns ${last.fromTurn + 1}–${last.toTurn}${known ? ` · ${fmtUsd(spent)}` : ''}${suffix}`
+          : `${frozen.frozen.length} chapters packaged · turns ${frozen.frozen[0]!.fromTurn + 1}–${last.toTurn}${known ? ` · ${fmtUsd(spent)}` : ''}${suffix}`, 'ok');
       }
       setPkg(message ? { storyId: base.id, error: message, paused: auto } : null);
     } else {
@@ -873,11 +1172,133 @@ export default function App() {
     updateStory((s) => ({ ...s, memory: { ...memoryOf(s), ...patch } }));
   };
 
+  /** RES-1: Automatic background chapter summarization when enabled. */
+  useEffect(() => {
+    if (!open || busy || packagingRef.current) return;
+    const m = memoryOf(story);
+    if (!m.auto) return;
+    if (pkg?.storyId === story.id && pkg.paused) return;
+    const plan = planBlocks(story, m.chapterTurns);
+    if (plan.blocks.length > 0) {
+      void runPackaging(story, [plan.blocks[0]!], true);
+    }
+  }, [open?.epoch, story.id, story.turns.length, story.chapters.length, story.memory?.auto, story.memory?.chapterTurns, busy, pkg]);
+
+  const joinArcNow = async () => {
+    if (!open || packagingRef.current) return;
+    const ep = validateEndpoint(settings.baseUrl);
+    if (!ep.ok) { toast.push(ep.reason, 'error'); return; }
+    if (!keyReady(ep.url)) { toast.push('Add your API key in Settings → Connection.', 'error'); return; }
+    const ac = new AbortController();
+    packagingRef.current = ac;
+    setPackaging({ storyId: story.id, index: 0, total: 1, block: { from: 0, to: 0 } });
+    const at = epoch;
+    const res = await joinOldestFiveChapters(story, ep.url, {
+      fallbackModel: settings.model,
+      includeUsage: settings.includeUsage,
+      generate: (body, signal) => requestGenerate(ep.url, apiKey, body, signal),
+      onSent: (label, body, response) => setLastSent({ label, requests: [{ body, response }] }),
+    }, ac.signal);
+    if (packagingRef.current === ac) { packagingRef.current = null; setPackaging(null); }
+    if (res.request.response) {
+      setSession((s) => sessionAdd(s, [res.request]));
+      if (stillOpen(at)) updateStory((s) => applySpend(s, [res.request], false, 'summary'));
+    }
+    if (!res.ok) { toast.push(res.error, 'error'); return; }
+    if (stillOpen(at)) {
+      updateStory((s) => {
+        const ids = new Set(res.chapterIds);
+        return {
+          ...s,
+          arcs: [...(s.arcs ?? []), res.arc].sort((a, b) => a.fromTurn - b.fromTurn),
+          chapters: s.chapters.filter((c) => !ids.has(c.id)),
+        };
+      });
+      toast.push(`Part ${res.arc.number}: ${res.arc.title} created from 5 chapters.`, 'ok');
+    }
+  };
+
+  const rewriteMemoryTarget = async (
+    target: { kind: 'chapter'; chapter: import('./core/types.ts').Chapter } | { kind: 'arc'; arc: import('./core/types.ts').StoryArc } | { kind: 'verbatim'; range: import('./core/types.ts').VerbatimRange },
+    guidance: string,
+  ) => {
+    if (!open || packagingRef.current) return;
+    const ep = validateEndpoint(settings.baseUrl);
+    if (!ep.ok) { toast.push(ep.reason, 'error'); return; }
+    if (!keyReady(ep.url)) { toast.push('Add your API key in Settings → Connection.', 'error'); return; }
+    const ac = new AbortController();
+    packagingRef.current = ac;
+    setPackaging({ storyId: story.id, index: 0, total: 1, block: { from: 0, to: 0 } });
+    const at = epoch;
+    const deps = {
+      fallbackModel: settings.model,
+      includeUsage: settings.includeUsage,
+      generate: (body: ChatBody, signal: AbortSignal) => requestGenerate(ep.url, apiKey, body, signal),
+      onSent: (label: string, body: ChatBody, response: GenerateResponse) => setLastSent({ label, requests: [{ body, response }] }),
+    };
+
+    const res = await rewriteSummary(story, target, guidance, ep.url, deps, ac.signal);
+    if (packagingRef.current === ac) { packagingRef.current = null; setPackaging(null); }
+    if (res.request.response) {
+      setSession((s) => sessionAdd(s, [res.request]));
+      if (stillOpen(at)) updateStory((s) => applySpend(s, [res.request], false, 'summary'));
+    }
+    if (!res.ok) { toast.push(res.error, 'error'); return; }
+    if (!stillOpen(at)) return;
+
+    if (target.kind === 'verbatim') {
+      const num = nextChapterNumber(story);
+      const restoredChapter: import('./core/types.ts').Chapter = {
+        id: newId('ch'),
+        number: num,
+        title: `Chapter ${num}`,
+        summary: res.summary,
+        fromTurn: target.range.fromTurn,
+        toTurn: target.range.toTurn,
+        frozenAt: Date.now(),
+        level: memoryOf(story).compression,
+        model: res.model,
+        usage: res.usage,
+      };
+      updateStory((s) => restoreVerbatimRangeAsChapter(s, target.range.id, restoredChapter));
+      toast.push(`${restoredChapter.title} summarized again.`, 'ok');
+      return;
+    }
+
+    if (target.kind === 'chapter') {
+      setRewriteDraft({
+        kind: 'chapter',
+        id: target.chapter.id,
+        title: target.chapter.title,
+        currentText: target.chapter.summary,
+        proposedText: res.summary,
+        onAccept: () => updateStory((s) => ({
+          ...s,
+          chapters: s.chapters.map((c) => (c.id === target.chapter.id ? { ...c, summary: res.summary } : c)),
+        })),
+      });
+    } else {
+      setRewriteDraft({
+        kind: 'arc',
+        id: target.arc.id,
+        title: target.arc.title,
+        currentText: target.arc.summary,
+        proposedText: res.summary,
+        onAccept: () => updateStory((s) => ({
+          ...s,
+          arcs: (s.arcs ?? []).map((a) => (a.id === target.arc.id ? { ...a, summary: res.summary } : a)),
+        })),
+      });
+    }
+  };
+
   const removeCharacter = (c: Character) => {
     if (!open) return;
+    // FIC-22: Deleting a character from Cast unlinks their sheet rather than deleting it.
     updateStory((s) => ({
       ...s,
       cast: s.cast.filter((x) => x.id !== c.id),
+      sheets: s.sheets ? { ...s.sheets, list: s.sheets.list.map((sh) => (sh.castId === c.id ? { ...sh, castId: null } : sh)) } : s.sheets,
       foregrounds: s.foregrounds.map((f) => (f.character === c.name ? { label: f.label, media: f.media } : f)),
     }));
     offerOrphanCleanup(charMedia(c));
@@ -927,7 +1348,7 @@ export default function App() {
   };
   const reloadNewer = async () => {
     abortRef.current?.abort();
-    const r = await (labRef.current.open ? labCtl.reloadOpen() : localRef.current.open ? localCtl.open(localRef.current.open.id) : vault.reloadOpen());
+    const r = await (labRef.current.open ? labCtl.reloadOpen() : localRef.current.open ? localCtl.reloadOpen() : vault.reloadOpen());
     if (!r.ok) setStale(`The newer version could not be opened because this tab has changes that are not saved. ${r.message}`);
   };
   /** Drops the unsaved changes and asks for the password again, so the latest stored version opens. */
@@ -989,11 +1410,30 @@ export default function App() {
   const pendingBlocks = story.chapters.length === 0 && story.turns.length === 0 ? [] : planBlocks(story, memoryOf(story).chapterTurns).blocks;
   const activePreview = pendingReply?.storyId === story.id ? pendingReply : null;
   const displayedTurns = activePreview ? [...story.turns.slice(0, activePreview.index), activePreview.turn] : story.turns;
-  const openModels = (target: 'narration' | 'media' | 'summary') => { setModelTarget(target); setModelsReturnPanel(target === 'media' ? 'visuals' : target === 'summary' ? 'memory' : panel); setPanel('models'); };
+  const openModels = (target: 'narration' | 'media' | 'summary' | 'sheets') => { setModelTarget(target); setModelsReturnPanel(target === 'media' ? 'visuals' : target === 'summary' ? 'memory' : target === 'sheets' ? 'menu' : panel); setPanel('models'); };
   const selectModel = (id: string, model?: ModelDescriptor, provider?: ProviderChoice) => {
     if (modelTarget === 'summary') {
       const current = memoryOf(story);
       setMemory({ model: id, provider, reasoning: current.model === id ? current.reasoning : model ? reasoningProfile(model, settings.baseUrl) : undefined });
+      setPanel(modelsReturnPanel);
+      return;
+    }
+    if (modelTarget === 'sheets') {
+      updateStory((s) => {
+        const st = s.sheets ?? defaultStorySheets(true);
+        return {
+          ...s,
+          sheets: {
+            ...st,
+            settings: {
+              ...st.settings,
+              model: id,
+              provider,
+              reasoning: st.settings.model === id ? st.settings.reasoning : model ? reasoningProfile(model, settings.baseUrl) : undefined,
+            },
+          },
+        };
+      });
       setPanel(modelsReturnPanel);
       return;
     }
@@ -1145,24 +1585,33 @@ export default function App() {
     if (r.ok) setPanel(null); else toast.push(`The lab story could not be opened — ${r.message}`, 'error');
   }, showRecoveryKey: (key: string, label: string) => setRecoveryShown({ key, label }), busy };
   const history = <StoriesPanel {...storiesProps} />;
+  const pendingSheetPlan = sheetsOn ? planPendingSheets(story) : { fromTurn: 0, toTurn: 0, waitingTurns: 0, requestsNeeded: 0, needsConfirm: false };
   const body = panel === 'studio' ? studioPanel
     : panel === 'models'
     ? <ModelPicker key={settings.baseUrl} endpoint={settings.baseUrl} loadProviders={loadProviders}
-        provider={modelTarget === 'summary' ? memoryOf(story).provider : modelTarget === 'media' ? story.play?.media.provider : story.play?.provider === null ? null : story.play?.provider ?? (!story.play?.model ? settings.provider : undefined)}
-        limits={{ maxTokens: Number(modelTarget === 'summary' ? memoryOf(story).maxTokens : modelTarget === 'media' ? story.play?.media.maxOutputTokens : story.play?.maxTokens || settings.maxTokens) || null,
-          effort: modelTarget === 'summary' ? memoryOf(story).reasoning?.effort ?? '' : modelTarget === 'media' ? '' : story.play?.reasoning?.effort ?? '' }}
-        selected={modelTarget === 'summary' ? memoryOf(story).model : modelTarget === 'media' ? story.play?.media.model || story.play?.model || settings.model : story.play?.model || settings.model} load={loadModels} onSelect={selectModel} onClose={() => setPanel(modelsReturnPanel)} />
+        provider={modelTarget === 'summary' ? memoryOf(story).provider : modelTarget === 'sheets' ? story.sheets?.settings.provider : modelTarget === 'media' ? story.play?.media.provider : story.play?.provider === null ? null : story.play?.provider ?? (!story.play?.model ? settings.provider : undefined)}
+        limits={{ maxTokens: Number(modelTarget === 'summary' ? memoryOf(story).maxTokens : modelTarget === 'sheets' ? story.sheets?.settings.maxTokens || 4096 : modelTarget === 'media' ? story.play?.media.maxOutputTokens : story.play?.maxTokens || settings.maxTokens) || null,
+          effort: modelTarget === 'summary' ? memoryOf(story).reasoning?.effort ?? '' : modelTarget === 'sheets' ? story.sheets?.settings.reasoning?.effort ?? '' : modelTarget === 'media' ? '' : story.play?.reasoning?.effort ?? '' }}
+        selected={modelTarget === 'summary' ? memoryOf(story).model : modelTarget === 'sheets' ? story.sheets?.settings.model || story.play?.model || settings.model : modelTarget === 'media' ? story.play?.media.model || story.play?.model || settings.model : story.play?.model || settings.model} load={loadModels} onSelect={selectModel} onClose={() => setPanel(modelsReturnPanel)} />
     : panel === 'stories' ? history : panel === 'inspector'
-    ? <InspectorPanel story={story} update={updateStory} settings={settings} hasKey={keyReady(settings.baseUrl.trim())} draft={composerRef.current?.getDraft() ?? ''} playerRolls={diceSettings ? playerRolls : undefined} lastSent={lastSent} session={session} prevBody={prevBodies.current.get(story.id) ?? null} />
-    : panel === 'sheets' && open ? <SheetsPanel story={story} initial={sheetDestination} apply={(edit) => savePlayerEdit(applyPlayerSheetEdit(story, edit))} />
+    ? <InspectorPanel story={story} update={updateStory} settings={settings} hasKey={keyReady(settings.baseUrl.trim())} draft={composerRef.current?.getDraft() ?? ''} lastSent={lastSent} session={session} prevBody={prevBodies.current.get(story.id) ?? null} />
+    : panel === 'sheets' && open ? (
+      <SheetsPanel
+        story={story}
+        update={updateStory}
+        initial={sheetDestination}
+        updatingSheets={sheetUpdating?.storyId === story.id}
+        busy={busy}
+        onUpdateNow={() => void runSheetAiNow(story)}
+        onBuildFromStory={() => void runSheetAiNow(story, { fromStory: true, force: true })}
+      />
+    )
     : !open ? connection : <StorySettings
       key={panel}
-      story={story} update={updateStory} settings={settings} setSettings={setSettings} initial={panel ?? undefined} onOpenSheets={(where) => openSheets(where)}
+      story={story} update={updateStory} settings={settings} setSettings={setSettings} initial={panel ?? undefined} onOpenSheets={(where) => openSheets(where)} onBuildSheetsFromStory={() => void runSheetAiNow(story, { fromStory: true, force: true })}
       loadModels={loadModels} loadProviders={loadProviders} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} onBrowseModels={openModels} onInspect={() => setPanel('inspector')} onUndo={undo} onEditLast={editLast} undoable={!busy && undoable} policy={labOpen ? undefined : { unencrypted: localSnap.open !== null, busy }}
       panels={{
-        cast: <CastWing story={story} update={updateStory} onRemove={removeCharacter} onSheet={openSheets} onPresence={(id, present) => {
-          const issue = savePlayerEdit(setCastPresence(story, id, present)); if (issue) toast.push(issue, 'error');
-        }} />,
+        cast: <CastWing story={story} update={updateStory} onRemove={removeCharacter} onSheet={openSheets} />,
         gallery: <GalleryPanel story={story} update={updateStory} onReleased={(ids) => offerOrphanCleanup(ids)} focus={galleryFocus} />,
         prompts: <PromptsPanel story={story} update={updateStory} />,
         codex: <CodexPanel story={story} update={updateStory} />,
@@ -1170,7 +1619,11 @@ export default function App() {
           packaging={packaging?.storyId === story.id ? packaging : null}
           problem={pkg?.storyId === story.id ? pkg : null}
           historyLimit={settings.historyLimit} endpoint={settings.baseUrl} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} loadModels={loadModels} loadProviders={loadProviders}
-          onPackage={packageNow} onStop={stopPackaging} onBrowseModels={() => openModels('summary')} />,
+          onPackage={packageNow} onStop={stopPackaging} onBrowseModels={() => openModels('summary')}
+          onJoinNow={() => void joinArcNow()}
+          onRewrite={(target, guidance) => void rewriteMemoryTarget(target, guidance)}
+          rewriteDraft={rewriteDraft}
+          onClearRewriteDraft={() => setRewriteDraft(null)} />,
         connection, history,
       }}
     />;
@@ -1442,20 +1895,75 @@ export default function App() {
       {vaultNotice && <p className="note vault-notice" role="status">{vaultNotice}</p>}
       {open.brokenMedia?.length ? <p className="note vault-notice" role="status" data-testid="broken-media">{brokenMediaNotice(open.brokenMedia.length)}</p> : null}
       <main className="theatre">
+        {sheetsOn && protagHit && charPanelOpen && (
+          <CharacterPanel
+            story={story}
+            variant={viewportW >= 1200 && !theaterMode ? 'fixed' : 'overlay'}
+            onClose={() => {
+              setCharPanelOpen(false);
+              if (viewportW >= 1200 && !theaterMode) {
+                try { localStorage.setItem('sillynexus.charpanel.v1', 'closed'); } catch { /* ignore */ }
+              }
+            }}
+            onCollapse={viewportW >= 1200 && !theaterMode ? () => {
+              setCharPanelOpen(false);
+              try { localStorage.setItem('sillynexus.charpanel.v1', 'closed'); } catch { /* ignore */ }
+            } : undefined}
+            onUpdateStory={updateStory}
+            onOpenAllSheets={(sheetId) => openSheets(sheetId ? { sheetId } : undefined)}
+            onUpdateSheetsNow={() => void runSheetAiNow(story)}
+            updatingSheets={sheetUpdating?.storyId === story.id}
+            busy={busy}
+          />
+        )}
         <section className="play" aria-label="Story" data-scene={sceneMode ? 'on' : undefined} onClick={(e) => { if (sceneMode && !(e.target as HTMLElement).closest('.scene-open')) setSceneMode(false); }}>
           <div className="scene-canvas">
             <Scene scenery={story.scene.scenery} time={story.scene.time} backgrounds={story.backgrounds} foregrounds={story.foregrounds} background={story.scene.background} foreground={story.scene.foreground} foregroundLabel={story.scene.foregroundLabel} />
           </div>
           <div className="narrative" aria-label="Narration" tabIndex={0} aria-live="off" ref={scrollerRef} {...scrollHandlers} onClick={openGalleryFromScene} inert={sceneMode}>
             <div className="reading-column">
-            {(story.chapters.length > 0 || packaging?.storyId === story.id || pendingBlocks.length > 1) && (
-              <button type="button" className="chapter-marker" onClick={() => setPanel('memory')}>
-                {packaging?.storyId === story.id
-                  ? `Packaging chapter ${packaging.index + 1} of ${packaging.total}…`
-                  : pendingBlocks.length > 1
-                    ? `${pendingBlocks.length} chapters are ready to package — open Memory`
-                    : `${story.chapters.length} chapter${story.chapters.length === 1 ? '' : 's'} summarized · turns 1–${story.chapters[story.chapters.length - 1]!.toTurn} travel as summaries`}
-              </button>
+            {buildFromStoryPreview && (
+              <div className="card stack" style={{ marginBottom: 14 }} role="region" aria-label="Proposed sheets from story">
+                <h3>Proposed sheets from story</h3>
+                <p className="hint">{buildFromStoryPreview.changes.length} proposed changes across {buildFromStoryPreview.sheets.length} sheets. Apply to save them, or Discard to keep your current sheets.</p>
+                <div className="stack tight">
+                  {buildFromStoryPreview.sheets.map((sh) => (
+                    <details key={sh.id}>
+                      <summary><strong>{sh.name}</strong>{sh.isProtagonist ? ' (Protagonist)' : ''}</summary>
+                      <pre style={{ whiteSpace: 'pre-wrap', fontSize: '0.84rem' }}>{sh.text}</pre>
+                    </details>
+                  ))}
+                </div>
+                <div className="row tight">
+                  <button type="button" onClick={() => {
+                    updateStory((s) => ({
+                      ...s,
+                      sheets: { ...(s.sheets ?? defaultStorySheets(true)), list: buildFromStoryPreview.sheets, readToTurn: s.turns.length },
+                    }));
+                    setBuildFromStoryPreview(null);
+                    toast.push('Sheets built from story.', 'ok');
+                  }}>Apply</button>
+                  <button type="button" className="ghost" onClick={() => setBuildFromStoryPreview(null)}>Discard</button>
+                </div>
+              </div>
+            )}
+            {(story.chapters.length > 0 || (story.arcs?.length ?? 0) > 0 || (story.codexSuggestions?.length ?? 0) > 0 || packaging?.storyId === story.id || pendingBlocks.length > 1 || (pkg?.storyId === story.id && pkg.error)) && (
+              <div className="row tight wrap" style={{ marginBottom: 10, justifyContent: 'center' }}>
+                <button type="button" className="chapter-marker" onClick={() => setPanel('memory')}>
+                  {packaging?.storyId === story.id
+                    ? `Packaging chapter ${packaging.index + 1} of ${packaging.total}…`
+                    : pkg?.storyId === story.id && pkg.error
+                      ? 'Automatic summary failed — open Memory to retry'
+                      : pendingBlocks.length > 1
+                        ? `${pendingBlocks.length} chapters are ready to package — open Memory`
+                        : `${(story.arcs?.length ?? 0) > 0 ? `${story.arcs!.length} part${story.arcs!.length === 1 ? '' : 's'} · ` : ''}${story.chapters.length} chapter${story.chapters.length === 1 ? '' : 's'} summarized · turns 1–${memoryEndTurn(story)} travel as summaries`}
+                </button>
+                {(story.codexSuggestions?.length ?? 0) > 0 && (
+                  <button type="button" className="chapter-marker" onClick={() => setPanel('codex')}>
+                    {story.codexSuggestions!.length} codex {story.codexSuggestions!.length === 1 ? 'suggestion' : 'suggestions'}
+                  </button>
+                )}
+              </div>
             )}
             {displayedTurns.length === 0 && (hasOpeningChoice(story) ? (
               <OpeningChooser title={story.title} premise={story.premise} openings={story.openings} busy={busy} generateDisabled={busy || blockedTurn}
@@ -1474,6 +1982,15 @@ export default function App() {
                 round={activePreview?.turn.id === t.id ? activePreview.round : undefined}
                 activity={activePreview?.turn.id === t.id ? activePreview.activity : undefined}
                 editable={i >= liveFrom(story)} rewindable={i >= liveFrom(story) && !!t.snapshot} reducedMotion={reduced}
+                customMenus={story.play?.menus?.custom}
+                sheetUpdating={sheetUpdating?.storyId === story.id && sheetUpdating.turnId === t.id}
+                sheetPendingCount={i === displayedTurns.length - 1 ? pendingSheetPlan.waitingTurns : 0}
+                onCancelSheetUpdate={() => { sheetAbortRef.current?.abort(); setSheetUpdating(null); }}
+                onRunSheetUpdate={() => void runSheetAiNow(story)}
+                onUndoSheetChange={undoSheetChangeById}
+                onUndoAllSheetChanges={undoAllSheetChanges}
+                onApplyReviewSheets={() => applyReviewSheets(t.id)}
+                onDiscardReviewSheets={() => discardReviewSheets(t.id)}
                 revealFrom={revealing?.id === t.id && !reduced ? revealing.from : undefined} revealKey={revealing?.id === t.id ? revealing.key : undefined}
                 onRevealDone={() => setRevealing((current) => current?.id === t.id ? null : current)} onRevealProgress={scrollReading} />
             ))}
@@ -1493,9 +2010,8 @@ export default function App() {
             sceneMode={sceneMode}
             error={error}
             retryableLast={retryableAt(story.turns.length - 1)}
-            diceSettings={diceSettings}
-            playerRolls={playerRolls}
-            setPlayerRolls={setPlayerRolls}
+            characterPanelOpen={charPanelOpen && !!protagHit}
+            waitingForSheetUpdate={waitingForSheetUpdate ? { onSendNow: () => sheetSkipWaitRef.current?.() } : null}
             onSend={(text) => void run(text)}
             onSendOoc={(oocText, rawDraft) => void run(oocText, story, 'OOC', rawDraft)}
             onContinue={() => void run('', story, 'Continue', null)}
@@ -1503,7 +2019,10 @@ export default function App() {
             onEraseLast={() => actionsFor(story.turns.length - 1).deleteMessage()}
             onStop={() => abortRef.current?.abort()}
             onOpenMenu={() => setPanel('menu')}
-            onOpenSheets={openSheets}
+            onToggleCharacterPanel={() => {
+              if (protagHit) toggleCharPanel();
+              else openSheets();
+            }}
             onOpenGallery={() => { setGalleryFocus(undefined); setPanel('gallery'); }}
             onOpenMemory={() => setPanel('memory')}
             onOpenInspector={() => setPanel('inspector')}

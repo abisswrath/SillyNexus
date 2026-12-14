@@ -462,8 +462,8 @@ html[data-motion="reduced"] .fn-card, html[data-motion="reduced"] .toast, html[d
 }
 .reader .meter { flex: none; margin: 0; }
 .reader .meter .m-total { display: flex; }
-.reader .theatre { display: block; position: relative; flex: 1; min-height: 0; padding: 0; }
-.reader .play { position: relative; display: grid; grid-template: "reading" minmax(0, 1fr) "composer" auto / minmax(0, 1fr); height: 100%; isolation: isolate; overflow: hidden; --art-share: 40%; }
+.reader .theatre { display: flex; position: relative; flex: 1; min-height: 0; padding: 0; }
+.reader .play { flex: 1; min-width: 0; position: relative; display: grid; grid-template: "reading" minmax(0, 1fr) "composer" auto / minmax(0, 1fr); height: 100%; isolation: isolate; overflow: hidden; --art-share: 40%; }
 /* The composer and caption have their own rows; neither can cover the bottom of the fitted sprite. */
 .scene-canvas { position: relative; grid-area: reading; min-height: 0; min-width: 0; z-index: -1; pointer-events: none; opacity: var(--scene-opacity, .7); }
 .reader .scene-canvas .stage { display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); height: 100%; width: 100%; min-height: 0; }

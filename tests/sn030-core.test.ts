@@ -62,10 +62,10 @@ describe('one ordinary narration per action', () => {
   });
 });
 
-describe('summaries are manual only', () => {
-  it('never contact the provider during generation, Continue or Retry even with memory.auto=true', async () => {
+describe('summaries stay out of narration turns', () => {
+  it('never contact the provider for summaries during generation, Continue or Retry even with memory.auto=true', async () => {
     const story = legacyStory();
-    expect('auto' in (story.memory ?? {})).toBe(false);
+    expect(story.memory?.auto).toBe(true);
     const seen: string[] = [];
     const transport: Transport = async (body) => { seen.push(body.messages[0]!.content ?? ''); return reply('Narration.'); };
     const a = await runTurn(story, settings, 'One.', transport);

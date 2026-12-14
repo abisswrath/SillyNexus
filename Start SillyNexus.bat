@@ -31,30 +31,38 @@ set "SILLYNEXUS_LAUNCHER=1"
 set "SN_OPENED="
 
 :run
+set "SN_BUILD="
 if exist ".update-pending" (
   echo  Installing the update, this takes a minute...
   call npm.cmd install --no-audit --no-fund
   if errorlevel 1 ( echo  Install failed. & pause & exit /b 1 )
   del ".update-pending"
+  set "SN_BUILD=1"
 )
 if not exist "node_modules\" (
   echo  First run: installing components, this takes a minute...
   call npm.cmd install --no-audit --no-fund
   if errorlevel 1 ( echo  Install failed. & pause & exit /b 1 )
+  set "SN_BUILD=1"
+)
+if not exist "dist\index.html" set "SN_BUILD=1"
+
+if defined SN_BUILD (
+  echo  Preparing the app...
+  call npx.cmd vite build --logLevel error
+  if errorlevel 1 ( echo  Build failed. & pause & exit /b 1 )
 )
 
-echo  Preparing the app...
-call npx.cmd vite build --logLevel error
-if errorlevel 1 ( echo  Build failed. & pause & exit /b 1 )
-
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$d=[Environment]::GetFolderPath('Desktop'); $l=Join-Path $d 'SillyNexus.lnk'; if(-not (Test-Path $l)){$s=(New-Object -ComObject WScript.Shell).CreateShortcut($l); $s.TargetPath='%~f0'; $s.WorkingDirectory='%~dp0'; $s.Save(); Write-Host ' Desktop shortcut created.'}"
+set "SN_BAT=%~f0"
+set "SN_DIR=%~dp0"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$d=[Environment]::GetFolderPath('Desktop'); $l=Join-Path $d 'SillyNexus.lnk'; if(-not (Test-Path $l)){$s=(New-Object -ComObject WScript.Shell).CreateShortcut($l); $s.TargetPath=$env:SN_BAT; $s.WorkingDirectory=$env:SN_DIR; $s.Save(); Write-Host ' Desktop shortcut created.'}"
 set "SN_PORT=5173"
-if defined PORT set "SN_PORT=%PORT%"
 if exist ".env.local" (
   for /f "usebackq tokens=1,* delims==" %%a in (".env.local") do (
-    if /i "%%a"=="PORT" set "SN_PORT=%%b"
+    if /i "%%a"=="PORT" for /f "tokens=1 delims= " %%p in ("%%~b") do set "SN_PORT=%%p"
   )
 )
+if defined PORT set "SN_PORT=%PORT%"
 
 echo.
 echo  SillyNexus is starting. Keep this window open while you play.

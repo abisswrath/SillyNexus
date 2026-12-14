@@ -55,14 +55,14 @@ export function fmtUsd(usd: number | null | undefined): string {
 const bucket = (): SpendBucket => ({ usd: 0, requests: 0, unknown: 0 });
 
 export function emptyLedger(since: number): SpendLedger {
-  return { since, backfilled: false, narration: bucket(), media: bucket(), summary: bucket() };
+  return { since, backfilled: false, narration: bucket(), media: bucket(), summary: bucket(), sheets: bucket() };
 }
 
-export type SpendKind = 'narration' | 'media' | 'summary';
+export type SpendKind = 'narration' | 'media' | 'summary' | 'sheets';
 
 export interface SpendRequest {
   response?: GenerateResponse | null;
-  purpose?: 'narration' | 'media';
+  purpose?: 'narration' | 'media' | 'sheets';
 }
 
 function add(b: SpendBucket, usd: number | null): SpendBucket {
@@ -83,14 +83,15 @@ export function requestUsd(r: SpendRequest): number | null {
  * `inFlight` adds one unknown request for a request that was stopped before its response.
  */
 export function recordSpend(ledger: SpendLedger | undefined, since: number, requests: SpendRequest[], inFlight = false, kind?: SpendKind): SpendLedger {
-  const out: SpendLedger = { ...(ledger ?? emptyLedger(since)) };
+  const base = ledger ?? emptyLedger(since);
+  const out: SpendLedger = { ...base, sheets: base.sheets ?? bucket() };
   for (const r of requests) {
-    const k: SpendKind = kind ?? (r.purpose === 'media' ? 'media' : 'narration');
-    out[k] = add(out[k], requestUsd(r));
+    const k: SpendKind = kind ?? (r.purpose === 'media' ? 'media' : r.purpose === 'sheets' ? 'sheets' : 'narration');
+    out[k] = add(out[k] ?? bucket(), requestUsd(r));
   }
   if (inFlight) {
     const k: SpendKind = kind ?? 'narration';
-    out[k] = add(out[k], null);
+    out[k] = add(out[k] ?? bucket(), null);
   }
   return out;
 }
@@ -107,7 +108,7 @@ export interface SpendTotal {
 }
 
 export function ledgerTotal(l: SpendLedger | undefined): SpendTotal {
-  const parts = l ? [l.narration, l.media, l.summary] : [];
+  const parts = l ? [l.narration, l.media, l.summary, ...(l.sheets ? [l.sheets] : [])] : [];
   return {
     usd: parts.reduce((a, b) => a + b.usd, 0),
     requests: parts.reduce((a, b) => a + b.requests, 0),

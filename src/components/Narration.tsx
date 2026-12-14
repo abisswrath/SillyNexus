@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Markdown } from './Markdown.tsx';
 import { wordBoundaries } from './stats.ts';
+import type { CustomMenuTemplate } from '../core/menus.ts';
 
 /** Smooth presentation of received text; partial network output is never a persisted turn. */
-export function Narration({ text, from, speed, onDone, onProgress, streaming = false }: {
+export function Narration({ text, from, speed, onDone, onProgress, streaming = false, customMenus }: {
   text: string;
   from?: number;
   speed: number;
   onDone: () => void;
   onProgress: () => void;
   streaming?: boolean;
+  customMenus?: readonly CustomMenuTemplate[];
 }) {
   const boundaries = useMemo(() => wordBoundaries(text, from ?? 0), [text, from]);
   const [shown, setShown] = useState(from === undefined ? text.length : from);
@@ -60,8 +62,8 @@ export function Narration({ text, from, speed, onDone, onProgress, streaming = f
     <>
       <div className={`prose${revealing ? ' revealing' : ''}`} aria-busy={revealing}>
         {from === undefined
-          ? <Markdown text={text} />
-          : <Markdown text={visible} words from={skip ? Number.POSITIVE_INFINITY : from} partial={streaming || revealing} />}
+          ? <Markdown text={text} customMenus={customMenus} />
+          : <Markdown text={visible} words from={skip ? Number.POSITIVE_INFINITY : from} partial={streaming || revealing} customMenus={customMenus} />}
       </div>
       {revealing && text.length > shown && (
         <button type="button" className="ghost reveal-skip" onClick={() => { setSkip(true); setShown(text.length); if (!streaming) onDone(); }}>
