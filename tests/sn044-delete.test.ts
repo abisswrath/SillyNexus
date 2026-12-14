@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deleteMessage, editTurn, retryLast, continueLast } from '../src/core/actions.ts';
+import { deleteFrom, deleteMessage, editTurn, retryLast, continueLast } from '../src/core/actions.ts';
 import { DEFAULT_SETTINGS } from '../src/core/defaults.ts';
 import { buildRequest, summaryTurnsText } from '../src/core/prompts.ts';
 import { runTurn, type RunResult, type Transport } from '../src/core/runTurn.ts';
@@ -155,5 +155,35 @@ describe('SN-044 delete one message', () => {
     expect(deleteMessage(s, -1)).toBeNull();
     const frozen = { ...s, chapters: [{ id: 'c', fromTurn: 0, toTurn: s.turns.length, title: 'One', summary: 'Done.' }] } as unknown as Story;
     expect(deleteMessage(frozen, s.turns.length - 1)).toBeNull();
+  });
+
+  it('deletes only the input and keeps its reply, as a turn the narrator wrote alone', async () => {
+    const s = await twoActions();
+    const i = s.turns.length - 1;
+    const next = deleteMessage(s, i, 'input')!;
+    expect(next.turns[i]).toMatchObject({ kind: 'continue', input: s.prompts.advance, narration: 'Second reply.' });
+    expect(next.scene).toEqual(s.scene);
+    const built = buildRequest(next, settings, 'Next');
+    if (!built.ok) throw Error(built.reason);
+    expect(JSON.stringify(built.body)).not.toContain('Second input');
+    expect(built.body.messages.map((m) => m.role).join()).not.toMatch(/user,user|assistant,assistant/);
+    expect(hydrateStory(JSON.parse(JSON.stringify(next)))!.turns[i]).toMatchObject({ kind: 'continue', narration: 'Second reply.' });
+    expect(deleteMessage(next, i)!.turns).toHaveLength(i);
+  });
+
+  it('turns the first message of a story without its input into an opening', async () => {
+    const s0 = { ...createSampleStory(), turns: [] };
+    const s = done(await runTurn(s0, settings, 'First input', script(reply('First reply.')).transport)).story;
+    expect(deleteMessage(s, 0, 'input')!.turns[0]).toMatchObject({ kind: 'opening', input: '', narration: 'First reply.' });
+  });
+
+  it('rewinds from the reply, keeping the input before it', async () => {
+    const s = await twoActions();
+    const i = s.turns.length - 2;
+    const next = deleteFrom(s, i, 'reply')!;
+    expect(next.turns).toHaveLength(i + 1);
+    expect(next.turns[i]).toMatchObject({ input: 'First input', narration: '' });
+    expect(next.scene).toEqual(s.turns[i]!.snapshot!.scene);
+    expect(deleteFrom(s, i)!.turns).toHaveLength(i);
   });
 });

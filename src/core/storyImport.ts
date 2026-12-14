@@ -419,6 +419,8 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
   const play = isRecord(story.play) ? story.play : {};
   const media = isRecord(play.media) ? play.media : {};
   if (endpoint && media.model === undefined) raw.play = { ...play, media: { ...media, model: initialPickerModel(endpoint) } };
+  // An imported story is a new one: it starts with the narrator's notes, like those created here.
+  raw.play = { notes: true, ...(raw.play as Record<string, unknown> | undefined ?? play) };
   // Play-style fields the package leaves out follow the player's own default style.
   if (style) raw.play = { ...Object.fromEntries(Object.entries(style).filter(([k]) => play[k] === undefined)), ...(raw.play as Record<string, unknown> | undefined ?? play) };
   delete raw.opening;

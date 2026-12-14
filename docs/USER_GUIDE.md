@@ -85,7 +85,7 @@ What the narrator does with your text depends on **Who writes your character** i
 | --- | --- |
 | **⚒** | Story shortcuts: **Sheets**, **Roll dice**, OOC. |
 | **Continue** | A new turn where the narrator decides what your character does next. Your draft is not sent. |
-| **Retry+** | Retry with guidance: type what to change ("shorter", "she lies instead") and send. The last reply is rewritten; your normal draft is kept. If the request fails or you stop it, your guidance comes back. |
+| **Retry** / **Retry+** | With the box empty, **Retry** writes the last reply again. Type what to change ("shorter", "she lies instead") and it becomes **Retry+**: the narrator gets your last message, the reply on screen and your text, and rewrites the same scene with that change. Your text stays in the box if the request fails or you stop it. |
 | **OOC** | Sends your draft as an out-of-character note: `[OOC: …]`. Use it for questions or instructions to the narrator. |
 | **Erase** | Deletes the latest message. Your input and the reply are two messages: the first click removes the reply, the next one your input. |
 | **/** | Quick commands: **Gallery**, **Chapters and memory**, **Inspect request**, **Send OOC direction**. |
@@ -94,12 +94,12 @@ What the narrator does with your text depends on **Who writes your character** i
 
 ### Message actions
 
-Click or tap a message (or focus it and press Enter) to open its actions:
+Your message and the narrator's reply are two messages. Click or tap either one (or focus it and press Enter) to open its own actions:
 
 - **Extend** adds more prose to the latest reply.
-- **Retry**, **Retry with guidance…**, **Retry from here** rewrite a reply. Earlier alternatives are kept; switch with **Next alternative** or by swiping on a phone.
-- **Edit** changes the text of a message by hand.
-- **Delete message** removes that reply and keeps your input; use it again to remove the input. **Delete from here** removes your input, the reply and everything after them.
+- **Retry** and **Retry from here** write a new reply. **Retry with guidance…** rewrites the same scene with the changes you ask for. Earlier alternatives are kept; switch with **Next alternative** or by swiping on a phone.
+- **Edit** changes the text of that message only. To get a new reply for an edited input, edit it and then use **Retry**.
+- **Delete message** removes that message only: the reply, or your input. **Delete from here** removes it and everything after it.
 
 **Story settings → History** also has **Undo last turn** and **Edit last input**.
 
@@ -112,7 +112,8 @@ Open **Settings** inside a story. The tabs:
 - **Connection:** this story's narrator model (**Browse models, prices & capabilities**) and provider route. **Next context** estimates the size of the next request; **Inspect request** shows the exact request and every past request with its usage.
 - **Custom prompts:** the **Storyteller** prompt (the narrator's rules and style), **Writing to avoid** (stock phrases, words, gestures and names language models overuse in fiction; add your own or clear it) and the per-turn **Reminder**. Everything the app sends to the model is here and editable.
 - **Play style:** this story's [play style](#play-styles): preset, perspective, tense, who writes your character and narration length.
-- **Chat settings:** streaming, reasoning and temperature.
+- **Chat settings:** streaming, **Narrator's notes**, reasoning and temperature.
+  - **Narrator's notes:** after each reply the narrator leaves itself a short private plan: where the story is heading, what people want and what is still open. It gets only the newest one back and rewrites it every turn, so it follows what you do. The reader hides it; **Edit** a reply to read or change it, between `<notes>` and `</notes>`. New stories start with it on, stories from before with it off. Each reply gets about 100 words longer, which you pay for.
 - **Sheets & dice:** see [Sheets and dice](#sheets-and-dice).
 - **Memory:** chapters and summaries for long stories. See [Long stories](#long-stories).
 - **Protagonist & cast:** characters with name, role, appearance, personality and notes. Mark your character as **Protagonist (you)**. Characters marked present are in the scene.

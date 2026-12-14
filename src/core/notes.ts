@@ -1,0 +1,50 @@
+import type { Story } from './types.ts';
+
+/**
+ * The narrator's private notes: a short plan it leaves after a reply, between <notes> and </notes>. They are saved inside
+ * the reply (so Erase, Retry and alternatives carry the right ones), the reader hides them, and only the newest set is
+ * sent back, with the newest message. `<hidden>` is read the same way, because models reach for it on their own.
+ */
+const BLOCK = /\s*<(notes|hidden)>([\s\S]*?)<\/\1>\s*/gi;
+const OPENED = /\s*<(?:notes|hidden)>([\s\S]*)$/i;
+const TAG = /<\/?(?:notes|hidden)>/gi;
+const GROWING = /<\/?([a-z]*)$/i;
+const LOOK_BACK = 10;
+const MAX_SENT = 2000;
+
+/**
+ * The reply as the reader shows it. Without notes the text comes back untouched. `partial`: the text is still arriving,
+ * so a tag that is only half there stays out of sight too.
+ */
+export function visibleNarration(text: string, partial = false): string {
+  if (!partial && !text.includes('<')) return text;
+  let out = text.replace(BLOCK, (m, _tag, _body, at: number) => (at === 0 || at + m.length === text.length ? '' : '\n\n')).replace(OPENED, '');
+  if (partial) {
+    const tail = GROWING.exec(out);
+    if (tail && ['notes', 'hidden'].some((t) => t.startsWith(tail[1]!.toLowerCase()))) out = out.slice(0, tail.index);
+    return out.trimEnd();
+  }
+  out = out.replace(TAG, '');
+  // Nothing but notes: better to show them than an empty reply.
+  return out.trim() || !text.trim() ? out : text.replace(TAG, '').trim();
+}
+
+/** The notes left in a reply, or ''. */
+export function narratorNotes(text: string): string {
+  if (!text.includes('<')) return '';
+  const closed = [...text.matchAll(BLOCK)].at(-1)?.[2]?.trim();
+  return closed || (OPENED.exec(text.replace(BLOCK, '\n\n'))?.[1]?.trim() ?? '');
+}
+
+export const withNotes = (narration: string, notes: string): string => (notes ? `${narration}\n\n<notes>\n${notes}\n</notes>` : narration);
+
+export const notesOn = (story: Story): boolean => story.play?.notes === true;
+
+/** The newest notes still standing; a reply without any (an OOC answer, an edit) leaves the earlier ones in force. */
+export function latestNotes(story: Story): string {
+  for (let i = story.turns.length - 1; i >= Math.max(0, story.turns.length - LOOK_BACK); i--) {
+    const notes = narratorNotes(story.turns[i]!.narration);
+    if (notes) return notes.length > MAX_SENT ? `${notes.slice(0, MAX_SENT).trimEnd()}…` : notes;
+  }
+  return '';
+}

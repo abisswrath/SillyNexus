@@ -1,3 +1,4 @@
+import { visibleNarration } from '../core/notes.ts';
 import { useState } from 'react';
 import type { ChatBody, ChatMessage, DiceResult, MechReceipt, RoundMechanics, Settings, SpendBucket, Story, ToolCall, Turn, Usage } from '../core/types.ts';
 import { MechanicalOutcomes } from './MechanicalOutcomes.tsx';
@@ -338,7 +339,7 @@ export function InspectorPanel({ story, update, settings, hasKey, draft, playerR
         <section className="stack">
           <h3>{saved === latest ? 'Last turn' : 'Saved turn'}</h3>
           {story.turns.length > 1 && <Field label="Inspect saved turn"><select value={saved.id} onChange={(e) => setPicked(e.target.value)}>
-            {story.turns.map((t, i) => <option key={t.id} value={t.id}>Turn {i + 1} · {(t.kind === 'action' && t.input ? t.input : t.narration).slice(0, 60)}</option>)}
+            {story.turns.map((t, i) => <option key={t.id} value={t.id}>Turn {i + 1} · {(t.kind === 'action' && t.input ? t.input : visibleNarration(t.narration)).slice(0, 60)}</option>)}
           </select></Field>}
           <div className="kv small">
             <span>Requests</span><span>{saved.rounds.length}</span>

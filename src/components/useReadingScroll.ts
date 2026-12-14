@@ -28,7 +28,9 @@ export function useReadingScroll(ref: RefObject<HTMLDivElement | null>, enabled:
         frame.current = null;
         return;
       }
-      el.scrollTop += distance * (1 - Math.exp(-elapsed / 100));
+      // At least one pixel: the browser rounds smaller steps away, and the animation would never reach the end.
+      const step = distance * (1 - Math.exp(-elapsed / 100));
+      el.scrollTop += Math.abs(step) < 1 ? Math.sign(distance) : step;
       frame.current = requestAnimationFrame(tick);
     };
     frame.current = requestAnimationFrame(tick);

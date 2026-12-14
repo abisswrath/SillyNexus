@@ -1,7 +1,8 @@
-import type { ChatMessage, Mechanics, Settings, Story, Swipe, Turn, TurnStats } from './types.ts';
+import type { Mechanics, Settings, Story, Swipe, Turn, TurnStats } from './types.ts';
 import type { RunOptions, RunResult, Transport } from './runTurn.ts';
 import { joinReasoning, pruneSnapshots, restoreSnapshot, runLoop, sumUsage, swipeOf } from './runTurn.ts';
-import { buildRequest, firstDiff, liveFrom, prefixHash, render } from './prompts.ts';
+import { buildRequest, firstDiff, guidedRetry, liveFrom, prefixHash } from './prompts.ts';
+import { narratorNotes, visibleNarration, withNotes } from './notes.ts';
 import { clone, takeSnapshot } from './factory.ts';
 import { statsFromRounds, turnStats as computeTurnStats } from './stats.ts';
 import { mechanicsOn, setStatus } from './mechanics/index.ts';
@@ -107,8 +108,8 @@ export function oocInput(draft: string): string {
 
 /**
  * Regenerates the latest turn from its pre-turn snapshot and stores the result as a new swipe
- * (the previous narration stays as an earlier swipe). `guidance` makes it a retry+: an extra
- * instruction appended only to this request's final user message, never to the cached prefix.
+ * (the previous narration stays as an earlier swipe). `guidance` makes it a retry+: the version on
+ * screen goes back with it, so the same scene is rewritten with those changes instead of starting over.
  */
 export async function retryLast(story: Story, settings: Settings, transport: Transport, guidance = '', opts: RunOptions = {}): Promise<RunResult> {
   const index = story.turns.length - 1;
@@ -121,12 +122,8 @@ export async function retryLast(story: Story, settings: Settings, transport: Tra
     playerRolls: old.playerRolls, advance: old.kind === 'continue' ? old.input : undefined,
   });
   if (!built.ok) return { ok: false, aborted: false, message: built.reason, requests: [] };
-  const first = built.body;
   const g = guidance.trim();
-  if (g) {
-    const last = first.messages[first.messages.length - 1] as ChatMessage;
-    first.messages = [...first.messages.slice(0, -1), { ...last, content: `${last.content ?? ''}\n\n${render(story.prompts.retry, { guidance: g })}` }];
-  }
+  const first = g ? guidedRetry(before, built.body, old.narration, g) : built.body;
   const r = await runLoop(before, first, transport, { ...opts, baseUrl: settings.baseUrl }, { sheets: built.sheets, playerInput: old.kind === 'action' ? old.input : null });
   if (!r.ok) return r;
   const work = r.work;
@@ -200,12 +197,14 @@ export async function continueLast(story: Story, settings: Settings, transport: 
   const first = built.body;
   const old = story.turns[index]!;
   if (!old.narration) return { ok: false, aborted: false, message: 'The reply was deleted; retry the turn instead.', requests: [] };
-  const r = await runLoop(story, first, transport, { ...opts, baseUrl: settings.baseUrl, mediaPrefix: old.narration },
+  const r = await runLoop(story, first, transport, { ...opts, baseUrl: settings.baseUrl, mediaPrefix: visibleNarration(old.narration) },
     { sheets: built.sheets, priorReceipts: old.receipts });
   if (!r.ok) return r;
   const work = r.work;
   const turn = work.turns[index]!;
-  turn.narration = continuedText(turn.narration, r.narration);
+  // Notes always close the reply: the new ones replace those of the part being extended.
+  const notes = narratorNotes(r.narration) || narratorNotes(turn.narration);
+  turn.narration = withNotes(continuedText(visibleNarration(turn.narration), visibleNarration(r.narration)), notes);
   turn.rounds = [...turn.rounds, ...r.rounds];
   turn.usage = sumUsage(turn.rounds.map((x) => x.usage));
   turn.reasoning = joinReasoning(turn.rounds);
@@ -225,12 +224,21 @@ export async function continueLast(story: Story, settings: Settings, transport: 
   return { ok: true, story: work, turn, requests: r.requests, lastBody: r.lastBody };
 }
 
-/** Rewinds: removes turn `index` and every later turn, restoring the state from before `index`. */
-export function deleteFrom(story: Story, index: number): Story | null {
+export type MessagePart = 'input' | 'reply';
+
+/**
+ * Rewinds: removes a message of turn `index` and everything after it, restoring the state from before `index`. From the
+ * reply on, the player's input stays.
+ */
+export function deleteFrom(story: Story, index: number, part: MessagePart = 'input'): Story | null {
   if (!isLive(story, index)) return null;
   const snap = story.turns[index]!.snapshot;
   if (!snap) return null;
   const next = clone(story);
+  if (part === 'reply') {
+    next.turns = next.turns.slice(0, index + 1);
+    return deleteMessage(next, index, 'reply');
+  }
   next.turns = next.turns.slice(0, index);
   restoreSnapshot(next, snap);
   next.updatedAt = Date.now();
@@ -238,15 +246,24 @@ export function deleteFrom(story: Story, index: number): Story | null {
 }
 
 /**
- * Deletes one message of turn `index`, treating the player's input and the reply as two: first the reply, leaving the
- * input in place; then, once it has no reply, the input. Turns without a player input (opening, Continue) go whole, so no
- * phantom turn remains. The latest turn with a snapshot also discards its effects. Ledger spend is untouched and nothing
- * is generated.
+ * Deletes one message of turn `index`: the player's input and the reply are two. Without `part` it takes the last one:
+ * the reply, or the input once it has no reply. Turns without a player input (opening, Continue) go whole, so no phantom
+ * turn remains. Deleting the latest reply also discards its effects, when its snapshot is kept. Ledger spend is untouched
+ * and nothing is generated.
  */
-export function deleteMessage(story: Story, index: number): Story | null {
+export function deleteMessage(story: Story, index: number, part?: MessagePart): Story | null {
   if (!isLive(story, index)) return null;
   const next = clone(story);
   const turn = next.turns[index]!;
+  if (part === 'reply' && !turn.narration) return null;
+  if (part === 'input' && turn.kind === 'action' && turn.narration) {
+    // A reply nobody asked for is what an opening or a Continue turn is.
+    turn.kind = index === 0 ? 'opening' : 'continue';
+    turn.input = index === 0 ? '' : story.prompts.advance;
+    delete turn.playerRolls;
+    next.updatedAt = Date.now();
+    return next;
+  }
   const latest = index === next.turns.length - 1;
   // An input whose reply is already gone has no effects left to discard, unless that reply was deleted while later
   // turns still depended on them. Sheets edited by hand in between stay.

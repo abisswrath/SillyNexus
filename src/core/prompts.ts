@@ -1,6 +1,7 @@
 import type { ChatBody, ChatMessage, Character, PlaySettings, CodexBaseEntry, CodexEntry, DiceResult, ProfileBase, ResponseLength, Settings, Story, Turn } from './types.ts';
 import { PARAGRAPH_BUDGET, POLICY_MAX_CHARS, paragraphBounds, paragraphRange, defaultPlay } from './defaults.ts';
 import { parseNarration } from './markdown.ts';
+import { latestNotes, notesOn, visibleNarration } from './notes.ts';
 import { reasoningParameters } from './reasoning.ts';
 import { providerParameter } from './providers.ts';
 import { functionsOn, mechanicsOn, renderRecord, renderRules, renderSheetsBlock, toolCatalogue } from './mechanics/index.ts';
@@ -143,13 +144,13 @@ Story language: write all narration, dialogue, System notices and OOC answers in
 }
 
 /**
- * The cached prefix, in layers: System prompt (universal principles), Storyteller prompt (style), narrative
+ * The cached prefix, in layers: System prompt (universal principles), narrator's notes (if on), Storyteller prompt (style), narrative
  * preferences, story context, current character profiles, pinned reference, chapter memory, app global policy. Editing a profile
  * deliberately changes this prefix: sending an old profile alongside a correction is worse than a cache miss.
  * Continue turns keep this prefix byte-identical so prompt caching never invalidates on Continue.
  */
 export function buildSystem(story: Story): string {
-  const parts: string[] = [story.prompts.system.trim(), story.prompts.narrator.trim(), story.prompts.avoid.trim()];
+  const parts: string[] = [story.prompts.system.trim(), notesOn(story) ? story.prompts.notes.trim() : '', story.prompts.narrator.trim(), story.prompts.avoid.trim()];
   parts.push(narrativePreferences(story));
   parts.push(
     render(story.prompts.context, {
@@ -201,7 +202,7 @@ function previousOverrun(story: Story, max: number): string {
   // An authored opening, a direct OOC exchange or a reply built up through Extend is not an overlong single passage.
   if (!last?.narration || last.source !== 'api' || /^\s*\[OOC:/i.test(last.input)
     || last.rounds.filter(r => r.purpose !== 'media' && !r.toolCalls).length !== 1) return '';
-  const count = parseNarration(last.narration).filter(b => b.kind === 'paragraph').length;
+  const count = parseNarration(visibleNarration(last.narration)).filter(b => b.kind === 'paragraph').length;
   return count > max ? `Previous passage: ${count} prose paragraphs. ` : '';
 }
 
@@ -217,8 +218,13 @@ export function outputReminder(story: Story): string {
   }).trim();
 }
 
+/** The narrator's own plan goes last, next to the request it should shape. Earlier sets are never resent. */
+function notesTail(story: Story): string {
+  return notesOn(story) ? render(story.prompts.notesTurn, { notes: latestNotes(story) || '(none yet)' }).trim() : '';
+}
+
 export function closingParts(story: Story, playerRolls?: readonly DiceResult[], sheets = sheetsTail(story)): string[] {
-  return [buildStateBlock(story), sheets?.text ?? '', sheets ? renderRecord([], playerRolls, story.prompts) : '', outputReminder(story)].filter(Boolean);
+  return [buildStateBlock(story), sheets?.text ?? '', sheets ? renderRecord([], playerRolls, story.prompts) : '', outputReminder(story), notesTail(story)].filter(Boolean);
 }
 
 function turnRecord(story: Story, turn: Turn): string {
@@ -252,12 +258,13 @@ export function buildRequest(story: Story, settings: Settings, input: string | n
   for (const t of history) {
     const text = t.kind === 'continue' ? t.input : userText(story, t.kind === 'opening' ? null : t.input);
     appendUser([renderLore(t.lore), text, turnRecord(story, t)].filter(Boolean).join('\n\n'));
-    if (t.narration) messages.push({ role: 'assistant', content: t.narration });
+    // Notes stay out of the history: old plans would pile up, and dropping them later would break the cached prefix.
+    if (t.narration) messages.push({ role: 'assistant', content: visibleNarration(t.narration) });
   }
   const sheets = sheetsTail(story);
   const newest = options.advance ?? (options.continue ? story.prompts.continue : userText(story, input));
   // Extend adds to the latest reply instead of starting a turn, so it brings no lore of its own.
-  const scan = options.continue ? '' : [options.advance === undefined ? input ?? '' : '', story.turns.at(-1)?.narration ?? ''].join('\n');
+  const scan = options.continue ? '' : [options.advance === undefined ? input ?? '' : '', visibleNarration(story.turns.at(-1)?.narration ?? '')].join('\n');
   const lore = triggeredLore(story.codex, history, scan);
   appendUser([renderLore(lore), newest, ...closingParts(story, options.playerRolls, sheets)].filter(Boolean).join('\n\n'));
   const body: ChatBody = { model, messages };
@@ -290,6 +297,23 @@ export function buildRequest(story: Story, settings: Settings, input: string | n
   if (max !== '' && Number.isInteger(Number(max)) && Number(max) > 0) body.max_tokens = Number(max);
   if (settings.includeUsage) body.include_usage = true;
   return { ok: true, body, ...(sheets ? { sheets } : {}), ...(lore.length ? { lore } : {}) };
+}
+
+const RETRY_FUNCTIONS = 'Nothing of that reply is recorded: the sheets are as they were before it. Call again the functions the scene still needs.';
+
+/**
+ * Turns the request of a turn into its Retry+: the reply being rewritten goes back as the narrator's own message, then the
+ * guidance. Everything before stays byte-identical to the original request. Without a reply to rewrite (it was erased),
+ * the guidance is one more direction next to the player's input.
+ */
+export function guidedRetry(story: Story, body: ChatBody, previous: string, guidance: string): ChatBody {
+  if (!previous.trim()) {
+    const last = body.messages.at(-1) as ChatMessage;
+    return { ...body, messages: [...body.messages.slice(0, -1), { ...last, content: `${last.content ?? ''}\n\n[${guidance}]` }] };
+  }
+  const request = render(story.prompts.retry, { guidance, functions: functionsOn(story) ? RETRY_FUNCTIONS : '' }).replace(/\n{2,}/g, '\n').trim();
+  return { ...body, messages: [...body.messages,
+    { role: 'assistant', content: notesOn(story) ? previous : visibleNarration(previous) }, { role: 'user', content: request }] };
 }
 
 export function fnv1a(s: string): string {
@@ -344,7 +368,7 @@ export function summaryTurnsText(story: Story, from: number = liveFrom(story), t
     .slice(from, to)
     .map((t, i) => {
       const director = t.kind === 'action' && t.input ? ` Director: ${t.input}` : '';
-      const narration = t.narration ? `${director ? '\n' : ' '}Narration: ${t.narration}` : '';
+      const narration = t.narration ? `${director ? '\n' : ' '}Narration: ${visibleNarration(t.narration)}` : '';
       return [`[${from + i + 1}]${director}${narration}`, turnRecord(story, t)].filter(Boolean).join('\n');
     })
     .join('\n\n');

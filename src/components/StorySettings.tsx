@@ -225,6 +225,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
               <summary>Chat settings</summary>
               <div className="settings-section-body stack">
                 <Toggle label="Stream responses" checked={play.streaming !== false} onChange={(streaming) => setPlay({ streaming })} hint="Read while the provider generates. If an endpoint rejects streaming, turn this off; failed requests are never silently retried." />
+                <Toggle label="Narrator's notes" checked={play.notes === true} onChange={(notes) => setPlay({ notes })} hint="After each reply the narrator leaves itself a short private plan (about 100 words more per reply) and gets the newest one back. The reader hides it; edit a reply to read or change it." />
                 <ReasoningControls modelId={play.model || settings.model} endpoint={settings.baseUrl} model={catalog?.models.find((m) => m.id === (play.model || settings.model))} preference={play.reasoning} inherits={inheritsModel ? { preference: settings.reasoning } : undefined} onChange={(reasoning) => setPlay({ reasoning })} loadModels={loadModels} />
                 <div className="row">
                   <Field label="Temperature" hint="Blank inherits the connection default."><input inputMode="decimal" value={play.temperature} placeholder="Provider default" onChange={(e) => setPlay({ temperature: e.target.value })} /></Field>

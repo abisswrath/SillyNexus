@@ -522,6 +522,7 @@ export function buildStoryFromStudio(
     play: {
       ...defaultPlay(opts.mediaPicker ?? (backgrounds.length > 0 || foregrounds.length > 0), opts.endpoint),
       ...draft.playStyle,
+      notes: true,
     },
     backgrounds,
     foregrounds,

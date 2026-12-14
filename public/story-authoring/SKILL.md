@@ -130,7 +130,9 @@ Omit `prompts`, or individual keys, to keep the app defaults. An authored overri
 | `summaryDetailed` | Same, for the Detailed level. | same as `summary` |
 | `advance` | Composer **Continue**: a separate turn in which the narrator plays the protagonist. This instruction, not the editor draft, stays with the turn in history and Retry. | — |
 | `continue` | Inline **Extend**: append to the current reply without starting another turn. Existing packages keep their extension instruction. | — |
-| `retry` | Wraps the user's one-off Retry+ direction. | `{{guidance}}` |
+| `retry` | **Retry+**: sent right after the reply it rewrites, so the scene stays and only the user's guidance changes it. | `{{guidance}}`; optional `{{functions}}` (a reminder to call DM functions again, empty when they are off) |
+
+**Narrator's notes** are an app setting, not a package field. They are on in imported stories: the narrator ends each reply with a short private plan between `<notes>` and `</notes>`, the reader hides it, and only the newest one goes back (the app fills `{{notes}}` in its own template). Do not write prompts that ask for notes, hidden blocks or plans of their own.
 
 The image picker has its own prompts (section 10).
 

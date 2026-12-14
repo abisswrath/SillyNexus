@@ -461,7 +461,12 @@ export interface Prompts {
   advance: string;
   /** Older stories use this key for the inline Extend action. */
   continue: string;
+  /** Retry+: sent after the reply it rewrites. Variables: {{guidance}}, {{functions}}. */
   retry: string;
+  /** Cached system section that asks for the narrator's private notes, when they are on. */
+  notes: string;
+  /** End of the newest user message when notes are on. Variable: {{notes}}. */
+  notesTurn: string;
   /** SN-034 system section when sheets are enabled. Variables: {{rules}}. */
   mechanics: string;
   /** SN-034 system section when DM functions are enabled. Variable: {{dice}}. */
@@ -521,6 +526,8 @@ export interface PlaySettings {
   language?: string;
   media: MediaPickerSettings;
   streaming?: boolean;
+  /** The narrator keeps private notes between replies. Absent (stories from before notes) means off. */
+  notes?: boolean;
   reasoning?: ReasoningPreference;
   /**
    * Fixed NanoGPT provider for narration. Undefined: a story that inherits the model uses the Settings provider.

@@ -132,12 +132,10 @@ for (const [name, viewport] of [
       await page.getByRole('button', { name: 'Expand input', exact: true }).click();
       expect((await page.locator('#draft').boundingBox())!.height).toBeGreaterThan(140);
       await page.getByRole('button', { name: 'Collapse input', exact: true }).click();
-      await page.locator('#draft').fill('A draft to keep');
-      await page.getByRole('button', { name: 'Retry +', exact: true }).click();
-      await page.getByRole('textbox', { name: 'Guidance for retry', exact: true }).fill('Make the dialogue warmer.');
-      await page.getByRole('button', { name: 'Generate guided retry', exact: true }).click();
+      await page.locator('#draft').fill('Make the dialogue warmer.');
+      await page.getByRole('button', { name: 'Retry + with your text', exact: true }).click();
       await finishReveal(page);
-      await expect(page.locator('#draft')).toHaveValue('A draft to keep');
+      await expect(page.locator('#draft')).toHaveValue('');
       await expect(page.locator('[aria-label="Alternative 2 of 2"]')).toBeVisible();
 
       await openSettings(page);

@@ -14,6 +14,7 @@ import { DEFAULT_PLAY_STYLE, emptyStoryHint } from './core/playStyle.ts';
 import { hasOpeningChoice, openingTurn } from './core/openings.ts';
 import { SETTINGS_KEY, collectMediaRefs, loadSettings, saveSettings } from './core/storage.ts';
 const SETUP_KEY = 'sillynexus.setup.v1';
+import { visibleNarration } from './core/notes.ts';
 import { canUndo, runTurn, undoLast } from './core/runTurn.ts';
 import type { LiveFunctionActivity, RunOptions, RunRequest, RunResult, Transport } from './core/runTurn.ts';
 import { applySpend, emptySession, fmtUsd, ledgerTotal, sessionAdd, usdOf } from './core/spend.ts';
@@ -82,7 +83,7 @@ function blankStory(title: string, premise: string, opening: string, media: bool
     codex: [],
     rpg: defaultRpg(false),
     chapters: [],
-    play: { ...defaultPlay(media, endpoint), ...style },
+    play: { ...defaultPlay(media, endpoint), ...style, notes: true },
     backgrounds: [],
     foregrounds: [],
     createdAt: now,
@@ -510,7 +511,7 @@ export default function App() {
     const id = original?.id ?? newId('t');
     const key = newId('stream');
     const turn: Turn = { ...authoredOpening('', Date.now()), id, kind, input: kind === 'action' ? input ?? '' : '', source: 'api', model: base.play?.model || settings.model };
-    const before = extend ? original?.narration ?? '' : '';
+    const before = extend ? visibleNarration(original?.narration ?? '').trimEnd() : '';
     turn.narration = before;
     setPendingReply({ index, turn, storyId: base.id, key, streaming: true });
     setRevealing(presentation.reveal && !reduced ? { id, from: before.length, key } : null);
@@ -739,12 +740,11 @@ export default function App() {
   };
 
   const actionsFor = (i: number): TurnActions => ({
-    retry: (guidance, onFail) => {
-      const at = epoch;
+    retry: async (guidance) => {
       const later = story.turns.length - i - 1;
-      if (later > 0 && !window.confirm(`Retry from turn ${i + 1}? ${later} later turn${later === 1 ? '' : 's'} will be removed only if the new reply succeeds. A failed or stopped request keeps the original story.`)) return onFail?.();
-      void runAction(guidance.trim() ? 'Retry+' : 'Retry', (tr, s, signal, options) =>
-        retryFrom(story, i, s, tr, guidance, { ...options, signal }), i).then((done) => { if (!done && stillOpen(at)) onFail?.(); });
+      if (later > 0 && !window.confirm(`Retry from turn ${i + 1}? ${later} later turn${later === 1 ? '' : 's'} will be removed only if the new reply succeeds. A failed or stopped request keeps the original story.`)) return false;
+      return runAction(guidance.trim() ? 'Retry+' : 'Retry', (tr, s, signal, options) =>
+        retryFrom(story, i, s, tr, guidance, { ...options, signal }), i);
     },
     extend: () =>
       void runAction('Extend', (tr, s, signal, options) =>
@@ -755,13 +755,21 @@ export default function App() {
       guarded('Switch swipe', () => selectSwipe(story, i, to), `Showing version ${to + 1}.`);
     },
     edit: (patch) => guarded('Edit', () => editTurn(story, i, patch), 'Turn edited.'),
-    deleteFrom: () => {
+    deleteFrom: (part) => {
       const n = story.turns.length - i;
-      if (window.confirm(`Rewind the story to before this turn? ${n} turn${n === 1 ? '' : 's'} will be removed and the world restored.`)) guarded('Rewind', () => deleteFrom(story, i), 'Story rewound.');
+      const later = n - 1;
+      const keepsInput = part === 'reply' && story.turns[i]?.kind === 'action';
+      if (window.confirm(keepsInput
+        ? `Delete this reply${later ? ` and the ${later} turn${later === 1 ? '' : 's'} after it` : ''}? Your message stays and the world before it is restored.`
+        : `Rewind the story to before this turn? ${n} turn${n === 1 ? '' : 's'} will be removed and the world restored.`)) guarded('Rewind', () => deleteFrom(story, i, part), 'Story rewound.');
     },
-    deleteOnly: () => {
+    deleteMessage: (part) => {
       const turn = story.turns[i];
       if (!turn) return;
+      if (part === 'input' && turn.kind === 'action' && turn.narration) {
+        if (window.confirm(`Delete your message of turn ${i + 1}? The reply stays, and the narrator no longer sees what you wrote.`)) guarded('Delete message', () => deleteMessage(story, i, 'input'), 'Message deleted.', true);
+        return;
+      }
       if (turn.kind === 'action' && !turn.narration) {
         if (window.confirm(`Delete your message of turn ${i + 1}? It has no reply, so the turn goes away.`)) guarded('Delete message', () => deleteMessage(story, i), 'Message deleted.', true);
         return;
@@ -1491,8 +1499,8 @@ export default function App() {
             onSend={(text) => void run(text)}
             onSendOoc={(oocText, rawDraft) => void run(oocText, story, 'OOC', rawDraft)}
             onContinue={() => void run('', story, 'Continue', null)}
-            onRetryGuided={(guidance, onFail) => actionsFor(story.turns.length - 1).retry(guidance, onFail)}
-            onEraseLast={() => actionsFor(story.turns.length - 1).deleteOnly()}
+            onRetry={(guidance) => void actionsFor(story.turns.length - 1).retry(guidance).then((done) => { if (done && guidance) composerRef.current?.clearIfMatches(guidance); })}
+            onEraseLast={() => actionsFor(story.turns.length - 1).deleteMessage()}
             onStop={() => abortRef.current?.abort()}
             onOpenMenu={() => setPanel('menu')}
             onOpenSheets={openSheets}
