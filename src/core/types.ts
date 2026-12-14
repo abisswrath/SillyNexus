@@ -525,6 +525,7 @@ export interface TextSheetsSettings {
   updates: SheetFrequency;
   every: number;
   model: string;
+  temperature?: string;
   maxTokens: string;
   provider?: ProviderChoice;
   reasoning?: ReasoningPreference;

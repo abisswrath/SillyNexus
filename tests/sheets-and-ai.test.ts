@@ -11,7 +11,14 @@ import {
   undoSheetChange,
   wakeWaitingSheets,
 } from '../src/core/sheets.ts';
-import { buildSheetUpdateRequest, executeSheetUpdate, planPendingSheets, shouldAutoRunSheetAi } from '../src/core/sheetAi.ts';
+import {
+  buildSheetUpdateRequest,
+  estimateNextSheetUpdate,
+  executeSheetUpdate,
+  planPendingSheets,
+  resolveSheetAiPricing,
+  shouldAutoRunSheetAi,
+} from '../src/core/sheetAi.ts';
 import { DEFAULT_SETTINGS } from '../src/core/defaults.ts';
 import { buildRequest, prefixHash } from '../src/core/prompts.ts';
 import { runTurn, undoLast, type Transport } from '../src/core/runTurn.ts';
@@ -462,5 +469,94 @@ describe('Entrega 2 — Text sheet parsing and Table 7.4 operations', () => {
     expect(undone.turns).toHaveLength(4);
     expect(readSheetUpdate('No changes.', story.sheets!.list).blocks).toEqual([]);
     expect(parseSheet(story.sheets!.list[0]!.text).length).toBeGreaterThan(0);
+  });
+
+  it('supports full Sheet AI temperature/provider config and pre-calculates next-call tokens & 0% cache USD baseline', () => {
+    const story = createSampleStory(false);
+    const st = defaultStorySheets(true);
+    st.settings = {
+      ...st.settings,
+      model: 'deepseek/deepseek-v3',
+      temperature: '0.4',
+      maxTokens: '2048',
+      provider: { id: 'deepinfra', name: 'DeepInfra', model: 'deepseek/deepseek-v3', endpoint: 'https://openrouter.ai/api/v1' },
+    };
+    st.list = [makeHeroSheet('Vitals:\nHP: 20/20\nMP: 15/15\n\nInventory:\n- Lantern')];
+    st.readToTurn = 0;
+    story.sheets = st;
+    story.turns = [{
+      id: 't1', kind: 'action', input: 'I light the lantern and check the cellar.', narration: 'Kael steps down the stone stairs; the damp chill bites for 2 damage.',
+      createdAt: 1, source: 'api', model: null, usage: null, toolEvents: [], exchange: [], snapshot: null, rounds: [], prefixHash: null, firstDiff: null,
+    }];
+
+    // Custom temperature & maxTokens propagate into request and survive save v3 round-trip
+    const built = buildSheetUpdateRequest(story, 0, 1, 'https://openrouter.ai/api/v1', true);
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.body.temperature).toBe(0.4);
+    expect(built.body.max_tokens).toBe(2048);
+    expect(built.body.provider).toEqual({ only: ['deepinfra'], allow_fallbacks: false });
+
+    const reparsed = parseSave(serializeSave([story]));
+    expect(reparsed.ok && reparsed.stories[0]!.sheets?.settings.temperature).toBe('0.4');
+
+    // Blank temperature falls back cleanly to 0.2
+    const defaultTempStory = { ...story, sheets: { ...st, settings: { ...st.settings, temperature: '' } } };
+    const builtDefault = buildSheetUpdateRequest(defaultTempStory, 0, 1, 'https://openrouter.ai/api/v1', true);
+    expect(builtDefault.ok && builtDefault.body.temperature).toBe(0.2);
+
+    // Provider pricing takes precedence over catalog defaults (and disables subscription coverage on fixed providers)
+    const descriptor = {
+      id: 'deepseek/deepseek-v3', name: 'DeepSeek V3', ownedBy: 'deepseek', description: null,
+      contextLength: 64000, maxOutputTokens: 8192, inputPerM: 0.50, outputPerM: 1.50, cacheReadPerM: 0.05,
+      tieredPricing: false, capabilities: { reasoning: false, toolCalling: true, vision: false, videoInput: false, audioInput: false, structuredOutput: true, pdfUpload: false, parallelToolCalls: true, batchApi: false },
+      inputModalities: ['text'], outputModalities: ['text'], reasoningEfforts: null, subscriptionIncluded: true, category: null,
+    };
+    const discovery = {
+      supportsProviderSelection: true,
+      auto: { prices: { input: 0.50, output: 1.50, cacheRead: 0.05 }, tps: 50, ttftMs: 400, cacheReadRate: 0.2 },
+      providers: [{
+        id: 'deepinfra', name: 'DeepInfra', available: true,
+        prices: { input: 0.20, output: 0.80, cacheRead: 0.02 },
+        quantization: 'fp8', tps: 70, ttftMs: 300, cacheReadRate: 0.1, supportsPromptCaching: true,
+        maxInputTokens: 64000, maxOutputTokens: 8192, reasoningEfforts: null,
+        privacy: { classification: null, retainsPrompts: false, training: false }, region: null, uptimePct: 99.9, tokenizer: null,
+      }],
+    };
+
+    const provPricing = resolveSheetAiPricing(st.settings.provider, 'deepseek/deepseek-v3', 'https://openrouter.ai/api/v1', descriptor, discovery);
+    expect(provPricing.source).toBe('provider');
+    expect(provPricing.label).toBe('DeepInfra');
+    expect(provPricing.inputPerM).toBe(0.20);
+    expect(provPricing.outputPerM).toBe(0.80);
+    expect(provPricing.subscriptionCovered).toBe(false);
+
+    // Pending estimate uses exact uncached (0% cache) input + typical diff output
+    const estPending = estimateNextSheetUpdate(story, 'https://openrouter.ai/api/v1', '', provPricing);
+    expect(estPending.basis).toBe('pending');
+    expect(estPending.turnsCovered).toBe(1);
+    expect(estPending.waitingTurns).toBe(1);
+    expect(estPending.sheetsIncluded).toBe(1);
+    expect(estPending.inputTokens).toBe(estPending.systemTokens + estPending.userTokens);
+    expect(estPending.estimatedOutputTokens).toBe(180);
+    expect(estPending.outputBasis).toBe('typical');
+    const expectedUsd = (estPending.inputTokens / 1_000_000) * 0.20 + (180 / 1_000_000) * 0.80;
+    expect(estPending.estimatedTotalUsd).toBeCloseTo(expectedUsd, 8);
+    expect(estPending.maxTotalUsd).toBeCloseTo((estPending.inputTokens / 1_000_000) * 0.20 + (2048 / 1_000_000) * 0.80, 8);
+
+    // Caught-up interval story projects 3 replies and uses historical output average when available
+    const caughtUp = {
+      ...story,
+      sheets: { ...st, readToTurn: 1, settings: { ...st.settings, updates: 'interval' as const, every: 3 } },
+      turns: [{
+        ...story.turns[0]!,
+        sheetUpdate: { status: 'updated' as const, changes: [], rejected: [], usage: { promptTokens: 700, completionTokens: 120, totalTokens: 820, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 0.0002, costUsd: 0.0002, diagnostics: {} } },
+      }],
+    };
+    const estProj = estimateNextSheetUpdate(caughtUp, 'https://openrouter.ai/api/v1', '', provPricing);
+    expect(estProj.basis).toBe('projected');
+    expect(estProj.turnsCovered).toBe(3);
+    expect(estProj.outputBasis).toBe('history');
+    expect(estProj.estimatedOutputTokens).toBe(120);
   });
 });

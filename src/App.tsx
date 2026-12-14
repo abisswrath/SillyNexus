@@ -1594,7 +1594,7 @@ export default function App() {
           effort: modelTarget === 'summary' ? memoryOf(story).reasoning?.effort ?? '' : modelTarget === 'sheets' ? story.sheets?.settings.reasoning?.effort ?? '' : modelTarget === 'media' ? '' : story.play?.reasoning?.effort ?? '' }}
         selected={modelTarget === 'summary' ? memoryOf(story).model : modelTarget === 'sheets' ? story.sheets?.settings.model || story.play?.model || settings.model : modelTarget === 'media' ? story.play?.media.model || story.play?.model || settings.model : story.play?.model || settings.model} load={loadModels} onSelect={selectModel} onClose={() => setPanel(modelsReturnPanel)} />
     : panel === 'stories' ? history : panel === 'inspector'
-    ? <InspectorPanel story={story} update={updateStory} settings={settings} hasKey={keyReady(settings.baseUrl.trim())} draft={composerRef.current?.getDraft() ?? ''} lastSent={lastSent} session={session} prevBody={prevBodies.current.get(story.id) ?? null} />
+    ? <InspectorPanel story={story} update={updateStory} settings={settings} hasKey={keyReady(settings.baseUrl.trim())} draft={composerRef.current?.getDraft() ?? ''} lastSent={lastSent} session={session} prevBody={prevBodies.current.get(story.id) ?? null} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} loadProviders={loadProviders} />
     : panel === 'sheets' && open ? (
       <SheetsPanel
         story={story}

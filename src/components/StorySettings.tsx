@@ -1,19 +1,20 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { ReactNode } from 'react';
-import type { Catalog, CatalogResult } from '../core/models.ts';
+import { formatPerM, type Catalog, type CatalogResult } from '../core/models.ts';
 import type { PlaySettings, PresentationSettings, Settings, Story, TextSheetsSettings } from '../core/types.ts';
 import { DEFAULT_MEDIA_MODEL, DEFAULT_PICKER_OUTPUT_LIMIT, DEFAULT_PRESENTATION, PICKER_OUTPUT_LIMITS, defaultPlay, pickerOutputLimit } from '../core/defaults.ts';
 import { isOpenRouter } from '../core/endpoint.ts';
 import { defaultStorySheets } from '../core/sheets.ts';
-import { sheetAiModel } from '../core/sheetAi.ts';
+import { estimateNextSheetUpdate, resolveSheetAiPricing, sheetAiModel } from '../core/sheetAi.ts';
 import { summaryModelCost } from '../core/chapters.ts';
 import { buildRequest, estimateTokens } from '../core/prompts.ts';
+import { fmtUsd } from '../core/spend.ts';
 import { TIMES } from '../core/scene.ts';
 import { Field, Thumb } from './common.tsx';
 import type { SheetDestination } from './SheetsPanel.tsx';
 import { ReasoningControls } from './ReasoningControls.tsx';
 import { ProviderPicker } from './ProviderPicker.tsx';
-import type { ProviderResult } from '../core/providers.ts';
+import { providerSelectionApplies, type ProviderDiscovery, type ProviderResult } from '../core/providers.ts';
 import { ModelBadge } from './ModelBadge.tsx';
 import { StoryPolicySection } from './AppPolicyPanel.tsx';
 import { MenusSettingsSection } from './MenusPanel.tsx';
@@ -32,6 +33,7 @@ function CharacterSheetsSection({
   story,
   update,
   endpoint,
+  fallbackModel,
   catalog,
   loadModels,
   loadProviders,
@@ -42,6 +44,7 @@ function CharacterSheetsSection({
   story: Story;
   update: (f: (s: Story) => Story) => void;
   endpoint: string;
+  fallbackModel: string;
   catalog?: Catalog;
   loadModels: (signal: AbortSignal) => Promise<CatalogResult>;
   loadProviders: (model: string, signal: AbortSignal) => Promise<ProviderResult>;
@@ -49,6 +52,8 @@ function CharacterSheetsSection({
   openSheets?: (where?: SheetDestination) => void;
   onBuildFromStory?: () => void;
 }) {
+  const [sectionOpen, setSectionOpen] = useState(false);
+  const [discovery, setDiscovery] = useState<{ key: string; data: ProviderDiscovery } | null>(null);
   const st = story.sheets ?? defaultStorySheets(false, endpoint);
   const cfg = st.settings;
   const setCfg = (patch: Partial<TextSheetsSettings>) => update((s) => {
@@ -65,13 +70,40 @@ function CharacterSheetsSection({
     };
   });
 
-  const activeModel = sheetAiModel(story, endpoint);
+  const activeModel = sheetAiModel(story, endpoint, fallbackModel);
   const descriptor = catalog?.models.find((m) => m.id === activeModel);
   const costLines = summaryModelCost(descriptor);
-  const sheetsTokens = estimateTokens(st.list.map((s) => s.text).join('\n') + story.prompts.sheetUpdate);
+  const discoveryKey = `${endpoint}\n${activeModel}`;
+  const liveDiscovery = discovery?.key === discoveryKey ? discovery.data : null;
+
+  // Lazily fetch model catalog & provider route pricing when the section opens so estimates use live rates.
+  useEffect(() => {
+    if (!sectionOpen || !cfg.enabled || catalog) return;
+    const ac = new AbortController();
+    void loadModels(ac.signal);
+    return () => ac.abort();
+  }, [sectionOpen, cfg.enabled, catalog, loadModels]);
+
+  useEffect(() => {
+    if (!sectionOpen || !cfg.enabled || !activeModel || !providerSelectionApplies(endpoint)) return;
+    if (discovery?.key === discoveryKey) return;
+    const ac = new AbortController();
+    void loadProviders(activeModel, ac.signal).then((r) => {
+      if (!ac.signal.aborted && r.ok) setDiscovery({ key: discoveryKey, data: r.discovery });
+    });
+    return () => ac.abort();
+  }, [sectionOpen, cfg.enabled, activeModel, endpoint, discovery?.key, discoveryKey, loadProviders]);
+
+  const pricing = resolveSheetAiPricing(cfg.provider, activeModel, endpoint, descriptor, liveDiscovery);
+  const estimate = cfg.enabled ? estimateNextSheetUpdate(story, endpoint, fallbackModel, pricing) : null;
+  const hasCustomModel = cfg.model.trim() !== '';
 
   return (
-    <details className="settings-section" data-testid="character-sheets-settings">
+    <details
+      className="settings-section"
+      data-testid="character-sheets-settings"
+      onToggle={(e) => setSectionOpen((e.currentTarget as HTMLDetailsElement).open)}
+    >
       <summary>
         <span>Character sheets</span>
         <span className="section-detail">{cfg.enabled ? (cfg.updates === 'manual' ? 'On · Manual' : cfg.updates === 'interval' ? `On · Every ${cfg.every}` : 'On · Every reply') : 'Off'}</span>
@@ -117,12 +149,40 @@ function CharacterSheetsSection({
               <button type="button" className="model-card" onClick={onBrowseSheetsModel}>
                 <ModelBadge small id={activeModel} />
                 <span>
-                  <strong>{activeModel || 'Same as narration model'}</strong>
-                  <span>{costLines.length ? costLines.join(' · ') : 'Browse models for Sheet AI'}</span>
+                  <strong>{activeModel || 'Choose a model'}</strong>
+                  <span>
+                    {!hasCustomModel ? 'Inheriting narration model · ' : ''}
+                    {costLines.length ? costLines.join(' · ') : 'Browse models for Sheet AI'}
+                  </span>
                 </span>
                 <span className="model-chevron" aria-hidden="true">›</span>
               </button>
             )}
+            <div className="row tight wrap" style={{ alignItems: 'flex-end' }}>
+              <Field label="Sheet AI model ID" hint="Leave blank to use the story's narration model.">
+                <input
+                  value={cfg.model}
+                  placeholder={story.play?.model.trim() || fallbackModel || 'Use narration model'}
+                  onChange={(e) => {
+                    const nextModel = e.target.value;
+                    setCfg({
+                      model: nextModel,
+                      ...(cfg.provider && cfg.provider.model !== nextModel.trim() ? { provider: undefined } : {}),
+                      ...(cfg.reasoning && cfg.reasoning.model !== nextModel.trim() ? { reasoning: undefined } : {}),
+                    });
+                  }}
+                />
+              </Field>
+              {hasCustomModel && (
+                <button
+                  type="button"
+                  className="ghost small-btn"
+                  onClick={() => setCfg({ model: '', provider: undefined, reasoning: undefined })}
+                >
+                  Use narration model
+                </button>
+              )}
+            </div>
             <ProviderPicker
               label="Sheet AI"
               model={activeModel}
@@ -130,6 +190,7 @@ function CharacterSheetsSection({
               choice={cfg.provider}
               descriptor={descriptor}
               onChange={(provider) => setCfg({ provider: provider ?? undefined })}
+              onDiscovery={(d) => { if (d) setDiscovery({ key: discoveryKey, data: d }); }}
               load={loadProviders}
               limits={{ maxTokens: cfg.maxTokens ? Number(cfg.maxTokens) : 4096, effort: cfg.reasoning?.effort ?? '' }}
             />
@@ -141,9 +202,65 @@ function CharacterSheetsSection({
               onChange={(reasoning) => setCfg({ reasoning })}
               loadModels={loadModels}
             />
-            <Field label="Sheet AI output limit" hint="Default 4096 tokens.">
-              <input inputMode="numeric" value={cfg.maxTokens} placeholder="4096" onChange={(e) => setCfg({ maxTokens: e.target.value.replace(/\D/g, '') })} />
-            </Field>
+            <div className="row">
+              <Field label="Temperature" hint="Blank uses 0.2 (recommended for consistent diffs).">
+                <input
+                  inputMode="decimal"
+                  value={cfg.temperature ?? ''}
+                  placeholder="0.2"
+                  onChange={(e) => setCfg({ temperature: e.target.value })}
+                />
+              </Field>
+              <Field label="Output token limit" hint="Default 4096 tokens. Raise if thinking models cut off.">
+                <input
+                  inputMode="numeric"
+                  value={cfg.maxTokens}
+                  placeholder="4096"
+                  onChange={(e) => setCfg({ maxTokens: e.target.value.replace(/\D/g, '') })}
+                />
+              </Field>
+            </div>
+            {estimate && (
+              <div className="card stack tight" data-testid="sheet-ai-estimate">
+                <strong>
+                  Next Sheet AI call ·{' '}
+                  {estimate.basis === 'pending'
+                    ? `${estimate.turnsCovered} waiting ${estimate.turnsCovered === 1 ? 'reply' : 'replies'}${estimate.waitingTurns > estimate.turnsCovered ? ` (of ${estimate.waitingTurns} total)` : ''}`
+                    : `projected (${estimate.turnsCovered} ${estimate.turnsCovered === 1 ? 'reply' : 'replies'})`}
+                </strong>
+                <div className="kv small">
+                  <span>Input (0% cache)</span>
+                  <span>
+                    ≈ {estimate.inputTokens.toLocaleString()} tok{' '}
+                    <span className="hint">(~{estimate.systemTokens.toLocaleString()} system + ~{estimate.userTokens.toLocaleString()} sheets &amp; passage · {estimate.sheetsIncluded} {estimate.sheetsIncluded === 1 ? 'sheet' : 'sheets'})</span>
+                  </span>
+                  <span>Est. output</span>
+                  <span>
+                    ≈ {estimate.estimatedOutputTokens.toLocaleString()} tok{' '}
+                    <span className="hint">({estimate.outputBasis === 'history' ? 'story avg' : estimate.outputBasis === 'first_sheet' ? 'initial sheet' : 'typical diff'} · cap {estimate.maxOutputTokens.toLocaleString()})</span>
+                  </span>
+                  <span>Rate source</span>
+                  <span>
+                    {estimate.pricing.source === 'unknown'
+                      ? 'Price not reported by this endpoint'
+                      : `${estimate.pricing.label} · ${formatPerM(estimate.pricing.inputPerM)} in · ${formatPerM(estimate.pricing.outputPerM)} out`}
+                  </span>
+                  <span>Est. cost (0% cache)</span>
+                  <span>
+                    {estimate.estimatedTotalUsd !== null
+                      ? <>
+                          <strong>{fmtUsd(estimate.estimatedTotalUsd)}</strong>
+                          {estimate.maxTotalUsd !== null && <span className="hint"> (ceiling {fmtUsd(estimate.maxTotalUsd)} at cap)</span>}
+                          {estimate.pricing.subscriptionCovered && <span className="hint"> · Included in NanoGPT subscription on Auto</span>}
+                        </>
+                      : 'unknown'}
+                  </span>
+                </div>
+                <p className="hint">
+                  Baseline assumes 0% prompt cache: the Sheet AI system prompt (~{estimate.systemTokens.toLocaleString()} tok) is short and sheets + passage change on every call.
+                </p>
+              </div>
+            )}
             <Toggle
               label="Create sheets for other characters"
               checked={cfg.others}
@@ -156,7 +273,6 @@ function CharacterSheetsSection({
               onChange={(narrate) => setCfg({ narrate })}
               hint="The same toggle shown inside the Protagonist panel."
             />
-            <p className="hint">One extra request per update: about {sheetsTokens.toLocaleString()} tokens with the current sheets.</p>
           </>
         )}
       </div>
@@ -290,6 +406,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
               story={story}
               update={update}
               endpoint={settings.baseUrl}
+              fallbackModel={settings.model}
               catalog={catalog}
               loadModels={loadModels}
               loadProviders={loadProviders}
