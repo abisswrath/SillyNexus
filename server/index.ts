@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { writeEnvKey, writeEnvKeys } from './envfile.ts';
+import { readEnvValue, resolveEnvFile, writeEnvKey, writeEnvKeys } from './envfile.ts';
 import { createApp } from './app.ts';
 import type { AppOptions } from './app.ts';
 import { resolveConfig } from './auth.ts';
@@ -16,18 +16,11 @@ import { parseAllowedHosts } from './auth.ts';
 import { X509Certificate } from 'node:crypto';
 
 const dev = process.argv.includes('--dev');
+const envFile = resolveEnvFile();
 
-/** Reads a setting from the environment first, then from the git-ignored .env.local. */
+/** Reads a setting from the environment first, then from the local env file (`.env.local` by default). */
 function loadLocal(name: string): string | undefined {
-  const fromEnv = process.env[name]?.trim();
-  if (fromEnv) return fromEnv;
-  if (!existsSync('.env.local')) return undefined;
-  const re = new RegExp(`^\\s*${name}\\s*=\\s*(.*?)\\s*$`);
-  for (const line of readFileSync('.env.local', 'utf8').split(/\r?\n/)) {
-    const m = re.exec(line);
-    if (m?.[1]) return m[1].replace(/^(['"])(.*)\1$/, '$2') || undefined;
-  }
-  return undefined;
+  return readEnvValue(envFile, name);
 }
 
 async function main(): Promise<void> {
@@ -75,19 +68,21 @@ async function main(): Promise<void> {
     openRouterApiKey,
     customApiKey,
     customBaseUrl,
-    persistCustomKey: (k, url) => writeEnvKeys('.env.local', [['CUSTOM_BASE_URL', url], ['CUSTOM_API_KEY', k]]),
+    persistCustomKey: (k, url) => writeEnvKeys(envFile, [['CUSTOM_BASE_URL', url], ['CUSTOM_API_KEY', k]]),
     openRouterManagementKey,
-    persistOpenRouterManagementKey: (k) => writeEnvKey('.env.local', 'OPENROUTER_MANAGEMENT_KEY', k),
+    persistOpenRouterManagementKey: (k) => writeEnvKey(envFile, 'OPENROUTER_MANAGEMENT_KEY', k),
     allowedHosts: cfg.allowedHosts,
     passphrase: cfg.passphrase,
     noAuth: cfg.noAuth,
     dataDir: cfg.dataDir,
     allowRemoteMcpStdio: /^(1|true|yes|on)$/i.test(loadLocal('SILLYNEXUS_ALLOW_REMOTE_MCP') ?? ''),
-    persistServerKey: (k) => writeEnvKey('.env.local', 'NANOGPT_API_KEY', k),
-    persistOpenRouterKey: (k) => writeEnvKey('.env.local', 'OPENROUTER_API_KEY', k),
+    persistServerKey: (k) => writeEnvKey(envFile, 'NANOGPT_API_KEY', k),
+    persistOpenRouterKey: (k) => writeEnvKey(envFile, 'OPENROUTER_API_KEY', k),
   };
   const version = (JSON.parse(readFileSync('package.json', 'utf8')) as { version?: string }).version ?? '0.0.0';
   opts.version = version;
+  const docker = process.env.SILLYNEXUS_DOCKER === '1';
+  const launcher = !docker && process.env.SILLYNEXUS_LAUNCHER === '1';
   // SILLYNEXUS_UPDATES=off turns the GitHub release check off entirely.
   if (!/^(off|0|false|no)$/i.test(loadLocal('SILLYNEXUS_UPDATES') ?? '')) {
     const repo = loadLocal('SILLYNEXUS_UPDATE_REPO');
@@ -95,15 +90,15 @@ async function main(): Promise<void> {
       console.error('SILLYNEXUS_UPDATE_REPO must look like owner/name.');
       process.exit(1);
     }
-    opts.updater = createUpdater({ appDir: process.cwd(), currentVersion: version, repo: repo || undefined, launcher: process.env.SILLYNEXUS_LAUNCHER === '1' });
+    opts.updater = createUpdater({ appDir: process.cwd(), currentVersion: version, repo: repo || undefined, launcher, docker });
   }
   console.log(`SillyNexus ${version}${opts.updater ? '' : ' (update check off)'}`);
-  const launcher = process.env.SILLYNEXUS_LAUNCHER === '1';
   // Home network: a second, HTTPS listener with a self-signed certificate for this computer's LAN addresses.
   let lan: { key: string; cert: string; addresses: string[]; fingerprint: string } | null = null;
   if (cfg.lanPort !== null) {
     const addresses = lanAddresses();
-    const tls = ensureLanCert(join(process.cwd(), '.tls'), [...addresses, '127.0.0.1', 'localhost']);
+    const tlsDir = loadLocal('SILLYNEXUS_TLS_DIR') || join(process.cwd(), '.tls');
+    const tls = ensureLanCert(tlsDir, [...addresses, '127.0.0.1', 'localhost']);
     lan = { ...tls, addresses, fingerprint: new X509Certificate(tls.cert).fingerprint256 };
     for (const a of addresses) if (!cfg.allowedHosts.includes(a)) cfg.allowedHosts.push(a);
     if (!addresses.length) console.log('Home network access is on, but this computer has no home-network address right now.');
@@ -121,7 +116,7 @@ async function main(): Promise<void> {
     lanCertAddresses: lan?.addresses ?? [],
     lanFingerprint: lan?.fingerprint ?? null,
     tailscale: tailscaleBin ? cliRunner(tailscaleBin) : null,
-    persist: (name, value) => writeEnvKey('.env.local', name, value),
+    persist: (name, value) => writeEnvKey(envFile, name, value),
     envOverrides: ENV_NAMES.filter((n) => !!process.env[n]?.trim()),
     restart: () => process.exit(RESTART_EXIT_CODE),
   });
@@ -148,7 +143,9 @@ async function main(): Promise<void> {
     process.exit(1);
   });
   app.listen(port, host, () => {
-    console.log(`SillyNexus ${dev ? '(dev) ' : ''}listening on http://${host}:${port}`);
+    const addr = app.address();
+    const boundPort = typeof addr === 'object' && addr ? addr.port : port;
+    console.log(`SillyNexus ${dev ? '(dev) ' : ''}listening on http://${host}:${boundPort}`);
   });
   let secure: HttpsServer | null = null;
   if (lan && cfg.lanPort !== null) {
@@ -163,7 +160,9 @@ async function main(): Promise<void> {
     });
   }
   const stop = (): void => {
+    secure?.closeIdleConnections();
     secure?.close();
+    app.closeIdleConnections();
     void (vite?.close() ?? Promise.resolve()).finally(() => app.close(() => process.exit(0)));
   };
   process.on('SIGINT', stop);

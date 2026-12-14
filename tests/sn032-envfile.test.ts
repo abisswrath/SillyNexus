@@ -3,7 +3,7 @@ import { test } from 'vitest';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { writeEnvKey } from '../server/envfile.ts';
+import { readEnvValue, resolveEnvFile, writeEnvKey } from '../server/envfile.ts';
 
 async function tmp(): Promise<string> {
   return mkdtemp(join(tmpdir(), 'sn032-env-'));
@@ -49,6 +49,24 @@ test('queue recovers after a failed write and leaves no temp files', async () =>
     await writeEnvKey(file, 'A', '1');
     assert.equal(await readFile(file, 'utf8'), 'A=1\n');
     assert.deepEqual((await readdir(dir)).sort(), ['.env.local', 'x']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('resolveEnvFile and readEnvValue honor SILLYNEXUS_ENV_FILE and process env precedence', async () => {
+  const dir = await tmp();
+  try {
+    assert.equal(resolveEnvFile({}), '.env.local');
+    assert.equal(resolveEnvFile({ SILLYNEXUS_ENV_FILE: ' /data/.env.local ' }), '/data/.env.local');
+    const file = join(dir, 'custom.env');
+    await writeFile(file, 'NANOGPT_API_KEY="from-file"\nSILLYNEXUS_DATA_DIR=/data\n');
+    assert.equal(readEnvValue(file, 'NANOGPT_API_KEY', {}), 'from-file');
+    assert.equal(readEnvValue(file, 'NANOGPT_API_KEY', { NANOGPT_API_KEY: 'from-env' }), 'from-env');
+    assert.equal(readEnvValue(file, 'SILLYNEXUS_DATA_DIR', {}), '/data');
+    assert.equal(readEnvValue(file, 'MISSING_KEY', {}), undefined);
+    assert.equal(readEnvValue(file, 'invalid-name', {}), undefined);
+    assert.equal(readEnvValue(join(dir, 'absent.env'), 'NANOGPT_API_KEY', {}), undefined);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
