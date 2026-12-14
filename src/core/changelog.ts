@@ -27,11 +27,47 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.10.1',
+    headline: 'Docker deployment and automated GHCR images',
+    summary:
+      'Pre-built multi-architecture Docker images are now published to GitHub Container Registry on every release, with single-volume persistence for stories and saved API keys.',
+    status: 'current',
+    highlights: [
+      'Pre-built linux/amd64 and linux/arm64 images on ghcr.io/abisswrath/sillynexus',
+      'Ready-to-use docker-compose.yml that pulls updates without building from source',
+      'Single /data volume keeps stories, media, and Settings API keys (/data/.env.local)',
+      'Non-root container, built-in /api/health check, and Docker-aware update notice',
+    ],
+    items: [
+      {
+        category: 'setup',
+        title: 'Pre-built Docker images on every release',
+        detail:
+          'Multi-architecture images (linux/amd64 and linux/arm64) are built, smoke-tested, and published automatically to ghcr.io/abisswrath/sillynexus whenever a release is published. Linux and self-hosted setups can update with docker compose pull && docker compose up -d.',
+        tags: ['Docker', 'Linux'],
+      },
+      {
+        category: 'improvement',
+        title: 'Persistent config & graceful shutdown for containers',
+        detail:
+          'Added SILLYNEXUS_ENV_FILE and SILLYNEXUS_TLS_DIR so API keys saved from Settings and optional LAN certificates live inside the mounted /data volume across container recreations. SIGTERM closes idle keep-alive sockets immediately for fast container stops.',
+        tags: ['Docker', 'Server'],
+      },
+      {
+        category: 'improvement',
+        title: 'Docker-aware update guidance',
+        detail:
+          'When running inside the Docker image, Settings → Updates notifies you about new releases and shows the Docker update command instead of referencing the Windows launcher.',
+        tags: ['Docker', 'Updates'],
+      },
+    ],
+  },
+  {
     version: '0.10.0',
     headline: 'Narrator\'s notes and a Retry+ that keeps the scene',
     summary:
       'The narrator can keep a short private plan between replies, Retry+ rewrites the scene you are looking at instead of starting over, and your message and the reply each have their own menu.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Narrator\'s notes: a private plan after each reply, hidden while you read',
       'Retry+ gets the reply on screen and changes only what you ask for',

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.1 — Docker deployment and automated GHCR images
+
+- **Pre-built Docker images.** Multi-architecture images (`linux/amd64` and `linux/arm64`) are now published automatically to GitHub Container Registry (`ghcr.io/abisswrath/sillynexus`) on every release, so Linux and self-hosted setups can pull updates with `docker compose pull && docker compose up -d` instead of building from source.
+- **Single persistent volume.** Added `SILLYNEXUS_ENV_FILE` and `SILLYNEXUS_TLS_DIR` so stories, characters, media, and API keys saved from **Settings** (`/data/.env.local`) persist cleanly inside `/data` across container updates.
+- **Docker-aware updates & graceful shutdown.** Running inside the Docker image runs as non-root (`node`), includes a built-in `/api/health` health check, closes idle sockets cleanly on `SIGTERM`, and shows Docker update instructions instead of the Windows launcher updater.
+
 ## 0.10.0 — narrator's notes and a Retry+ that keeps the scene
 
 - **Narrator's notes.** After each reply the narrator can leave itself a short private plan, so a story keeps its direction from one reply to the next instead of starting its thinking over. Only the newest notes go back, the plan follows what you do, and characters do not know it. The reader hides it; edit a reply to read or change it. On in new stories; in existing ones turn it on in **Settings → Chat settings**.

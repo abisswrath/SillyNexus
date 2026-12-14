@@ -4,8 +4,8 @@ This guide takes you from download to your first reply. It takes about ten minut
 
 ## What you need
 
-- A Windows, macOS or Linux computer. The one-click launcher is for Windows; the other systems use two terminal commands.
-- [Node.js](https://nodejs.org) 24 or newer. The Windows launcher installs it for you.
+- A Windows, macOS or Linux computer. Windows has a one-click launcher; Linux and servers can pull the pre-built Docker image (recommended) or run with Node.js directly.
+- [Docker](https://docs.docker.com/get-docker/) (for the Docker setup), or [Node.js](https://nodejs.org) 24 or newer (the Windows launcher installs it for you).
 - An AI model to talk to: an account with an AI provider, or a model running on your own PC. SillyNexus does not include or resell any model.
 - A modern browser: Edge, Chrome, Firefox or Safari.
 
@@ -37,7 +37,40 @@ Treat a key like a password. Anyone with it can spend your credit.
 
 From now on, start the app with the desktop shortcut. **Keep the black window open while you play**; closing it stops the app.
 
-### macOS and Linux
+### Docker (recommended for Linux & servers)
+
+Pre-built images (`linux/amd64` and `linux/arm64`) are published to GitHub Container Registry (`ghcr.io/abisswrath/sillynexus`) for every release, so you do not need to clone the repository or install Node.js.
+
+1. Create a folder for your deployment and download [`docker-compose.yml`](../docker-compose.yml) into it.
+2. Create a `.env` file next to `docker-compose.yml` with a passphrase of at least 12 characters:
+
+   ```
+   SILLYNEXUS_PASSPHRASE=replace-with-a-long-passphrase
+   ```
+
+3. Start the container:
+
+   ```
+   docker compose up -d
+   ```
+
+4. Open `http://127.0.0.1:5173` and sign in with your passphrase. API keys saved from **Settings** and all stories/characters are persisted inside the `/data` volume (`/data/.env.local` and `/data/`).
+
+**Customizing your Docker setup:**
+
+- **Updating:** pull the new release and recreate the container (your `/data` volume is kept intact):
+
+  ```
+  docker compose pull && docker compose up -d
+  ```
+
+- **Pinning a specific version:** change `ghcr.io/abisswrath/sillynexus:latest` to a release tag such as `ghcr.io/abisswrath/sillynexus:0.10.1` (note that rolling back an image does not automatically downgrade data formats changed by a newer release, so back up `/data` before major upgrades).
+- **Other devices, reverse proxies or a custom host port:** `docker-compose.yml` publishes `127.0.0.1:5173:5173` by default. If you map another port (e.g. `127.0.0.1:8080:5173`), expose on your LAN (`5173:5173`), or put SillyNexus behind Nginx/Caddy/Traefik/Tailscale, add the browser hostname(s) to `SILLYNEXUS_ALLOWED_HOSTS` (comma-separated, no wildcards — for example `localhost:8080,127.0.0.1:8080` or `sillynexus.example.com`).
+- **Passwordless local-only alternative:** if you do not want a login screen on a trusted local/private network, replace `SILLYNEXUS_PASSPHRASE` with `SILLYNEXUS_NO_AUTH=on` and pass any provider API keys as environment variables (`NANOGPT_API_KEY`, `OPENROUTER_API_KEY`, etc.) in `docker-compose.yml` (saving keys from the Settings UI requires either a passphrase or a direct host loopback connection).
+- **Local bind mount & backups:** the default `sillynexus-data:/data` named volume handles permissions automatically (`node`, UID `1000`). If you bind-mount a host directory (`./data:/data`), make sure UID `1000` can write to it (`chown -R 1000:1000 ./data`). Back up `/data` to preserve all stories, media, and `/data/.env.local`.
+- **Container boundaries:** inside Docker, `localhost` refers to the container itself, not the host machine. To reach a local model server (such as Ollama) on a Linux host via `http://127.0.0.1:...`, run the container with `network_mode: host` (or expose the model server over HTTPS). Host Tailscale CLI integration and host-side local `stdio` MCP commands are not inherited inside the container.
+
+### macOS and Linux (without Docker)
 
 Install Node.js 24 or newer, unzip the release (or `git clone` the repository), then in a terminal inside the folder:
 
@@ -92,7 +125,13 @@ SillyNexus checks this project's GitHub releases and shows **SillyNexus x.y.z is
 
 **From the app (Windows launcher):** click **Install x.y.z and restart**. The app downloads the release from GitHub, replaces its own files (your `data` folder, `.env.local` and stories are kept), and restarts: the black window installs components and rebuilds, which can take a few minutes, then the page reloads by itself. If it does not come back, look at the black window for an error. Installing from another device needs a passphrase (see [remote access](REMOTE_ACCESS.md)).
 
-**By hand** (macOS, Linux, or if the app cannot install it):
+**From Docker:** pull the latest image and recreate the container (in-app source installation is disabled inside Docker; your `/data` volume, stories, and `/data/.env.local` are kept):
+
+```
+docker compose pull && docker compose up -d
+```
+
+**By hand** (macOS, Linux without Docker, or if the app cannot install it):
 
 1. Close the SillyNexus window.
 2. Download the new release ZIP and unzip it **over your existing folder**, replacing files. Do not delete `data` or `.env.local`.

@@ -1,0 +1,41 @@
+services:
+  sillynexus:
+    image: ghcr.io/abisswrath/sillynexus:latest
+    restart: unless-stopped
+    ports:
+      # Bound to 127.0.0.1 by default (this computer only).
+      # To allow other devices on your LAN or a reverse proxy, change to "5173:5173"
+      # and list your hostname/IP in SILLYNEXUS_ALLOWED_HOSTS below.
+      - "127.0.0.1:5173:5173"
+    volumes:
+      # Persists stories, characters, media, lab data, and API keys saved from Settings (/data/.env.local).
+      - sillynexus-data:/data
+      # To use a host folder instead of a named volume, replace the line above with:
+      # - ./data:/data
+    environment:
+      # Required (12+ characters) when running in Docker; protects login and allows saving API keys from Settings.
+      # Create a .env file next to docker-compose.yml with:
+      #   SILLYNEXUS_PASSPHRASE=your-long-passphrase-here
+      SILLYNEXUS_PASSPHRASE: ${SILLYNEXUS_PASSPHRASE:?Set SILLYNEXUS_PASSPHRASE (12+ characters) in a .env file next to docker-compose.yml}
+
+      # Alternative: passwordless mode for trusted local/private networks only.
+      # Remove SILLYNEXUS_PASSPHRASE above, uncomment SILLYNEXUS_NO_AUTH below, and pass API keys via env vars:
+      # SILLYNEXUS_NO_AUTH: "on"
+
+      # Optional: extra Host/Origin names browsers use to reach SillyNexus (comma-separated, no wildcards).
+      # Required if you publish on a different host port (e.g. localhost:8080,127.0.0.1:8080),
+      # open from a LAN IP (e.g. 192.168.1.20:5173), or put behind a reverse proxy (e.g. sillynexus.example.com).
+      # SILLYNEXUS_ALLOWED_HOSTS: "sillynexus.example.com"
+
+      # Optional: preconfigure provider API keys (environment variables override keys saved in Settings).
+      # NANOGPT_API_KEY: ""
+      # OPENROUTER_API_KEY: ""
+      # OPENROUTER_MANAGEMENT_KEY: ""
+      # CUSTOM_BASE_URL: "https://api.example.com/v1"
+      # CUSTOM_API_KEY: ""
+
+      # Optional: turn off GitHub release update checks in the UI.
+      # SILLYNEXUS_UPDATES: "off"
+
+volumes:
+  sillynexus-data:
