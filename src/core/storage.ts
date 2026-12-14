@@ -881,6 +881,7 @@ function parseStorySheets(v: unknown, turnCount: number): StorySheets | undefine
     updates,
     every,
     model: str(sr.model, 200, d.model),
+    ...(typeof sr.temperature === 'string' && sr.temperature.trim() ? { temperature: sr.temperature.trim().slice(0, 10) } : {}),
     maxTokens: str(sr.maxTokens, 10),
     ...(provider ? { provider } : {}),
     ...(reasoning ? { reasoning } : {}),

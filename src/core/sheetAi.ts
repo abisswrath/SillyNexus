@@ -3,13 +3,15 @@
  * Reads the newest passage (up to 5 turns / 40,000 chars per request) with a cheap model
  * and applies free-text diffs cleanly without blocking reading or touching narration.
  */
-import type { ChatBody, GenerateResponse, SheetUpdateRecord, Story, TextSheet, Turn } from './types.ts';
+import type { ChatBody, GenerateResponse, ProviderChoice, SheetUpdateRecord, Story, TextSheet, Turn } from './types.ts';
+import type { ModelDescriptor } from './models.ts';
+import type { ProviderDiscovery } from './providers.ts';
 import type { TransportResult } from './runTurn.ts';
 import type { SpendRequest } from './spend.ts';
 import { DEFAULT_MEDIA_MODEL } from './defaults.ts';
 import { localKeyApplies } from './endpoint.ts';
 import { visibleNarration } from './notes.ts';
-import { render } from './prompts.ts';
+import { estimateTokens, render } from './prompts.ts';
 import { providerParameter } from './providers.ts';
 import { reasoningParameters } from './reasoning.ts';
 import { normalizeUsage } from './usage.ts';
@@ -30,7 +32,6 @@ export const MAX_BATCH_CHARS = 40_000;
 const MAX_WORLD_CHARS = 8_000;
 const MAX_PROFILE_CHARS = 1_200;
 const MAX_PROFILES = 5;
-const MAX_SHEETS_IN_PROMPT = 10;
 
 export function sheetAiModel(story: Story, endpoint: string, fallbackModel = ''): string {
   const own = story.sheets?.settings.model.trim() ?? '';
@@ -172,8 +173,7 @@ export function buildSheetUpdateRequest(
 
   const allNames = [...new Set([...story.cast.map((c) => c.name), ...st.list.map((s) => s.name)])];
   const mentionedSheets = st.list
-    .filter((s) => s.status !== 'archived' && s.aiUpdates && (s === heroSheet || isSheetMentioned(s, allNames, passage)))
-    .slice(0, MAX_SHEETS_IN_PROMPT);
+    .filter((s) => s.status !== 'archived' && s.aiUpdates && (s === heroSheet || isSheetMentioned(s, allNames, passage)));
 
   const sheetsText = mentionedSheets.length
     ? mentionedSheets.map((s) => `## ${s.name}\n${s.text.trim() || '(empty)'}`).join('\n\n')
@@ -227,6 +227,8 @@ export function buildSheetUpdateRequest(
 
   const maxTok = st.settings.maxTokens.trim();
   const parsedMax = maxTok && Number.isInteger(Number(maxTok)) && Number(maxTok) > 0 ? Number(maxTok) : SHEET_AI_DEFAULT_MAX_TOKENS;
+  const rawTemp = (st.settings.temperature ?? '').trim();
+  const parsedTemp = rawTemp !== '' && Number.isFinite(Number(rawTemp)) ? Number(rawTemp) : 0.2;
 
   const body: ChatBody = {
     model,
@@ -234,7 +236,7 @@ export function buildSheetUpdateRequest(
       { role: 'system', content: sysText },
       { role: 'user', content: stripEmptySections(userRaw) },
     ],
-    temperature: 0.2,
+    temperature: parsedTemp,
     max_tokens: parsedMax,
     ...reasoning.params,
     ...routing.params,
@@ -242,6 +244,201 @@ export function buildSheetUpdateRequest(
   };
 
   return { ok: true, body, maxNew, protagonistOnlyNew };
+}
+
+export interface SheetAiPricing {
+  inputPerM: number | null;
+  outputPerM: number | null;
+  source: 'provider' | 'auto' | 'model' | 'unknown';
+  label: string;
+  /** True only when using Auto on a NanoGPT subscription-included model (fixed providers are pay-as-you-go). */
+  subscriptionCovered: boolean;
+}
+
+/** Resolves effective USD/1M pricing for the Sheet AI, preferring a fixed provider's live quote over catalog defaults. */
+export function resolveSheetAiPricing(
+  choice: ProviderChoice | undefined,
+  model: string,
+  endpoint: string,
+  descriptor?: ModelDescriptor,
+  discovery?: ProviderDiscovery | null,
+): SheetAiPricing {
+  const routing = providerParameter(choice, model, endpoint);
+  const activeChoice = routing.ok ? choice : undefined;
+  const fixedId = activeChoice?.id ?? null;
+
+  if (fixedId && discovery) {
+    const exact = discovery.providers.find(
+      (p) => p.id === fixedId && (p.serviceTier ?? undefined) === activeChoice?.serviceTier,
+    ) ?? discovery.providers.find((p) => p.id === fixedId);
+    if (exact && (exact.prices.input !== null || exact.prices.output !== null)) {
+      return {
+        inputPerM: exact.prices.input ?? descriptor?.inputPerM ?? null,
+        outputPerM: exact.prices.output ?? descriptor?.outputPerM ?? null,
+        source: 'provider',
+        label: exact.name,
+        subscriptionCovered: false,
+      };
+    }
+  }
+
+  const subOnAuto = localKeyApplies(endpoint) && !fixedId && descriptor?.subscriptionIncluded === true;
+  if (discovery && (discovery.auto.prices.input !== null || discovery.auto.prices.output !== null)) {
+    return {
+      inputPerM: discovery.auto.prices.input ?? descriptor?.inputPerM ?? null,
+      outputPerM: discovery.auto.prices.output ?? descriptor?.outputPerM ?? null,
+      source: 'auto',
+      label: 'Auto route',
+      subscriptionCovered: subOnAuto,
+    };
+  }
+
+  if (descriptor && (descriptor.inputPerM !== null || descriptor.outputPerM !== null)) {
+    return {
+      inputPerM: descriptor.inputPerM,
+      outputPerM: descriptor.outputPerM,
+      source: 'model',
+      label: 'Model catalog',
+      subscriptionCovered: subOnAuto,
+    };
+  }
+
+  return {
+    inputPerM: null,
+    outputPerM: null,
+    source: 'unknown',
+    label: 'Price not reported',
+    subscriptionCovered: false,
+  };
+}
+
+export interface SheetUpdateEstimate {
+  model: string;
+  basis: 'pending' | 'projected';
+  turnsCovered: number;
+  waitingTurns: number;
+  requestsNeeded: number;
+  systemTokens: number;
+  userTokens: number;
+  inputTokens: number;
+  estimatedOutputTokens: number;
+  outputBasis: 'history' | 'typical' | 'first_sheet';
+  maxOutputTokens: number;
+  sheetsIncluded: number;
+  pricing: SheetAiPricing;
+  /** Baseline USD cost assuming 0% prompt cache (uncached input + typical output). Null if input price unknown. */
+  inputCostUsd: number | null;
+  typicalOutputCostUsd: number | null;
+  estimatedTotalUsd: number | null;
+  /** Worst-case USD cost if output fills `maxOutputTokens` (at 0% prompt cache). */
+  maxTotalUsd: number | null;
+}
+
+const TYPICAL_TURN_CHARS = 1400; // ~350 tokens when no turns exist yet
+const TYPICAL_DIFF_OUTPUT_TOKENS = 180;
+const FIRST_SHEET_OUTPUT_TOKENS = 350;
+
+/**
+ * Pre-calculates token count and USD cost for the next Sheet AI request at 0% prompt cache.
+ * Sheet AI's system prompt is ~450 tokens (below most providers' 1,024+ token KV-cache threshold)
+ * and sheets + passage change on every call, so 0% cache is the honest real-world baseline.
+ */
+export function estimateNextSheetUpdate(
+  story: Story,
+  endpoint: string,
+  fallbackModel: string,
+  pricing: SheetAiPricing,
+): SheetUpdateEstimate {
+  const st = story.sheets;
+  const model = sheetAiModel(story, endpoint, fallbackModel);
+  const plan = planPendingSheets(story);
+  const maxTok = st?.settings.maxTokens.trim() ?? '';
+  const maxOutputTokens = maxTok && Number.isInteger(Number(maxTok)) && Number(maxTok) > 0 ? Number(maxTok) : SHEET_AI_DEFAULT_MAX_TOKENS;
+
+  const player = story.cast.find((c) => c.isPlayer);
+  const heroSheet = st?.list.find((s) => s.isProtagonist) ?? (player ? st?.list.find((s) => s.castId === player.id) : undefined);
+  const needHero = !heroSheet;
+
+  // Historical average output tokens from prior completed Sheet AI calls in this story
+  const pastOutputs: number[] = [];
+  for (const t of story.turns) {
+    const rec = t.swipes?.[t.swipeIndex ?? 0]?.sheetUpdate ?? t.sheetUpdate;
+    const out = rec?.usage?.completionTokens;
+    if (typeof out === 'number' && out > 0) pastOutputs.push(out);
+  }
+  const outputBasis: SheetUpdateEstimate['outputBasis'] = pastOutputs.length > 0
+    ? 'history'
+    : needHero ? 'first_sheet' : 'typical';
+  const estimatedOutputTokens = pastOutputs.length > 0
+    ? Math.round(pastOutputs.slice(-6).reduce((a, b) => a + b, 0) / Math.min(pastOutputs.length, 6))
+    : needHero ? FIRST_SHEET_OUTPUT_TOKENS : TYPICAL_DIFF_OUTPUT_TOKENS;
+
+  let systemTokens = estimateTokens(story.prompts.sheetUpdate);
+  let userTokens = 0;
+  let sheetsIncluded = 0;
+  let basis: 'pending' | 'projected' = 'projected';
+  let turnsCovered = st?.settings.updates === 'interval' ? Math.max(2, Math.min(5, st.settings.every || 3)) : 1;
+
+  if (st && plan.waitingTurns > 0) {
+    const built = buildSheetUpdateRequest(story, plan.fromTurn, plan.toTurn, endpoint, true, fallbackModel);
+    if (built.ok) {
+      basis = 'pending';
+      turnsCovered = plan.toTurn - plan.fromTurn;
+      systemTokens = estimateTokens(built.body.messages[0]?.content ?? '');
+      userTokens = estimateTokens(built.body.messages[1]?.content ?? '');
+      const passage = story.turns.slice(plan.fromTurn, plan.toTurn).map((t, i) => formatPassageTurn(t, plan.fromTurn + i + 1)).join('\n\n');
+      const allNames = [...new Set([...story.cast.map((c) => c.name), ...st.list.map((s) => s.name)])];
+      sheetsIncluded = st.list.filter((s) => s.status !== 'archived' && s.aiUpdates && (s === heroSheet || isSheetMentioned(s, allNames, passage))).length;
+    }
+  }
+
+  if (basis === 'projected') {
+    const recent = story.turns.slice(-3);
+    const avgTurnChars = recent.length > 0
+      ? Math.round(recent.reduce((sum, t, i) => sum + formatPassageTurn(t, story.turns.length - recent.length + i + 1).length, 0) / recent.length)
+      : TYPICAL_TURN_CHARS;
+    const recentText = recent.map((t) => `${t.input}\n${visibleNarration(t.narration)}`).join('\n');
+    const allNames = [...new Set([...story.cast.map((c) => c.name), ...(st?.list ?? []).map((s) => s.name)])];
+    const projectedSheets = (st?.list ?? []).filter(
+      (s) => s.status !== 'archived' && s.aiUpdates && (s === heroSheet || s.send === 'always' || isSheetMentioned(s, allNames, recentText)),
+    );
+    sheetsIncluded = projectedSheets.length;
+    const sheetsChars = projectedSheets.reduce((sum, s) => sum + s.name.length + s.text.length + 6, 0);
+    const worldChars = needHero ? Math.min(MAX_WORLD_CHARS, story.premise.length) : 0;
+    const passageChars = Math.min(MAX_BATCH_CHARS, avgTurnChars * turnsCovered);
+    const overheadChars = 140; // section headers (SHEETS, PASSAGE, etc.)
+    userTokens = estimateTokens('x'.repeat(sheetsChars + worldChars + passageChars + overheadChars));
+  }
+
+  const inputTokens = systemTokens + userTokens;
+  const inputCostUsd = pricing.inputPerM !== null ? (inputTokens / 1_000_000) * pricing.inputPerM : null;
+  const typicalOutputCostUsd = pricing.outputPerM !== null ? (estimatedOutputTokens / 1_000_000) * pricing.outputPerM : null;
+  const estimatedTotalUsd = inputCostUsd !== null
+    ? inputCostUsd + (typicalOutputCostUsd ?? 0)
+    : typicalOutputCostUsd;
+  const maxTotalUsd = inputCostUsd !== null && pricing.outputPerM !== null
+    ? inputCostUsd + (maxOutputTokens / 1_000_000) * pricing.outputPerM
+    : null;
+
+  return {
+    model,
+    basis,
+    turnsCovered,
+    waitingTurns: plan.waitingTurns,
+    requestsNeeded: plan.requestsNeeded,
+    systemTokens,
+    userTokens,
+    inputTokens,
+    estimatedOutputTokens,
+    outputBasis,
+    maxOutputTokens,
+    sheetsIncluded,
+    pricing,
+    inputCostUsd,
+    typicalOutputCostUsd,
+    estimatedTotalUsd,
+    maxTotalUsd,
+  };
 }
 
 export interface SheetRunDeps {

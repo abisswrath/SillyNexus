@@ -1,6 +1,9 @@
 import { visibleNarration } from '../core/notes.ts';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ChatBody, ChatMessage, MechReceipt, RoundMechanics, Settings, SpendBucket, Story, ToolCall, Turn, Usage } from '../core/types.ts';
+import { formatPerM, type Catalog } from '../core/models.ts';
+import { providerSelectionApplies, type ProviderDiscovery, type ProviderResult } from '../core/providers.ts';
+import { estimateNextSheetUpdate, resolveSheetAiPricing, sheetAiModel } from '../core/sheetAi.ts';
 import { MechanicalOutcomes } from './MechanicalOutcomes.tsx';
 import { fmtTotal, fmtUsd, ledgerTotal, usdOf } from '../core/spend.ts';
 import type { SessionSpend } from '../core/spend.ts';
@@ -280,11 +283,55 @@ function TelemetrySection({ story, update }: { story: Story; update?: (f: (s: St
   );
 }
 
-export function InspectorPanel({ story, update, settings, hasKey, draft, lastSent, prevBody, session }: { story: Story; update?: (f: (s: Story) => Story) => void; settings: Settings; hasKey: boolean; draft: string; lastSent: LastSent | null; prevBody: ChatBody | null; session: SessionSpend }) {
+export function InspectorPanel({
+  story,
+  update,
+  settings,
+  hasKey,
+  draft,
+  lastSent,
+  prevBody,
+  session,
+  catalog,
+  loadProviders,
+}: {
+  story: Story;
+  update?: (f: (s: Story) => Story) => void;
+  settings: Settings;
+  hasKey: boolean;
+  draft: string;
+  lastSent: LastSent | null;
+  prevBody: ChatBody | null;
+  session: SessionSpend;
+  catalog?: Catalog;
+  loadProviders?: (model: string, signal: AbortSignal) => Promise<ProviderResult>;
+}) {
   const ep = validateEndpoint(settings.baseUrl);
   const built = buildRequest(story, settings, draft.trim() || '(your next director input)');
   // What is shown, never what is sent: the app global policy appears as a placeholder.
   const shown = built.ok ? hidePolicy(built.body, story.app_global_policy?.text) : null;
+  const sheetsOn = story.sheets?.settings.enabled === true;
+  const sheetModel = sheetsOn ? sheetAiModel(story, settings.baseUrl, settings.model) : '';
+  const [sheetDiscovery, setSheetDiscovery] = useState<{ key: string; data: ProviderDiscovery } | null>(null);
+  const sheetDiscKey = `${settings.baseUrl}\n${sheetModel}`;
+  useEffect(() => {
+    if (!sheetsOn || !sheetModel || !loadProviders || !providerSelectionApplies(settings.baseUrl)) return;
+    if (sheetDiscovery?.key === sheetDiscKey) return;
+    const ac = new AbortController();
+    void loadProviders(sheetModel, ac.signal).then((r) => {
+      if (!ac.signal.aborted && r.ok) setSheetDiscovery({ key: sheetDiscKey, data: r.discovery });
+    });
+    return () => ac.abort();
+  }, [sheetsOn, sheetModel, settings.baseUrl, loadProviders, sheetDiscovery?.key, sheetDiscKey]);
+  const sheetDescriptor = sheetsOn ? catalog?.models.find((m) => m.id === sheetModel) : undefined;
+  const sheetEstimate = sheetsOn
+    ? estimateNextSheetUpdate(
+        story,
+        settings.baseUrl,
+        settings.model,
+        resolveSheetAiPricing(story.sheets?.settings.provider, sheetModel, settings.baseUrl, sheetDescriptor, sheetDiscovery?.key === sheetDiscKey ? sheetDiscovery.data : null),
+      )
+    : null;
   const [picked, setPicked] = useState('');
   const latest = story.turns.at(-1);
   const saved = story.turns.find((t) => t.id === picked) ?? latest;
@@ -307,9 +354,9 @@ export function InspectorPanel({ story, update, settings, hasKey, draft, lastSen
                 <>
                   <span>Sheets sent</span>
                   <span>
-                    {built.sceneSheets.included.length ? `Full: ${built.sceneSheets.included.join(', ')}` : 'None'}
-                    {built.sceneSheets.shortened.length ? ` · Short: ${built.sceneSheets.shortened.join(', ')}` : ''}
-                    {built.sceneSheets.omitted.length ? ` · Omitted (budget): ${built.sceneSheets.omitted.join(', ')}` : ''}
+                    {built.sceneSheets.included.length
+                      ? `${built.sceneSheets.included.join(', ')} (${built.sceneSheets.chars.toLocaleString()} chars)`
+                      : 'None'}
                   </span>
                 </>
               )}
@@ -319,6 +366,37 @@ export function InspectorPanel({ story, update, settings, hasKey, draft, lastSen
           </>
         )}
       </section>
+      {sheetEstimate && (
+        <section className="stack" aria-label="Next Sheet AI update preview">
+          <h3>Next Sheet AI update (0% cache baseline)</h3>
+          <div className="kv small">
+            <span>Model</span><span>{sheetEstimate.model || '(none chosen)'}</span>
+            <span>Scope</span>
+            <span>
+              {sheetEstimate.basis === 'pending'
+                ? `${sheetEstimate.turnsCovered} waiting ${sheetEstimate.turnsCovered === 1 ? 'reply' : 'replies'}${sheetEstimate.waitingTurns > sheetEstimate.turnsCovered ? ` (of ${sheetEstimate.waitingTurns} waiting)` : ''}`
+                : `Projected next update (${sheetEstimate.turnsCovered} ${sheetEstimate.turnsCovered === 1 ? 'reply' : 'replies'})`}
+            </span>
+            <span>Input (0% cache)</span>
+            <span>≈ {sheetEstimate.inputTokens.toLocaleString()} tok (~{sheetEstimate.systemTokens.toLocaleString()} system + ~{sheetEstimate.userTokens.toLocaleString()} sheets &amp; passage · {sheetEstimate.sheetsIncluded} {sheetEstimate.sheetsIncluded === 1 ? 'sheet' : 'sheets'})</span>
+            <span>Est. output</span>
+            <span>≈ {sheetEstimate.estimatedOutputTokens.toLocaleString()} tok ({sheetEstimate.outputBasis === 'history' ? 'story avg' : sheetEstimate.outputBasis === 'first_sheet' ? 'initial sheet' : 'typical diff'} · cap {sheetEstimate.maxOutputTokens.toLocaleString()})</span>
+            <span>Rate</span>
+            <span>
+              {sheetEstimate.pricing.source === 'unknown'
+                ? 'Price not reported'
+                : `${sheetEstimate.pricing.label} · ${formatPerM(sheetEstimate.pricing.inputPerM)} in · ${formatPerM(sheetEstimate.pricing.outputPerM)} out`}
+            </span>
+            <span>Est. cost (0% cache)</span>
+            <span>
+              {sheetEstimate.estimatedTotalUsd !== null
+                ? `${fmtUsd(sheetEstimate.estimatedTotalUsd)}${sheetEstimate.maxTotalUsd !== null ? ` (ceiling ${fmtUsd(sheetEstimate.maxTotalUsd)})` : ''}${sheetEstimate.pricing.subscriptionCovered ? ' · Included in NanoGPT subscription on Auto' : ''}`
+                : 'unknown'}
+            </span>
+          </div>
+          <p className="hint">Estimated strictly at 0% prompt cache because Sheet AI sends a short system prompt and fresh sheets + passage each call.</p>
+        </section>
+      )}
       <section className="stack">
         <h3>Last exchange{lastSent ? ` · ${lastSent.label}` : ''}</h3>
         {lastSent && lastSent.requests.length ? (

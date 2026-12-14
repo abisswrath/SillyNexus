@@ -15,6 +15,7 @@ interface Props {
   label: string; model: string; endpoint: string; choice?: ProviderChoice | null;
   inherits?: { choice?: ProviderChoice }; limits: StoryLimits; expanded?: boolean; descriptor?: ModelDescriptor;
   onChange: (choice: ProviderChoice | null | undefined) => void;
+  onDiscovery?: (discovery: Extract<ProviderResult, { ok: true }>['discovery'] | null) => void;
   load: (model: string, signal: AbortSignal) => Promise<ProviderResult>;
 }
 const dash = '—';
@@ -72,7 +73,7 @@ export function ProviderPicker(props: Props) {
   return <ProviderMenu key={`${props.endpoint}\n${props.model}`} {...props} />;
 }
 
-function ProviderMenu({ label, model, endpoint, choice, inherits, onChange, load, limits, expanded = false, descriptor }: Props) {
+function ProviderMenu({ label, model, endpoint, choice, inherits, onChange, onDiscovery, load, limits, expanded = false, descriptor }: Props) {
   const [open, setOpen] = useState(expanded);
   const [sort, setSort] = useState<ProviderSort>('precision');
   const [tierFilter, setTierFilter] = useState('');
@@ -92,6 +93,8 @@ function ProviderMenu({ label, model, endpoint, choice, inherits, onChange, load
   const fromSettings = !!inherits && choice === undefined;
   const book = useRef(load);
   book.current = load;
+  const discoveryCb = useRef(onDiscovery);
+  discoveryCb.current = onDiscovery;
   useEffect(() => {
     if (!open || !supported || !model) return;
     let active: AbortController | null = null;
@@ -103,7 +106,7 @@ function ProviderMenu({ label, model, endpoint, choice, inherits, onChange, load
       try {
         const result = await book.current(model, ac.signal);
         if (ac.signal.aborted) return;
-        if (result.ok) { setData(result.discovery); setChecked(Date.now()); setProblem(''); }
+        if (result.ok) { setData(result.discovery); discoveryCb.current?.(result.discovery); setChecked(Date.now()); setProblem(''); }
         else setProblem(result.message);
       } catch {
         if (!ac.signal.aborted) setProblem('Could not refresh route data. Check your connection and retry.');

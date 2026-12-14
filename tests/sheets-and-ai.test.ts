@@ -11,7 +11,14 @@ import {
   undoSheetChange,
   wakeWaitingSheets,
 } from '../src/core/sheets.ts';
-import { buildSheetUpdateRequest, executeSheetUpdate, planPendingSheets, shouldAutoRunSheetAi } from '../src/core/sheetAi.ts';
+import {
+  buildSheetUpdateRequest,
+  estimateNextSheetUpdate,
+  executeSheetUpdate,
+  planPendingSheets,
+  resolveSheetAiPricing,
+  shouldAutoRunSheetAi,
+} from '../src/core/sheetAi.ts';
 import { DEFAULT_SETTINGS } from '../src/core/defaults.ts';
 import { buildRequest, prefixHash } from '../src/core/prompts.ts';
 import { runTurn, undoLast, type Transport } from '../src/core/runTurn.ts';
@@ -164,7 +171,7 @@ describe('Entrega 2 — Text sheet parsing and Table 7.4 operations', () => {
     expect(curSheets[0]!.text).not.toContain('Torch');
   });
 
-  it('wakes waiting sheets on mention (FIC-16) and enforces the 6,000-char non-protagonist scene budget (FIC-26..27)', () => {
+  it('wakes waiting sheets on mention (FIC-16), loads all in-scene sheets in full without a total char cap, and ignores hidden <notes>', () => {
     const waiting: TextSheet = {
       id: 'sh_w', name: 'Captain Odalys', aliases: ['Odalys'], castId: null,
       text: 'Vitals:\nHP: 30/30', status: 'waiting', send: 'auto', aiUpdates: true, origin: 'imported', updatedAt: 1,
@@ -174,7 +181,11 @@ describe('Entrega 2 — Text sheet parsing and Table 7.4 operations', () => {
     expect(woke.sheets[0]!.status).toBe('active');
 
     const story = createSampleStory(false);
-    const hugeNote = 'Long backstory detail. '.repeat(170); // ~3,910 chars -> 1st fits in 6k, 2nd overflows -> (short)
+    const hugeNote = 'Long backstory detail. '.repeat(260); // ~5,980 chars each -> >12,000 chars combined
+    story.turns = [{
+      id: 't1', kind: 'action', input: 'I wait.', narration: 'Rain falls quietly.\n\n<notes>\n- People: Shadow keeps plotting far away.\n</notes>',
+      createdAt: 1, source: 'api', model: null, usage: null, toolEvents: [], exchange: [], snapshot: null, rounds: [], prefixHash: null, firstDiff: null,
+    }];
     story.sheets = {
       ...defaultStorySheets(true),
       list: [
@@ -189,17 +200,155 @@ describe('Entrega 2 — Text sheet parsing and Table 7.4 operations', () => {
           text: `Vitals:\nHP: 25/25\n\nConditions:\n- Bruised\n\nNotes:\n${hugeNote}`,
           status: 'active', send: 'always', aiUpdates: true, origin: 'user', updatedAt: 1,
         },
+        {
+          id: 'sh_3', name: 'Shadow', aliases: [], castId: null,
+          text: 'Vitals:\nHP: 50/50',
+          status: 'active', send: 'auto', aiUpdates: true, origin: 'user', updatedAt: 1,
+        },
       ],
     };
     const sel = selectSceneSheets(story, 'We talk with Lyra and Bram.');
-    expect(sel.included).toContain('Kael');
-    expect(sel.included).toContain('Lyra');
-    // Second huge non-protagonist overflows 6,000-char budget -> shortened to Vitals + Conditions
-    expect(sel.shortened).toContain('Bram');
-    expect(sel.text).toContain('Bram (short)');
-    expect(sel.text).toContain('HP: 25/25');
-    expect(sel.text).toContain('Bruised');
-    expect(sel.text).not.toContain('Bram (short)\nVitals:\nHP: 25/25\n\nConditions:\n- Bruised\n\nNotes:');
+    expect(sel.included).toEqual(['Kael', 'Lyra', 'Bram']);
+    expect(sel.shortened).toEqual([]);
+    expect(sel.omitted).toEqual([]);
+    expect(sel.chars).toBeGreaterThan(10000);
+    expect(sel.text).not.toContain('(short)');
+    expect(sel.text).toContain('### Bram\nVitals:\nHP: 25/25');
+    // Character mentioned only in hidden <notes> must not be loaded into scene
+    expect(sel.included).not.toContain('Shadow');
+  });
+
+  it('updates multiple sheets simultaneously in one Sheet AI call (joint combat + multi-buy/sell + inventory stacking)', () => {
+    const hero = makeHeroSheet([
+      'Vitals:',
+      'HP: 20/20',
+      'MP: 30/30',
+      '',
+      'Money:',
+      'Gold: 100',
+      '',
+      'Inventory:',
+      '- Health potion',
+      '- Old dagger',
+      '- Iron scraps',
+    ].join('\n'));
+    const arlan: TextSheet = {
+      id: 'sh_arlan', name: 'Arlan', aliases: [], castId: null,
+      text: 'Vitals:\nHP: 24/24\nMP: 25/25\n\nConditions:\n- Ready',
+      status: 'active', send: 'auto', aiUpdates: true, origin: 'user', updatedAt: 1,
+    };
+    const mara: TextSheet = {
+      id: 'sh_mara', name: 'Merchant Mara', aliases: ['Mara'], castId: null,
+      text: 'Money:\nGold: 80\n\nInventory:\n- Steel shield\n- Health potion x5',
+      status: 'active', send: 'auto', aiUpdates: true, origin: 'user', updatedAt: 1,
+    };
+
+    const answer = [
+      '## Kael',
+      'Vitals:',
+      'HP: 15/20',
+      'MP: 18/30',
+      'Money:',
+      'Gold: 65',
+      'Inventory:',
+      '+ Health potion',
+      '+ Steel shield',
+      '- Old dagger',
+      '- Iron scraps',
+      '',
+      '## Arlan',
+      'Vitals:',
+      'HP: 19/24',
+      'MP: 11/25',
+      'Conditions:',
+      '+ Exhausted',
+      '',
+      '## Merchant Mara',
+      'Money:',
+      'Gold: 115',
+      'Inventory:',
+      '+ Old dagger',
+      '+ Iron scraps',
+      '- Steel shield',
+      '- 1x Health potion',
+    ].join('\n');
+
+    const res = applySheetUpdate(answer, [hero, arlan, mara], { maxNew: 3 });
+    expect(res.status).toBe('updated');
+    const nextHero = res.sheets.find((s) => s.name === 'Kael')!;
+    const nextArlan = res.sheets.find((s) => s.name === 'Arlan')!;
+    const nextMara = res.sheets.find((s) => s.name === 'Merchant Mara')!;
+
+    expect(nextHero.text).toContain('HP: 15/20');
+    expect(nextHero.text).toContain('MP: 18/30');
+    expect(nextHero.text).toContain('Gold: 65');
+    expect(nextHero.text).toContain('Health potion x2');
+    expect(nextHero.text).toContain('Steel shield');
+    expect(nextHero.text).not.toContain('Old dagger');
+    expect(nextHero.text).not.toContain('Iron scraps');
+
+    expect(nextArlan.text).toContain('HP: 19/24');
+    expect(nextArlan.text).toContain('MP: 11/25');
+    expect(nextArlan.text).toContain('Exhausted');
+
+    expect(nextMara.text).toContain('Gold: 115');
+    expect(nextMara.text).toContain('Health potion x4');
+    expect(nextMara.text).toContain('Old dagger');
+    expect(nextMara.text).not.toContain('Steel shield');
+  });
+
+  it('tracks Codex keyword injection: skips re-injection while in context, and re-injects after chapter summary, historyLimit, or edit', async () => {
+    let story = createSampleStory(false);
+    story.codex = [{
+      id: 'x_tower',
+      slug: 'obsidian-tower',
+      title: 'Obsidian Tower',
+      description: 'Ancient spire',
+      content: 'Built from volcanic glass, the tower drains ambient mana.',
+      category: 'location',
+      writable: false,
+      origin: 'author',
+      pinned: false,
+      revealed: true,
+      keywords: ['Obsidian Tower'],
+    }];
+
+    // Turn 1: mentions Obsidian Tower -> injected & saved in turn.lore
+    const r1 = await runTurn(story, settings, 'We approach the Obsidian Tower.', async () => okReply('The black glass looms ahead.'));
+    if (!r1.ok) throw new Error(r1.aborted ? 'aborted' : r1.message);
+    story = r1.story;
+    expect(story.turns[0]!.lore).toHaveLength(1);
+
+    // Turn 2: mentions Obsidian Tower again while Turn 1 is still in live context -> NOT re-injected!
+    const b2 = buildRequest(story, settings, 'I touch the Obsidian Tower gate.');
+    if (!b2.ok) throw new Error(b2.reason);
+    expect(b2.lore).toBeUndefined();
+
+    // If Turn 1 is pushed out by historyLimit=1 (with a Turn 2 in between), Turn 3 mentioning it DOES re-inject!
+    const r2 = await runTurn(story, settings, 'We pause outside.', async () => okReply('The wind howls.'));
+    if (!r2.ok) throw new Error(r2.aborted ? 'aborted' : r2.message);
+    story = r2.story;
+    const bCut = buildRequest(story, { ...settings, historyLimit: 1 }, 'We study the Obsidian Tower again.');
+    if (!bCut.ok) throw new Error(bCut.reason);
+    expect(bCut.lore).toHaveLength(1);
+
+    // If Turn 1 is covered by a frozen chapter summary -> liveFrom advances past Turn 1 -> DOES re-inject!
+    const withChapter = {
+      ...story,
+      chapters: [{ id: 'ch1', number: 1, title: 'Arrival', summary: 'They reached the spire.', fromTurn: 0, toTurn: 1, frozenAt: 10 }],
+    };
+    const bAfterSummary = buildRequest(withChapter, settings, 'Tell me about the Obsidian Tower.');
+    if (!bAfterSummary.ok) throw new Error(bAfterSummary.reason);
+    expect(bAfterSummary.lore).toHaveLength(1);
+
+    // If user edits the codex entry while Turn 1 is still in live context -> DOES inject the updated version!
+    const editedCodex = {
+      ...story,
+      codex: story.codex.map((e) => ({ ...e, content: 'Updated lore: the tower amplifies fire spells.' })),
+    };
+    const bEdited = buildRequest(editedCodex, settings, 'Look at the Obsidian Tower.');
+    if (!bEdited.ok) throw new Error(bEdited.reason);
+    expect(bEdited.lore?.[0]).toContain('amplifies fire spells');
   });
 
   it('migrates legacy Mechanics deterministically and idempotently while keeping story.mechanics inert (RET-8..16)', () => {
@@ -320,5 +469,94 @@ describe('Entrega 2 — Text sheet parsing and Table 7.4 operations', () => {
     expect(undone.turns).toHaveLength(4);
     expect(readSheetUpdate('No changes.', story.sheets!.list).blocks).toEqual([]);
     expect(parseSheet(story.sheets!.list[0]!.text).length).toBeGreaterThan(0);
+  });
+
+  it('supports full Sheet AI temperature/provider config and pre-calculates next-call tokens & 0% cache USD baseline', () => {
+    const story = createSampleStory(false);
+    const st = defaultStorySheets(true);
+    st.settings = {
+      ...st.settings,
+      model: 'deepseek/deepseek-v3',
+      temperature: '0.4',
+      maxTokens: '2048',
+      provider: { id: 'deepinfra', name: 'DeepInfra', model: 'deepseek/deepseek-v3', endpoint: 'https://openrouter.ai/api/v1' },
+    };
+    st.list = [makeHeroSheet('Vitals:\nHP: 20/20\nMP: 15/15\n\nInventory:\n- Lantern')];
+    st.readToTurn = 0;
+    story.sheets = st;
+    story.turns = [{
+      id: 't1', kind: 'action', input: 'I light the lantern and check the cellar.', narration: 'Kael steps down the stone stairs; the damp chill bites for 2 damage.',
+      createdAt: 1, source: 'api', model: null, usage: null, toolEvents: [], exchange: [], snapshot: null, rounds: [], prefixHash: null, firstDiff: null,
+    }];
+
+    // Custom temperature & maxTokens propagate into request and survive save v3 round-trip
+    const built = buildSheetUpdateRequest(story, 0, 1, 'https://openrouter.ai/api/v1', true);
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.body.temperature).toBe(0.4);
+    expect(built.body.max_tokens).toBe(2048);
+    expect(built.body.provider).toEqual({ only: ['deepinfra'], allow_fallbacks: false });
+
+    const reparsed = parseSave(serializeSave([story]));
+    expect(reparsed.ok && reparsed.stories[0]!.sheets?.settings.temperature).toBe('0.4');
+
+    // Blank temperature falls back cleanly to 0.2
+    const defaultTempStory = { ...story, sheets: { ...st, settings: { ...st.settings, temperature: '' } } };
+    const builtDefault = buildSheetUpdateRequest(defaultTempStory, 0, 1, 'https://openrouter.ai/api/v1', true);
+    expect(builtDefault.ok && builtDefault.body.temperature).toBe(0.2);
+
+    // Provider pricing takes precedence over catalog defaults (and disables subscription coverage on fixed providers)
+    const descriptor = {
+      id: 'deepseek/deepseek-v3', name: 'DeepSeek V3', ownedBy: 'deepseek', description: null,
+      contextLength: 64000, maxOutputTokens: 8192, inputPerM: 0.50, outputPerM: 1.50, cacheReadPerM: 0.05,
+      tieredPricing: false, capabilities: { reasoning: false, toolCalling: true, vision: false, videoInput: false, audioInput: false, structuredOutput: true, pdfUpload: false, parallelToolCalls: true, batchApi: false },
+      inputModalities: ['text'], outputModalities: ['text'], reasoningEfforts: null, subscriptionIncluded: true, category: null,
+    };
+    const discovery = {
+      supportsProviderSelection: true,
+      auto: { prices: { input: 0.50, output: 1.50, cacheRead: 0.05 }, tps: 50, ttftMs: 400, cacheReadRate: 0.2 },
+      providers: [{
+        id: 'deepinfra', name: 'DeepInfra', available: true,
+        prices: { input: 0.20, output: 0.80, cacheRead: 0.02 },
+        quantization: 'fp8', tps: 70, ttftMs: 300, cacheReadRate: 0.1, supportsPromptCaching: true,
+        maxInputTokens: 64000, maxOutputTokens: 8192, reasoningEfforts: null,
+        privacy: { classification: null, retainsPrompts: false, training: false }, region: null, uptimePct: 99.9, tokenizer: null,
+      }],
+    };
+
+    const provPricing = resolveSheetAiPricing(st.settings.provider, 'deepseek/deepseek-v3', 'https://openrouter.ai/api/v1', descriptor, discovery);
+    expect(provPricing.source).toBe('provider');
+    expect(provPricing.label).toBe('DeepInfra');
+    expect(provPricing.inputPerM).toBe(0.20);
+    expect(provPricing.outputPerM).toBe(0.80);
+    expect(provPricing.subscriptionCovered).toBe(false);
+
+    // Pending estimate uses exact uncached (0% cache) input + typical diff output
+    const estPending = estimateNextSheetUpdate(story, 'https://openrouter.ai/api/v1', '', provPricing);
+    expect(estPending.basis).toBe('pending');
+    expect(estPending.turnsCovered).toBe(1);
+    expect(estPending.waitingTurns).toBe(1);
+    expect(estPending.sheetsIncluded).toBe(1);
+    expect(estPending.inputTokens).toBe(estPending.systemTokens + estPending.userTokens);
+    expect(estPending.estimatedOutputTokens).toBe(180);
+    expect(estPending.outputBasis).toBe('typical');
+    const expectedUsd = (estPending.inputTokens / 1_000_000) * 0.20 + (180 / 1_000_000) * 0.80;
+    expect(estPending.estimatedTotalUsd).toBeCloseTo(expectedUsd, 8);
+    expect(estPending.maxTotalUsd).toBeCloseTo((estPending.inputTokens / 1_000_000) * 0.20 + (2048 / 1_000_000) * 0.80, 8);
+
+    // Caught-up interval story projects 3 replies and uses historical output average when available
+    const caughtUp = {
+      ...story,
+      sheets: { ...st, readToTurn: 1, settings: { ...st.settings, updates: 'interval' as const, every: 3 } },
+      turns: [{
+        ...story.turns[0]!,
+        sheetUpdate: { status: 'updated' as const, changes: [], rejected: [], usage: { promptTokens: 700, completionTokens: 120, totalTokens: 820, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 0.0002, costUsd: 0.0002, diagnostics: {} } },
+      }],
+    };
+    const estProj = estimateNextSheetUpdate(caughtUp, 'https://openrouter.ai/api/v1', '', provPricing);
+    expect(estProj.basis).toBe('projected');
+    expect(estProj.turnsCovered).toBe(3);
+    expect(estProj.outputBasis).toBe('history');
+    expect(estProj.estimatedOutputTokens).toBe(120);
   });
 });
