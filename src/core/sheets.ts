@@ -4,6 +4,7 @@
  */
 import { fold, NUM_RE_SRC, parseLine, squash, toNumber, UNIT_RE_SRC } from './lines.ts';
 import { firstMention } from './lore.ts';
+import { visibleNarration } from './notes.ts';
 import { newId } from './ids.ts';
 import { initialPickerModel } from './defaults.ts';
 import { uniqueSlug } from './factory.ts';
@@ -25,7 +26,6 @@ export const SHEET_SECTIONS = [
 
 export const MAX_SHEET_CHARS = 8000;
 export const WARN_SHEET_CHARS = 1500;
-export const MAX_SCENE_SHEETS_BUDGET = 6000;
 export const MAX_UPDATE_LINE_CHARS = 300;
 export const MAX_HISTORY_ENTRIES = 200;
 
@@ -418,6 +418,13 @@ export function applySheetOps(text: string, ops: readonly SheetOp[]): { text: st
         log.push({ result: 'changed', before: hit.l, after: next });
         continue;
       }
+      // Adding an unnumbered inventory item (`+ Health potion`) stacks +1 onto an existing stack/single item.
+      if (o.op === 'add' && hit.s.key === 'Inventory' && said === null) {
+        const next = had ? had.put(had.n + 1) : `${hit.l} x2`;
+        hit.s.lines[hit.i] = next;
+        log.push({ result: 'changed', before: hit.l, after: next });
+        continue;
+      }
     }
     if (o.op === 'remove' || (hit && qtyOf(line) === 0)) {
       if (!hit) {
@@ -709,7 +716,7 @@ export interface SceneSheetsSelection {
   chars: number;
 }
 
-/** FIC-24..29: Builds the `## Sheets now` block for the narrator with 6,000-char non-protagonist budget. */
+/** Builds the `## Sheets now` block for the narrator: protagonist + every always/in-scene sheet in full (no total char cap). */
 export function selectSceneSheets(story: Story, pendingInput: string): SceneSheetsSelection {
   const st = story.sheets;
   if (!st?.settings.enabled || !st.list.length) return { text: '', included: [], shortened: [], omitted: [], chars: 0 };
@@ -721,8 +728,6 @@ export function selectSceneSheets(story: Story, pendingInput: string): SceneShee
 
   const blocks: string[] = [];
   const included: string[] = [];
-  const shortened: string[] = [];
-  const omitted: string[] = [];
 
   if (hero && hero.text.trim()) {
     const heroTitle = hero.name.trim() ? `${hero.name.trim()} (the protagonist)` : 'The protagonist';
@@ -730,13 +735,13 @@ export function selectSceneSheets(story: Story, pendingInput: string): SceneShee
     included.push(hero.name || 'The protagonist');
   }
 
-  // Others: Always first, then most recently mentioned (FIC-26..27)
+  // Others: Always first, then most recently mentioned in visible text (never hidden <notes>)
   const others = active.filter((s) => s !== hero && s.send !== 'never' && s.text.trim());
   const recencyRank = (s: TextSheet): number => {
     if (s.send === 'always') return -1;
     if (isSheetMentioned(s, allNames, pendingInput)) return 0;
     for (let i = recent.length - 1; i >= 0; i--) {
-      if (isSheetMentioned(s, allNames, `${recent[i]!.input}\n${recent[i]!.narration}`)) return recent.length - i;
+      if (isSheetMentioned(s, allNames, `${recent[i]!.input}\n${visibleNarration(recent[i]!.narration)}`)) return recent.length - i;
     }
     return 999;
   };
@@ -745,28 +750,13 @@ export function selectSceneSheets(story: Story, pendingInput: string): SceneShee
     .filter((x) => x.rank < 999)
     .sort((a, b) => a.rank - b.rank);
 
-  let usedOtherChars = 0;
   for (const { s } of candidates) {
-    const full = `### ${s.name}\n${s.text.trim()}`;
-    if (usedOtherChars + full.length <= MAX_SCENE_SHEETS_BUDGET) {
-      blocks.push(full);
-      usedOtherChars += full.length + 2;
-      included.push(s.name);
-      continue;
-    }
-    const briefBody = shortSheetText(s.text);
-    const brief = briefBody ? `### ${s.name} (short)\n${briefBody}` : '';
-    if (brief && usedOtherChars + brief.length <= MAX_SCENE_SHEETS_BUDGET) {
-      blocks.push(brief);
-      usedOtherChars += brief.length + 2;
-      shortened.push(s.name);
-    } else {
-      omitted.push(s.name);
-    }
+    blocks.push(`### ${s.name}\n${s.text.trim()}`);
+    included.push(s.name);
   }
 
   const text = blocks.join('\n\n');
-  return { text, included, shortened, omitted, chars: text.length };
+  return { text, included, shortened: [], omitted: [], chars: text.length };
 }
 
 /** Undoes one SheetChangeLog entry if the target line hasn't changed again later (ACT-28, FIC-35). */

@@ -30,7 +30,6 @@ export const MAX_BATCH_CHARS = 40_000;
 const MAX_WORLD_CHARS = 8_000;
 const MAX_PROFILE_CHARS = 1_200;
 const MAX_PROFILES = 5;
-const MAX_SHEETS_IN_PROMPT = 10;
 
 export function sheetAiModel(story: Story, endpoint: string, fallbackModel = ''): string {
   const own = story.sheets?.settings.model.trim() ?? '';
@@ -172,8 +171,7 @@ export function buildSheetUpdateRequest(
 
   const allNames = [...new Set([...story.cast.map((c) => c.name), ...st.list.map((s) => s.name)])];
   const mentionedSheets = st.list
-    .filter((s) => s.status !== 'archived' && s.aiUpdates && (s === heroSheet || isSheetMentioned(s, allNames, passage)))
-    .slice(0, MAX_SHEETS_IN_PROMPT);
+    .filter((s) => s.status !== 'archived' && s.aiUpdates && (s === heroSheet || isSheetMentioned(s, allNames, passage)));
 
   const sheetsText = mentionedSheets.length
     ? mentionedSheets.map((s) => `## ${s.name}\n${s.text.trim() || '(empty)'}`).join('\n\n')

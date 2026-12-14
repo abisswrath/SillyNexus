@@ -307,9 +307,9 @@ export function InspectorPanel({ story, update, settings, hasKey, draft, lastSen
                 <>
                   <span>Sheets sent</span>
                   <span>
-                    {built.sceneSheets.included.length ? `Full: ${built.sceneSheets.included.join(', ')}` : 'None'}
-                    {built.sceneSheets.shortened.length ? ` · Short: ${built.sceneSheets.shortened.join(', ')}` : ''}
-                    {built.sceneSheets.omitted.length ? ` · Omitted (budget): ${built.sceneSheets.omitted.join(', ')}` : ''}
+                    {built.sceneSheets.included.length
+                      ? `${built.sceneSheets.included.join(', ')} (${built.sceneSheets.chars.toLocaleString()} chars)`
+                      : 'None'}
                   </span>
                 </>
               )}
