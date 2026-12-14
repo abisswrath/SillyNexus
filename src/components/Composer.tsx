@@ -32,7 +32,7 @@ interface ComposerProps {
   onSend: (text: string) => void;
   onSendOoc: (oocText: string, rawDraft: string) => void;
   onContinue: () => void;
-  onRetryGuided: (guidance: string) => void;
+  onRetryGuided: (guidance: string, onFail: () => void) => void;
   onEraseLast: () => void;
   onStop: () => void;
   onOpenMenu: () => void;
@@ -119,6 +119,9 @@ export function Composer({
     };
   }, [commandsOpen]);
 
+  // Nothing left to retry (the latest message was erased or its state is gone): back to the ordinary draft.
+  useEffect(() => { if (!retryableLast) setComposerMode('message'); }, [retryableLast]);
+
   const last = story.turns[story.turns.length - 1];
   const sheetsOn = mechanicsOn(story);
   const play = story.play ?? defaultPlay(false);
@@ -129,7 +132,8 @@ export function Composer({
     const text = composerText.trim();
     if (!text || busy) return;
     if (composerMode === 'retry') {
-      onRetryGuided(text);
+      // A failed or stopped request gives the guidance back, as it does with an ordinary draft.
+      onRetryGuided(text, () => { setComposerMode('retry'); setRetryDraft(text); });
       setComposerMode('message');
       setRetryDraft('');
     } else {
@@ -165,7 +169,7 @@ export function Composer({
         <button type="button" className="ghost" disabled={busy || blockedTurn || !last || composerMode !== 'message'} title="Start a new turn and let the narrator choose what your protagonist does next" onClick={onContinue}><span aria-hidden="true">✦</span> Continue</button>
         <button type="button" className="ghost" disabled={busy || !retryableLast} aria-pressed={composerMode === 'retry'} onClick={() => { setComposerMode(composerMode === 'retry' ? 'message' : 'retry'); setRetryDraft(''); requestAnimationFrame(() => draftRef.current?.focus()); }}><span aria-hidden="true">↻</span> Retry +</button>
         <button type="button" className="ghost" disabled={busy || !draft.trim() || composerMode !== 'message'} title="Send the current draft as [OOC: your direction]" onClick={sendOoc}>OOC</button>
-        <button type="button" className="ghost" disabled={busy || !last || story.turns.length <= liveFrom(story) || (last.kind === 'action' && !last.narration)} title="Delete the latest reply after confirmation; your input stays" aria-label="Erase last message" onClick={onEraseLast}><span aria-hidden="true">⌫</span> Erase</button>
+        <button type="button" className="ghost" disabled={busy || !last || story.turns.length <= liveFrom(story)} title="Delete the latest message: first the reply, then your own" aria-label="Erase last message" onClick={onEraseLast}><span aria-hidden="true">⌫</span> Erase</button>
         <span className="toolbar-divider" aria-hidden="true" />
         <button type="button" className="format-button" aria-label="Insert quoted dialogue" title="Dialogue" disabled={busy} onClick={() => wrapDraft('"')}>❞</button>
         <button type="button" className="format-button" aria-label="Insert emphasis" title="Emphasis" disabled={busy} onClick={() => wrapDraft('*')}>✳</button>

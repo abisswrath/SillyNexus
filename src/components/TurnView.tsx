@@ -9,7 +9,8 @@ import { fmtPct, fmtTokens, hasModelRequests, statsOf } from './stats.ts';
 import { allVersionsTotal, fmtTotal, fmtUsd, usdOf } from '../core/spend.ts';
 
 export interface TurnActions {
-  retry: (guidance: string) => void;
+  /** `onFail` runs when nothing was replaced (failed, stopped or cancelled), so the guidance can be given back. */
+  retry: (guidance: string, onFail?: () => void) => void;
   extend: () => void;
   swipe: (to: number) => void;
   edit: (patch: { input?: string; narration?: string }) => void;
@@ -126,7 +127,7 @@ export function TurnView({ turn: t, openings, index, latest, busy, retryable, ac
   const submitGuidance = () => {
     const g = guidance.trim();
     if (!g) return;
-    actions.retry(g);
+    actions.retry(g, () => { setGuidance(g); setGuiding(true); });
     setGuiding(false);
     setGuidance('');
   };
@@ -150,7 +151,7 @@ export function TurnView({ turn: t, openings, index, latest, busy, retryable, ac
       item('Edit', startEdit, { disabled: busy || !editable }),
       item(latest ? 'Retry' : 'Retry from here', () => actions.retry(''), { disabled: !canRegen }),
       item('Retry with guidance…', () => setGuiding(true), { disabled: !canRegen }),
-      item('Delete message', actions.deleteOnly, { disabled: busy || !editable || !t.narration, danger: true }),
+      item('Delete message', actions.deleteOnly, { disabled: busy || !editable, danger: true }),
       item('Delete from here', actions.deleteFrom, { disabled: busy || !rewindable, danger: true }),
     ];
   };
@@ -227,7 +228,7 @@ export function TurnView({ turn: t, openings, index, latest, busy, retryable, ac
             receipts={pending ? undefined : swipe ? swipe.receipts : t.receipts} rolls={pending ? undefined : t.playerRolls} />
           {t.narration || pending
             ? <Narration key={revealKey ?? 'saved'} text={t.narration} from={revealFrom} speed={presentation.wordsPerMinute} onDone={onRevealDone} onProgress={onRevealProgress} streaming={streaming} />
-            : <p className="hint reply-deleted">Reply deleted. Your input was kept.</p>}
+            : <p className="hint reply-deleted">Reply deleted. Your input was kept. Retry writes a new reply; Delete message removes your input too.</p>}
           {!pending && <OutcomeChips receipts={swipe ? swipe.receipts : t.receipts} />}
         </>
       )}

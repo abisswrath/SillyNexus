@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Erase works message by message.** Your input and the reply count as two messages: **Erase** and **Delete message** remove the reply first and your input next. Before, the button switched off after the reply and your input could not be removed.
+- **Retry+ keeps your guidance.** If the request fails or you stop it, the text you wrote comes back. The guided retry also closes by itself when there is nothing left to retry.
+
 ## 0.9.0 — app global policy and your own reply length
 
 - **App global policy.** One text of your own, encrypted with its own password, that you can attach to any story: when you create or import it, or later in its settings. It is sent exactly as written, at the end of the system message. Stories without it send nothing extra. It replaces the **Extra storyteller prompt**; text saved there opens with the same password.

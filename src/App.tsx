@@ -46,7 +46,7 @@ import type { TurnActions } from './components/TurnView.tsx';
 import { HeaderMeter, BalancePill } from './components/HeaderMeter.tsx';
 import { useBalance, useOpenRouterBalance } from './components/useBalance.ts';
 import { Toasts, useToasts } from './components/Toasts.tsx';
-import { applyPlayerSheetEdit, canRetryFrom, continuedText, continueLast, deleteFrom, deleteTurnOnly, editTurn, retryFrom, selectSwipe, setCastPresence, swipeUnavailableReason } from './core/actions.ts';
+import { applyPlayerSheetEdit, canRetryFrom, continuedText, continueLast, deleteFrom, deleteMessage, editTurn, retryFrom, selectSwipe, setCastPresence, swipeUnavailableReason } from './core/actions.ts';
 import { mechanicsOn } from './core/mechanics/index.ts';
 import { CastWing } from './components/CastWing.tsx';
 import type { SheetDestination } from './components/SheetsPanel.tsx';
@@ -664,18 +664,18 @@ export default function App() {
   };
 
   /** Shared runner for operations on an existing reply. */
-  const runAction = async (label: 'Retry' | 'Retry+' | 'Extend', call: (t: Transport, s: Settings, signal: AbortSignal, options: RunOptions) => Promise<RunResult>, targetIndex: number) => {
-    if (busyRef.current) return;
+  const runAction = async (label: 'Retry' | 'Retry+' | 'Extend', call: (t: Transport, s: Settings, signal: AbortSignal, options: RunOptions) => Promise<RunResult>, targetIndex: number): Promise<boolean> => {
+    if (busyRef.current) return false;
     const base = story;
     const selected = base.turns[targetIndex];
     if (!selected || (label === 'Extend' && (targetIndex !== base.turns.length - 1 || targetIndex < liveFrom(base)))) {
       toast.push(`${label} is not available for this turn.`, 'error');
-      return;
+      return false;
     }
     const at = epoch;
     const rev = revRef.current;
     const t = transportFor();
-    if ('error' in t) { toast.push(t.error, 'error'); return setError(t.error); }
+    if ('error' in t) { toast.push(t.error, 'error'); setError(t.error); return false; }
     busyRef.current = true;
     setBusy(true);
     setError(null);
@@ -695,14 +695,14 @@ export default function App() {
       toast.push(`${label} failed — ${msg}`, 'error');
       setStatus(`${label} failed. Nothing changed.`);
       discardPreview();
-      return;
+      return false;
     } finally {
       busyRef.current = false;
       abortRef.current = null;
       setBusy(false);
     }
     if (!res.ok) logRun(preview.turnId, res, started, false);
-    if (!res.ok && res.aborted) { discardPreview(); recordSpendOutside(at, res.requests, res.inFlight); setStatus('Stopped. Nothing changed. The provider may still bill the request.'); return; }
+    if (!res.ok && res.aborted) { discardPreview(); recordSpendOutside(at, res.requests, res.inFlight); setStatus('Stopped. Nothing changed. The provider may still bill the request.'); return false; }
     if (res.requests.length && stillOpen(at)) setLastSent({ label, requests: withoutPolicy(res.requests, base.app_global_policy?.text) });
     if (!res.ok) {
       discardPreview();
@@ -710,19 +710,21 @@ export default function App() {
       recordTelemetryFailure(base, at, label, selected.kind, selected.input, res.requests, started);
       setError(turnErrorText(res));
       toast.push(`${label} failed: ${res.message}`, 'error');
-      return;
+      return false;
     }
     const okRun = commitWithSpend(base, res, at, rev, { label, kind: selected.kind, input: selected.input, started });
     logRun(preview.turnId, res, started, okRun);
-    if (!okRun) return;
+    if (!okRun) return false;
     prevBodies.current.set(base.id, res.lastBody);
     setPendingReply(null);
     if (res.turn.media?.status === 'error') toast.push(res.turn.media.message, 'error');
     setStatus(`${label} done.`);
     toast.push(`${label} done.`, 'ok');
+    return true;
   };
 
-  const guarded = (label: string, f: () => Story | null, ok: string) => {
+  /** `quiet`: the change is plain to see, so it is announced without a notification that would cover the text. */
+  const guarded = (label: string, f: () => Story | null, ok: string, quiet = false) => {
     if (busyRef.current) return;
     try {
       const next = f();
@@ -730,18 +732,19 @@ export default function App() {
       replaceStory(next);
       labNote(actionEvent(label));
       setRevealing(null);
-      toast.push(ok, 'ok');
+      if (quiet) setStatus(ok); else toast.push(ok, 'ok');
     } catch (e) {
       toast.push(`Not available yet: ${label} — ${e instanceof Error ? e.message : String(e)}`, 'error');
     }
   };
 
   const actionsFor = (i: number): TurnActions => ({
-    retry: (guidance) => {
+    retry: (guidance, onFail) => {
+      const at = epoch;
       const later = story.turns.length - i - 1;
-      if (later > 0 && !window.confirm(`Retry from turn ${i + 1}? ${later} later turn${later === 1 ? '' : 's'} will be removed only if the new reply succeeds. A failed or stopped request keeps the original story.`)) return;
+      if (later > 0 && !window.confirm(`Retry from turn ${i + 1}? ${later} later turn${later === 1 ? '' : 's'} will be removed only if the new reply succeeds. A failed or stopped request keeps the original story.`)) return onFail?.();
       void runAction(guidance.trim() ? 'Retry+' : 'Retry', (tr, s, signal, options) =>
-        retryFrom(story, i, s, tr, guidance, { ...options, signal }), i);
+        retryFrom(story, i, s, tr, guidance, { ...options, signal }), i).then((done) => { if (!done && stillOpen(at)) onFail?.(); });
     },
     extend: () =>
       void runAction('Extend', (tr, s, signal, options) =>
@@ -758,10 +761,14 @@ export default function App() {
     },
     deleteOnly: () => {
       const turn = story.turns[i];
-      if (!turn || (turn.kind === 'action' && !turn.narration)) return;
+      if (!turn) return;
+      if (turn.kind === 'action' && !turn.narration) {
+        if (window.confirm(`Delete your message of turn ${i + 1}? It has no reply, so the turn goes away.`)) guarded('Delete message', () => deleteMessage(story, i), 'Message deleted.', true);
+        return;
+      }
       const latestWithState = i === story.turns.length - 1 && !!turn.snapshot;
       if (window.confirm(`Delete the reply of turn ${i + 1}? ${turn.kind === 'action' ? 'Your input stays. ' : ''}${latestWithState ? 'The state before this turn will be restored.' : 'Other messages and the current story state will be kept.'}`)) {
-        guarded('Delete message', () => deleteTurnOnly(story, i), 'Reply deleted.');
+        guarded('Delete message', () => deleteMessage(story, i), 'Reply deleted.', true);
       }
     },
   });
@@ -1484,7 +1491,7 @@ export default function App() {
             onSend={(text) => void run(text)}
             onSendOoc={(oocText, rawDraft) => void run(oocText, story, 'OOC', rawDraft)}
             onContinue={() => void run('', story, 'Continue', null)}
-            onRetryGuided={(guidance) => actionsFor(story.turns.length - 1).retry(guidance)}
+            onRetryGuided={(guidance, onFail) => actionsFor(story.turns.length - 1).retry(guidance, onFail)}
             onEraseLast={() => actionsFor(story.turns.length - 1).deleteOnly()}
             onStop={() => abortRef.current?.abort()}
             onOpenMenu={() => setPanel('menu')}

@@ -238,18 +238,21 @@ export function deleteFrom(story: Story, index: number): Story | null {
 }
 
 /**
- * Deletes only the narrator reply of turn `index`; the player's input stays in place with an empty reply.
- * The latest turn with a snapshot also discards its effects. Turns without a player input (opening, Continue) are
- * removed entirely so no phantom turn remains. Ledger spend is untouched and nothing is generated.
+ * Deletes one message of turn `index`, treating the player's input and the reply as two: first the reply, leaving the
+ * input in place; then, once it has no reply, the input. Turns without a player input (opening, Continue) go whole, so no
+ * phantom turn remains. The latest turn with a snapshot also discards its effects. Ledger spend is untouched and nothing
+ * is generated.
  */
-export function deleteTurnOnly(story: Story, index: number): Story | null {
-  if (!isLive(story, index) || !story.turns[index]!.narration) return null;
+export function deleteMessage(story: Story, index: number): Story | null {
+  if (!isLive(story, index)) return null;
   const next = clone(story);
   const turn = next.turns[index]!;
   const latest = index === next.turns.length - 1;
-  const rewind = latest && !!turn.snapshot;
+  // An input whose reply is already gone has no effects left to discard, unless that reply was deleted while later
+  // turns still depended on them. Sheets edited by hand in between stay.
+  const rewind = latest && !!turn.snapshot && (!!turn.narration || !!turn.receipts?.length);
   if (rewind) restoreSnapshot(next, turn.snapshot!);
-  if (turn.kind !== 'action') {
+  if (turn.kind !== 'action' || !turn.narration) {
     next.turns.splice(index, 1);
   } else {
     turn.narration = '';

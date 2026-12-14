@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deleteTurnOnly, editTurn, retryLast, continueLast } from '../src/core/actions.ts';
+import { deleteMessage, editTurn, retryLast, continueLast } from '../src/core/actions.ts';
 import { DEFAULT_SETTINGS } from '../src/core/defaults.ts';
 import { buildRequest, summaryTurnsText } from '../src/core/prompts.ts';
 import { runTurn, type RunResult, type Transport } from '../src/core/runTurn.ts';
@@ -33,13 +33,13 @@ async function twoActions(): Promise<Story> {
   return done(await runTurn(s1, settings, 'Second input', m.transport)).story;
 }
 
-describe('SN-044 delete reply only', () => {
+describe('SN-044 delete one message', () => {
   it('keeps the input of the latest turn, drops its reply and restores the pre-turn state', async () => {
     const s = await twoActions();
     const i = s.turns.length - 1;
     expect(s.turns[i]!.snapshot).toBeTruthy();
     const before = JSON.stringify(s);
-    const next = deleteTurnOnly(s, i)!;
+    const next = deleteMessage(s, i)!;
     expect(JSON.stringify(s)).toBe(before);
     expect(next.turns).toHaveLength(s.turns.length);
     expect(next.turns[i]).toMatchObject({ kind: 'action', input: 'Second input', narration: '', rounds: [], toolEvents: [], exchange: [] });
@@ -51,7 +51,7 @@ describe('SN-044 delete reply only', () => {
   it('deletes an earlier reply without touching later turns or state', async () => {
     const s = await twoActions();
     const i = s.turns.length - 2;
-    const next = deleteTurnOnly(s, i)!;
+    const next = deleteMessage(s, i)!;
     expect(next.turns[i]).toMatchObject({ input: 'First input', narration: '' });
     expect(next.turns[i + 1]).toEqual(s.turns[i + 1]);
     expect(next.scene).toEqual(s.scene);
@@ -61,7 +61,7 @@ describe('SN-044 delete reply only', () => {
   it('retains the input in the next request and chapter, without the deleted reply or an empty assistant message', async () => {
     const s = await twoActions();
     const i = s.turns.length - 2;
-    const next = deleteTurnOnly(s, i)!;
+    const next = deleteMessage(s, i)!;
     const built = buildRequest(next, settings, 'Next');
     if (!built.ok) throw Error(built.reason);
     expect(built.body.messages.some((m) => m.role === 'assistant' && !m.content)).toBe(false);
@@ -76,11 +76,10 @@ describe('SN-044 delete reply only', () => {
   it('persists the kept input and empty reply without resurrecting a swipe', async () => {
     const s = await twoActions();
     const i = s.turns.length - 1;
-    const next = deleteTurnOnly(s, i)!;
+    const next = deleteMessage(s, i)!;
     const back = hydrateStory(JSON.parse(JSON.stringify(next)));
     if (!back) throw Error('Could not reopen the synthetic story.');
     expect(back.turns[i]).toMatchObject({ input: 'Second input', narration: '' });
-    expect(deleteTurnOnly(back, i)).toBeNull();
     expect(back.turns[i]!.swipes ?? []).toHaveLength(0);
     expect(back.turns).toHaveLength(next.turns.length);
   });
@@ -88,7 +87,7 @@ describe('SN-044 delete reply only', () => {
   it('retries a deleted action turn without an empty swipe and edits the input', async () => {
     const s = await twoActions();
     const i = s.turns.length - 1;
-    const next = deleteTurnOnly(s, i)!;
+    const next = deleteMessage(s, i)!;
     const edited = editTurn(next, i, { input: 'Second input, changed' })!;
     expect(edited.turns[i]).toMatchObject({ input: 'Second input, changed', narration: '' });
     expect(editTurn(next, i, { narration: '  ' })).toBeNull();
@@ -102,7 +101,7 @@ describe('SN-044 delete reply only', () => {
 
   it('refuses to extend a deleted reply and generates nothing', async () => {
     const s = await twoActions();
-    const next = deleteTurnOnly(s, s.turns.length - 1)!;
+    const next = deleteMessage(s, s.turns.length - 1)!;
     const m = script();
     const r = await continueLast(next, settings, m.transport);
     expect(r.ok).toBe(false);
@@ -115,8 +114,46 @@ describe('SN-044 delete reply only', () => {
     const s = done(await runTurn(s0, settings, '', m.transport, { advance: true })).story;
     const i = s.turns.length - 1;
     expect(s.turns[i]!.kind).toBe('continue');
-    const next = deleteTurnOnly(s, i)!;
+    const next = deleteMessage(s, i)!;
     expect(next.turns).toHaveLength(s0.turns.length);
     expect(next.turns.map((t) => t.id)).toEqual(s0.turns.map((t) => t.id));
+  });
+
+  it('deletes message by message: reply, input, then the reply before it', async () => {
+    const s = await twoActions();
+    const n = s.turns.length;
+    const noReply = deleteMessage(s, n - 1)!;
+    const noInput = deleteMessage(noReply, n - 1)!;
+    expect(noInput.turns).toEqual(s.turns.slice(0, -1));
+    expect(noInput.scene).toEqual(s.turns[n - 1]!.snapshot!.scene);
+    expect(noInput.spend).toEqual(s.spend);
+    expect(deleteMessage(noInput, n - 2)!.turns.at(-1)).toMatchObject({ input: 'First input', narration: '' });
+    const built = buildRequest(noInput, settings, 'Next');
+    if (!built.ok) throw Error(built.reason);
+    expect(JSON.stringify(built.body)).not.toContain('Second');
+  });
+
+  it('deletes the input of an earlier turn without touching later turns or state', async () => {
+    const s = await twoActions();
+    const i = s.turns.length - 2;
+    const next = deleteMessage(deleteMessage(s, i)!, i)!;
+    expect(next.turns.map((t) => t.id)).toEqual(s.turns.filter((_, k) => k !== i).map((t) => t.id));
+    expect(next.scene).toEqual(s.scene);
+  });
+
+  it('keeps what changed by hand between deleting the reply and deleting the input', async () => {
+    const s = await twoActions();
+    const i = s.turns.length - 1;
+    const noReply = deleteMessage(s, i)!;
+    const edited = { ...noReply, scene: { ...noReply.scene, time: 'storm' as const } };
+    expect(deleteMessage(edited, i)!.scene).toEqual(edited.scene);
+  });
+
+  it('never deletes a message covered by a frozen chapter, or one that does not exist', async () => {
+    const s = await twoActions();
+    expect(deleteMessage(s, s.turns.length)).toBeNull();
+    expect(deleteMessage(s, -1)).toBeNull();
+    const frozen = { ...s, chapters: [{ id: 'c', fromTurn: 0, toTurn: s.turns.length, title: 'One', summary: 'Done.' }] } as unknown as Story;
+    expect(deleteMessage(frozen, s.turns.length - 1)).toBeNull();
   });
 });

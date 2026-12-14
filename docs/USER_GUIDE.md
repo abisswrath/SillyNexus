@@ -85,9 +85,9 @@ What the narrator does with your text depends on **Who writes your character** i
 | --- | --- |
 | **⚒** | Story shortcuts: **Sheets**, **Roll dice**, OOC. |
 | **Continue** | A new turn where the narrator decides what your character does next. Your draft is not sent. |
-| **Retry+** | Retry with guidance: type what to change ("shorter", "she lies instead") and send. The last reply is rewritten; your normal draft is kept. |
+| **Retry+** | Retry with guidance: type what to change ("shorter", "she lies instead") and send. The last reply is rewritten; your normal draft is kept. If the request fails or you stop it, your guidance comes back. |
 | **OOC** | Sends your draft as an out-of-character note: `[OOC: …]`. Use it for questions or instructions to the narrator. |
-| **Erase** | Deletes the latest reply. Your input stays. |
+| **Erase** | Deletes the latest message. Your input and the reply are two messages: the first click removes the reply, the next one your input. |
 | **/** | Quick commands: **Gallery**, **Chapters and memory**, **Inspect request**, **Send OOC direction**. |
 | **⤢** | Expands the input box for long text. |
 | **■** | Stops a reply in progress. A stopped request may still be billed. |
@@ -99,7 +99,7 @@ Click or tap a message (or focus it and press Enter) to open its actions:
 - **Extend** adds more prose to the latest reply.
 - **Retry**, **Retry with guidance…**, **Retry from here** rewrite a reply. Earlier alternatives are kept; switch with **Next alternative** or by swiping on a phone.
 - **Edit** changes the text of a message by hand.
-- **Delete message** removes that reply and keeps your input. **Delete from here** also removes your input and everything after it.
+- **Delete message** removes that reply and keeps your input; use it again to remove the input. **Delete from here** removes your input, the reply and everything after them.
 
 **Story settings → History** also has **Undo last turn** and **Edit last input**.
 
