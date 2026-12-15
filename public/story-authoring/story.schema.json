@@ -247,6 +247,10 @@
           "type": "string",
           "maxLength": 20000
         },
+        "impersonate": {
+          "type": "string",
+          "maxLength": 20000
+        },
         "continue": {
           "type": "string",
           "maxLength": 20000
@@ -356,8 +360,7 @@
           "maxLength": 4000
         },
         "sheet": {
-          "type": "string",
-          "maxLength": 8000
+          "type": "string"
         },
         "present": {
           "type": "boolean"

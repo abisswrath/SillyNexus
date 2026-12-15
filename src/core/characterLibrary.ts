@@ -273,7 +273,7 @@ function parseCharacters(text: string): LibraryCharacter[] {
       personality: str(item.personality, 2000),
       notes: str(item.notes, 4000),
       description: str(item.description, 8000),
-      ...(typeof item.sheet === 'string' ? { sheet: item.sheet.slice(0, 8000) } : {}),
+      ...(typeof item.sheet === 'string' && item.sheet.trim() ? { sheet: item.sheet } : {}),
       language: str(item.language, 40) || 'English',
       isPersona: item.isPersona === true,
       hue,

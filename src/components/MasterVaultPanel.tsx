@@ -11,6 +11,7 @@ export function MasterVaultBanner({
   busy,
   onLockAll,
   showRecoveryKey,
+  linkedStoryCount,
   localStoryCount = 0,
   onProtectAllLocal,
   onDecryptAllVault,
@@ -20,11 +21,14 @@ export function MasterVaultBanner({
   busy: boolean;
   onLockAll: () => Promise<void>;
   showRecoveryKey: (key: string, label: string) => void;
+  /** Actual count of existing encrypted stories in the library that are linked to Master Vault (avoids showing deleted ghosts). */
+  linkedStoryCount?: number;
   localStoryCount?: number;
   onProtectAllLocal?: () => Promise<void>;
   onDecryptAllVault?: () => Promise<string | null>;
 }) {
   const snap = useSyncExternalStore(vault.subscribe, vault.getSnapshot);
+  const effectiveLinkedCount = linkedStoryCount ?? snap.storyCount;
   const [dialog, setDialog] = useState<Dialog>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [adopting, setAdopting] = useState(false);
@@ -41,7 +45,7 @@ export function MasterVaultBanner({
               : snap.unlocked
                 ? 'Master Vault unlocked'
                 : 'Master Vault locked'}
-            {snap.unlocked && <span className="mv-badge">{snap.storyCount} {snap.storyCount === 1 ? 'story' : 'stories'} linked</span>}
+            {snap.unlocked && <span className="mv-badge">{effectiveLinkedCount} {effectiveLinkedCount === 1 ? 'story' : 'stories'} linked</span>}
           </span>
           <p className="mv-sub">
             {!snap.configured
@@ -72,7 +76,7 @@ export function MasterVaultBanner({
                   {adopting ? 'Encrypting…' : `Encrypt ${localStoryCount} ${localStoryCount === 1 ? 'story' : 'stories'} into Vault`}
                 </button>
               )}
-              {snap.storyCount > 0 && onDecryptAllVault && (
+              {effectiveLinkedCount > 0 && onDecryptAllVault && (
                 <button type="button" className="ghost" disabled={disabled || adopting} onClick={() => setDialog('decrypt-all')}>
                   Convert vault stories to passwordless…
                 </button>

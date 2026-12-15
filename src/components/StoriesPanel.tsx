@@ -403,6 +403,23 @@ export function StoriesPanel(p: StoriesProps) {
     if (b && !b.disabled) { b.focus(); b.click(); }
   };
 
+  const linkedVaultCount = master.unlocked
+    ? snap.library.filter((s) => masterVault.hasStorySecret(s.id)).length
+    : 0;
+  // Auto-prune ghost story keys (e.g. stories deleted while locked or on another device)
+  // once the library listing is settled, so ghosts never linger in the keyring or server sync.
+  const librarySettled = snap.ready && !snap.busy && (
+    snap.remote === 'off' || (snap.remote === 'on' && snap.sync.state === 'idle' && typeof snap.sync.at === 'number')
+  );
+  useEffect(() => {
+    if (!master.unlocked || !librarySettled) return;
+    const valid = new Set(snap.library.map((s) => s.id));
+    if (snap.open?.id) valid.add(snap.open.id);
+    if (masterVault.getLinkedStoryIds().some((id) => !valid.has(id))) {
+      void masterVault.pruneStorySecrets(valid).catch(() => undefined);
+    }
+  }, [master.unlocked, master.storyCount, librarySettled, snap.library, snap.open?.id]);
+
   return (
     <div className="stack vault-library library-home">
       {!snap.secure && (
@@ -415,6 +432,7 @@ export function StoriesPanel(p: StoriesProps) {
         <MasterVaultBanner
           secure={snap.secure}
           busy={p.busy}
+          linkedStoryCount={linkedVaultCount}
           localStoryCount={localStories.length}
           onProtectAllLocal={p.localController ? protectAllLocalIntoMaster : undefined}
           onDecryptAllVault={p.localController ? decryptAllMasterStories : undefined}

@@ -600,6 +600,8 @@ export interface Prompts {
   characters: string;
   /** Director's one-turn instruction for the composer Continue action. */
   advance: string;
+  /** Composer Impersonate action: asks the model for 3 editable protagonist action suggestions. */
+  impersonate: string;
   /** Older stories use this key for the inline Extend action. */
   continue: string;
   /** Retry+: sent after the reply it rewrites. Variables: {{guidance}}, {{functions}}. */

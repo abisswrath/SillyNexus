@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { PanelAction, Story, TextSheet } from '../core/types.ts';
 import { barColor, fold, iconForLabel, parseLine, pctOf } from '../core/lines.ts';
-import { isSheetMentioned, labelOf, MAX_SHEET_CHARS, parseSheet, qtyOf, WARN_SHEET_CHARS } from '../core/sheets.ts';
+import { isSheetMentioned, labelOf, parseSheet, qtyOf, WARN_SHEET_CHARS } from '../core/sheets.ts';
 import {
   buildPanelPromptNote,
   computeNetPanelDiff,
@@ -153,7 +153,6 @@ export function CharacterPanel({
 
   const saveDirectEdit = () => {
     if (!hero) return;
-    if (rawDraft.length > MAX_SHEET_CHARS) return;
     onUpdateStory((s) => {
       if (!s.sheets) return s;
       const nextList = s.sheets.list.map((sh) => (sh.id === hero.id ? { ...sh, text: rawDraft, updatedAt: Date.now() } : sh));
@@ -311,12 +310,11 @@ export function CharacterPanel({
               <span className="label">Edit sheet directly (out-of-band fix)</span>
               <textarea className="mono" rows={14} value={rawDraft} onChange={(e) => setRawDraft(e.target.value)} autoFocus />
             </label>
-            {rawDraft.length > MAX_SHEET_CHARS && <p className="warn" role="alert">Sheet exceeds {MAX_SHEET_CHARS.toLocaleString()} characters and cannot be saved.</p>}
-            {rawDraft.length > WARN_SHEET_CHARS && rawDraft.length <= MAX_SHEET_CHARS && (
+            {rawDraft.length > WARN_SHEET_CHARS && (
               <p className="hint">Long sheet: about {estimateTokens(rawDraft)} tokens in every message.</p>
             )}
             <div className="row tight">
-              <button type="button" disabled={rawDraft.length > MAX_SHEET_CHARS} onClick={saveDirectEdit}>Save</button>
+              <button type="button" onClick={saveDirectEdit}>Save</button>
               <button type="button" className="ghost" onClick={() => setEditingRaw(false)}>Cancel</button>
             </div>
           </div>

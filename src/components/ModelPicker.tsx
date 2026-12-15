@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
-import { CAPABILITY_KEYS, CAPABILITY_LABELS, filterModels, formatPerM, sortModels } from '../core/models.ts';
+import { CAPABILITY_KEYS, CAPABILITY_LABELS, collapseOlderModelVersions, filterModels, formatPerM, sortModels } from '../core/models.ts';
 import type { Catalog, CatalogResult, ModelDescriptor, SortDir, SortKey } from '../core/models.ts';
 import {
   EMPTY_FILTERS, FAVORITES_KEY, activeFilterCount, applyLocalFilters, buildFacets, creatorOf,
@@ -168,6 +168,7 @@ export function ModelPicker({ selected, endpoint, provider, limits = NO_ROUTE_LI
   const [manual, setManual] = useState('');
   const [showManual, setShowManual] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
+  const [showOlderVersions, setShowOlderVersions] = useState(false);
   const [route, setRoute] = useState<{ id: string; model?: ModelDescriptor } | null>(null);
   const routeHeading = useRef<HTMLHeadingElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
@@ -196,14 +197,26 @@ export function ModelPicker({ selected, endpoint, provider, limits = NO_ROUTE_LI
   useEffect(() => { if (route) routeHeading.current?.focus(); }, [route]);
 
   const sort = SORTS[sortIx] ?? SORTS[0]!;
-  const models = useMemo(() => state.phase === 'ready' ? state.catalog.models : [], [state]);
+  const allModels = useMemo(() => state.phase === 'ready' ? state.catalog.models : [], [state]);
+  const keepIds = useMemo(() => {
+    const ids = new Set<string>(favorites);
+    if (selected) ids.add(selected);
+    return ids;
+  }, [favorites, selected]);
+  const collapsed = useMemo(() => collapseOlderModelVersions(allModels, keepIds), [allModels, keepIds]);
+  const models = showOlderVersions ? allModels : collapsed.visible;
   const facets = useMemo(() => buildFacets(models), [models]);
   const shown = useMemo(() => {
     const mf = toModelFilter(f);
-    const sorted = sortModels(applyLocalFilters(filterModels(models, mf), f, favorites), sort.key, sort.dir);
+    const filtered = applyLocalFilters(filterModels(models, mf), f, favorites);
+    // If a specific search query matches only hidden older versions, surface them automatically instead of an empty screen.
+    const pool = !showOlderVersions && filtered.length === 0 && f.query.trim() !== '' && collapsed.hiddenCount > 0
+      ? applyLocalFilters(filterModels(allModels, mf), f, favorites)
+      : filtered;
+    const sorted = sortModels(pool, sort.key, sort.dir);
     const current = sort.current ? sorted.findIndex((model) => model.id === selected) : -1;
     return current > 0 ? [sorted[current]!, ...sorted.slice(0, current), ...sorted.slice(current + 1)] : sorted;
-  }, [models, f, favorites, sort, selected]);
+  }, [models, allModels, showOlderVersions, collapsed.hiddenCount, f, favorites, sort, selected]);
   const visible = shown.slice(0, limit);
   const safeActive = Math.min(activeIx, Math.max(visible.length - 1, 0));
   const optId = (i: number) => `${uid}-model-${i}`;
@@ -316,13 +329,29 @@ export function ModelPicker({ selected, endpoint, provider, limits = NO_ROUTE_LI
           </button>)}
         </div>}
         <div className="mp-results-bar">
-          <span role="status" aria-live="polite">{state.phase === 'loading' ? 'Loading models…' : cat ? `${shown.length} models · USD per 1M tokens` : 'Catalogue unavailable'}</span>
+          <span role="status" aria-live="polite">
+            {state.phase === 'loading'
+              ? 'Loading models…'
+              : cat
+                ? `${shown.length} models${!showOlderVersions && collapsed.hiddenCount > 0 ? ` · ${collapsed.hiddenCount} older hidden` : ''} · USD per 1M tokens`
+                : 'Catalogue unavailable'}
+          </span>
           <div>
+            {collapsed.hiddenCount > 0 && (
+              <button
+                type="button"
+                className="mp-text-button"
+                aria-pressed={showOlderVersions}
+                onClick={() => { setShowOlderVersions((v) => !v); setActiveIx(0); setLimit(PAGE); }}
+              >
+                {showOlderVersions ? 'Hide older versions' : `Show all versions (+${collapsed.hiddenCount})`}
+              </button>
+            )}
             {dirty && <button type="button" className="mp-text-button" onClick={reset}>Reset filters</button>}
             <button type="button" className="mp-text-button" aria-expanded={showManual} aria-controls={`${uid}-manual`} onClick={() => setShowManual((value) => !value)}>Custom ID</button>
           </div>
         </div>
-        {showManual && <form id={`${uid}-manual`} className="mp-manual" onSubmit={(event) => { event.preventDefault(); if (manualId) setRoute({ id: manualId, model: models.find(m => m.id === manualId) }); }}>
+        {showManual && <form id={`${uid}-manual`} className="mp-manual" onSubmit={(event) => { event.preventDefault(); if (manualId) setRoute({ id: manualId, model: allModels.find(m => m.id === manualId) }); }}>
           <label><span>Model ID</span><input value={manual} maxLength={200} spellCheck={false} autoComplete="off" placeholder="provider/model-name" onChange={(event) => setManual(event.target.value)} /></label>
           <button type="submit" disabled={!manualId}>Use ID</button>
         </form>}
@@ -366,7 +395,7 @@ export function ModelPicker({ selected, endpoint, provider, limits = NO_ROUTE_LI
               <p>Showing interactive text models. Dedicated vision, batch, image and other specialist models are hidden{cat.excluded ? ` (${cat.excluded})` : ''}. Chat models with optional vision or batch support remain available. A saved model ID is never changed by this filter.</p>
               <p>{cat.basic ? 'This endpoint returned only model IDs. ' : ''}Prices are in US dollars per million tokens. Source: {cat.source} ({cat.priceUnit}), {new Date(cat.fetchedAt).toLocaleString()}. Missing prices are not estimated.</p>
               <p>Model cards show creator logos; the next step shows serving providers. If a local logo is unavailable, a generated emblem identifies the entry. Marks: LobeHub lobe-icons (MIT).</p>
-              {selected && !models.some((model) => model.id === selected) && <p>Your current ID is not in this catalogue; it is kept until you choose another model.</p>}
+              {selected && !allModels.some((model) => model.id === selected) && <p>Your current ID is not in this catalogue; it is kept until you choose another model.</p>}
             </details>
           </>}
         </div>

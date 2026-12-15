@@ -18,7 +18,7 @@ const def: PresetDefinition<ProtagonistProfile> = {
     </label>)}
     <label className="field">
       <span className="label">Character sheet (optional)</span>
-      <textarea rows={5} value={value.sheet ?? ''} maxLength={8000} placeholder={'Vitals:\nHP: 20/20\n\nInventory:\n- Lantern'}
+      <textarea rows={5} value={value.sheet ?? ''} placeholder={'Vitals:\nHP: 20/20\n\nInventory:\n- Lantern'}
         onChange={e => onChange({ ...value, sheet: e.target.value || undefined })} autoComplete="off" />
     </label>
   </>,

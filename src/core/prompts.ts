@@ -204,7 +204,7 @@ export function historyTurns(story: Story, limit: number): Turn[] {
 /** lore: keyword-lore blocks attached to the newest message; sceneSheets: inspector diagnostics for sheets sent. */
 export type BuildResult = { ok: true; body: ChatBody; sceneSheets?: SceneSheetsSelection; lore?: string[] } | { ok: false; reason: string };
 
-function sheetsBlock(story: Story, sceneSheets?: SceneSheetsSelection): string {
+export function sheetsBlock(story: Story, sceneSheets?: SceneSheetsSelection): string {
   if (!story.sheets?.settings.enabled || !sceneSheets?.text) return '';
   return render(story.prompts.sheetsTurn, { sheets: sceneSheets.text }).trim();
 }
@@ -240,26 +240,14 @@ export function closingParts(story: Story, sceneSheets?: SceneSheetsSelection): 
 }
 
 /**
- * Builds the exact chat body for a pending turn (action input, or null for an opening).
- * Layout: [system: stable] → history (append-only) → [user: lore + turn + panelNote + volatile state/sheets/reminder/notes].
+ * Builds the cached system message + append-only history prefix shared by normal turns, Continue and Impersonate.
+ * Keeping this prefix byte-identical preserves prompt caching across all three actions.
  */
-export function buildRequest(
-  story: Story,
-  settings: Settings,
-  input: string | null,
-  options: { continue?: boolean; advance?: string; panelNote?: string } = {},
-): BuildResult {
-  const model = (story.play?.model || settings.model).trim();
-  if (!model) return { ok: false, reason: 'Set a model ID in Settings first.' };
-  if (!story.prompts.turn.includes('{{input}}')) {
-    return { ok: false, reason: 'The turn template must contain {{input}}.' };
-  }
-  // A hard stop, never a cut: part of a policy could mean something else than the whole.
-  if ((story.app_global_policy?.text.length ?? 0) > POLICY_MAX_CHARS) {
-    return { ok: false, reason: 'This story\'s app global policy is too long to send. Shorten it under Writing resources, or detach it in Story settings.' };
-  }
-  const autonomous = options.advance !== undefined;
-  if (autonomous && !options.advance?.trim()) return { ok: false, reason: 'Set a Continue request in Custom prompts before using Continue.' };
+export function buildHistoryPrefix(story: Story, settings: Settings): {
+  messages: ChatMessage[];
+  history: Turn[];
+  appendUser: (content: string) => void;
+} {
   const messages: ChatMessage[] = [{ role: 'system', content: buildSystem(story) }];
   const appendUser = (content: string) => {
     const previous = messages.at(-1);
@@ -274,13 +262,21 @@ export function buildRequest(
     // Notes stay out of the history: old plans would pile up, and dropping them later would break the cached prefix.
     if (t.narration) messages.push({ role: 'assistant', content: visibleNarration(t.narration) });
   }
-  const pendingText = options.advance === undefined ? (input ?? '') : '';
-  const sceneSheets = selectSceneSheets(story, [pendingText, options.panelNote ?? ''].filter(Boolean).join('\n'));
-  const newest = options.advance ?? (options.continue ? story.prompts.continue : (input === '' && options.panelNote ? '' : userText(story, input)));
-  // Extend adds to the latest reply instead of starting a turn, so it brings no lore of its own.
-  const scan = options.continue ? '' : [pendingText, visibleNarration(story.turns.at(-1)?.narration ?? '')].join('\n');
-  const lore = triggeredLore(story.codex, history, scan);
-  appendUser([renderLore(lore), newest, options.panelNote ?? '', ...closingParts(story, sceneSheets)].filter(Boolean).join('\n\n'));
+  return { messages, history, appendUser };
+}
+
+/** Validates model/policy/routing settings and wraps `messages` into a ready-to-send ChatBody. */
+export function finalizeChatBody(
+  story: Story,
+  settings: Settings,
+  messages: ChatMessage[],
+): { ok: true; body: ChatBody } | { ok: false; reason: string } {
+  const model = (story.play?.model || settings.model).trim();
+  if (!model) return { ok: false, reason: 'Set a model ID in Settings first.' };
+  // A hard stop, never a cut: part of a policy could mean something else than the whole.
+  if ((story.app_global_policy?.text.length ?? 0) > POLICY_MAX_CHARS) {
+    return { ok: false, reason: 'This story\'s app global policy is too long to send. Shorten it under Writing resources, or detach it in Story settings.' };
+  }
   const body: ChatBody = { model, messages };
   const inherits = !story.play?.model?.trim();
   const ownReasoning = story.play?.reasoning;
@@ -310,7 +306,40 @@ export function buildRequest(
   const max = (story.play?.maxTokens || settings.maxTokens).trim();
   if (max !== '' && Number.isInteger(Number(max)) && Number(max) > 0) body.max_tokens = Number(max);
   if (settings.includeUsage) body.include_usage = true;
-  return { ok: true, body, ...(story.sheets?.settings.enabled ? { sceneSheets } : {}), ...(lore.length ? { lore } : {}) };
+  return { ok: true, body };
+}
+
+/**
+ * Builds the exact chat body for a pending turn (action input, or null for an opening).
+ * Layout: [system: stable] → history (append-only) → [user: lore + turn + panelNote + volatile state/sheets/reminder/notes].
+ */
+export function buildRequest(
+  story: Story,
+  settings: Settings,
+  input: string | null,
+  options: { continue?: boolean; advance?: string; panelNote?: string } = {},
+): BuildResult {
+  const model = (story.play?.model || settings.model).trim();
+  if (!model) return { ok: false, reason: 'Set a model ID in Settings first.' };
+  if (!story.prompts.turn.includes('{{input}}')) {
+    return { ok: false, reason: 'The turn template must contain {{input}}.' };
+  }
+  if ((story.app_global_policy?.text.length ?? 0) > POLICY_MAX_CHARS) {
+    return { ok: false, reason: 'This story\'s app global policy is too long to send. Shorten it under Writing resources, or detach it in Story settings.' };
+  }
+  const autonomous = options.advance !== undefined;
+  if (autonomous && !options.advance?.trim()) return { ok: false, reason: 'Set a Continue request in Custom prompts before using Continue.' };
+  const { messages, history, appendUser } = buildHistoryPrefix(story, settings);
+  const pendingText = options.advance === undefined ? (input ?? '') : '';
+  const sceneSheets = selectSceneSheets(story, [pendingText, options.panelNote ?? ''].filter(Boolean).join('\n'));
+  const newest = options.advance ?? (options.continue ? story.prompts.continue : (input === '' && options.panelNote ? '' : userText(story, input)));
+  // Extend adds to the latest reply instead of starting a turn, so it brings no lore of its own.
+  const scan = options.continue ? '' : [pendingText, visibleNarration(story.turns.at(-1)?.narration ?? '')].join('\n');
+  const lore = triggeredLore(story.codex, history, scan);
+  appendUser([renderLore(lore), newest, options.panelNote ?? '', ...closingParts(story, sceneSheets)].filter(Boolean).join('\n\n'));
+  const done = finalizeChatBody(story, settings, messages);
+  if (!done.ok) return done;
+  return { ok: true, body: done.body, ...(story.sheets?.settings.enabled ? { sceneSheets } : {}), ...(lore.length ? { lore } : {}) };
 }
 
 /**

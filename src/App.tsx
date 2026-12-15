@@ -4,7 +4,8 @@ import type { Character, ChatBody, GenerateResponse, MemorySettings, PlayStyle, 
 import type { Catalog, ModelDescriptor } from './core/models.ts';
 import type { ProviderChoice } from './core/types.ts';
 import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, defaultPlay } from './core/defaults.ts';
-import { liveFrom } from './core/prompts.ts';
+import { liveFrom, prefixHash } from './core/prompts.ts';
+import { runImpersonate } from './core/impersonate.ts';
 import { buildMemoryText, freezeChapters, joinOldestFiveChapters, memoryEndTurn, memoryOf, nextChapterNumber, packageBlocks, planBlocks, restoreVerbatimRangeAsChapter, rewriteSummary } from './core/chapters.ts';
 import type { Block, RunResult as PackageResult } from './core/chapters.ts';
 import { defaultStorySheets, mergeManualEdits, undoSheetChange } from './core/sheets.ts';
@@ -55,7 +56,7 @@ import { Toasts, useToasts } from './components/Toasts.tsx';
 import { canRetryFrom, continuedText, continueLast, deleteFrom, deleteMessage, editTurn, retryFrom, selectSwipe, swipeUnavailableReason } from './core/actions.ts';
 import { CastWing } from './components/CastWing.tsx';
 import type { SheetDestination } from './components/SheetsPanel.tsx';
-import { Composer, type ComposerHandle } from './components/Composer.tsx';
+import { Composer, type ComposerHandle, type ImpersonateMenuState } from './components/Composer.tsx';
 import './components/TheaterMode.css';
 import './components/AppShell.css';
 import { StoriesPanel } from './components/StoriesPanel.tsx';
@@ -143,6 +144,20 @@ const closedSink: MediaSink = { put: async () => ({ ok: false, reason: 'Unlock a
 setMediaSink(closedSink);
 /** The same controller for user-initiated library actions, which wait for a running sync instead of failing. */
 const vault = patient(controller);
+
+const CLOSED_IMPERSONATE: ImpersonateMenuState = {
+  open: false,
+  loading: false,
+  phase: null,
+  options: [],
+  error: null,
+  costUsd: null,
+};
+
+function turnSignature(s: Story): string {
+  const last = s.turns.at(-1);
+  return `${s.turns.length}:${last?.id ?? ''}:${last?.narration.length ?? 0}`;
+}
 
 export default function App() {
   const snap = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
@@ -281,6 +296,7 @@ export default function App() {
   const { state: orBalance, refresh: refreshOrBalance, afterSpend: orAfterSpend } = useOpenRouterBalance(orBalanceOn, mgmtRevision);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [homeTab, setHomeTab] = useState<HomeTab>('library');
+  const [inHome, setInHome] = useState(false);
   const [creatorMounted, setCreatorMounted] = useState(false);
   const [creatorResetKey, setCreatorResetKey] = useState(0);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('connection');
@@ -308,6 +324,7 @@ export default function App() {
   const sheetPromiseRef = useRef<Promise<void> | null>(null);
   const sheetSkipWaitRef = useRef<(() => void) | null>(null);
   const [busy, setBusy] = useState(false);
+  const [impersonate, setImpersonate] = useState<ImpersonateMenuState>(CLOSED_IMPERSONATE);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState('');
   const [lastSent, setLastSent] = useState<LastSent | null>(null);
@@ -322,6 +339,8 @@ export default function App() {
   const [systemReduced, setSystemReduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const busyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  const impersonateAbortRef = useRef<AbortController | null>(null);
+  const impersonateSeqRef = useRef(0);
   const prevBodies = useRef(new Map<string, ChatBody>());
   const scrollerRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<ComposerHandle>(null);
@@ -377,7 +396,12 @@ export default function App() {
   }, [open]);
   // Everything derived from a story is forgotten when it locks or another one opens.
   useEffect(() => {
+    setInHome(false);
     abortRef.current?.abort();
+    impersonateSeqRef.current++;
+    impersonateAbortRef.current?.abort();
+    impersonateAbortRef.current = null;
+    setImpersonate(CLOSED_IMPERSONATE);
     packagingRef.current?.abort();
     packagingRef.current = null;
     sheetAbortRef.current?.abort();
@@ -843,10 +867,106 @@ export default function App() {
     if (cfg.persistToDisk && reachable) void api.postStoryTelemetry(base.id, entry);
   };
 
+  const cancelImpersonate = useCallback(() => {
+    impersonateSeqRef.current++;
+    impersonateAbortRef.current?.abort();
+    impersonateAbortRef.current = null;
+    setImpersonate(CLOSED_IMPERSONATE);
+  }, []);
+
+  /** Generates 3 editable protagonist action suggestions into the floating Impersonate mini menu. */
+  const startImpersonate = async () => {
+    if (busyRef.current || !story.turns.length) return;
+    const t = transportFor();
+    if ('error' in t) { setError(t.error); return; }
+    impersonateAbortRef.current?.abort();
+    const runToken = ++impersonateSeqRef.current;
+    const at = epoch;
+    const base = story;
+    const baseSig = turnSignature(base);
+    const ac = new AbortController();
+    impersonateAbortRef.current = ac;
+    setError(null);
+    setImpersonate({ open: true, loading: true, phase: 'thinking', options: [], error: null, costUsd: null });
+    setStatus('Impersonate: thinking of 3 options…');
+    const started = Date.now();
+    let res: Awaited<ReturnType<typeof runImpersonate>>;
+    try {
+      res = await runImpersonate(base, t.settings, t.transport, {
+        signal: ac.signal,
+        onProgress: (p) => {
+          if (impersonateSeqRef.current !== runToken) return;
+          setImpersonate((cur) => (cur.open ? { ...cur, phase: p.phase, options: p.options } : cur));
+        },
+      });
+    } catch (e) {
+      if (impersonateAbortRef.current === ac) impersonateAbortRef.current = null;
+      if (impersonateSeqRef.current !== runToken) return;
+      const msg = e instanceof Error ? e.message : String(e);
+      setImpersonate({ open: true, loading: false, phase: null, options: [], error: `Impersonate failed unexpectedly — ${msg}`, costUsd: null });
+      setStatus('Impersonate failed.');
+      return;
+    }
+    if (impersonateAbortRef.current === ac) impersonateAbortRef.current = null;
+
+    if (!res.ok) {
+      if (res.aborted) {
+        recordSpendOutside(at, res.requests, res.inFlight, 'narration');
+        if (impersonateSeqRef.current === runToken) {
+          setImpersonate(CLOSED_IMPERSONATE);
+          setStatus('Impersonate stopped.');
+        }
+        return;
+      }
+      if (res.requests.length && stillOpen(at)) {
+        setLastSent({ label: 'Impersonate', requests: withoutPolicy(res.requests, base.app_global_policy?.text) });
+        recordSpendOutside(at, res.requests, false, 'narration');
+        recordTelemetryFailure(base, at, 'Impersonate', 'impersonate', base.prompts.impersonate, res.requests, started);
+      }
+      if (impersonateSeqRef.current !== runToken) return;
+      setImpersonate({ open: true, loading: false, phase: null, options: [], error: res.message, costUsd: null });
+      setStatus('Impersonate failed.');
+      return;
+    }
+
+    const reqs = [res.request];
+    if (stillOpen(at)) {
+      setLastSent({ label: 'Impersonate', requests: withoutPolicy(reqs, base.app_global_policy?.text) });
+      recordSpendOutside(at, reqs, false, 'narration');
+      const cfg = telemetryOf(base);
+      if (cfg.level !== 'off') {
+        const entry = buildTelemetryEntry({
+          label: 'Impersonate',
+          kind: 'impersonate',
+          level: cfg.level,
+          input: base.prompts.impersonate,
+          narration: res.raw,
+          requests: reqs,
+          wallMs: Date.now() - started,
+          prefixHash: prefixHash(res.body),
+          firstDiff: null,
+          policy: base.app_global_policy?.text,
+        });
+        updateStory((s) => appendTelemetryEntry(s, entry));
+        if (cfg.persistToDisk && reachable) void api.postStoryTelemetry(base.id, entry);
+      }
+    }
+
+    if (impersonateSeqRef.current !== runToken) return;
+    const cur = openNow();
+    if (!cur || cur.epoch !== at || cur.story.id !== base.id || turnSignature(cur.story) !== baseSig) {
+      setImpersonate(CLOSED_IMPERSONATE);
+      return;
+    }
+    setImpersonate({ open: true, loading: false, phase: null, options: res.options, error: null, costUsd: res.costUsd });
+    setStatus(`Impersonate ready: ${res.options.length} ${res.options.length === 1 ? 'option' : 'options'}.`);
+  };
+
   /** Runs a turn on `base` (defaults to the current story). The story only changes if the turn completes. */
   const run = async (input: string | null, base: Story = story, label: 'Turn' | 'Opening' | 'OOC' | 'Continue' = 'Turn', submittedDraft = input) => {
     const advance = label === 'Continue';
     if (busyRef.current || (advance && !base.turns.length)) return;
+    cancelImpersonate();
     const at = epoch;
     const t = transportFor();
     if ('error' in t) return setError(t.error);
@@ -973,6 +1093,7 @@ export default function App() {
   /** Shared runner for operations on an existing reply. */
   const runAction = async (label: 'Retry' | 'Retry+' | 'Extend', call: (t: Transport, s: Settings, signal: AbortSignal, options: RunOptions) => Promise<RunResult>, targetIndex: number): Promise<boolean> => {
     if (busyRef.current) return false;
+    cancelImpersonate();
     const base = story;
     const selected = base.turns[targetIndex];
     if (!selected || (label === 'Extend' && (targetIndex !== base.turns.length - 1 || targetIndex < liveFrom(base)))) {
@@ -1037,6 +1158,7 @@ export default function App() {
   /** `quiet`: the change is plain to see, so it is announced without a notification that would cover the text. */
   const guarded = (label: string, f: () => Story | null, ok: string, quiet = false) => {
     if (busyRef.current) return;
+    cancelImpersonate();
     try {
       const next = f();
       if (!next) { toast.push(`${label} is not possible for this turn.`, 'error'); return; }
@@ -1342,7 +1464,7 @@ export default function App() {
     setHomeTab('library');
     if (labRef.current.open) { await labCtl.close(); return; }
     if (localRef.current.open) { await localCtl.close(); return; }
-    if (snapRef.current.open) await lockStory();
+    if (snapRef.current.open) setInHome(true);
   };
   const lockStory = async () => {
     if (!open) return;
@@ -1560,12 +1682,13 @@ export default function App() {
       <UpdateNotice rc={releases} />
       {setup === 'pending' && reachable && !serverKey && !openRouterKey && !customKeyUrl && <Suspense fallback={null}><ConnectWizard settings={settings} setSettings={setSettings} setApiKey={setApiKey} onSavedKey={() => void refreshHealth()} onDone={finishSetup} /></Suspense>}
     </>,
-    onOpenStudio: () => { if (open) setPanel('studio'); else openHomeTab('create'); },
+    onOpenStudio: () => { if (open && !inHome) setPanel('studio'); else openHomeTab('create'); },
     onLockVault: lockAllVault,
     onOpened: () => {
       if (labRef.current.open) void labCtl.close();
       if (snapRef.current.open && localRef.current.open) void localCtl.close();
       setPanel(null);
+      setInHome(false);
     },
     onOpenLocal: async (id: string) => {
       if (snapRef.current.open) {
@@ -1575,7 +1698,7 @@ export default function App() {
       }
       if (labRef.current.open) await labCtl.close();
       const r = await localCtl.open(id);
-      if (r.ok) setPanel(null); else toast.push(`The local story could not be opened — ${r.message}`, 'error');
+      if (r.ok) { setPanel(null); setInHome(false); } else toast.push(`The local story could not be opened — ${r.message}`, 'error');
     },
     onCreateLocal: (builtStory: Story, media: readonly VaultMediaItem[] = []) => createStoryWithProtection(builtStory, [...media], { mode: 'local' }),
     onImportLocal: async (stories: Story[], media: import('./core/storage.ts').MediaExport[]) => {
@@ -1606,7 +1729,7 @@ export default function App() {
     }
     if (localRef.current.open) await localCtl.close();
     const r = await labCtl.open(id);
-    if (r.ok) setPanel(null); else toast.push(`The lab story could not be opened — ${r.message}`, 'error');
+    if (r.ok) { setPanel(null); setInHome(false); } else toast.push(`The lab story could not be opened — ${r.message}`, 'error');
   }, showRecoveryKey: (key: string, label: string) => setRecoveryShown({ key, label }), busy };
   const history = <StoriesPanel {...storiesProps} />;
   const pendingSheetPlan = sheetsOn ? planPendingSheets(story) : { fromTurn: 0, toTurn: 0, waitingTurns: 0, requestsNeeded: 0, needsConfirm: false };
@@ -1656,7 +1779,7 @@ export default function App() {
 
   if (auth === 'login') return <LoginScreen onSignedIn={() => void refreshHealth()} />;
 
-  if (!open) {
+  if (!open || inHome) {
     const navItems: { id: HomeTab; label: string; shortLabel: string; icon: 'story' | 'users' | 'studio' | 'models' | 'settings' | 'changelog' }[] = [
       { id: 'library', label: 'Library', shortLabel: 'Library', icon: 'story' },
       { id: 'characters', label: 'Characters', shortLabel: 'Chars', icon: 'users' },
@@ -1896,7 +2019,11 @@ export default function App() {
           className="ghost layout-toggle"
           aria-pressed={theaterMode}
           title={theaterMode ? 'Switch to classic reader' : 'Switch to Theater VN mode'}
-          onClick={() => setSettings({ ...settings, presentation: { ...presentation, layout: theaterMode ? 'reader' : 'theater' } })}
+          onClick={() => {
+            const nextLayout = theaterMode ? 'reader' : 'theater';
+            if (nextLayout === 'theater') setCharPanelOpen(false);
+            setSettings({ ...settings, presentation: { ...presentation, layout: nextLayout } });
+          }}
         >
           <Icon kind="theater" /><span className="btn-label">{theaterMode ? 'Theater' : 'Reader'}</span>
         </button>
@@ -2051,9 +2178,13 @@ export default function App() {
             retryableLast={retryableAt(story.turns.length - 1)}
             characterPanelOpen={charPanelOpen && !!protagHit}
             waitingForSheetUpdate={waitingForSheetUpdate ? { onSendNow: () => sheetSkipWaitRef.current?.() } : null}
+            impersonate={impersonate}
             onSend={(text) => void run(text)}
             onSendOoc={(oocText, rawDraft) => void run(oocText, story, 'OOC', rawDraft)}
             onContinue={() => void run('', story, 'Continue', null)}
+            onImpersonate={() => { if (impersonate.open) cancelImpersonate(); else void startImpersonate(); }}
+            onRegenerateImpersonate={() => void startImpersonate()}
+            onCloseImpersonate={cancelImpersonate}
             onRetry={(guidance) => void actionsFor(story.turns.length - 1).retry(guidance).then((done) => { if (done && guidance) composerRef.current?.clearIfMatches(guidance); })}
             onEraseLast={() => actionsFor(story.turns.length - 1).deleteMessage()}
             onStop={() => abortRef.current?.abort()}

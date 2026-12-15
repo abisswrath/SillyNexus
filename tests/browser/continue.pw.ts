@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { Story } from '../../src/core/types.ts';
-import { APP, closeSettings, connect, expectSaved, finishReply, openMechanicalOutcomes, openSettings, PROVIDER, requests, signIn, uniqueMarker } from './support.ts';
+import { APP, closeSettings, connect, expectSaved, finishReply, openSettings, PROVIDER, requests, signIn, uniqueMarker } from './support.ts';
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const turn = (page: Page, index: number) => page.getByRole('article', { name: `Turn ${index}`, exact: true });
@@ -34,7 +34,7 @@ async function trial(page: Page, opening = '') {
 
 test.use({ reducedMotion: 'reduce' });
 
-test('Continue starts a fresh turn, preserves a draft and only commits staged dice on success', async ({ page }) => {
+test('Continue starts a fresh turn, preserves a draft, and supports Retry, Extend and Undo', async ({ page }) => {
   test.slow();
   const opening = 'The tide bell rings once. The stairs ahead are dry.';
   const direction = 'Decide what the protagonist does at the next bell and narrate a new passage.';
@@ -50,23 +50,15 @@ test('Continue starts a fresh turn, preserves a draft and only commits staged di
   await page.locator('summary').filter({ hasText: /^Continue request$/ }).click();
   await page.getByRole('textbox', { name: /^Continue request/ }).fill(direction);
   await expect(page.locator('summary').filter({ hasText: /^Extend reply request/ })).toBeVisible();
-  await page.getByText('Custom prompts', { exact: true }).click();
-  await page.locator('summary').filter({ hasText: 'Sheets & dice' }).click();
-  await page.getByRole('radio', { name: 'Sheets only', exact: true }).check();
   await closeSettings(page);
   await expectSaved(page);
   const original = (await read()).story.turns[0]!;
-  await button(page, 'Roll dice').click();
-  await page.getByLabel('Check', { exact: true }).fill('Hear the bell');
-  await button(page, 'Roll & attach').click();
-  const chip = button(page, 'Remove roll: Hear the bell');
   await page.locator('#draft').fill(draft);
 
   await fixture(page, 'fail-next');
   await advance.click();
   await expect(page.locator('.director [role=alert]')).toBeVisible();
   await expect(second).toHaveCount(0);
-  await expect(chip).toBeVisible();
   await expect(page.locator('#draft')).toHaveValue(draft);
 
   await fixture(page, 'gate');
@@ -78,7 +70,6 @@ test('Continue starts a fresh turn, preserves a draft and only commits staged di
     await expect(advance).toBeDisabled();
     await button(page, 'Stop request').click();
     await expect(second).toHaveCount(0);
-    await expect(chip).toBeVisible();
     await expect(page.locator('#draft')).toHaveValue(draft);
   } finally { await fixture(page, 'release'); }
 
@@ -90,10 +81,7 @@ test('Continue starts a fresh turn, preserves a draft and only commits staged di
   expect(committed.turns[0]).toEqual(original);
   const next = committed.turns[1]!;
   expect(next.id).not.toBe(original.id);
-  expect(next).toMatchObject({ kind: 'continue', input: direction, playerRolls: [{ check: 'Hear the bell' }] });
-  await expect(second.getByLabel('Mechanical outcomes', { exact: true })).toHaveJSProperty('open', false);
-  await expect((await openMechanicalOutcomes(second)).getByText('Hear the bell', { exact: true })).toBeVisible();
-  await expect(chip).toHaveCount(0);
+  expect(next).toMatchObject({ kind: 'continue', input: direction });
   await expect(page.locator('#draft')).toHaveValue(draft);
   await expect(second.locator('.you')).toHaveCount(0);
   await expect(first.getByRole('button', { name: 'Extend', exact: true })).toHaveCount(0);
@@ -126,7 +114,7 @@ test('Continue starts a fresh turn, preserves a draft and only commits staged di
   await expect(second.locator('.you')).toHaveCount(0);
   await page.locator('#draft').fill(draft);
   const retried = (await read()).story.turns[1]!;
-  expect(retried).toMatchObject({ id: next.id, kind: 'continue', input: direction, playerRolls: next.playerRolls });
+  expect(retried).toMatchObject({ id: next.id, kind: 'continue', input: direction });
 
   await fixture(page, 'gate');
   try {

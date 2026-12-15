@@ -455,7 +455,7 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
           name: String(c.name).trim(),
           isPlayer: c.isPlayer === true,
           present: c.present !== false,
-          text: rawSheet.trim().slice(0, 8000),
+          text: rawSheet.trim(),
         });
       }
       return { ...rest, id, portrait: ref(cover) };

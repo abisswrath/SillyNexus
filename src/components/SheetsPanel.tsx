@@ -6,7 +6,6 @@ import { barColor, fold, iconForLabel, parseLine, pctOf } from '../core/lines.ts
 import {
   defaultStorySheets,
   isSheetMentioned,
-  MAX_SHEET_CHARS,
   parseSheet,
   printSheet,
   undoSheetChange,
@@ -146,7 +145,6 @@ export function SheetsPanel({
     const castMatch = story.cast.find((c) => c.id === createCastId);
     const name = (createName.trim() || castMatch?.name || '').slice(0, 120);
     if (!name) return;
-    if (createText.length > MAX_SHEET_CHARS) return;
     const isHero = castMatch?.isPlayer === true || (!list.some((s) => s.isProtagonist) && story.cast.some((c) => c.isPlayer && fold(c.name) === fold(name)));
     const next: TextSheet = {
       id: newId('sh'),
@@ -310,12 +308,11 @@ export function SheetsPanel({
           <Field label="Sheet text" hint="One fact per line. Use Section: headings and ! to lock lines.">
             <textarea className="mono" rows={10} value={createText} placeholder={'HP 80/80\nMP 40/40\nAttributes:\nStrength 12\nInventory:\nMinor potion x2'} onChange={(e) => setCreateText(e.target.value)} />
           </Field>
-          {createText.length > MAX_SHEET_CHARS && <p className="warn" role="alert">Sheet exceeds {MAX_SHEET_CHARS.toLocaleString()} characters.</p>}
-          {createText.length > WARN_SHEET_CHARS && createText.length <= MAX_SHEET_CHARS && (
+          {createText.length > WARN_SHEET_CHARS && (
             <p className="hint">Long sheet: about {estimateTokens(createText)} tokens in every message.</p>
           )}
           <div className="row tight">
-            <button type="button" disabled={!createName.trim() || createText.length > MAX_SHEET_CHARS} onClick={handleCreate}>Create sheet</button>
+            <button type="button" disabled={!createName.trim()} onClick={handleCreate}>Create sheet</button>
             <button type="button" className="ghost" onClick={() => setCreating(false)}>Cancel</button>
           </div>
         </div>
@@ -332,14 +329,12 @@ export function SheetsPanel({
               <Field label="Sheet text" hint="Prefix any line or Section: with ! so Sheet AI never modifies it.">
                 <textarea className="mono" rows={16} value={draftText} autoFocus onChange={(e) => setDraftText(e.target.value)} />
               </Field>
-              {draftText.length > MAX_SHEET_CHARS && <p className="warn" role="alert">Exceeds {MAX_SHEET_CHARS.toLocaleString()} characters and cannot be saved. Shorten it first.</p>}
-              {draftText.length > WARN_SHEET_CHARS && draftText.length <= MAX_SHEET_CHARS && (
+              {draftText.length > WARN_SHEET_CHARS && (
                 <p className="hint">Long sheet: about {estimateTokens(draftText)} tokens in every message.</p>
               )}
               <div className="row tight">
                 <button
                   type="button"
-                  disabled={draftText.length > MAX_SHEET_CHARS}
                   onClick={() => {
                     updateSheetOne(selected.id, { text: draftText }, `${selected.name}: sheet edited by hand`);
                     setEditing(false);

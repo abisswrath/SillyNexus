@@ -99,6 +99,20 @@ describe('Master Vault encrypted keyring', () => {
     await mv.removeStorySecret('story_alpha');
     expect(mv.getStorySecret('story_alpha')).toBeNull();
     expect(mv.getSnapshot().storyCount).toBe(0);
+
+    // Pruning ghost story IDs drops deleted entries while preserving live ones across lock/unlock.
+    await mv.putStorySecret('story_live', 'secret-live-1234567890', 'password');
+    await mv.putStorySecret('story_ghost_1', 'secret-ghost-1234567890', 'password');
+    await mv.putStorySecret('story_ghost_2', 'secret-ghost-2234567890', 'password');
+    expect(mv.getLinkedStoryIds().sort()).toEqual(['story_ghost_1', 'story_ghost_2', 'story_live']);
+    const pruned = await mv.pruneStorySecrets(new Set(['story_live']));
+    expect(pruned).toBe(2);
+    expect(mv.getLinkedStoryIds()).toEqual(['story_live']);
+    expect(mv.getSnapshot().storyCount).toBe(1);
+    mv.lock();
+    await mv.unlock(nextPw);
+    expect(mv.getLinkedStoryIds()).toEqual(['story_live']);
+    expect(mv.getStorySecret('story_ghost_1')).toBeNull();
   }, 30_000);
 
   it('syncs opaque encrypted Master Vault ciphertext across two devices via /api/master-vault', async () => {

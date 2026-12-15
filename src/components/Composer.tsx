@@ -1,11 +1,22 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import type { PresentationSettings, Story } from '../core/types.ts';
+import type { ImpersonateOption } from '../core/impersonate.ts';
 import { composerPlaceholder, presetOf, styleOf } from '../core/playStyle.ts';
 import { oocInput } from '../core/actions.ts';
 import { liveFrom } from '../core/prompts.ts';
 import { defaultPlay } from '../core/defaults.ts';
+import { fmtUsd } from '../core/spend.ts';
 import { computeNetPanelDiff, formatPanelPills, getProtagonistSheet, hasNetPanelDiff, replayPanelActions } from '../core/panelActions.ts';
 import { ProtagonistHud } from './ProtagonistHud.tsx';
+
+export interface ImpersonateMenuState {
+  open: boolean;
+  loading: boolean;
+  phase: 'thinking' | 'drafting' | null;
+  options: ImpersonateOption[];
+  error: string | null;
+  costUsd: number | null;
+}
 
 export interface ComposerHandle {
   getDraft(): string;
@@ -28,9 +39,13 @@ interface ComposerProps {
   characterPanelOpen: boolean;
   /** Non-null when user clicked Send while Sheet AI is still finishing (ACT-3: 8s wait + Send now). */
   waitingForSheetUpdate?: { onSendNow: () => void } | null;
+  impersonate: ImpersonateMenuState;
   onSend: (text: string) => void;
   onSendOoc: (oocText: string, rawDraft: string) => void;
   onContinue: () => void;
+  onImpersonate: () => void;
+  onRegenerateImpersonate: () => void;
+  onCloseImpersonate: () => void;
   /** Rewrites the latest reply: plainly without text, or with the draft as guidance. */
   onRetry: (guidance: string) => void;
   onEraseLast: () => void;
@@ -56,9 +71,13 @@ export function Composer({
   retryableLast,
   characterPanelOpen,
   waitingForSheetUpdate,
+  impersonate,
   onSend,
   onSendOoc,
   onContinue,
+  onImpersonate,
+  onRegenerateImpersonate,
+  onCloseImpersonate,
   onRetry,
   onEraseLast,
   onStop,
@@ -108,6 +127,34 @@ export function Composer({
       document.removeEventListener('keydown', onKey);
     };
   }, [commandsOpen]);
+
+  useEffect(() => {
+    if (!impersonate.open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onCloseImpersonate(); };
+    // Keep scrolling/reading the transcript safe while generating; dismiss on outside click once settled.
+    const outside = (e: PointerEvent) => {
+      if (impersonate.loading) return;
+      const el = e.target as Element | null;
+      if (!el?.closest('.impersonate-menu, [aria-controls="impersonate-menu"]')) onCloseImpersonate();
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('pointerdown', outside);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('pointerdown', outside);
+    };
+  }, [impersonate.open, impersonate.loading, onCloseImpersonate]);
+
+  const pickImpersonateOption = (text: string) => {
+    setDraft(text);
+    onCloseImpersonate();
+    requestAnimationFrame(() => {
+      const input = draftRef.current;
+      if (!input) return;
+      input.focus();
+      input.setSelectionRange(text.length, text.length);
+    });
+  };
 
   const last = story.turns[story.turns.length - 1];
   const sheetsOn = story.sheets?.settings.enabled === true;
@@ -171,13 +218,14 @@ export function Composer({
           </button>
         )}
         <button type="button" className="ghost" disabled={busy || blockedTurn || !last} title="Start a new turn and let the narrator choose what your protagonist does next" onClick={onContinue}><span aria-hidden="true">✦</span> Continue</button>
+        <button type="button" className="ghost" disabled={busy || blockedTurn || !last} aria-expanded={impersonate.open} aria-controls="impersonate-menu" title="Suggest 3 editable protagonist actions to pick from before sending" onClick={() => { setCommandsOpen(false); onImpersonate(); }}><span aria-hidden="true">✎</span> Impersonate</button>
         <button type="button" className="ghost" disabled={busy || !retryableLast} aria-label={guided ? 'Retry + with your text' : 'Retry last reply'} title={guided ? 'Rewrite the same scene with the changes you typed; your last message goes with it' : 'Write the last reply again. Type what to change first to turn this into Retry +'} onClick={() => onRetry(draft.trim())}><span aria-hidden="true">↻</span> {guided ? 'Retry +' : 'Retry'}</button>
         <button type="button" className="ghost" disabled={busy || !draft.trim()} title="Send the current draft as [OOC: your direction]" onClick={sendOoc}>OOC</button>
         <button type="button" className="ghost" disabled={busy || !last || story.turns.length <= liveFrom(story)} title="Delete the latest message: first the reply, then your own" aria-label="Erase last message" onClick={onEraseLast}><span aria-hidden="true">⌫</span> Erase</button>
         <span className="toolbar-divider" aria-hidden="true" />
         <button type="button" className="format-button" aria-label="Insert quoted dialogue" title="Dialogue" disabled={busy} onClick={() => wrapDraft('"')}>❞</button>
         <button type="button" className="format-button" aria-label="Insert emphasis" title="Emphasis" disabled={busy} onClick={() => wrapDraft('*')}>✳</button>
-        <button type="button" className="format-button" aria-label="Quick commands" aria-expanded={commandsOpen} aria-controls="command-list" title="Commands" disabled={busy} onClick={() => setCommandsOpen(!commandsOpen)}>/</button>
+        <button type="button" className="format-button" aria-label="Quick commands" aria-expanded={commandsOpen} aria-controls="command-list" title="Commands" disabled={busy} onClick={() => { if (!commandsOpen && impersonate.open && !impersonate.loading) onCloseImpersonate(); setCommandsOpen(!commandsOpen); }}>/</button>
         <button type="button" className="format-button" aria-label={expandedInput ? 'Collapse input' : 'Expand input'} aria-pressed={expandedInput} title={expandedInput ? 'Collapse input' : 'Expand input'} onClick={() => setExpandedInput(!expandedInput)}>⤢</button>
         <div className="composer-meta"><span>{modeMeta}</span><span>Visuals {story.play?.media.enabled ? 'on' : 'off'}</span></div>
       </div>
@@ -187,6 +235,77 @@ export function Composer({
         <button type="button" onClick={() => { onOpenInspector(); setCommandsOpen(false); }}>Inspect request</button>
         <button type="button" disabled={!draft.trim()} onClick={() => { sendOoc(); setCommandsOpen(false); }}>Send OOC direction</button>
       </div>}
+      {impersonate.open && (
+        <section className="impersonate-menu" id="impersonate-menu" aria-label="Impersonate suggestions">
+          <div className="impersonate-head">
+            <div className="impersonate-title">
+              <span aria-hidden="true">✎</span>
+              <strong>Impersonate</strong>
+              <span className="impersonate-sub">
+                {impersonate.loading
+                  ? (impersonate.phase === 'drafting' ? 'Drafting 3 options…' : 'Thinking…')
+                  : impersonate.error
+                    ? 'Could not generate options'
+                    : 'Pick one to edit, or close to skip'}
+              </span>
+            </div>
+            <div className="impersonate-actions">
+              {!impersonate.loading && impersonate.costUsd !== null && impersonate.costUsd > 0 && presentation.showCost !== false && (
+                <span className="impersonate-cost">{fmtUsd(impersonate.costUsd)}</span>
+              )}
+              <button
+                type="button"
+                className="ghost small-btn"
+                disabled={busy || impersonate.loading}
+                aria-label="Generate 3 new options"
+                title="Generate 3 new options"
+                onClick={onRegenerateImpersonate}
+              >
+                ↻ {impersonate.error ? 'Try again' : 'New ideas'}
+              </button>
+              <button
+                type="button"
+                className="ghost impersonate-close"
+                aria-label={impersonate.loading ? 'Cancel impersonate' : 'Close impersonate menu'}
+                title={impersonate.loading ? 'Cancel' : 'Close (Esc)'}
+                onClick={onCloseImpersonate}
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+          {impersonate.error && <p className="warn impersonate-error" role="alert">{impersonate.error}</p>}
+          {impersonate.options.length > 0 && (
+            <div className="impersonate-list">
+              {impersonate.options.map((opt, idx) => (
+                <button
+                  key={`${idx}-${opt.label}`}
+                  type="button"
+                  className="impersonate-option"
+                  onClick={() => pickImpersonateOption(opt.text)}
+                >
+                  <span className="impersonate-option-top">
+                    <span className="impersonate-option-num">{idx + 1}</span>
+                    <span className="impersonate-option-label">{opt.label}</span>
+                    <span className="impersonate-option-use" aria-hidden="true">Use →</span>
+                  </span>
+                  <span className="impersonate-option-text">{opt.text}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {impersonate.loading && (
+            <p className="impersonate-status" role="status">
+              <span className="quill" aria-hidden="true" />
+              {impersonate.options.length > 0
+                ? `Writing option ${Math.min(3, impersonate.options.length + 1)} of 3…`
+                : impersonate.phase === 'drafting'
+                  ? 'Drafting protagonist ideas…'
+                  : 'Thinking of 3 directions for your protagonist…'}
+            </p>
+          )}
+        </section>
+      )}
       <label className="sr" htmlFor="draft">What do you do, or what happens next?</label>
       <div className="composer-surface">
         <div className="composer-line">
