@@ -989,7 +989,7 @@ export function StorylineCreator({
                   </div>
                   <Field label="Backstory & AI Notes"><textarea rows={2} value={c.notes} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, notes: e.target.value } : x)) })} /></Field>
                   <Field label="Character Sheet (optional)" hint="Plain-text stats, equipment or inventory (turns on Character Sheets automatically).">
-                    <textarea rows={3} maxLength={8000} placeholder={'Vitals:\nHP: 20/20'} value={c.sheet ?? ''} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, sheet: e.target.value || undefined } : x)) })} />
+                    <textarea rows={3} placeholder={'Vitals:\nHP: 20/20'} value={c.sheet ?? ''} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, sheet: e.target.value || undefined } : x)) })} />
                   </Field>
                   <button type="button" className="ghost small-btn danger-text" onClick={() => setDraft({ ...draft, cast: draft.cast.filter((_, idx) => idx !== i) })}>Remove from storyline</button>
                 </div>

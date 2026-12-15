@@ -734,7 +734,7 @@ export function applyDraftBatchEdits(
           ...(typeof raw.appearance === 'string' ? { appearance: str(raw.appearance, 2000) } : {}),
           ...(typeof raw.personality === 'string' ? { personality: str(raw.personality, 2000) } : {}),
           ...(typeof raw.notes === 'string' ? { notes: str(raw.notes, 4000) } : {}),
-          ...(typeof raw.sheet === 'string' ? { sheet: str(raw.sheet, 8000) || undefined } : {}),
+          ...(typeof raw.sheet === 'string' ? { sheet: raw.sheet.trim() || undefined } : {}),
           ...(typeof raw.isPlayer === 'boolean' ? { isPlayer: raw.isPlayer } : {}),
           ...(typeof raw.hue === 'number' && Number.isFinite(raw.hue) ? { hue: ((Math.round(raw.hue) % 360) + 360) % 360 } : {}),
         };
@@ -746,7 +746,7 @@ export function applyDraftBatchEdits(
           appearance: str(raw.appearance, 2000),
           personality: str(raw.personality, 2000),
           notes: str(raw.notes, 4000),
-          ...(typeof raw.sheet === 'string' && raw.sheet.trim() ? { sheet: str(raw.sheet, 8000) } : {}),
+          ...(typeof raw.sheet === 'string' && raw.sheet.trim() ? { sheet: raw.sheet.trim() } : {}),
           isPlayer: wantPlayer || next.cast.length === 0,
           hue: typeof raw.hue === 'number' && Number.isFinite(raw.hue) ? ((Math.round(raw.hue) % 360) + 360) % 360 : (next.cast.length * 73 + 25) % 360,
         };

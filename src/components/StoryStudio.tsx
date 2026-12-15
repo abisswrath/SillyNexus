@@ -387,7 +387,7 @@ export function StoryStudio({
               <Field label="Appearance"><textarea rows={2} value={c.appearance} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, appearance: e.target.value } : x)) })} /></Field>
               <Field label="Personality"><textarea rows={2} value={c.personality} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, personality: e.target.value } : x)) })} /></Field>
               <Field label="Notes"><textarea rows={2} value={c.notes} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, notes: e.target.value } : x)) })} /></Field>
-              <Field label="Character Sheet (optional)"><textarea rows={3} maxLength={8000} placeholder={'Vitals:\nHP: 20/20'} value={c.sheet ?? ''} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, sheet: e.target.value || undefined } : x)) })} /></Field>
+              <Field label="Character Sheet (optional)"><textarea rows={3} placeholder={'Vitals:\nHP: 20/20'} value={c.sheet ?? ''} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, sheet: e.target.value || undefined } : x)) })} /></Field>
               <div className="row tight wrap">
                 <label className="check">
                   <input type="checkbox" checked={c.isPlayer} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => ({ ...x, isPlayer: idx === i ? e.target.checked : e.target.checked ? false : x.isPlayer })) })} />

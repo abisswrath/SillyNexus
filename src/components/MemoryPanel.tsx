@@ -6,16 +6,20 @@ import { COMPRESSION_LABELS, RESERVED_TURNS } from '../core/defaults.ts';
 import {
   blockLabel,
   clampChapterTurns,
+  clampCustomMaxWords,
+  clampReservedTurns,
   deleteChapter,
   findJoinableArcChapters,
   formatVerbatimRange,
   historyLimitWarning,
   MAX_OPEN_THREADS_SENT,
+  maxArcWordsFor,
   maxWordsFor,
   memoryOf,
   nextThreadNumber,
   orderedMemoryPieces,
   planBlocks,
+  reservedTurnsOf,
   splitArc,
   summaryModel,
   summaryModelCost,
@@ -80,15 +84,20 @@ export function MemoryPanel({
   onClearRewriteDraft?: () => void;
 }) {
   const m = memoryOf(story);
-  const plan = planBlocks(story, m.chapterTurns);
+  const reservedTurns = reservedTurnsOf(m);
+  const plan = planBlocks(story, m.chapterTurns, reservedTurns);
   const pendingTurns = plan.blocks.length * m.chapterTurns;
   const total = Math.max(1, story.turns.length);
   const pct = (n: number) => `${(n / total) * 100}%`;
-  const warning = historyLimitWarning(historyLimit, m.chapterTurns);
+  const warning = historyLimitWarning(historyLimit, m.chapterTurns, reservedTurns);
   const model = catalog?.models.find((x) => x.id === m.model);
   const cost = summaryModelCost(model);
   const [sizeDraft, setSizeDraft] = useState(String(m.chapterTurns));
   useEffect(() => setSizeDraft(String(m.chapterTurns)), [m.chapterTurns]);
+  const [reserveDraft, setReserveDraft] = useState(String(reservedTurns));
+  useEffect(() => setReserveDraft(String(reservedTurns)), [reservedTurns]);
+  const [wordsDraft, setWordsDraft] = useState(m.customMaxWords ? String(m.customMaxWords) : '');
+  useEffect(() => setWordsDraft(m.customMaxWords ? String(m.customMaxWords) : ''), [m.customMaxWords]);
   const [newThread, setNewThread] = useState('');
   const [rewritingId, setRewritingId] = useState<string | null>(null);
   const [guidanceText, setGuidanceText] = useState('');
@@ -103,6 +112,35 @@ export function MemoryPanel({
     const n = clampChapterTurns(sizeDraft);
     setSizeDraft(String(n ?? m.chapterTurns));
     if (n !== null && n !== m.chapterTurns) setMemory({ chapterTurns: n });
+  };
+  const typeReserve = (v: string) => {
+    setReserveDraft(v);
+    const n = Number(v);
+    if (v.trim() !== '' && Number.isInteger(n) && n >= 5 && n <= 100 && n !== reservedTurns) setMemory({ reservedTurns: n });
+  };
+  const commitReserve = () => {
+    const n = clampReservedTurns(reserveDraft);
+    setReserveDraft(String(n ?? reservedTurns));
+    if (n !== null && n !== reservedTurns) setMemory({ reservedTurns: n });
+  };
+  const typeWords = (v: string) => {
+    const digits = v.replace(/\D/g, '');
+    setWordsDraft(digits);
+    if (digits === '') {
+      if (m.customMaxWords !== undefined) setMemory({ customMaxWords: undefined });
+      return;
+    }
+    const n = Number(digits);
+    if (Number.isInteger(n) && n >= 100 && n <= 6000 && n !== m.customMaxWords) setMemory({ customMaxWords: n });
+  };
+  const commitWords = () => {
+    if (wordsDraft.trim() === '') {
+      if (m.customMaxWords !== undefined) setMemory({ customMaxWords: undefined });
+      return;
+    }
+    const n = clampCustomMaxWords(wordsDraft);
+    setWordsDraft(n ? String(n) : '');
+    if (n !== null && n !== m.customMaxWords) setMemory({ customMaxWords: n });
   };
 
   const pieces = orderedMemoryPieces(story);
@@ -141,7 +179,7 @@ export function MemoryPanel({
   return (
     <div className="stack memory-panel">
       <p className="note">
-        Older turns are packaged into chapter summaries, and 10 loose chapters fold the oldest 5 into a Part. The last {RESERVED_TURNS} turns always stay word-for-word.
+        Older turns are packaged into chapter summaries, and 10 loose chapters fold the oldest 5 into a Part. The last {reservedTurns} turns always stay word-for-word (default {RESERVED_TURNS}).
       </p>
 
       <section className="card stack" aria-label="Memory timeline">
@@ -242,22 +280,38 @@ export function MemoryPanel({
       </section>
 
       <section className="card stack">
-        <h3>Chapter size</h3>
-        <Field label="Turns per chapter" hint="5 to 100. A chapter is made only when this many turns are outside the reserve.">
-          <input type="number" min={5} max={100} value={sizeDraft} onChange={(e) => typeSize(e.target.value)} onBlur={commitSize}
-            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitSize(); } }} />
-        </Field>
+        <h3>Chapter size &amp; verbatim reserve</h3>
+        <div className="row">
+          <Field label="Turns per chapter" hint="5 to 100. Default: 20.">
+            <input type="number" min={5} max={100} value={sizeDraft} onChange={(e) => typeSize(e.target.value)} onBlur={commitSize}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitSize(); } }} />
+          </Field>
+          <Field label="Always kept verbatim" hint={`5 to 100 newest turns never summarized. Default: ${RESERVED_TURNS}.`}>
+            <input type="number" min={5} max={100} value={reserveDraft} onChange={(e) => typeReserve(e.target.value)} onBlur={commitReserve}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitReserve(); } }} />
+          </Field>
+        </div>
         {warning && <p className="note mem-error" role="alert">{warning}</p>}
         <fieldset className="mem-levels">
           <legend>Compression</legend>
           {COMPRESSION_LEVELS.map((level: CompressionLevel) => (
             <label key={level} className={`mem-level${m.compression === level ? ' on' : ''}`}>
               <input type="radio" name="compression" checked={m.compression === level} onChange={() => setMemory({ compression: level })} />
-              <span><b>{COMPRESSION_LABELS[level].label}</b><small>{COMPRESSION_LABELS[level].hint} Up to {Math.round(m.chapterTurns * COMPRESSION_LABELS[level].wordsPerTurn)} words.</small></span>
+              <span>
+                <b>{COMPRESSION_LABELS[level].label}</b>
+                <small>{COMPRESSION_LABELS[level].hint} Up to {Math.round(m.chapterTurns * COMPRESSION_LABELS[level].wordsPerTurn).toLocaleString()} words ({COMPRESSION_LABELS[level].wordsPerTurn} words/turn).</small>
+              </span>
             </label>
           ))}
         </fieldset>
-        <p className="hint">Budget for this chapter size: {maxWordsFor(m)} words. Edit the wording under Prompts.</p>
+        <Field label="Custom word budget per chapter (optional)" hint={`100 to 6,000 words. Leave blank to use the selected level (${Math.round(m.chapterTurns * COMPRESSION_LABELS[m.compression].wordsPerTurn).toLocaleString()} words).`}>
+          <input inputMode="numeric" value={wordsDraft} placeholder={`${Math.round(m.chapterTurns * COMPRESSION_LABELS[m.compression].wordsPerTurn)} (level default)`}
+            onChange={(e) => typeWords(e.target.value)} onBlur={commitWords}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitWords(); } }} />
+        </Field>
+        <p className="hint">
+          Active budget: <strong>{maxWordsFor(m).toLocaleString()} words</strong>/chapter (≈ {Math.round(maxWordsFor(m) * 1.35).toLocaleString()} cached tokens) · Part of 5 chapters: up to {maxArcWordsFor(m).toLocaleString()} words.
+        </p>
       </section>
 
       <section className="card stack">

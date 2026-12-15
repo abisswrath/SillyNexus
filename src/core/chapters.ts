@@ -15,7 +15,7 @@ import type {
   Turn,
   VerbatimRange,
 } from './types.ts';
-import { COMPRESSION_LABELS, DEFAULT_SUMMARY_MODEL, PROMPT_FOR_LEVEL, RESERVED_TURNS, defaultMemory } from './defaults.ts';
+import { COMPRESSION_LABELS, CUSTOM_WORDS_MAX, CUSTOM_WORDS_MIN, DEFAULT_SUMMARY_MODEL, PROMPT_FOR_LEVEL, RESERVED_TURNS, RESERVED_TURNS_MAX, RESERVED_TURNS_MIN, defaultMemory } from './defaults.ts';
 import { localKeyApplies } from './endpoint.ts';
 import { codexOf, render, stableCodex, summaryTurnsText } from './prompts.ts';
 import { fold } from './lines.ts';
@@ -32,7 +32,7 @@ import type { ModelDescriptor } from './models.ts';
 export const SUMMARY_TIMEOUT_MS = 300_000;
 export const ARC_TRIGGER = 10;
 export const ARC_GROUP = 5;
-export const ARC_WORD_RATIO = 0.27;
+export const ARC_WORD_RATIO = 0.33;
 export const MAX_OPEN_THREADS_SENT = 30;
 export const MAX_NEW_THREADS_PER_CHAPTER = 4;
 export const MAX_LORE_SUGGESTIONS = 3;
@@ -41,6 +41,12 @@ export const MAX_LORE_SUGGESTIONS = 3;
 export interface Block { from: number; to: number }
 
 export const memoryOf = (story: Story): MemorySettings => story.memory ?? defaultMemory();
+
+export function reservedTurnsOf(m: Pick<MemorySettings, 'reservedTurns'> | undefined): number {
+  const raw = m?.reservedTurns;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return RESERVED_TURNS;
+  return Math.min(RESERVED_TURNS_MAX, Math.max(RESERVED_TURNS_MIN, Math.floor(raw)));
+}
 
 export function summaryModel(story: Story, endpoint: string, fallbackModel = ''): string {
   const own = memoryOf(story).model.trim();
@@ -89,33 +95,51 @@ export interface Plan {
   remainder: number;
 }
 
-export function planBlocks(story: Story, chapterTurns: number): Plan {
+export function planBlocks(story: Story, chapterTurns: number, reservedTurns = reservedTurnsOf(story.memory)): Plan {
   const n = Math.max(1, Math.floor(chapterTurns));
+  const keep = Math.min(RESERVED_TURNS_MAX, Math.max(RESERVED_TURNS_MIN, Math.floor(reservedTurns)));
   const frozen = Math.min(memoryEndTurn(story), story.turns.length);
   const loose = story.turns.length - frozen;
-  const reserved = Math.min(loose, RESERVED_TURNS);
-  const eligible = Math.max(0, loose - RESERVED_TURNS);
+  const reserved = Math.min(loose, keep);
+  const eligible = Math.max(0, loose - keep);
   const count = Math.floor(eligible / n);
   const blocks: Block[] = [];
   for (let k = 0; k < count; k++) blocks.push({ from: frozen + k * n, to: frozen + (k + 1) * n });
   return { frozen, loose, reserved, eligible, blocks, remainder: eligible - count * n };
 }
 
-export function historyLimitWarning(historyLimit: number, chapterTurns: number): string | null {
-  const needed = RESERVED_TURNS + chapterTurns - 1;
+export function historyLimitWarning(historyLimit: number, chapterTurns: number, reservedTurns = RESERVED_TURNS): string | null {
+  const needed = reservedTurns + chapterTurns - 1;
   if (historyLimit > 0 && historyLimit < needed) {
     return `History limit is ${historyLimit} turns, but up to ${needed} turns can be outside chapters. Raise it to at least ${needed} or set it to unlimited so no turn is dropped before it is summarized.`;
   }
   return null;
 }
 
-export const maxWordsFor = (m: MemorySettings): number => Math.round(m.chapterTurns * COMPRESSION_LABELS[m.compression].wordsPerTurn);
+export const maxWordsFor = (m: MemorySettings): number => {
+  if (typeof m.customMaxWords === 'number' && Number.isFinite(m.customMaxWords) && m.customMaxWords >= CUSTOM_WORDS_MIN) {
+    return Math.min(CUSTOM_WORDS_MAX, Math.round(m.customMaxWords));
+  }
+  return Math.round(m.chapterTurns * COMPRESSION_LABELS[m.compression].wordsPerTurn);
+};
 export const maxArcWordsFor = (m: MemorySettings, chapterCount = ARC_GROUP): number => Math.round(chapterCount * maxWordsFor(m) * ARC_WORD_RATIO);
 
 export function clampChapterTurns(text: string): number | null {
   const n = Math.round(Number(text));
   if (text.trim() === '' || !Number.isFinite(n)) return null;
   return Math.min(100, Math.max(5, n));
+}
+
+export function clampReservedTurns(text: string): number | null {
+  const n = Math.round(Number(text));
+  if (text.trim() === '' || !Number.isFinite(n)) return null;
+  return Math.min(RESERVED_TURNS_MAX, Math.max(RESERVED_TURNS_MIN, n));
+}
+
+export function clampCustomMaxWords(text: string): number | null {
+  const n = Math.round(Number(text));
+  if (text.trim() === '' || !Number.isFinite(n)) return null;
+  return Math.min(CUSTOM_WORDS_MAX, Math.max(CUSTOM_WORDS_MIN, n));
 }
 
 export function summaryModelCost(model: ModelDescriptor | undefined): string[] {
@@ -655,7 +679,8 @@ export function freezeChapters(current: Story, done: Packaged[], arcResult?: { a
     const label = blockLabel({ from, to });
     if (from !== memoryEndTurn(story)) return finish(`The chapters changed while ${label} was being summarized, so the summary was discarded.`);
     if (previousKey(latestChapter(story)) !== p.snapshot.previousKey) return finish(`The previous chapter changed while ${label} was being summarized, so the summary was discarded.`);
-    if (to > story.turns.length - RESERVED_TURNS) return finish(`${label} is now inside the last ${RESERVED_TURNS} turns, so the summary was discarded.`);
+    const keep = reservedTurnsOf(story.memory);
+    if (to > story.turns.length - keep) return finish(`${label} is now inside the last ${keep} turns, so the summary was discarded.`);
     const now = story.turns.slice(from, to).map(turnKey);
     if (now.length !== keys.length || now.some((k, i) => k !== keys[i])) return finish(`The turns in ${label} changed while they were being summarized, so the summary was discarded.`);
     story = applyChapterAndExtras(story, p.chapter, p.extras);

@@ -559,9 +559,13 @@ export type CompressionLevel = 'high' | 'medium' | 'detailed';
 export const COMPRESSION_LEVELS: readonly CompressionLevel[] = ['high', 'medium', 'detailed'];
 
 export interface MemorySettings {
-  /** Turns per chapter, 5–100. The last RESERVED_TURNS turns are never packaged. */
+  /** Turns per chapter, 5–100. The newest `reservedTurns` (default 20) are never packaged. */
   chapterTurns: number;
+  /** Turns always kept word-for-word at the end of live history (5–100; default 20). */
+  reservedTurns?: number;
   compression: CompressionLevel;
+  /** Optional explicit word budget per chapter (100–6000), overriding the compression level's default ratio. */
+  customMaxWords?: number;
   model: string;
   reasoning?: ReasoningPreference;
   maxTokens: string;
@@ -596,6 +600,8 @@ export interface Prompts {
   characters: string;
   /** Director's one-turn instruction for the composer Continue action. */
   advance: string;
+  /** Composer Impersonate action: asks the model for 3 editable protagonist action suggestions. */
+  impersonate: string;
   /** Older stories use this key for the inline Extend action. */
   continue: string;
   /** Retry+: sent after the reply it rewrites. Variables: {{guidance}}, {{functions}}. */

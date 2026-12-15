@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { PanelAction, Story, TextSheet } from '../core/types.ts';
 import { barColor, fold, iconForLabel, parseLine, pctOf } from '../core/lines.ts';
-import { isSheetMentioned, labelOf, MAX_SHEET_CHARS, parseSheet, qtyOf, WARN_SHEET_CHARS } from '../core/sheets.ts';
+import { isSheetMentioned, labelOf, parseSheet, qtyOf, WARN_SHEET_CHARS } from '../core/sheets.ts';
 import {
   buildPanelPromptNote,
   computeNetPanelDiff,
@@ -14,6 +14,7 @@ import {
   undoPanelPill,
   UNSPENT_POINTS_RE,
 } from '../core/panelActions.ts';
+import { visibleNarration } from '../core/notes.ts';
 import { estimateTokens } from '../core/prompts.ts';
 import { newId } from '../core/ids.ts';
 import { Thumb } from './common.tsx';
@@ -21,7 +22,47 @@ import { GameIcon } from './MenuIcons.tsx';
 import './ProtagonistPanel.css';
 
 const LEVEL_RE = /^(nivel|level|lv|rango|rank|grado|grade)$/;
-const bare = (line: string) => line.replace(/^!\s*/, '');
+const EXP_RE = /^(xp|exp|experiencia|experience)$/;
+const COIN_COLORS: Array<[RegExp, string]> = [
+  [/^(gold|oro|gp|sovereign|crown|ducat)/, '#ffd56b'],
+  [/^(silver|plata|sp|shilling)/, '#d4dfee'],
+  [/^(copper|cobre|cp|bronze|bronce|penny)/, '#e59a6a'],
+  [/^(platinum|platino|pp|mithril)/, '#a8ecff'],
+  [/^(gem|gems|gema|gemas|crystal|cristal)/, '#e49bff'],
+];
+const coinAccent = (label: string) => {
+  const f = fold(label);
+  for (const [re, color] of COIN_COLORS) if (re.test(f)) return color;
+  return '#ffd56b';
+};
+const bare = (line: string) => line.replace(/^!\s*/, '').replace(/^[-*•]\s+/, '');
+
+/** Splits a skill line like "Appraisal (Novice) - reads Name..." or "Origin Skill: Unwritten..." into name, badge and detail. */
+function splitSkill(raw: string): { name: string; tag: string; detail: string } {
+  const s = bare(raw);
+  let head = s;
+  let detail = '';
+  const colon = /^([^:]{1,60}?)\s*:\s+(.+)$/u.exec(s);
+  if (colon) {
+    head = colon[1]!.trim();
+    detail = colon[2]!.trim();
+  } else {
+    const dash = /^(.{1,60}?)\s+[-–—]\s+(.+)$/u.exec(s);
+    if (dash) {
+      head = dash[1]!.trim();
+      detail = dash[2]!.trim();
+    }
+  }
+  let tag = '';
+  const paren = /^(.+?)\s*\(([^)]{1,28})\)\s*$/u.exec(head);
+  if (paren) {
+    head = paren[1]!.trim();
+    tag = paren[2]!.trim();
+  }
+  return { name: head, tag, detail };
+}
+
+type MobileTab = 'all' | 'stats' | 'gear' | 'skills';
 
 export interface CharacterPanelProps {
   story: Story;
@@ -50,6 +91,8 @@ export function CharacterPanel({
   const [choosingSlotFor, setChoosingSlotFor] = useState<string | null>(null);
   const [newSlotName, setNewSlotName] = useState('');
   const [itemMenuFor, setItemMenuFor] = useState<string | null>(null);
+  const [expandedBio, setExpandedBio] = useState(false);
+  const [mobileTab, setMobileTab] = useState<MobileTab>('all');
   const [showExactSent, setShowExactSent] = useState(false);
   const [editingRaw, setEditingRaw] = useState(false);
   const [rawDraft, setRawDraft] = useState('');
@@ -110,7 +153,6 @@ export function CharacterPanel({
 
   const saveDirectEdit = () => {
     if (!hero) return;
-    if (rawDraft.length > MAX_SHEET_CHARS) return;
     onUpdateStory((s) => {
       if (!s.sheets) return s;
       const nextList = s.sheets.list.map((sh) => (sh.id === hero.id ? { ...sh, text: rawDraft, updatedAt: Date.now() } : sh));
@@ -129,9 +171,14 @@ export function CharacterPanel({
 
   const vitals = sec('Vitals')?.lines ?? [];
   const lvlLine = vitals.find((l) => LEVEL_RE.test(labelOf(l)));
-  const gauges = vitals.map((l) => ({ raw: l, parsed: parseLine(bare(l), 'stats') })).filter((x) => x.parsed.kind === 'gauge');
+  const lvlText = lvlLine ? bare(lvlLine).replace(/^level\s*:\s*/i, 'Lv ').replace(/^level\s+/i, 'Lv ') : '';
+  const allGauges = vitals
+    .map((l) => ({ raw: l, parsed: parseLine(bare(l), 'stats') }))
+    .filter((x): x is { raw: string; parsed: Extract<ReturnType<typeof parseLine>, { kind: 'gauge' }> } => x.parsed.kind === 'gauge');
+  const expGauge = allGauges.find((g) => EXP_RE.test(fold(g.parsed.label)));
+  const combatGauges = allGauges.filter((g) => g !== expGauge);
   const conditions = sec('Conditions')?.lines ?? [];
-  const attrs = sec('Attributes')?.lines ?? [];
+  const attrs = (sec('Attributes')?.lines ?? []).filter((l) => !UNSPENT_POINTS_RE.test(labelOf(l)));
   const baseAttrs = baseSec('Attributes')?.lines ?? [];
   const unspent = readUnspentPoints(playedText);
   const equipLines = sec('Equipment')?.lines ?? [];
@@ -144,393 +191,513 @@ export function CharacterPanel({
   const noteLines = sec('Notes')?.lines ?? [];
 
   const allNames = [...new Set([...story.cast.map((c) => c.name), ...(st?.list.map((s) => s.name) ?? [])])];
-  const recentText = story.turns.slice(-2).map((t) => `${t.input}\n${t.narration}`).join('\n');
+  const recentText = story.turns.slice(-2).map((t) => `${t.input}\n${visibleNarration(t.narration)}`).join('\n');
   const sceneOthers = (st?.list ?? []).filter((s) => s.id !== hero?.id && s.status === 'active' && (s.send === 'always' || isSheetMentioned(s, allNames, recentText)));
+
+  const roleText = playerCast?.role?.trim() || '';
+  const showGearTab = equipLines.length > 0 || invLines.length > 0 || moneyLines.length > 0 || resourceLines.length > 0;
+  const showSkillsTab = skillLines.length > 0 || noteLines.length > 0 || customSections.length > 0;
+  const showMobileTabs = variant === 'overlay' && !!hero && !editingRaw && (showGearTab || showSkillsTab);
+  const tabActive = (group: 'stats' | 'gear' | 'skills') => !showMobileTabs || mobileTab === 'all' || mobileTab === group;
 
   const content = (
     <>
-      <div className="pp-topbar">
-        <span className="hint" style={{ fontWeight: 600 }}>Character</span>
-        <div className="row tight">
-          {variant === 'fixed' && onCollapse && (
-            <button type="button" className="ghost small-btn" onClick={onCollapse} aria-label="Hide character panel" title="Collapse panel">‹ Hide</button>
-          )}
-          {variant === 'overlay' && (
-            <button type="button" className="ghost small-btn" onClick={onClose} aria-label="Close character panel">✕</button>
-          )}
+      <header className="cp-head">
+        <div className="cp-topbar">
+          <div className="cp-topbar-left">
+            <span className="cp-brand-label">Character Sheet</span>
+            {hasPending && <span className="cp-pending-dot">{pills.length} pending</span>}
+          </div>
+          <div className="cp-topbar-actions">
+            {variant === 'fixed' && onCollapse && (
+              <button type="button" className="ghost cp-icon-btn" onClick={onCollapse} aria-label="Hide character panel" title="Collapse panel">
+                ‹ Hide
+              </button>
+            )}
+            {variant === 'overlay' && (
+              <button type="button" className="ghost cp-icon-btn cp-close-btn" onClick={onClose} aria-label="Close character panel">
+                ✕
+              </button>
+            )}
+          </div>
         </div>
-      </div>
 
-      <div className="pp-hero">
-        <div className="pp-pic">
-          {playerCast?.portrait
-            ? <Thumb id={playerCast.portrait} alt={heroName} />
-            : <GameIcon name="person" className="" />}
-        </div>
-        <div className="pp-identity">
-          <b>{heroName}</b>
-          <small>{[lvlLine ? bare(lvlLine) : '', playerCast?.role?.trim() || ''].filter(Boolean).join(' · ') || 'Protagonist'}</small>
-        </div>
-      </div>
-
-      {hasPending && (
-        <div className="pp-pending" role="region" aria-label="Changes for your next message">
-          <div className="pp-pending-title">Changes for your next message</div>
-          {pills.map((p) => (
-            <div key={`${p.kind}:${p.key}`} className="pp-pending-item">
-              <span>{p.label}</span>
-              <button type="button" className="ghost" onClick={() => undoPill(p.kind, p.key)}>Undo</button>
+        <div className="cp-hero">
+          <div className="cp-portrait">
+            {playerCast?.portrait
+              ? <Thumb id={playerCast.portrait} alt={heroName} />
+              : <GameIcon name="person" className="" />}
+          </div>
+          <div className="cp-hero-meta">
+            <div className="cp-name-row">
+              <strong className="cp-name" title={heroName}>{heroName}</strong>
+              {lvlText && <span className="cp-level-pill">{lvlText}</span>}
             </div>
-          ))}
-          <label className="switch" style={{ margin: '2px 0 0' }}>
-            <span>Narrate these changes</span>
-            <input type="checkbox" role="switch" checked={narrate} onChange={(e) => setNarrate(e.target.checked)} />
-          </label>
-          <p className="hint" style={{ margin: 0 }}>
-            {narrate ? `Told in the next reply as something ${heroName} does.` : 'The narrator knows, but does not tell it.'}
-          </p>
-          <button type="button" className="ghost small-btn" onClick={() => setShowExactSent((v) => !v)}>
-            {showExactSent ? 'Hide what will be sent' : 'See what will be sent'}
-          </button>
-          {showExactSent && previewBuilt && (
-            <div className="pp-preview-text">{previewBuilt.note}</div>
-          )}
-        </div>
-      )}
-
-      {!hero ? (
-        <div className="stack">
-          <p className="hint">No sheet yet. It is created after the next reply.</p>
-          <div className="row tight wrap">
-            <button type="button" className="ghost" disabled={busy || updatingSheets} onClick={onUpdateSheetsNow}>Create now</button>
-            <button type="button" className="ghost" onClick={() => onOpenAllSheets()}>Write it myself</button>
+            {roleText && (
+              <button
+                type="button"
+                className={`cp-bio-btn${expandedBio ? ' is-open' : ''}`}
+                title={roleText}
+                onClick={() => setExpandedBio((v) => !v)}
+              >
+                {roleText}
+              </button>
+            )}
+            {expGauge && (
+              <div className="cp-exp-row" title={expGauge.parsed.note || `${expGauge.parsed.label} ${expGauge.parsed.value}/${expGauge.parsed.max}`}>
+                <span className="cp-exp-lbl">{expGauge.parsed.label}</span>
+                <span className="cp-track cp-track-thin" aria-hidden="true">
+                  <i style={{ transform: `scaleX(${pctOf(expGauge.parsed.value, expGauge.parsed.max) / 100})`, '--fill': '#ffd56b' } as CSSProperties} />
+                </span>
+                <span className="cp-exp-num">{`${expGauge.parsed.value}/${expGauge.parsed.max}`}</span>
+              </div>
+            )}
           </div>
         </div>
-      ) : editingRaw ? (
-        <div className="stack">
-          <label className="field">
-            <span className="label">Edit sheet directly (out-of-band fix)</span>
-            <textarea className="mono" rows={14} value={rawDraft} onChange={(e) => setRawDraft(e.target.value)} autoFocus />
-          </label>
-          {rawDraft.length > MAX_SHEET_CHARS && <p className="warn" role="alert">Sheet exceeds {MAX_SHEET_CHARS.toLocaleString()} characters and cannot be saved.</p>}
-          {rawDraft.length > WARN_SHEET_CHARS && rawDraft.length <= MAX_SHEET_CHARS && (
-            <p className="hint">Long sheet: about {estimateTokens(rawDraft)} tokens in every message.</p>
-          )}
-          <div className="row tight">
-            <button type="button" disabled={rawDraft.length > MAX_SHEET_CHARS} onClick={saveDirectEdit}>Save</button>
-            <button type="button" className="ghost" onClick={() => setEditingRaw(false)}>Cancel</button>
+
+        {showMobileTabs && (
+          <nav className="cp-tabs" aria-label="Character sections">
+            <button type="button" className="ghost" aria-pressed={mobileTab === 'all'} onClick={() => setMobileTab('all')}>All</button>
+            <button type="button" className="ghost" aria-pressed={mobileTab === 'stats'} onClick={() => setMobileTab('stats')}>Stats</button>
+            {showGearTab && <button type="button" className="ghost" aria-pressed={mobileTab === 'gear'} onClick={() => setMobileTab('gear')}>Gear &amp; Bag</button>}
+            {showSkillsTab && <button type="button" className="ghost" aria-pressed={mobileTab === 'skills'} onClick={() => setMobileTab('skills')}>Skills &amp; Info</button>}
+          </nav>
+        )}
+      </header>
+
+      <div className="cp-scroll">
+        {hasPending && (
+          <div className="cp-pending" role="region" aria-label="Changes for your next message">
+            <div className="cp-pending-head">
+              <span className="cp-pending-title">Queued for next turn</span>
+              <span className="cp-pending-count">{pills.length}</span>
+            </div>
+            <div className="cp-pending-list">
+              {pills.map((p) => (
+                <div key={`${p.kind}:${p.key}`} className="cp-pending-item">
+                  <span>{p.label}</span>
+                  <button type="button" className="ghost cp-mini-btn" onClick={() => undoPill(p.kind, p.key)}>Undo</button>
+                </div>
+              ))}
+            </div>
+            <label className="switch cp-narrate-switch">
+              <span>Narrate these changes</span>
+              <input type="checkbox" role="switch" checked={narrate} onChange={(e) => setNarrate(e.target.checked)} />
+            </label>
+            <div className="cp-pending-foot">
+              <span className="hint">{narrate ? `Told in the next reply.` : 'Applied silently.'}</span>
+              <button type="button" className="ghost cp-mini-btn" onClick={() => setShowExactSent((v) => !v)}>
+                {showExactSent ? 'Hide note' : 'Preview'}
+              </button>
+            </div>
+            {showExactSent && previewBuilt && (
+              <div className="cp-preview-text">{previewBuilt.note}</div>
+            )}
           </div>
-        </div>
-      ) : (
-        <>
-          {gauges.length > 0 && (
-            <section className="pp-sec" aria-label="Vitals">
-              <div className="pp-bars">
-                {gauges.map(({ raw, parsed }) => {
-                  if (parsed.kind !== 'gauge') return null;
-                  const pct = pctOf(parsed.value, parsed.max);
-                  const fill = barColor(parsed.label, pct);
-                  return (
-                    <div key={raw} className="pp-bar-row">
-                      <GameIcon name={iconForLabel(parsed.label)} className="" style={{ color: fill }} />
-                      <span>{parsed.label}</span>
-                      <b>{`${parsed.value}/${parsed.max}`}</b>
-                      <span className="sn-bar" aria-hidden="true">
-                        <i style={{ transform: `scaleX(${pct / 100})`, '--fill': fill } as CSSProperties} />
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
+        )}
 
-          {conditions.length > 0 && (
-            <section className="pp-sec">
-              <h3>Conditions</h3>
-              <div className="pp-chips">
-                {conditions.map((c, idx) => <span key={idx} className="pp-chip">{bare(c)}</span>)}
-              </div>
-            </section>
-          )}
-
-          {attrs.length > 0 && (
-            <section className="pp-sec">
-              <h3>Attributes</h3>
-              {(unspent > 0 || actions.some((a) => a.type === 'point')) && (
-                <div className="pp-points">{unspent} unspent point{unspent === 1 ? '' : 's'}</div>
-              )}
-              <div className="pp-list">
-                {attrs.map((l, idx) => {
-                  if (UNSPENT_POINTS_RE.test(labelOf(l))) return null;
-                  const q = parseLine(bare(l), 'stats');
-                  const numAttr = q.kind === 'stat' && /^-?\d+$/.test(q.value.trim());
-                  const baseMatch = baseAttrs.find((b) => labelOf(b) === labelOf(l));
-                  const baseQ = baseMatch ? parseLine(bare(baseMatch), 'stats') : null;
-                  const baseVal = baseQ?.kind === 'stat' ? Number(baseQ.value) : Number(q.kind === 'stat' ? q.value : 0);
-                  const curVal = q.kind === 'stat' ? Number(q.value) : 0;
-                  const canSpend = numAttr && !l.startsWith('!') && (unspent > 0 || curVal > baseVal);
-                  return (
-                    <div key={idx} className="pp-row">
-                      <GameIcon name={iconForLabel(q.kind === 'stat' || q.kind === 'key' ? q.label : l)} className="" />
-                      <span className="nm">{q.kind === 'stat' || q.kind === 'key' ? q.label : bare(l)}</span>
-                      {canSpend ? (
-                        <>
-                          <button
-                            type="button"
-                            className="ghost sq"
-                            disabled={curVal <= baseVal}
-                            aria-label={`Take back a point from ${q.label}`}
-                            onClick={() => pushAction({ type: 'point', name: q.label, by: -1 }, `Took back a point from ${q.label}`)}
-                          >
-                            −
-                          </button>
-                          <span className={`val${curVal > baseVal ? ' up' : ''}`}>{q.value}</span>
-                          <button
-                            type="button"
-                            className="ghost sq"
-                            disabled={unspent <= 0}
-                            aria-label={`Add a point to ${q.label}`}
-                            onClick={() => pushAction({ type: 'point', name: q.label, by: 1 }, `Added a point to ${q.label}`)}
-                          >
-                            +
-                          </button>
-                        </>
-                      ) : (
-                        <span className="val">{q.kind === 'stat' || q.kind === 'key' ? q.value : ''}</span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
-          {equipLines.length > 0 && (
-            <section className="pp-sec">
-              <h3>Equipment</h3>
-              <div className="pp-list">
-                {equipLines.map((l, idx) => {
-                  const m = /^([^:]+):\s+(.+)$/.exec(bare(l));
-                  const slot = m ? m[1]!.trim() : '';
-                  const item = itemDisplayName(m ? m[2]! : bare(l));
-                  const locked = l.startsWith('!');
-                  const ic = iconForLabel(slot || item);
-                  return (
-                    <div key={idx} className="pp-row">
-                      <GameIcon name={locked ? 'lock' : ic === 'dot' ? 'shield' : ic} className="" />
-                      <span className="nm">
-                        {item}
-                        {slot && <small>{slot}</small>}
-                      </span>
-                      {!locked && (
-                        <button type="button" className="ghost" onClick={() => pushAction({ type: 'unequip', item }, `Unequipped ${item}`)}>
-                          Unequip
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
-          {invLines.length > 0 && (
-            <section className="pp-sec">
-              <h3>Inventory</h3>
-              <div className="pp-list">
-                {invLines.map((l, idx) => {
-                  const item = itemDisplayName(l);
-                  const selling = /\(to sell\)/i.test(l);
-                  const qty = qtyOf(l);
-                  const locked = l.startsWith('!');
-                  const isPotion = /pocion|potion|elixir|tonic/.test(fold(item));
-                  const slots = equipLines
-                    .map((el) => /^([^:]+):\s+(.+)$/.exec(bare(el)))
-                    .filter((m): m is RegExpExecArray => !!m)
-                    .map((m) => ({ slot: m[1]!.trim(), current: itemDisplayName(m[2]!) }));
-                  return (
-                    <div key={idx} className="stack tight">
-                      <div className="pp-row">
-                        <GameIcon name={locked ? 'lock' : isPotion ? 'potion' : 'bag'} className="" />
-                        <span className="nm">
-                          {item}
-                          {qty !== null && qty !== 1 ? ` ×${qty}` : ''}
-                          {selling && <span className="sell-tag">to sell</span>}
+        {!hero ? (
+          <div className="cp-empty">
+            <p className="hint">No sheet yet. It will be created automatically after the next reply.</p>
+            <div className="row tight wrap">
+              <button type="button" className="ghost" disabled={busy || updatingSheets} onClick={onUpdateSheetsNow}>Create now</button>
+              <button type="button" className="ghost" onClick={() => onOpenAllSheets()}>Write it myself</button>
+            </div>
+          </div>
+        ) : editingRaw ? (
+          <div className="cp-editor">
+            <label className="field">
+              <span className="label">Edit sheet directly (out-of-band fix)</span>
+              <textarea className="mono" rows={14} value={rawDraft} onChange={(e) => setRawDraft(e.target.value)} autoFocus />
+            </label>
+            {rawDraft.length > WARN_SHEET_CHARS && (
+              <p className="hint">Long sheet: about {estimateTokens(rawDraft)} tokens in every message.</p>
+            )}
+            <div className="row tight">
+              <button type="button" onClick={saveDirectEdit}>Save</button>
+              <button type="button" className="ghost" onClick={() => setEditingRaw(false)}>Cancel</button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {tabActive('stats') && combatGauges.length > 0 && (
+              <section className="cp-sec" aria-label="Vitals">
+                <div className="cp-vitals">
+                  {combatGauges.map(({ raw, parsed }) => {
+                    const pct = pctOf(parsed.value, parsed.max);
+                    const fill = barColor(parsed.label, pct);
+                    return (
+                      <div key={raw} className="cp-vital">
+                        <div className="cp-vital-top">
+                          <span className="cp-vital-name">
+                            <GameIcon name={iconForLabel(parsed.label)} className="cp-ic" style={{ color: fill }} />
+                            <span>{parsed.label}</span>
+                          </span>
+                          <strong className="cp-vital-val">{`${parsed.value}/${parsed.max}`}</strong>
+                        </div>
+                        <span className="cp-track" aria-hidden="true">
+                          <i style={{ transform: `scaleX(${pct / 100})`, '--fill': fill } as CSSProperties} />
                         </span>
-                        {!locked && (
-                          <>
-                            <button type="button" className="ghost" onClick={() => setChoosingSlotFor(choosingSlotFor === item ? null : item)}>
-                              Equip
-                            </button>
-                            <button
-                              type="button"
-                              className="ghost"
-                              onClick={() => pushAction({ type: 'sell', item, on: !selling }, selling ? `Kept ${item}` : `Marked ${item} to sell`)}
-                            >
-                              {selling ? 'Keep' : 'Sell'}
-                            </button>
-                            <button
-                              type="button"
-                              className="ghost"
-                              aria-label={`More actions for ${item}`}
-                              onClick={() => setItemMenuFor(itemMenuFor === item ? null : item)}
-                            >
-                              ⋯
-                            </button>
-                          </>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {tabActive('stats') && conditions.length > 0 && (
+              <section className="cp-sec">
+                <div className="cp-sec-head"><h3>Conditions</h3></div>
+                <div className="cp-chips">
+                  {conditions.map((c, idx) => <span key={idx} className="cp-chip">{bare(c)}</span>)}
+                </div>
+              </section>
+            )}
+
+            {tabActive('stats') && attrs.length > 0 && (
+              <section className="cp-sec">
+                <div className="cp-sec-head">
+                  <h3>Attributes</h3>
+                  {(unspent > 0 || actions.some((a) => a.type === 'point')) && (
+                    <span className="cp-points-badge">{unspent} pt{unspent === 1 ? '' : 's'} left</span>
+                  )}
+                </div>
+                <div className="cp-attrs-grid">
+                  {attrs.map((l, idx) => {
+                    const q = parseLine(bare(l), 'stats');
+                    const isPair = q.kind === 'stat' || q.kind === 'key';
+                    const attrLabel = isPair ? q.label : bare(l);
+                    const attrValStr = isPair ? q.value.trim() : '';
+                    const numAttr = isPair && /^-?\d+$/.test(attrValStr);
+                    const baseMatch = baseAttrs.find((b) => labelOf(b) === labelOf(l));
+                    const baseQ = baseMatch ? parseLine(bare(baseMatch), 'stats') : null;
+                    const baseVal = (baseQ?.kind === 'stat' || baseQ?.kind === 'key') && /^-?\d+$/.test(baseQ.value.trim())
+                      ? Number(baseQ.value.trim())
+                      : Number(numAttr ? attrValStr : 0);
+                    const curVal = numAttr ? Number(attrValStr) : 0;
+                    const canSpend = numAttr && !l.startsWith('!') && (unspent > 0 || curVal > baseVal);
+                    const raised = curVal > baseVal;
+                    return (
+                      <div key={idx} className={`cp-attr${raised ? ' is-raised' : ''}${canSpend ? ' is-spendable' : ''}`}>
+                        <div className="cp-attr-top">
+                          <GameIcon name={iconForLabel(attrLabel)} className="cp-ic" />
+                          <span className="cp-attr-lbl" title={attrLabel}>{attrLabel}</span>
+                          {l.startsWith('!') && <GameIcon name="lock" className="cp-lock-ic" />}
+                        </div>
+                        <div className="cp-attr-bottom">
+                          {canSpend ? (
+                            <div className="cp-stepper">
+                              <button
+                                type="button"
+                                className="ghost cp-step-btn"
+                                disabled={curVal <= baseVal}
+                                aria-label={`Take back a point from ${attrLabel}`}
+                                onClick={() => pushAction({ type: 'point', name: attrLabel, by: -1 }, `Took back a point from ${attrLabel}`)}
+                              >
+                                −
+                              </button>
+                              <strong className={`cp-attr-val${raised ? ' up' : ''}`}>{attrValStr}</strong>
+                              <button
+                                type="button"
+                                className="ghost cp-step-btn"
+                                disabled={unspent <= 0}
+                                aria-label={`Add a point to ${attrLabel}`}
+                                onClick={() => pushAction({ type: 'point', name: attrLabel, by: 1 }, `Added a point to ${attrLabel}`)}
+                              >
+                                +
+                              </button>
+                            </div>
+                          ) : (
+                            <strong className="cp-attr-val">{attrValStr || '—'}</strong>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {tabActive('gear') && (moneyLines.length > 0 || resourceLines.length > 0) && (
+              <section className="cp-sec">
+                <div className="cp-sec-head">
+                  <h3>{moneyLines.length && resourceLines.length ? 'Wealth & Resources' : moneyLines.length ? 'Wealth' : 'Resources'}</h3>
+                </div>
+                {moneyLines.length > 0 && (
+                  <div className="cp-money-strip">
+                    {moneyLines.map((l, idx) => {
+                      const q = parseLine(bare(l), 'stats');
+                      const lbl = q.kind === 'stat' || q.kind === 'key' ? q.label : bare(l);
+                      const val = q.kind === 'stat' || q.kind === 'key' ? q.value : '';
+                      const col = coinAccent(lbl);
+                      return (
+                        <div key={idx} className="cp-coin" style={{ '--coin': col } as CSSProperties}>
+                          <span className="cp-coin-dot" aria-hidden="true" />
+                          <span className="cp-coin-lbl">{lbl}</span>
+                          <strong className="cp-coin-val">{val}</strong>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                {resourceLines.length > 0 && (
+                  <div className="cp-kv-list">
+                    {resourceLines.map((l, idx) => {
+                      const q = parseLine(bare(l), 'stats');
+                      const lbl = q.kind === 'stat' || q.kind === 'key' ? q.label : bare(l);
+                      const val = q.kind === 'stat' || q.kind === 'key' ? q.value : '';
+                      return (
+                        <div key={idx} className="cp-kv-row">
+                          <GameIcon name={iconForLabel(lbl)} className="cp-ic" />
+                          <span className="cp-kv-k">{lbl}</span>
+                          <strong className="cp-kv-v">{val}</strong>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {tabActive('gear') && equipLines.length > 0 && (
+              <section className="cp-sec">
+                <div className="cp-sec-head"><h3>Equipment</h3></div>
+                <div className="cp-item-list">
+                  {equipLines.map((l, idx) => {
+                    const m = /^([^:]+):\s+(.+)$/.exec(bare(l));
+                    const slot = m ? m[1]!.trim() : '';
+                    const item = itemDisplayName(m ? m[2]! : bare(l));
+                    const locked = l.startsWith('!');
+                    const ic = iconForLabel(slot || item);
+                    return (
+                      <div key={idx} className="cp-item-row">
+                        <GameIcon name={ic === 'dot' ? 'shield' : ic} className="cp-ic" />
+                        <div className="cp-item-main">
+                          {slot && <span className="cp-slot-tag">{slot}</span>}
+                          <span className="cp-item-name">{item}</span>
+                        </div>
+                        {locked ? (
+                          <GameIcon name="lock" className="cp-lock-ic" />
+                        ) : (
+                          <button type="button" className="ghost cp-action-btn" onClick={() => pushAction({ type: 'unequip', item }, `Unequipped ${item}`)}>
+                            Unequip
+                          </button>
                         )}
                       </div>
-                      {choosingSlotFor === item && (
-                        <div className="pp-slots">
-                          <span>Slot:</span>
-                          {slots.map((sl) => (
-                            <button
-                              key={sl.slot}
-                              type="button"
-                              className="ghost"
-                              title={`Replaces ${sl.current}`}
-                              onClick={() => pushAction({ type: 'equip', item, slot: sl.slot }, `Equipped ${item} in ${sl.slot}`)}
-                            >
-                              {sl.slot}
-                            </button>
-                          ))}
-                          <input
-                            placeholder="New slot…"
-                            value={newSlotName}
-                            maxLength={40}
-                            onChange={(e) => setNewSlotName(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' && newSlotName.trim()) {
-                                e.preventDefault();
-                                pushAction({ type: 'equip', item, slot: newSlotName.trim() }, `Equipped ${item} in ${newSlotName.trim()}`);
-                              }
-                            }}
-                          />
-                          {newSlotName.trim() && (
-                            <button
-                              type="button"
-                              onClick={() => pushAction({ type: 'equip', item, slot: newSlotName.trim() }, `Equipped ${item} in ${newSlotName.trim()}`)}
-                            >
-                              Use
-                            </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {tabActive('gear') && invLines.length > 0 && (
+              <section className="cp-sec">
+                <div className="cp-sec-head">
+                  <h3>Inventory</h3>
+                  <span className="cp-count-pill">{invLines.length}</span>
+                </div>
+                <div className="cp-item-list">
+                  {invLines.map((l, idx) => {
+                    const item = itemDisplayName(l);
+                    const selling = /\((?:to sell|for sale)\)/i.test(l);
+                    const qty = qtyOf(l);
+                    const locked = l.startsWith('!');
+                    const isPotion = /pocion|potion|elixir|tonic|waterskin|flask|vial/.test(fold(item));
+                    const slots = equipLines
+                      .map((el) => /^([^:]+):\s+(.+)$/.exec(bare(el)))
+                      .filter((m): m is RegExpExecArray => !!m)
+                      .map((m) => ({ slot: m[1]!.trim(), current: itemDisplayName(m[2]!) }));
+                    return (
+                      <div key={idx} className="cp-inv-block">
+                        <div className="cp-item-row">
+                          <GameIcon name={isPotion ? 'potion' : 'bag'} className="cp-ic" />
+                          <div className="cp-item-main">
+                            <span className="cp-item-name">
+                              {item}
+                              {qty !== null && qty !== 1 ? <em className="cp-qty">{` ×${qty}`}</em> : null}
+                            </span>
+                            {selling && <span className="cp-sell-pill">to sell</span>}
+                          </div>
+                          {locked ? (
+                            <GameIcon name="lock" className="cp-lock-ic" />
+                          ) : (
+                            <div className="cp-item-actions">
+                              <button
+                                type="button"
+                                className={`ghost cp-action-btn${choosingSlotFor === item ? ' is-active' : ''}`}
+                                onClick={() => { setItemMenuFor(null); setChoosingSlotFor(choosingSlotFor === item ? null : item); }}
+                              >
+                                Equip
+                              </button>
+                              <button
+                                type="button"
+                                className="ghost cp-action-btn"
+                                onClick={() => pushAction({ type: 'sell', item, on: !selling }, selling ? `Kept ${item}` : `Marked ${item} to sell`)}
+                              >
+                                {selling ? 'Keep' : 'Sell'}
+                              </button>
+                              <button
+                                type="button"
+                                className={`ghost cp-action-btn cp-more-btn${itemMenuFor === item ? ' is-active' : ''}`}
+                                aria-label={`More actions for ${item}`}
+                                onClick={() => { setChoosingSlotFor(null); setItemMenuFor(itemMenuFor === item ? null : item); }}
+                              >
+                                ⋯
+                              </button>
+                            </div>
                           )}
-                          <button type="button" className="ghost" onClick={() => pushAction({ type: 'equip', item, slot: '' }, `Equipped ${item}`)}>
-                            No slot
-                          </button>
                         </div>
-                      )}
-                      {itemMenuFor === item && (
-                        <div className="pp-slots">
-                          <button type="button" className="ghost danger" onClick={() => pushAction({ type: 'drop', item }, `Dropped ${item}`)}>
-                            Drop {item}
-                          </button>
+                        {choosingSlotFor === item && (
+                          <div className="cp-subtray">
+                            <span className="cp-subtray-lbl">Slot:</span>
+                            {slots.map((sl) => (
+                              <button
+                                key={sl.slot}
+                                type="button"
+                                className="ghost cp-mini-btn"
+                                title={`Replaces ${sl.current}`}
+                                onClick={() => pushAction({ type: 'equip', item, slot: sl.slot }, `Equipped ${item} in ${sl.slot}`)}
+                              >
+                                {sl.slot}
+                              </button>
+                            ))}
+                            <input
+                              placeholder="New slot…"
+                              value={newSlotName}
+                              maxLength={40}
+                              onChange={(e) => setNewSlotName(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && newSlotName.trim()) {
+                                  e.preventDefault();
+                                  pushAction({ type: 'equip', item, slot: newSlotName.trim() }, `Equipped ${item} in ${newSlotName.trim()}`);
+                                }
+                              }}
+                            />
+                            {newSlotName.trim() && (
+                              <button
+                                type="button"
+                                className="cp-mini-btn"
+                                onClick={() => pushAction({ type: 'equip', item, slot: newSlotName.trim() }, `Equipped ${item} in ${newSlotName.trim()}`)}
+                              >
+                                Use
+                              </button>
+                            )}
+                            <button type="button" className="ghost cp-mini-btn" onClick={() => pushAction({ type: 'equip', item, slot: '' }, `Equipped ${item}`)}>
+                              No slot
+                            </button>
+                          </div>
+                        )}
+                        {itemMenuFor === item && (
+                          <div className="cp-subtray">
+                            <button type="button" className="ghost danger cp-mini-btn" onClick={() => pushAction({ type: 'drop', item }, `Dropped ${item}`)}>
+                              Drop {item}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {tabActive('skills') && skillLines.length > 0 && (
+              <section className="cp-sec">
+                <div className="cp-sec-head">
+                  <h3>Skills</h3>
+                  <span className="cp-count-pill">{skillLines.length}</span>
+                </div>
+                <div className="cp-skill-list">
+                  {skillLines.map((l, idx) => {
+                    const locked = l.startsWith('!');
+                    const sk = splitSkill(l);
+                    return (
+                      <div key={idx} className="cp-skill">
+                        <div className="cp-skill-top">
+                          <GameIcon name="spark" className="cp-ic" />
+                          <strong className="cp-skill-name">{sk.name}</strong>
+                          {sk.tag && <span className="cp-skill-tag">{sk.tag}</span>}
+                          {locked && <GameIcon name="lock" className="cp-lock-ic" />}
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
+                        {sk.detail && <p className="cp-skill-desc">{sk.detail}</p>}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
 
-          {skillLines.length > 0 && (
-            <section className="pp-sec">
-              <h3>Skills</h3>
-              <div className="pp-list">
-                {skillLines.map((l, idx) => {
-                  const locked = l.startsWith('!');
-                  const m = /^([^:]+):\s+(.+)$/.exec(bare(l));
-                  return (
-                    <div key={idx} className="pp-row">
-                      <GameIcon name={locked ? 'lock' : 'spark'} className="" />
-                      <span className="nm">
-                        {m ? m[1] : bare(l)}
-                        {m && <small>{m[2]}</small>}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
+            {tabActive('skills') && [...customSections, ...(noteLines.length ? [{ title: 'Notes', key: 'Notes', lines: noteLines }] : [])].map((cs) => (
+              <section key={cs.key} className="cp-sec">
+                <div className="cp-sec-head"><h3>{cs.title}</h3></div>
+                <div className="cp-notes-list">
+                  {cs.lines.map((l, idx) => {
+                    const locked = l.startsWith('!');
+                    const clean = bare(l);
+                    const kv = /^([^:]{1,42}?):\s+(.+)$/u.exec(clean);
+                    return (
+                      <div key={idx} className="cp-note-row">
+                        {kv ? (
+                          <>
+                            <span className="cp-note-k">{kv[1]}</span>
+                            <span className="cp-note-v">{kv[2]}</span>
+                          </>
+                        ) : (
+                          <span className="cp-note-v">{clean}</span>
+                        )}
+                        {locked && <GameIcon name="lock" className="cp-lock-ic" />}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            ))}
+          </>
+        )}
 
-          {(moneyLines.length > 0 || resourceLines.length > 0) && (
-            <section className="pp-sec">
-              <h3>{moneyLines.length && resourceLines.length ? 'Money & Resources' : moneyLines.length ? 'Money' : 'Resources'}</h3>
-              <div className="pp-list">
-                {[...moneyLines, ...resourceLines].map((l, idx) => {
-                  const q = parseLine(bare(l), 'stats');
-                  return (
-                    <div key={idx} className="pp-row">
-                      <GameIcon name={iconForLabel(q.kind === 'stat' || q.kind === 'key' ? q.label : 'coin')} className="" />
-                      <span className="nm">{q.kind === 'stat' || q.kind === 'key' ? q.label : bare(l)}</span>
-                      <span className="val">{q.kind === 'stat' || q.kind === 'key' ? q.value : ''}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
+        {sceneOthers.length > 0 && (
+          <section className="cp-sec">
+            <div className="cp-sec-head"><h3>In this scene</h3></div>
+            <div className="cp-scene-list">
+              {sceneOthers.map((other) => {
+                const firstGauge = parseSheet(other.text)
+                  .flatMap((s) => s.lines)
+                  .map((l) => parseLine(bare(l), 'stats'))
+                  .find((p) => p.kind === 'gauge');
+                return (
+                  <button key={other.id} type="button" className="cp-scene-btn ghost" onClick={() => onOpenAllSheets(other.id)}>
+                    <span className="cp-scene-name">{other.name}</span>
+                    {firstGauge?.kind === 'gauge' && <span className="cp-scene-hp">{`${firstGauge.label} ${firstGauge.value}/${firstGauge.max}`}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+      </div>
 
-          {[...customSections, ...(noteLines.length ? [{ title: 'Notes', key: 'Notes', lines: noteLines }] : [])].map((cs) => (
-            <section key={cs.key} className="pp-sec">
-              <h3>{cs.title}</h3>
-              <div className="pp-list">
-                {cs.lines.map((l, idx) => (
-                  <div key={idx} className="pp-row">
-                    <GameIcon name={l.startsWith('!') ? 'lock' : iconForLabel(l)} className="" />
-                    <span className="nm">{bare(l)}</span>
-                  </div>
-                ))}
-              </div>
-            </section>
-          ))}
-        </>
-      )}
-
-      {sceneOthers.length > 0 && (
-        <section className="pp-sec">
-          <h3>In this scene</h3>
-          <div className="pp-list">
-            {sceneOthers.map((other) => {
-              const firstGauge = parseSheet(other.text)
-                .flatMap((s) => s.lines)
-                .map((l) => parseLine(bare(l), 'stats'))
-                .find((p) => p.kind === 'gauge');
-              return (
-                <button key={other.id} type="button" className="pp-scene-card ghost" onClick={() => onOpenAllSheets(other.id)}>
-                  <span>{other.name}</span>
-                  {firstGauge?.kind === 'gauge' && <span className="hint">{`${firstGauge.label} ${firstGauge.value}/${firstGauge.max}`}</span>}
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      <div className="pp-footer">
+      <footer className="cp-footer">
         {hero && !editingRaw && (
           <button type="button" className="ghost" onClick={() => { setRawDraft(baseText); setEditingRaw(true); }}>
-            Edit as text
+            Edit text
           </button>
         )}
         <button type="button" className="ghost" onClick={() => onOpenAllSheets()}>All sheets</button>
         <button type="button" className="ghost" disabled={busy || updatingSheets} onClick={onUpdateSheetsNow}>
           {updatingSheets ? 'Updating…' : 'Update now'}
         </button>
-      </div>
+      </footer>
 
       <span className="sr" role="status" aria-live="polite">{liveStatus}</span>
     </>
   );
 
   if (variant === 'fixed') {
-    return <aside ref={panelRef} className="protag-panel-fixed" aria-label="Protagonist">{content}</aside>;
+    return <aside ref={panelRef} className="cp-shell cp-fixed" aria-label="Protagonist">{content}</aside>;
   }
   return (
-    <div className="protag-panel-scrim" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <aside ref={panelRef} className="protag-panel-drawer" role="dialog" aria-modal="true" aria-label="Protagonist">
+    <div className="cp-scrim" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <aside ref={panelRef} className="cp-shell cp-drawer" role="dialog" aria-modal="true" aria-label="Protagonist">
         {content}
       </aside>
     </div>

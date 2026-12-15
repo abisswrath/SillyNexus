@@ -6,14 +6,17 @@ import {
   deleteChapter,
   findJoinableArcChapters,
   freezeChapters,
+  historyLimitWarning,
   joinOldestFiveChapters,
   MAX_OPEN_THREADS_SENT,
+  maxWordsFor,
   memoryEndTurn,
   nextChapterNumber,
   orderedMemoryPieces,
   packageBlocks,
   parseSummaryResponse,
   planBlocks,
+  reservedTurnsOf,
   restoreVerbatimRangeAsChapter,
   rewriteSummary,
   splitArc,
@@ -273,5 +276,35 @@ describe('Entrega 4 — Multi-level memory, 5-chapter Arcs, Open Threads & Codex
     expect(text).not.toContain('- Thread number 5\n');
     expect(text).toContain('- Thread number 6');
     expect(text).toContain('- Thread number 35');
+  });
+
+  it('supports editable verbatim reserve (reservedTurns), realistic compression budgets, and customMaxWords override', () => {
+    const base = { ...defaultMemory(), chapterTurns: 20 };
+    expect(reservedTurnsOf(base)).toBe(20);
+    expect(maxWordsFor({ ...base, compression: 'high' })).toBe(300);
+    expect(maxWordsFor({ ...base, compression: 'medium' })).toBe(700);
+    expect(maxWordsFor({ ...base, compression: 'detailed' })).toBe(1500);
+    expect(maxWordsFor({ ...base, compression: 'detailed', customMaxWords: 2200 })).toBe(2200);
+
+    const s: Story = {
+      ...createSampleStory(false),
+      turns: Array.from({ length: 45 }, (_, i) => makeTurn(i)),
+      memory: { ...base, reservedTurns: 30, customMaxWords: 1800 },
+    };
+    // With 45 turns and 30 reserved -> 15 eligible (<20 chapterTurns) -> 0 blocks ready
+    expect(planBlocks(s, 20).blocks).toEqual([]);
+    expect(planBlocks(s, 20).reserved).toBe(30);
+    // With 10 reserved -> 35 eligible -> 1 block ready (turns 0..20)
+    expect(planBlocks({ ...s, memory: { ...base, reservedTurns: 10 } }, 20).blocks).toEqual([{ from: 0, to: 20 }]);
+    expect(historyLimitWarning(40, 20, 30)).toContain('49');
+    expect(historyLimitWarning(49, 20, 30)).toBeNull();
+
+    // Persists reservedTurns and customMaxWords through save v3 round-trip
+    const round = parseSave(serializeSave([s]));
+    expect(round.ok).toBe(true);
+    if (round.ok) {
+      expect(round.stories[0]!.memory?.reservedTurns).toBe(30);
+      expect(round.stories[0]!.memory?.customMaxWords).toBe(1800);
+    }
   });
 });

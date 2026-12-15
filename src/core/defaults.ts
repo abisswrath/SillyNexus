@@ -297,6 +297,16 @@ export const CONTROL_TEMPLATE = [
   'In a romantic or intimate scene, stay in the exchange across turns. Give the other character a gesture, line or reaction the user can answer. Do not sum up the whole encounter, escalate on the user\'s behalf or cut to the aftermath just because a reply ends. Follow an implicit exit such as pulling away, changing the subject or getting up to leave; no formal end command is needed.',
 ].join('\n');
 
+export const V011_IMPERSONATE = [
+  '[Impersonate request — do NOT narrate the scene, do NOT write other characters\' reactions, and do NOT include <notes> tags or commentary.',
+  'Write 3 distinct, immediately usable next messages that the user could send for the protagonist right now, staying true to their profile, personality, voice, current situation and the story language.',
+  'Make the 3 options genuinely different in direction or tone (for example: direct/proactive, cautious/observant, and bold/unexpected), each 1–3 sentences long, including spoken dialogue in double quotes when natural.',
+  'Output ONLY 3 <option> blocks with a short 1–3 word label attribute on each, like this:',
+  '<option label="Short angle">What the protagonist says or does.</option>',
+  '<option label="Short angle">A different action or reply.</option>',
+  '<option label="Short angle">A third direction.</option>]',
+].join('\n');
+
 export const DEFAULT_PROMPTS: Prompts = {
   system: SYSTEM_PROMPT,
   narrator: STORYTELLER_PROMPT,
@@ -349,6 +359,27 @@ export const DEFAULT_PROMPTS: Prompts = {
   reminder: 'For a direct out-of-character question, answer as the writer without advancing the scene. {{previousOverrun}}For narration: {{paragraphRange}} short prose paragraphs for this passage; stop by paragraph {{paragraphMax}}. Count separate dialogue paragraphs too. Stop where an important decision for the protagonist comes up; do not squeeze later events into a longer paragraph. Use fresh wording: no line, gesture or description from earlier replies. End on a natural beat; never close by laying out the protagonist\'s options or asking what they do next.',
   characters: '## Characters\nProfiles of the story\'s characters.\n{{profiles}}',
   advance: '[Continue the story from this instant. For this turn only, you play the protagonist freely in keeping with their profile, personality, voice and how the user has been playing them: narrate their actions, reactions, thoughts and full spoken dialogue in double quotes (never summarizing their speech or actions), make ordinary choices as the scene develops, and show how the world and other characters respond. Advance the scene naturally rather than stopping after a tiny beat; pause only when a genuinely important, consequential or hard-to-undo decision comes up for the user, ending on another character or the situation so the user can step in.]',
+  impersonate: [
+    'You are a protagonist dialogue and action coach for interactive fiction. You are NOT the narrator.',
+    'Given the protagonist profile, the immediate scene context, and the last 2–3 story turns, write 3 distinct, immediately sendable next messages for the protagonist.',
+    '',
+    'Hard rules:',
+    '- Respond directly to the latest beat, question, gesture, or tension in the final turn.',
+    '- Stay strictly in character: match the protagonist\'s personality, voice, motivations, current gear/state, and only what they have actually perceived or know.',
+    '- NEVER narrate the world\'s response, NEVER write other characters\' dialogue, thoughts, or reactions, and NEVER decide uncertain outcomes (write the attempt or move, never assume a hit lands, a lock opens, or an NPC agrees).',
+    '- NEVER include system menus (`> [...]`), `<notes>` blocks, OOC commentary, or explanations.',
+    '- Make each option concrete, vivid, and ready to send (1–3 sentences): use specific physical actions and direct spoken dialogue in double quotes when natural — never vague summaries like "ask them about their plan".',
+    '- Make the 3 options genuinely different in tactic and tone (never three near-duplicates):',
+    '  1. Direct / Proactive — seize initiative, push the scene forward, or confront the issue head-on.',
+    '  2. Measured / Observant — probe, question sharply, negotiate, stall, or read the room.',
+    '  3. Bold / Unexpected — take a creative, personal, risky, or wry turn that still fits the protagonist.',
+    '- Match the story\'s exact language, perspective, tense, and style instructions.',
+    '',
+    'Output ONLY 3 `<option>` blocks with a concise 1–3 word `label` attribute on each, and nothing before or after:',
+    '<option label="Short angle">What the protagonist says or does.</option>',
+    '<option label="Short angle">A genuinely different move or reply.</option>',
+    '<option label="Short angle">A third distinct direction.</option>',
+  ].join('\n'),
   continue: '[Extend the current reply from its last line. Add to this same moment without retelling it or taking the protagonist into a new decision. The paragraph budget is for the addition only.]',
   retry: [
     '[Rewrite your reply above. This is the same scene: keep its events, their order, its dialogue and its length, and change what the direction below asks for and whatever that affects. The rule about fresh wording is for earlier replies, not for this one: reuse what already worked. Write the whole reply again from its beginning and do not mention the change.',
@@ -526,11 +557,15 @@ export const LEGACY_SUMMARY = [
 ].join('\n');
 
 export const RESERVED_TURNS = 20;
+export const RESERVED_TURNS_MIN = 5;
+export const RESERVED_TURNS_MAX = 100;
+export const CUSTOM_WORDS_MIN = 100;
+export const CUSTOM_WORDS_MAX = 6000;
 export const DEFAULT_SUMMARY_MODEL = 'z-ai/glm-5.3-uncensored';
 export const COMPRESSION_LABELS: Record<CompressionLevel, { label: string; hint: string; wordsPerTurn: number }> = {
-  high: { label: 'High compression — events only', hint: 'Events, decisions and open threads; no prose or quotes.', wordsPerTurn: 6 },
-  medium: { label: 'Balanced', hint: 'Decisions, changes and open threads in short prose.', wordsPerTurn: 15 },
-  detailed: { label: 'Detailed — keeps voices and key dialogue', hint: 'Adds character voice, key dialogue, emotional beats and sensory anchors.', wordsPerTurn: 30 },
+  high: { label: 'High compression — events only', hint: 'Key events, decisions, promises and open threads; no prose or quotes.', wordsPerTurn: 15 },
+  medium: { label: 'Balanced', hint: 'Plot beats, decisions, relationship shifts and consequences in clear prose.', wordsPerTurn: 35 },
+  detailed: { label: 'Detailed — keeps voices and key dialogue', hint: 'Preserves character voice, key verbatim dialogue, emotional beats and sensory anchors.', wordsPerTurn: 75 },
 };
 export const PROMPT_FOR_LEVEL: Record<CompressionLevel, 'summaryHigh' | 'summary' | 'summaryDetailed'> = { high: 'summaryHigh', medium: 'summary', detailed: 'summaryDetailed' };
 
@@ -621,6 +656,7 @@ export const PROMPT_LABELS: Record<keyof Prompts, { label: string; hint: string 
   reminder: { label: 'Output reminder', hint: 'Newest user message only. Optional: {{paragraphRange}}, {{paragraphMax}}, {{previousOverrun}} (a note when the last generated passage ran long).' },
   characters: { label: 'Character profiles', hint: 'System section. Variable: {{profiles}} (the current cast). Editing a profile replaces its old text on the next request.' },
   advance: { label: 'Continue request', hint: 'Starts a new turn. The narrator controls the protagonist for this turn only; your draft is not sent.' },
+  impersonate: { label: 'Impersonate request', hint: 'Asks the model for 3 editable protagonist action ideas in the Impersonate menu, without advancing the story.' },
   continue: { label: 'Extend reply request', hint: 'Sent by Extend on the latest reply. The result is appended to that reply, not saved as a new turn.' },
   retry: { label: 'Retry+ request', hint: 'Sent after the reply it rewrites, so the scene stays and only your guidance changes it. Variables: {{guidance}} and {{functions}} (a reminder to call DM functions again, only when they are on).' },
   notes: { label: 'Narrator\'s notes', hint: 'Cached system section, right after the System prompt, only when Narrator\'s notes are on in Chat settings. Asks for a short private plan after each reply.' },

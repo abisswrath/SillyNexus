@@ -134,7 +134,7 @@ for (const vp of [{ name: 'desktop', width: 1440, height: 900 }, { name: 'phone'
       await ed.locator('textarea').fill(text2);
       await ed.getByRole('button', { name: 'Save', exact: true }).click();
       await expect(ed).toHaveCount(0);
-      await page.getByRole('dialog').getByRole('button', { name: /^Close/ }).first().click();
+      await page.getByRole('button', { name: /^Return to / }).click();
       await expectSaved(page);
       await act(page, 'I open the door.');
       const edited = (await lastSystem(page))[0]!;

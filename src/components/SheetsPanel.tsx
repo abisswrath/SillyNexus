@@ -1,12 +1,11 @@
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import type { SheetSendMode, Story, TextSheet } from '../core/types.ts';
 import { newCharacter } from '../core/factory.ts';
 import { newId } from '../core/ids.ts';
-import { fold, parseLine } from '../core/lines.ts';
+import { barColor, fold, iconForLabel, parseLine, pctOf } from '../core/lines.ts';
 import {
   defaultStorySheets,
   isSheetMentioned,
-  MAX_SHEET_CHARS,
   parseSheet,
   printSheet,
   undoSheetChange,
@@ -25,29 +24,70 @@ function RenderedTextSheet({ text }: { text: string }) {
   const secs = parseSheet(text);
   if (!secs.some((s) => s.lines.length)) return <p className="hint">(empty sheet)</p>;
   return (
-    <div className="sn-mb" style={{ padding: '8px 0' }}>
-      {secs.map((sec) => (
-        <div key={sec.key} className="stack tight" style={{ marginBottom: 8 }}>
-          {!sec.implicit && (
-            <div className="sn-mhd" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              {sec.locked && <GameIcon name="lock" style={{ width: 13, height: 13 }} />}
-              <span>{sec.title}</span>
+    <div className="sp-sheet-view">
+      {secs.map((sec) => {
+        if (!sec.lines.length) return null;
+        const isGrid = sec.key === 'Attributes' || sec.key === 'Money';
+        return (
+          <section key={sec.key} className="sp-sec">
+            {!sec.implicit && (
+              <header className="sp-sec-head">
+                <h4>{sec.title}</h4>
+                {sec.locked && <GameIcon name="lock" className="sp-lock-ic" />}
+              </header>
+            )}
+            <div className={isGrid ? 'sp-grid' : 'sp-rows'}>
+              {sec.lines.map((line, i) => {
+                const locked = line.startsWith('!');
+                const clean = line.replace(/^!\s*/, '').replace(/^[-*•]\s+/, '');
+                const shape = parseLine(clean, 'stats');
+                if (shape.kind === 'gauge') {
+                  const pct = pctOf(shape.value, shape.max);
+                  const fill = barColor(shape.label, pct);
+                  return (
+                    <div key={i} className="sp-gauge-row">
+                      <div className="sp-gauge-top">
+                        <span className="sp-gauge-lbl">
+                          <GameIcon name={iconForLabel(shape.label)} className="sp-ic" style={{ color: fill }} />
+                          <span>{shape.label}</span>
+                        </span>
+                        <span className="sp-gauge-right">
+                          <strong>{`${shape.value}/${shape.max}`}</strong>
+                          {locked && <GameIcon name="lock" className="sp-lock-ic" />}
+                        </span>
+                      </div>
+                      <span className="sn-bar sp-bar" aria-hidden="true">
+                        <i style={{ transform: `scaleX(${pct / 100})`, '--fill': fill } as CSSProperties} />
+                      </span>
+                      {shape.note && <span className="sp-subnote">{shape.note}</span>}
+                    </div>
+                  );
+                }
+                if (isGrid && (shape.kind === 'stat' || shape.kind === 'key')) {
+                  return (
+                    <div key={i} className="sp-stat-cell">
+                      <span className="sp-stat-lbl">
+                        <GameIcon name={iconForLabel(shape.label)} className="sp-ic" />
+                        <span>{shape.label}</span>
+                        {locked && <GameIcon name="lock" className="sp-lock-ic" />}
+                      </span>
+                      <strong className="sp-stat-val">{shape.value}</strong>
+                    </div>
+                  );
+                }
+                return (
+                  <div key={i} className="sp-line-row">
+                    <div className="sp-line-body">
+                      <MenuRow row={shape} base="status" />
+                    </div>
+                    {locked && <GameIcon name="lock" className="sp-lock-ic" />}
+                  </div>
+                );
+              })}
             </div>
-          )}
-          {sec.lines.map((line, i) => {
-            const locked = line.startsWith('!');
-            const shape = parseLine(line.replace(/^!\s*/, ''), 'stats');
-            return (
-              <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                {locked && <GameIcon name="lock" style={{ width: 13, height: 13, color: 'var(--amber2)', flex: 'none' }} />}
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <MenuRow row={shape} base="status" />
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      ))}
+          </section>
+        );
+      })}
     </div>
   );
 }
@@ -105,7 +145,6 @@ export function SheetsPanel({
     const castMatch = story.cast.find((c) => c.id === createCastId);
     const name = (createName.trim() || castMatch?.name || '').slice(0, 120);
     if (!name) return;
-    if (createText.length > MAX_SHEET_CHARS) return;
     const isHero = castMatch?.isPlayer === true || (!list.some((s) => s.isProtagonist) && story.cast.some((c) => c.isPlayer && fold(c.name) === fold(name)));
     const next: TextSheet = {
       id: newId('sh'),
@@ -269,12 +308,11 @@ export function SheetsPanel({
           <Field label="Sheet text" hint="One fact per line. Use Section: headings and ! to lock lines.">
             <textarea className="mono" rows={10} value={createText} placeholder={'HP 80/80\nMP 40/40\nAttributes:\nStrength 12\nInventory:\nMinor potion x2'} onChange={(e) => setCreateText(e.target.value)} />
           </Field>
-          {createText.length > MAX_SHEET_CHARS && <p className="warn" role="alert">Sheet exceeds {MAX_SHEET_CHARS.toLocaleString()} characters.</p>}
-          {createText.length > WARN_SHEET_CHARS && createText.length <= MAX_SHEET_CHARS && (
+          {createText.length > WARN_SHEET_CHARS && (
             <p className="hint">Long sheet: about {estimateTokens(createText)} tokens in every message.</p>
           )}
           <div className="row tight">
-            <button type="button" disabled={!createName.trim() || createText.length > MAX_SHEET_CHARS} onClick={handleCreate}>Create sheet</button>
+            <button type="button" disabled={!createName.trim()} onClick={handleCreate}>Create sheet</button>
             <button type="button" className="ghost" onClick={() => setCreating(false)}>Cancel</button>
           </div>
         </div>
@@ -291,14 +329,12 @@ export function SheetsPanel({
               <Field label="Sheet text" hint="Prefix any line or Section: with ! so Sheet AI never modifies it.">
                 <textarea className="mono" rows={16} value={draftText} autoFocus onChange={(e) => setDraftText(e.target.value)} />
               </Field>
-              {draftText.length > MAX_SHEET_CHARS && <p className="warn" role="alert">Exceeds {MAX_SHEET_CHARS.toLocaleString()} characters and cannot be saved. Shorten it first.</p>}
-              {draftText.length > WARN_SHEET_CHARS && draftText.length <= MAX_SHEET_CHARS && (
+              {draftText.length > WARN_SHEET_CHARS && (
                 <p className="hint">Long sheet: about {estimateTokens(draftText)} tokens in every message.</p>
               )}
               <div className="row tight">
                 <button
                   type="button"
-                  disabled={draftText.length > MAX_SHEET_CHARS}
                   onClick={() => {
                     updateSheetOne(selected.id, { text: draftText }, `${selected.name}: sheet edited by hand`);
                     setEditing(false);

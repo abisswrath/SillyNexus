@@ -3,7 +3,7 @@ import { APP, signIn } from './support.ts';
 
 const SHOTS = 'test-results/visual-check';
 
-test('desktop: Master Vault + Story Studio + Custom Functions + Theater VN mode', async ({ browser }) => {
+test('desktop: Master Vault + Story Studio + Character Panel + Theater VN mode + deleting linked story clears count', async ({ browser }) => {
   test.setTimeout(180_000);
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, baseURL: APP });
   const page = await context.newPage();
@@ -19,6 +19,7 @@ test('desktop: Master Vault + Story Studio + Custom Functions + Theater VN mode'
     await setupDlg.getByLabel('Confirm password', { exact: true }).fill('master-vault-aurora-2026');
     await setupDlg.getByRole('button', { name: 'Create & unlock Master Vault' }).click();
     await expect(page.getByText('Master Vault unlocked')).toBeVisible();
+    await expect(page.getByText('0 stories linked')).toBeVisible();
     await page.screenshot({ path: `${SHOTS}/01-library-master-vault.png`, animations: 'disabled' });
 
     // 1.5 Verify ordered top-bar Settings & Changelog full pages (zero drawer outside narration!)
@@ -34,50 +35,34 @@ test('desktop: Master Vault + Story Studio + Custom Functions + Theater VN mode'
     await expect(page.getByText('AI Story Architect Agent inside Create Storyline')).toBeVisible();
     await page.getByRole('button', { name: 'Library', exact: true }).click();
 
-    // 2. Open Create Storyline via Story Studio button (full page, no drawer!), load a blueprint with RPG + Affinity pack, create in 1 click
+    // 2. Open Create Storyline via Story Studio button (full page, no drawer!), load a blueprint with Character Sheets, create in 1 click
     await page.getByRole('button', { name: 'Story Studio' }).click();
     await expect(page.getByTestId('storyline-creator')).toBeVisible();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await page.getByRole('button', { name: 'Templates / 1-Shot', exact: true }).click();
     await page.getByRole('button', { name: /Chronicles of the Rift/ }).click();
     await page.getByRole('tab', { name: 'Advanced', exact: true }).click();
-    await page.getByLabel('Starter mechanics pack').selectOption('rpg_affinity');
+    await page.getByRole('switch', { name: /Character sheets/ }).check();
     await page.getByRole('tab', { name: 'Save', exact: true }).click();
     await page.getByRole('button', { name: /Save & Play Storyline/ }).first().click();
 
-    // 3. Story opens directly with selectable openings + Protagonist HUD visible
+    // 3. Story opens directly with selectable openings + fixed Character Panel on wide desktop
     await expect(page.getByRole('heading', { name: 'Chronicles of the Rift' }).first()).toBeVisible({ timeout: 20_000 });
     await page.getByRole('button', { name: /Rain at the Lower Docks/ }).click();
     await expect(page.locator('.turn .prose').first()).toContainText('Astral Harbor');
-    await expect(page.locator('.protag-hud')).toBeVisible();
+    await expect(page.locator('.cp-fixed')).toBeVisible();
 
-    // 4. Switch to Theater VN mode via header toggle & inspect visually
-    await page.getByRole('button', { name: 'Reader', exact: true }).click();
+    // 4. Switch to Theater VN mode via header toggle — overlay scrim must stay closed, HUD appears cleanly
+    await page.locator('.layout-toggle').click();
     await expect(page.locator('.app.reader')).toHaveAttribute('data-layout', 'theater');
+    await expect(page.locator('.cp-scrim')).toHaveCount(0);
+    await expect(page.locator('.protag-hud')).toBeVisible();
     await page.screenshot({ path: `${SHOTS}/04-theater-vn-mode.png`, animations: 'disabled' });
+    await page.locator('.layout-toggle').click();
 
-    // 5. Open Custom Functions tab directly from the HUD, run a 0-token sandbox test and apply it
-    await page.locator('.protag-hud').getByRole('button', { name: /Functions/ }).click();
-    const sheetsDlg = page.getByRole('dialog', { name: 'Sheets', exact: true });
-    await expect(sheetsDlg.getByText('update_relationship', { exact: true })).toBeVisible();
-    await sheetsDlg.locator('details.cf-card summary').filter({ hasText: 'update_relationship' }).click();
-    await sheetsDlg.getByRole('button', { name: 'Test function (0 tokens)' }).click();
-    await sheetsDlg.getByLabel(/character \(string/).fill('Lyra Vance');
-    await sheetsDlg.getByLabel(/delta \(integer/).fill('35');
-    await sheetsDlg.getByLabel(/mood \(string/).fill('Intrigued');
-    await sheetsDlg.getByRole('button', { name: 'Run & apply' }).click();
-    await expect(sheetsDlg.getByRole('status')).toContainText('[Applied to story]');
-    await page.screenshot({ path: `${SHOTS}/05-custom-functions-creator.png`, animations: 'disabled' });
-
-    // Switch to Tables & Notes tab and verify the updated Relationships row
-    await sheetsDlg.getByRole('tab', { name: /Tables & Notes/ }).click();
-    await sheetsDlg.locator('details.cf-card summary').filter({ hasText: 'Relationships' }).click();
-    await expect(sheetsDlg.locator('.cf-table')).toContainText('Lyra Vance');
-    await page.screenshot({ path: `${SHOTS}/06-custom-tables.png`, animations: 'disabled' });
-    await page.getByRole('button', { name: /^Close/ }).first().click();
-
-    // 6. Lock entire Master Vault, reload page, unlock Master Vault once, and re-open story in 1 click without story password
-    await page.getByRole('button', { name: 'Open stories' }).click();
+    // 5. Return to Home Library (encrypted story stays unlocked in memory, linked count = 1), lock, reload, unlock once, and reopen in 1 click
+    await page.getByRole('button', { name: 'Open stories', exact: true }).click();
+    await expect(page.getByText('1 story linked')).toBeVisible();
     await page.getByRole('button', { name: /Lock vault/ }).click();
     await expect(page.getByText('Master Vault locked')).toBeVisible();
     await page.reload();
@@ -88,12 +73,13 @@ test('desktop: Master Vault + Story Studio + Custom Functions + Theater VN mode'
     await unlockDlg.getByLabel('Password', { exact: true }).fill('master-vault-aurora-2026');
     await unlockDlg.getByRole('button', { name: 'Unlock', exact: true }).click();
     await expect(page.getByText('Master Vault unlocked')).toBeVisible();
+    await expect(page.getByText('1 story linked')).toBeVisible();
 
     await page.locator('[data-testid="story-list"] li').filter({ hasText: 'Chronicles of the Rift' }).getByRole('button', { name: 'Open', exact: true }).click();
     await expect(page.locator('.turn .prose').first()).toContainText('Astral Harbor');
 
-    // 7. Lock vault again, then click Unlock directly on the story card using the Master Vault password (1-step unlock + open)
-    await page.getByRole('button', { name: 'Open stories' }).click();
+    // 6. Lock vault again, then click Unlock directly on the story card using the Master Vault password (1-step unlock + open)
+    await page.getByRole('button', { name: 'Open stories', exact: true }).click();
     await page.getByRole('button', { name: /Lock vault/ }).click();
     await expect(page.getByText('Master Vault locked')).toBeVisible();
     await page.locator('[data-testid="story-list"] li').filter({ hasText: 'Chronicles of the Rift' }).getByRole('button', { name: 'Unlock', exact: true }).click();
@@ -101,6 +87,24 @@ test('desktop: Master Vault + Story Studio + Custom Functions + Theater VN mode'
     await directDlg.getByLabel('Password', { exact: true }).fill('master-vault-aurora-2026');
     await directDlg.getByRole('button', { name: 'Unlock', exact: true }).click();
     await expect(page.locator('.turn .prose').first()).toContainText('Astral Harbor');
+
+    // 7. Lock story, delete the linked story while Master Vault is unlocked -> linked count drops to 0 immediately & stays 0 after reload (no ghosts!)
+    await page.getByRole('button', { name: 'Lock story', exact: true }).click();
+    await expect(page.getByText('1 story linked')).toBeVisible();
+    const card = page.locator('[data-testid="story-list"] li').filter({ hasText: 'Chronicles of the Rift' });
+    await card.locator('details.library-more summary').click();
+    await card.getByRole('button', { name: 'Delete…', exact: true }).click();
+    const delDlg = page.getByRole('dialog', { name: /Delete “Chronicles of the Rift”/ });
+    await delDlg.getByRole('button', { name: 'Delete story', exact: true }).click();
+    await expect(delDlg).toHaveCount(0);
+    await expect(page.getByText('0 stories linked')).toBeVisible();
+
+    await page.reload();
+    await page.getByRole('button', { name: 'Unlock Master Vault' }).click();
+    const reUnlock = page.getByRole('dialog', { name: /Unlock “Master Vault”/ });
+    await reUnlock.getByLabel('Password', { exact: true }).fill('master-vault-aurora-2026');
+    await reUnlock.getByRole('button', { name: 'Unlock', exact: true }).click();
+    await expect(page.getByText('0 stories linked')).toBeVisible();
     expect(errors).toEqual([]);
   } finally {
     await context.close();

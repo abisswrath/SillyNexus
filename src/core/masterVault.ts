@@ -134,6 +134,10 @@ export interface MasterVaultController {
   putStorySecret(storyId: string, secret: string, kind?: SecretKind): Promise<void>;
   /** Removes one story's secret from the unlocked Master Vault (e.g. when deleting the story). */
   removeStorySecret(storyId: string): Promise<void>;
+  /** Removes ghost story secrets whose story IDs no longer exist in the synced library. Returns how many were pruned. */
+  pruneStorySecrets(validIds: ReadonlySet<string>): Promise<number>;
+  /** Returns all story IDs currently linked inside the unlocked Master Vault keyring. */
+  getLinkedStoryIds(): string[];
   /** Returns the decrypted secret for a story if the Master Vault is unlocked and holds it. */
   getStorySecret(storyId: string): MasterStoryEntry | null;
   hasStorySecret(storyId: string): boolean;
@@ -462,6 +466,27 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
         delete ring.stories[storyId];
         return true;
       });
+    },
+
+    async pruneStorySecrets(validIds) {
+      if (!sessionKey || !sessionRing) return 0;
+      const ghosts = Object.keys(sessionRing.stories).filter((id) => !validIds.has(id));
+      if (!ghosts.length) return 0;
+      let removed = 0;
+      await persistRing((ring) => {
+        for (const id of Object.keys(ring.stories)) {
+          if (!validIds.has(id)) {
+            delete ring.stories[id];
+            removed++;
+          }
+        }
+        return removed > 0;
+      });
+      return removed;
+    },
+
+    getLinkedStoryIds() {
+      return sessionKey && sessionRing ? Object.keys(sessionRing.stories) : [];
     },
 
     getStorySecret(storyId) {

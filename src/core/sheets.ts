@@ -24,7 +24,6 @@ export const SHEET_SECTIONS = [
   'Vitals', 'Attributes', 'Skills', 'Conditions', 'Equipment', 'Inventory', 'Money', 'Resources', 'Notes',
 ] as const;
 
-export const MAX_SHEET_CHARS = 8000;
 export const WARN_SHEET_CHARS = 1500;
 export const MAX_UPDATE_LINE_CHARS = 300;
 export const MAX_HISTORY_ENTRIES = 200;

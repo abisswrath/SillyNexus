@@ -192,4 +192,22 @@ describe('Table 5.2 — Menu headers, aliases, tones, custom templates & streami
     const customNotes = { ...createSampleStory(false), prompts: { ...DEFAULT_PROMPTS, notes: 'My custom notes prompt' } };
     expect(hydrateStory(customNotes)?.prompts.notes).toBe('My custom notes prompt');
   });
+
+  it('splits consecutive [template] menus separated by blank lines while keeping untagged legacy panels merged', () => {
+    const multi = [
+      '> [notice] Origin Configuration',
+      '> Choose your origin.',
+      '',
+      '> [quest] First Night',
+      '> - [ ] Reach Carne Village',
+      '',
+      '> [attack] Quick Slash',
+      '> You -> Goblin',
+      '> Damage: 18 slash',
+    ].join('\n');
+    expect(parseNarration(multi).filter((b) => b.kind === 'panel')).toHaveLength(3);
+
+    const legacy = '> **Status**\n> **HP:** 10/10\n\n> **MP:** 5/5';
+    expect(parseNarration(legacy).filter((b) => b.kind === 'panel')).toHaveLength(1);
+  });
 });

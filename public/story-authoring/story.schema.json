@@ -116,7 +116,9 @@
           "properties": {
             "auto": { "type": "boolean" },
             "chapterTurns": { "type": "integer", "minimum": 5, "maximum": 100 },
+            "reservedTurns": { "type": "integer", "minimum": 5, "maximum": 100 },
             "compression": { "enum": ["high", "medium", "detailed"] },
+            "customMaxWords": { "type": "integer", "minimum": 100, "maximum": 6000 },
             "suggestCodex": { "type": "boolean" }
           }
         },
@@ -245,6 +247,10 @@
           "type": "string",
           "maxLength": 20000
         },
+        "impersonate": {
+          "type": "string",
+          "maxLength": 20000
+        },
         "continue": {
           "type": "string",
           "maxLength": 20000
@@ -354,8 +360,7 @@
           "maxLength": 4000
         },
         "sheet": {
-          "type": "string",
-          "maxLength": 8000
+          "type": "string"
         },
         "present": {
           "type": "boolean"

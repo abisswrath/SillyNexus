@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { filterModels, parseModelList, sortModels } from '../src/core/models.ts';
+import { collapseOlderModelVersions, filterModels, parseModelList, sortModels } from '../src/core/models.ts';
 import type { ModelDescriptor } from '../src/core/models.ts';
 import {
   BRAND_COLOR_SOURCES, BRAND_ICON_FILES, EMPTY_FILTERS, activeFilterCount, applyLocalFilters, buildFacets, creatorOf, initialsOf, parseFavorites, parsePrice,
@@ -145,5 +145,50 @@ describe('SN-007M browser filters', () => {
     expect(parseFavorites('["a",1,"",{"x":1},"b"]')).toEqual(['a', 'b']);
     expect(toggleInList(['a'], 'b')).toEqual(['a', 'b']);
     expect(toggleInList(['a', 'b'], 'a')).toEqual(['b']);
+  });
+
+  it('hides older subversion/snapshot bloat by default while keeping latest, distinct tiers, selected and favorites', () => {
+    const mk = (id: string, ownedBy = id.split('/')[0] ?? null): ModelDescriptor => ({ ...cl, id, name: id, ownedBy });
+    const catalog = [
+      mk('deepseek/deepseek-v4.1-flash-0115'),
+      mk('deepseek/deepseek-v4.1-flash-2026-03-01'),
+      mk('deepseek/deepseek-v4.1-flash-preview'),
+      mk('deepseek/deepseek-v4.1-flash'),
+      mk('deepseek/deepseek-v4.1-flash-latest'),
+      mk('deepseek/deepseek-v4.1-flash:free'),
+      mk('deepseek/deepseek-v4.1-pro-0115'),
+      mk('deepseek/deepseek-v4.1-pro-exp'),
+      mk('deepseek/deepseek-v4.1-pro'),
+      mk('deepseek/deepseek-v4.1-pro-latest'),
+      mk('deepseek/deepseek-chat-v3-0324'),
+      mk('deepseek/deepseek-v3'),
+      mk('deepseek/deepseek-v3.1'),
+      mk('deepseek/deepseek-v3.1-terminus'),
+      mk('deepseek/deepseek-v3.2-exp'),
+      mk('deepseek/deepseek-v3.2'),
+      mk('deepseek/deepseek-r1-0528'),
+      mk('deepseek/deepseek-r1'),
+      mk('deepseek/deepseek-r1-distill-qwen-32b'),
+      mk('openai/gpt-4o-2024-05-13'),
+      mk('openai/gpt-4o-2024-11-20'),
+      mk('openai/gpt-4o'),
+    ];
+    const res = collapseOlderModelVersions(catalog, new Set(['deepseek/deepseek-v3.1']));
+    const ids = res.visible.map((m) => m.id);
+    // Latest wins for 4.1 flash & pro; :free stays separate; v3.2 wins for v3; r1 & distill stay distinct; selected v3.1 kept.
+    expect(ids).toEqual([
+      'deepseek/deepseek-v4.1-flash-latest',
+      'deepseek/deepseek-v4.1-flash:free',
+      'deepseek/deepseek-v4.1-pro-latest',
+      'deepseek/deepseek-v3.1',
+      'deepseek/deepseek-v3.2',
+      'deepseek/deepseek-r1',
+      'deepseek/deepseek-r1-distill-qwen-32b',
+      'openai/gpt-4o',
+    ]);
+    expect(res.hiddenCount).toBe(catalog.length - ids.length);
+    expect(res.hiddenIds.has('deepseek/deepseek-v4.1-flash-0115')).toBe(true);
+    expect(res.hiddenIds.has('deepseek/deepseek-v4.1-pro')).toBe(true);
+    expect(res.hiddenIds.has('deepseek/deepseek-chat-v3-0324')).toBe(true);
   });
 });

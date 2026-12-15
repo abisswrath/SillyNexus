@@ -7,12 +7,12 @@ type Update = (f: (s: Story) => Story) => void;
 const ORDER: Array<keyof Prompts> = [
   'system', 'notes', 'narrator', 'avoid', 'control', 'menus', 'reminder', 'notesTurn',
   'context', 'characters', 'codex', 'sheets', 'sheetsTurn', 'panelNarrated', 'panelSettled',
-  'sheetUpdate', 'sheetUpdateTurn', 'memory', 'turn', 'state', 'opening', 'advance', 'continue', 'retry',
+  'sheetUpdate', 'sheetUpdateTurn', 'memory', 'turn', 'state', 'opening', 'advance', 'impersonate', 'continue', 'retry',
   'summary', 'summaryHigh', 'summaryDetailed', 'summaryExtras', 'summaryArc', 'summaryGuidance',
 ];
 const ROWS: Partial<Record<keyof Prompts, number>> = {
   system: 12, narrator: 10, avoid: 8, notes: 8, menus: 10, sheets: 7, sheetUpdate: 14, sheetUpdateTurn: 10,
-  retry: 5, context: 6, state: 4, summary: 5, summaryHigh: 5, summaryDetailed: 5, summaryExtras: 8, summaryArc: 6,
+  impersonate: 6, retry: 5, context: 6, state: 4, summary: 5, summaryHigh: 5, summaryDetailed: 5, summaryExtras: 8, summaryArc: 6,
 };
 
 export function PromptsPanel({ story, update }: { story: Story; update: Update }) {

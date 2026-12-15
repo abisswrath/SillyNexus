@@ -64,11 +64,11 @@ The outer object requires `format`, `version` and `story`; its optional `$schema
 | `openings` | 1..20 starting scenarios to choose from. Each has a `title` (1..80), a `narration` (1..100000), and optionally `scene` and `present` (section 9). |
 | `prompts` | Only the package-editable templates in section 6; each is a string ≤20000. Do not put runtime mechanics templates here. |
 | `scene` | `time`: `dusk`/`night`/`dawn`/`storm`; `scenery`: `harbor`/`woods`/`rooftops`/`hall`. Unknown sky words (≤40) warn and fall back. `background` (≤80) and `foreground` (≤120) must resolve to labels in their own galleries (labels themselves ≤80), not paths or cast names; omit for no selected image. This is visual setup, not narration context: put plot-relevant details in the prose. |
-| `cast` | ≤40 characters (sections 7 and 8). Each cast entry may include an optional plain-text `sheet` (≤8000 chars) for free-text character sheets. |
+| `cast` | ≤40 characters (sections 7 and 8). Each cast entry may include an optional plain-text `sheet` (no length limit) for free-text character sheets. |
 | `turns` | 1..2000 history items `{kind?: "opening"\|"action", input?: ≤20000, narration: 1..100000}`; omit rather than sending `[]`. No runtime `continue` kind in a package (section 9). |
 | `codex` | ≤500 `{slug ≤60, title ≤200, description ≤300, content ≤20000, category, writable, origin author/ai, pinned, revealed, keywords ≤20×60}`; categories: lore, character, location, faction, item, event, rule, record, quest, creature, ability (section 8) |
 | `play` | model ≤200, temperature ≤10 chars, maxTokens ≤10 chars, perspective first/second/third, tense present/past, language ≤60 chars, protagonistControl directed/own/free/player, responseLength auto/short/medium/long or a number/range such as `4` or `3-6`, streaming, `notes`, `menus` (`enabled`, `custom` entries with `name`, `look`, `tone`, `hint`), `sheets` (`enabled`, `updates`, `every`, `others`, `narrate`), `media` `{enabled, model ≤200, prompt ≤20000, turnTemplate ≤10000}` (section 11) |
-| `memory` | Optional chapter summary preferences: `auto` (automatic background chapters, default true on new imports), `chapterTurns` (5..100), `compression` (`high` / `medium` / `detailed`), `suggestCodex` (propose up to 3 unpinned codex entries per chapter). |
+| `memory` | Optional chapter summary preferences: `auto` (automatic background chapters, default true on new imports), `chapterTurns` (5..100), `reservedTurns` (5..100 newest turns kept word-for-word, default 20), `compression` (`high` / `medium` / `detailed`), `customMaxWords` (optional 100..6000 chapter word budget override), `suggestCodex` (propose up to 3 unpinned codex entries per chapter). |
 | `cover`, `coverPrompt` | Optional story cover file path (1..240); optional art prompt (≤2000) documents how it was made but is not saved. |
 | `backgrounds` | ≤200 `{label ≤80, image path, prompt? ≤2000}` (section 10) |
 | `foregrounds` | ≤200 `{label ≤80, image path, character? ≤120, prompt? ≤2000}` (section 10) |
@@ -133,6 +133,7 @@ Omit `prompts`, or individual keys, to keep the app defaults. An authored overri
 | `summaryArc` | Folds 5 loose chapters into one Part summary (turns `{{fromTurn}}`–`{{toTurn}}`). | `{{fromTurn}}`, `{{toTurn}}`, `{{maxWords}}`, `{{chapters}}` |
 | `summaryGuidance` | Appended when the user rewrites a chapter or Part with direction. | `{{guidance}}` |
 | `advance` | Composer **Continue**: a separate turn in which the narrator plays the protagonist. This instruction, not the editor draft, stays with the turn in history and Retry. | — |
+| `impersonate` | Composer **Impersonate**: dedicated protagonist-coach system instructions asking for 3 editable suggestions using only the protagonist/scene context and the last 3 turns, without adding a turn. | — |
 | `continue` | Inline **Extend**: append to the current reply without starting another turn. Existing packages keep their extension instruction. | — |
 | `retry` | **Retry+**: sent right after the reply it rewrites, so the scene stays and only the user's guidance changes it. | `{{guidance}}` |
 | `notes` | System, when Narrator's notes are on: asks for a short private plan (`<notes>…</notes>` including a `Now:` line). | — |

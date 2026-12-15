@@ -9,7 +9,8 @@ import { selectSwipe } from '../src/core/actions.ts';
 import { policyPreset } from '../src/core/appPolicy.ts';
 import { MAX_CAST, newCharacter } from '../src/core/factory.ts';
 import { openingTurn } from '../src/core/openings.ts';
-import { applyProtagonist, protagonistPreset, type ProtagonistProfile } from '../src/core/protagonist.ts';
+import { applyProtagonist, buildReconciledProtagonist, protagonistPreset, type ProtagonistProfile } from '../src/core/protagonist.ts';
+import { defaultStorySheets } from '../src/core/sheets.ts';
 import { buildSystem, profilesOf } from '../src/core/prompts.ts';
 import { hydrateStory } from '../src/core/storage.ts';
 import { createSampleStory } from './fixtures.ts';
@@ -61,6 +62,67 @@ describe('saved protagonist application', () => {
       expect(() => applyProtagonist(s, { ...profile, ...invalid })).toThrow();
     }
     expect(s).toEqual(before); expect(full.cast).toHaveLength(MAX_CAST);
+  });
+
+  it('reconciles a conflicting story protagonist with the saved profile, archiving original story details in notes for this story only', () => {
+    const seed = createSampleStory(false);
+    const storyHero = seed.cast[0]!;
+    storyHero.name = 'Alex';
+    storyHero.role = 'Uncounted Anomaly';
+    storyHero.appearance = 'Dark traveller cloak.';
+    storyHero.personality = 'Wary and tactical.';
+    storyHero.notes = 'Arrived near Carne Village at midnight.';
+    const st = defaultStorySheets(true);
+    st.list = [{
+      id: 'sh_story_hero', name: 'Alex', aliases: ['You'], castId: storyHero.id, isProtagonist: true,
+      text: 'Vitals:\nHP: 50/50\n\nInventory:\n- Waterskin', status: 'active', send: 'auto', aiUpdates: true, origin: 'imported', updatedAt: 1,
+    }];
+    seed.sheets = st;
+
+    const savedSnapshot = structuredClone(profile);
+    const reconciled = applyProtagonist(seed, profile, { mode: 'reconcile' });
+    const hero = reconciled.cast.find(c => c.isPlayer)!;
+    // Saved identity/traits win while story-specific role stays and replaced story fields are archived in notes.
+    expect(hero.name).toBe('Juniper Vale');
+    expect(hero.role).toBe('Uncounted Anomaly');
+    expect(hero.appearance).toBe(profile.appearance);
+    expect(hero.personality).toBe(profile.personality);
+    expect(hero.notes).toContain(profile.notes);
+    expect(hero.notes).toContain('Arrived near Carne Village at midnight.');
+    expect(hero.notes).toContain('[Story original protagonist]');
+    expect(hero.notes).toContain('Original name: Alex');
+    expect(hero.notes).toContain('Original appearance: Dark traveller cloak.');
+    expect(hero.notes).toContain('Original personality: Wary and tactical.');
+    // Story sheet is preserved under the new name with the old name kept as an alias.
+    const sh = reconciled.sheets!.list[0]!;
+    expect(sh.name).toBe('Juniper Vale');
+    expect(sh.aliases).toContain('Alex');
+    expect(sh.text).toContain('Waterskin');
+    // Saved preset object and source story remain untouched.
+    expect(profile).toEqual(savedSnapshot);
+    expect(seed.cast[0]!.name).toBe('Alex');
+  });
+
+  it('resolves multi-isPlayer imports via targetCastId and supports per-story custom overrides without truncating large sheets', () => {
+    const seed = createSampleStory(false);
+    seed.cast = seed.cast.map(c => ({ ...c, isPlayer: true }));
+    const bigSheet = `Vitals:\nHP: 100/100\n\nInventory:\n${Array.from({ length: 450 }, (_, i) => `- Relic item #${i + 1} with extended lore description`).join('\n')}`;
+    expect(bigSheet.length).toBeGreaterThan(20_000);
+    const withBigSheet: ProtagonistProfile = { ...profile, sheet: bigSheet };
+    const built = buildReconciledProtagonist(seed.cast[0]!, withBigSheet, {
+      fields: { name: 'saved', role: 'merge', appearance: 'saved', personality: 'story', notes: 'merge' },
+      archiveOriginalInNotes: true,
+    });
+    const out = applyProtagonist(seed, withBigSheet, {
+      mode: 'reconcile',
+      targetCastId: seed.cast[0]!.id,
+      override: { ...built, notes: `${built.notes}\nStory-only tweak.` },
+      sheetSource: 'saved',
+    });
+    expect(out.cast.filter(c => c.isPlayer)).toHaveLength(1);
+    expect(out.cast[0]!.notes).toContain('Story-only tweak.');
+    expect(out.sheets?.list[0]?.text).toBe(bigSheet);
+    expect(out.sheets?.list[0]?.text.length).toBe(bigSheet.length);
   });
 });
 

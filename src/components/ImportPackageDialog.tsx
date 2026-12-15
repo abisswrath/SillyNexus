@@ -6,7 +6,18 @@ import type { PackageProgress, PackageResult } from '../core/storyPackage.ts';
 import type { ImportedVaults, ImportInput, ImportOptions, VaultResult } from '../core/vaultTypes.ts';
 import { noPolicy, policyChoiceReady, PolicyOption, type PolicyChoice } from './AppPolicyPanel.tsx';
 import { ProtagonistOption, noProtagonist, type ProtagonistChoice } from './ProtagonistPanel.tsx';
-import { applyProtagonist, protagonistPreset } from '../core/protagonist.ts';
+import {
+  applyProtagonist,
+  buildReconciledProtagonist,
+  defaultReconcileFields,
+  PROTAGONIST_FIELDS,
+  PROTAGONIST_LIMITS,
+  protagonistPreset,
+  type ProtagonistFieldKey,
+  type ProtagonistFieldSource,
+  type ProtagonistMergeMode,
+  type ProtagonistProfile,
+} from '../core/protagonist.ts';
 import { generateStorySecret, masterVault } from '../core/masterVault.ts';
 import { characterLibrary } from '../core/characterLibrary.ts';
 import { fromBase64 } from '../core/media.ts';
@@ -66,9 +77,96 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
   const [secret, setSecret] = useState({ ...emptySecret });
   const [policy, setPolicy] = useState<PolicyChoice>(noPolicy);
   const [protagonist, setProtagonist] = useState<ProtagonistChoice>(noProtagonist);
+  const [protagMode, setProtagMode] = useState<ProtagonistMergeMode>('reconcile');
+  const [archiveInNotes, setArchiveInNotes] = useState(true);
+  const [keepOldAlias, setKeepOldAlias] = useState(true);
+  const [sheetSource, setSheetSource] = useState<'story' | 'saved'>('story');
+  const [targetCastIds, setTargetCastIds] = useState<Record<number, string>>({});
+  const [unlockedSaved, setUnlockedSaved] = useState<{ password: string; profile: ProtagonistProfile } | null>(null);
+  const [unlockingSaved, setUnlockingSaved] = useState(false);
+  const [fieldSources, setFieldSources] = useState<Record<number, Record<ProtagonistFieldKey, ProtagonistFieldSource>>>({});
+  const [customOverrides, setCustomOverrides] = useState<Record<number, ProtagonistProfile>>({});
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const id = useId();
+
+  useEffect(() => {
+    if (!protagonist.on || (unlockedSaved && unlockedSaved.password !== protagonist.password)) {
+      setUnlockedSaved(null);
+      setFieldSources({});
+      setCustomOverrides({});
+    }
+  }, [protagonist.on, protagonist.password, unlockedSaved]);
+
+  const conflictStories = result?.ok
+    ? result.stories
+        .map((story, idx) => ({
+          idx,
+          story,
+          players: story.cast.filter((c) => c.isPlayer),
+        }))
+        .filter((x) => x.players.length > 0)
+    : [];
+  const hasProtagonistConflict = !lab && conflictStories.length > 0;
+
+  const targetPlayerFor = (idx: number, story: Story) => {
+    const players = story.cast.filter((c) => c.isPlayer);
+    const chosenId = targetCastIds[idx];
+    return players.find((c) => c.id === chosenId) ?? players[0];
+  };
+
+  const recomputeOverride = (
+    idx: number,
+    story: Story,
+    saved: ProtagonistProfile,
+    nextFields: Record<ProtagonistFieldKey, ProtagonistFieldSource>,
+    archive: boolean,
+    targetId?: string,
+  ): ProtagonistProfile => {
+    const players = story.cast.filter((c) => c.isPlayer);
+    const player = players.find((c) => c.id === (targetId ?? targetCastIds[idx])) ?? players[0];
+    return player
+      ? buildReconciledProtagonist(player, saved, { fields: nextFields, archiveOriginalInNotes: archive })
+      : saved;
+  };
+
+  const unlockForReconcile = async () => {
+    if (!result?.ok || !protagonist.password) return;
+    setUnlockingSaved(true);
+    setError(null);
+    try {
+      const profile = await protagonistPreset.read(protagonist.password);
+      const nextSources: Record<number, Record<ProtagonistFieldKey, ProtagonistFieldSource>> = {};
+      const nextOverrides: Record<number, ProtagonistProfile> = {};
+      for (const { idx, story } of conflictStories) {
+        const player = targetPlayerFor(idx, story);
+        if (!player) continue;
+        const defs = defaultReconcileFields(player, profile);
+        nextSources[idx] = defs;
+        nextOverrides[idx] = buildReconciledProtagonist(player, profile, { fields: defs, archiveOriginalInNotes: archiveInNotes });
+      }
+      setFieldSources(nextSources);
+      setCustomOverrides(nextOverrides);
+      setUnlockedSaved({ password: protagonist.password, profile });
+    } catch (x) {
+      setError(x instanceof Error ? x.message : 'The saved protagonist could not be read.');
+    } finally {
+      setUnlockingSaved(false);
+    }
+  };
+
+  const updateArchiveFlag = (nextArchive: boolean) => {
+    setArchiveInNotes(nextArchive);
+    if (!unlockedSaved || !result?.ok) return;
+    const nextOverrides: Record<number, ProtagonistProfile> = {};
+    for (const { idx, story } of conflictStories) {
+      const player = targetPlayerFor(idx, story);
+      if (!player) continue;
+      const src = fieldSources[idx] ?? defaultReconcileFields(player, unlockedSaved.profile);
+      nextOverrides[idx] = recomputeOverride(idx, story, unlockedSaved.profile, src, nextArchive);
+    }
+    setCustomOverrides(nextOverrides);
+  };
 
   useEffect(() => {
     if (lab) return;
@@ -119,8 +217,27 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
     }
     if (protagonist.on && !lab) {
       try {
-        const profile = await protagonistPreset.read(protagonist.password);
-        stories = stories.map(s => applyProtagonist(s, profile));
+        const profile = unlockedSaved && unlockedSaved.password === protagonist.password
+          ? unlockedSaved.profile
+          : await protagonistPreset.read(protagonist.password);
+        stories = stories.map((s, idx) => {
+          const players = s.cast.filter((c) => c.isPlayer);
+          const selectedTargetId = players.length > 1
+            ? (targetCastIds[idx] ?? players[0]?.id)
+            : targetCastIds[idx];
+          if (protagMode === 'reconcile' && players.length > 0) {
+            return applyProtagonist(s, profile, {
+              mode: 'reconcile',
+              fields: fieldSources[idx],
+              archiveOriginalInNotes: archiveInNotes,
+              keepOldNameAsAlias: keepOldAlias,
+              sheetSource,
+              ...(customOverrides[idx] ? { override: customOverrides[idx] } : {}),
+              ...(selectedTargetId ? { targetCastId: selectedTargetId } : {}),
+            });
+          }
+          return applyProtagonist(s, profile, selectedTargetId ? { mode: 'replace', targetCastId: selectedTargetId } : undefined);
+        });
       } catch (x) {
         setBusy(false);
         setStage('form');
@@ -176,6 +293,7 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
     }
     setBusy(false);
     setProtagonist(noProtagonist); setPolicy(noPolicy); setSecret({ ...emptySecret });
+    setUnlockedSaved(null); setFieldSources({}); setCustomOverrides({}); setTargetCastIds({});
     // If registering the auto-generated story key inside Master Vault failed, expose it in recoveryKey so the story is never orphaned!
     const finalOutcomes: ImportedVaults = keyringFailed
       ? { ...r.value, recoveryKey: password }
@@ -189,8 +307,15 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
   const details = result && !result.ok ? result.errors.filter((e) => e !== result.reason) : [];
   const links = result ? (result.ok ? result.links : result.links ?? []) : [];
   const locked = busy || stage === 'done';
+  const fieldLabel: Record<ProtagonistFieldKey, string> = {
+    name: 'Name',
+    role: 'Role',
+    appearance: 'Appearance',
+    personality: 'Personality',
+    notes: 'Notes',
+  };
   return (
-    <VaultDialog title={prepared ? 'Import stories' : 'Import story package'} onClose={locked ? undefined : onClose} dismissible={!locked}>
+    <VaultDialog title={prepared ? 'Import stories' : 'Import story package'} onClose={locked ? undefined : onClose} dismissible={!locked} wide={!!unlockedSaved && protagMode === 'reconcile'}>
       <div className="stack package-import" data-testid="package-import">
         {(!result || stage !== 'form' || !result.ok) && (!prepared || stage !== 'form') && <ImportSteps run={run} label="Import progress" />}
         {result && !result.ok && (
@@ -237,6 +362,160 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
             </div>
             {!lab && <PolicyOption value={policy} onChange={setPolicy} unencrypted={protectionMode === 'local' && !!importLocal} />}
             {!lab && <ProtagonistOption value={protagonist} onChange={setProtagonist} many={result.stories.length > 1} />}
+            {hasProtagonistConflict && protagonist.on && (
+              <div className="protag-reconcile" data-testid="protagonist-reconcile">
+                <div className="protag-reconcile-head">
+                  <strong>Protagonist conflict</strong>
+                  <span className="hint">
+                    {conflictStories.length === 1
+                      ? `This story already defines ${conflictStories[0]!.players.map((p) => p.name).join(', ')}. Changes apply only to this imported story — your saved protagonist on the server stays untouched.`
+                      : `${conflictStories.length} stories already define their own protagonist. Changes apply only to these imported stories — your saved protagonist stays untouched.`}
+                  </span>
+                </div>
+                <div className="protag-reconcile-modes" role="radiogroup" aria-label="How to resolve protagonist conflict">
+                  <label className={`protag-mode-opt${protagMode === 'reconcile' ? ' is-active' : ''}`}>
+                    <input type="radio" name={`${id}-pmode`} checked={protagMode === 'reconcile'} onChange={() => setProtagMode('reconcile')} />
+                    <span>
+                      <strong>Reconcile for this story</strong>
+                      <small>Use your saved name &amp; traits and keep the story&apos;s original protagonist details in Notes.</small>
+                    </span>
+                  </label>
+                  <label className={`protag-mode-opt${protagMode === 'replace' ? ' is-active' : ''}`}>
+                    <input type="radio" name={`${id}-pmode`} checked={protagMode === 'replace'} onChange={() => setProtagMode('replace')} />
+                    <span>
+                      <strong>Replace completely</strong>
+                      <small>Overwrite the story&apos;s protagonist fields with your saved protagonist.</small>
+                    </span>
+                  </label>
+                </div>
+
+                {protagMode === 'reconcile' && (
+                  <div className="protag-reconcile-opts">
+                    <label className="switch">
+                      <input type="checkbox" checked={archiveInNotes} onChange={(e) => updateArchiveFlag(e.target.checked)} />
+                      <span>Save replaced story protagonist info in Notes (this story only)</span>
+                    </label>
+                    {conflictStories.some(({ story }) => !!story.sheets?.list.some((sh) => sh.isProtagonist)) && (
+                      <>
+                        <label className="switch">
+                          <input type="checkbox" checked={keepOldAlias} onChange={(e) => setKeepOldAlias(e.target.checked)} />
+                          <span>Keep original protagonist name as a sheet alias</span>
+                        </label>
+                        <div className="protag-sheet-choice">
+                          <span className="label">Character sheet</span>
+                          <div className="row tight wrap">
+                            <button type="button" className={sheetSource === 'story' ? 'small-btn' : 'ghost small-btn'} aria-pressed={sheetSource === 'story'} onClick={() => setSheetSource('story')}>
+                              Keep story sheet (renamed)
+                            </button>
+                            <button type="button" className={sheetSource === 'saved' ? 'small-btn' : 'ghost small-btn'} aria-pressed={sheetSource === 'saved'} onClick={() => setSheetSource('saved')}>
+                              Use saved sheet
+                            </button>
+                          </div>
+                        </div>
+                      </>
+                    )}
+                    {!unlockedSaved && (
+                      <div className="row tight wrap">
+                        <button
+                          type="button"
+                          className="ghost small-btn"
+                          data-testid="protagonist-reconcile-unlock"
+                          disabled={!protagonist.password || unlockingSaved || busy}
+                          onClick={() => void unlockForReconcile()}
+                        >
+                          {unlockingSaved ? 'Unlocking…' : 'Preview & customize fields…'}
+                        </button>
+                        {!protagonist.password && <span className="hint">Enter your protagonist password above to preview &amp; edit fields.</span>}
+                      </div>
+                    )}
+                    {unlockedSaved && (
+                      <div className="protag-reconcile-editor" data-testid="protagonist-reconcile-editor">
+                        {conflictStories.map(({ idx, story, players }) => {
+                          const player = targetPlayerFor(idx, story);
+                          if (!player) return null;
+                          const sources = fieldSources[idx] ?? defaultReconcileFields(player, unlockedSaved.profile);
+                          const current = customOverrides[idx] ?? recomputeOverride(idx, story, unlockedSaved.profile, sources, archiveInNotes);
+                          const nameCollision = story.cast.some(
+                            (c) => c.id !== player.id && c.name.trim().toLowerCase() === current.name.trim().toLowerCase(),
+                          );
+                          return (
+                            <div key={idx} className="protag-reconcile-story">
+                              {conflictStories.length > 1 && <strong className="protag-reconcile-story-title">{story.title}</strong>}
+                              {players.length > 1 && (
+                                <label className="field">
+                                  <span className="label">Which protagonist to reconcile</span>
+                                  <select
+                                    value={player.id}
+                                    onChange={(e) => {
+                                      const nextId = e.target.value;
+                                      setTargetCastIds((prev) => ({ ...prev, [idx]: nextId }));
+                                      const nextPlayer = players.find((p) => p.id === nextId) ?? players[0]!;
+                                      const defs = defaultReconcileFields(nextPlayer, unlockedSaved.profile);
+                                      setFieldSources((prev) => ({ ...prev, [idx]: defs }));
+                                      setCustomOverrides((prev) => ({
+                                        ...prev,
+                                        [idx]: recomputeOverride(idx, story, unlockedSaved.profile, defs, archiveInNotes, nextId),
+                                      }));
+                                    }}
+                                  >
+                                    {players.map((pl) => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
+                                  </select>
+                                </label>
+                              )}
+                              {PROTAGONIST_FIELDS.map((fk) => {
+                                const src = sources[fk];
+                                const setSrc = (nextSrc: ProtagonistFieldSource) => {
+                                  const nextFields = { ...sources, [fk]: nextSrc };
+                                  setFieldSources((prev) => ({ ...prev, [idx]: nextFields }));
+                                  setCustomOverrides((prev) => ({
+                                    ...prev,
+                                    [idx]: recomputeOverride(idx, story, unlockedSaved.profile, nextFields, archiveInNotes),
+                                  }));
+                                };
+                                const isMulti = fk !== 'name' && fk !== 'role';
+                                return (
+                                  <div key={fk} className="protag-field-card">
+                                    <div className="protag-field-top">
+                                      <span className="label">{fieldLabel[fk]}</span>
+                                      <div className="protag-src-pills" role="group" aria-label={`${fieldLabel[fk]} source`}>
+                                        <button type="button" className={src === 'saved' ? 'protag-pill is-on' : 'protag-pill'} onClick={() => setSrc('saved')}>Saved</button>
+                                        <button type="button" className={src === 'story' ? 'protag-pill is-on' : 'protag-pill'} onClick={() => setSrc('story')}>Story</button>
+                                        {fk !== 'name' && (
+                                          <button type="button" className={src === 'merge' ? 'protag-pill is-on' : 'protag-pill'} onClick={() => setSrc('merge')}>Both</button>
+                                        )}
+                                      </div>
+                                    </div>
+                                    {isMulti ? (
+                                      <textarea
+                                        rows={fk === 'notes' ? 4 : 2}
+                                        maxLength={PROTAGONIST_LIMITS[fk]}
+                                        aria-label={`Reconciled ${fieldLabel[fk]}`}
+                                        value={current[fk]}
+                                        onChange={(e) => setCustomOverrides((prev) => ({ ...prev, [idx]: { ...current, [fk]: e.target.value } }))}
+                                      />
+                                    ) : (
+                                      <input
+                                        maxLength={PROTAGONIST_LIMITS[fk]}
+                                        aria-label={`Reconciled ${fieldLabel[fk]}`}
+                                        value={current[fk]}
+                                        onChange={(e) => setCustomOverrides((prev) => ({ ...prev, [idx]: { ...current, [fk]: e.target.value } }))}
+                                      />
+                                    )}
+                                    {fk === 'name' && nameCollision && (
+                                      <p className="warn" role="alert">Another cast member is already named &ldquo;{current.name}&rdquo;. Adjust the name here for this story.</p>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             {!lab && (
               <ProtectionChoice
                 mode={importLocal ? protectionMode : (protectionMode === 'local' ? (masterUnlocked ? 'master' : 'password') : protectionMode)}

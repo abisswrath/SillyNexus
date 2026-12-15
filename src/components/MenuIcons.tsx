@@ -13,7 +13,7 @@ export const GAME_ICON_PATHS: Record<MenuIconId, string> = {
   up: 'M12 19V5.5M6 11.5l6-6 6 6M5.5 20.5h13',
   gem: 'M7 4.5h10l4 5.2L12 20 3 9.7l4-5.2ZM3 9.7h18M9 9.7 12 20l3-10.3',
   chest: 'M4 11c0-3 1.8-5 4.5-5h7c2.7 0 4.5 2 4.5 5v8H4v-8ZM4 12h16M10.3 12v3h3.4v-3',
-  bag: 'M6.5 8.5h11L19 20H5l1.5-11.5ZM9 8.5V7a3 3 0 0 1 6 0v1.5',
+  bag: 'M6 9.5a3 3 0 0 1 3-3h6a3 3 0 0 1 3 3V19a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19V9.5ZM9.5 6.5V5.5a2.5 2.5 0 0 1 5 0v1M6 12.5h12M9.5 12.5v2.5M14.5 12.5v2.5',
   coin: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16ZM14.6 9.6c-.5-.8-1.4-1.2-2.6-1.2-1.5 0-2.6.7-2.6 1.8 0 2.5 5.2 1.2 5.2 3.7 0 1.1-1.1 1.8-2.6 1.8-1.2 0-2.1-.4-2.6-1.2M12 7v10',
   scroll: 'M7 4h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM8.8 9h6.4M8.8 12.5h6.4M8.8 16h3.6',
   pin: 'M12 21s6.5-5.6 6.5-11a6.5 6.5 0 0 0-13 0c0 5.4 6.5 11 6.5 11ZM12 12.3a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6Z',
@@ -46,7 +46,7 @@ export const GAME_ICON_PATHS: Record<MenuIconId, string> = {
 
 export function GameIcon({ name, className = 'menu-ic', style }: { name: MenuIconId; className?: string; style?: CSSProperties }) {
   return (
-    <svg viewBox="0 0 24 24" className={className} style={style} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    <svg viewBox="0 0 24 24" width="16" height="16" className={className} style={style} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
       <path d={GAME_ICON_PATHS[name] ?? GAME_ICON_PATHS.dot} />
     </svg>
   );

@@ -36,7 +36,7 @@ export function ProtagonistHud({ story, onOpen }: { story: Story; onOpen: (dest?
               <span className="hud-gauge-label">{g.label}</span>
               <span className="hud-gauge-val">{`${g.value}/${g.max}`}</span>
               <span className="hud-bar" aria-hidden="true">
-                <span style={{ width: `${pct}%`, background: fill } as CSSProperties} />
+                <span style={{ transform: `scaleX(${pct / 100})`, background: fill } as CSSProperties} />
               </span>
             </span>
           );

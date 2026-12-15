@@ -106,3 +106,38 @@ test('model first, then a priced Flex route: reviewing and cancelling never chan
   await page.getByRole('button', { name: 'Switch connection and apply' }).click();
   await expect.poll(saved).toMatchObject({ model: 'unlisted/lamp', provider: { id: 'deepinfra/fp8/flex', serviceTier: 'flex' } });
 });
+
+test('model browser hides older subversion bloat by default and reveals all versions via toggle', async ({ page }) => {
+  const mk = (id: string, name: string) => ({
+    id, name, ownedBy: 'deepseek', capabilities: { reasoning: true }, providers: ['deepinfra'],
+    inputPerM: 0.25, outputPerM: 0.75, cacheReadPerM: 0.03, contextLength: 128000, maxOutputTokens: 8192, subscriptionIncluded: null,
+  });
+  await page.route('**/api/models', (r) => r.fulfill({ json: { ok: true, catalog: {
+    models: [
+      mk('deepseek/deepseek-v4.1-flash-0115', 'DeepSeek V4.1 Flash (0115)'),
+      mk('deepseek/deepseek-v4.1-flash-preview', 'DeepSeek V4.1 Flash Preview'),
+      mk('deepseek/deepseek-v4.1-flash-latest', 'DeepSeek V4.1 Flash Latest'),
+      mk('deepseek/deepseek-v4.1-pro-0115', 'DeepSeek V4.1 Pro (0115)'),
+      mk('deepseek/deepseek-v4.1-pro-latest', 'DeepSeek V4.1 Pro Latest'),
+      mk('deepseek/deepseek-v3.1', 'DeepSeek V3.1'),
+      mk('deepseek/deepseek-v3.2', 'DeepSeek V3.2'),
+    ],
+    priceUnit: 'USD per 1M tokens', fetchedAt: '2026-12-01T00:00:00Z', source: 'fixture', basic: false,
+  } } }));
+  await signIn(page);
+  await page.getByRole('navigation', { name: 'Workspace', exact: true }).getByRole('button', { name: 'Models', exact: true }).click();
+  const list = page.getByRole('list', { name: 'Models', exact: true });
+  await expect(list.getByRole('article')).toHaveCount(3);
+  await expect(list.getByRole('article', { name: 'DeepSeek V4.1 Flash Latest' })).toBeVisible();
+  await expect(list.getByRole('article', { name: 'DeepSeek V4.1 Pro Latest' })).toBeVisible();
+  await expect(list.getByRole('article', { name: 'DeepSeek V3.2' })).toBeVisible();
+
+  const toggle = page.getByRole('button', { name: 'Show all versions (+4)', exact: true });
+  await expect(toggle).toBeVisible();
+  const box = await toggle.boundingBox();
+  expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await toggle.click();
+  await expect(list.getByRole('article')).toHaveCount(7);
+  await page.getByRole('button', { name: 'Hide older versions', exact: true }).click();
+  await expect(list.getByRole('article')).toHaveCount(3);
+});

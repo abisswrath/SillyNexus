@@ -27,11 +27,68 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.11.2',
+    headline: 'Character Panel & menu redesign, Impersonate, protagonist reconciliation, unlimited sheets & model browser cleanup',
+    summary:
+      'Overhauls the Character Panel, Sheets viewer, mobile left sidebar, and 17 game menus; adds the 3-option Impersonate composer menu, per-story protagonist import reconciliation, unlimited sheet length, editable memory reserve with realistic compression budgets, cleaner model version collapsing, and Master Vault ghost cleanup.',
+    status: 'current',
+    highlights: [
+      'Redesigned .cp-* Character Panel, mobile left sidebar (no floating phone HUD), readable Sheets viewer & 17 distinct game menus',
+      'Impersonate button with 3 editable protagonist suggestions using a compact dedicated prompt (last 3 turns only)',
+      'Protagonist conflict reconciliation on import (keeps replaced story details in per-story Notes without touching your saved protagonist)',
+      'Removed the 8,000-char sheet limit, added editable verbatim reserve & realistic chapter word budgets, hid older model subversions behind a toggle, and fixed Master Vault ghost counts',
+    ],
+    items: [
+      {
+        category: 'fix',
+        title: 'Redesigned Character Panel, Sheets viewer, mobile sidebar & 17 distinct game menus',
+        detail:
+          'Eliminated the CSS class collision with ProviderPicker via an isolated .cp-* namespace, fixed giant SVGs in SheetsPanel with explicit 16px icons and structured sections, moved mobile character stats into a smooth-scrolling left sidebar with section tabs (hiding the floating phone HUD), split consecutive game menus into distinct themed cards, and fixed Theater Mode and mobile All sheets overlay layering.',
+        tags: ['UI / UX', 'Mobile', 'Menus', 'Sheets'],
+      },
+      {
+        category: 'feature',
+        title: 'Impersonate composer menu with 3 editable protagonist options',
+        detail:
+          'Click Impersonate beside Continue to stream 3 distinct protagonist action/dialogue directions using a dedicated high-craft prompt fed only the last 3 turns and protagonist/scene context (fast and low-cost, without adding a turn). Pick one to drop into the composer for editing, click New ideas to re-roll, or close to keep your draft intact.',
+        tags: ['Composer', 'Cost & Cache'],
+      },
+      {
+        category: 'feature',
+        title: 'Protagonist conflict reconciliation when importing stories',
+        detail:
+          'When an imported story already defines a protagonist and you opt into your Saved protagonist, you can reconcile fields per story (with live Preview & customize), archive replaced story details in Notes only for that story, and keep the story sheet renamed with the old name as an alias while leaving your saved server protagonist untouched.',
+        tags: ['Import', 'Protagonist'],
+      },
+      {
+        category: 'improvement',
+        title: 'Unlimited character sheet length & realistic memory compression',
+        detail:
+          'Removed the 8,000-character sheet cap across editors, presets, Story Studio/Creator, Story Architect, and story schema validation. Memory settings now expose an editable verbatim turn reserve (5–100, default 20), realistic compression budgets (300/700/1,500 words per 20 turns), and an optional custom word cap.',
+        tags: ['Sheets', 'Memory'],
+      },
+      {
+        category: 'improvement',
+        title: 'Cleaner Model Browser hiding older subversions by default',
+        detail:
+          'Automatically collapses older dated snapshots and minor subversions inside the same model family (such as non-latest 4.1-flash/pro builds and older DeepSeek v3.x snapshots) while preserving distinct variants, favorites, and your selected model, with a one-click Show all versions toggle.',
+        tags: ['Models'],
+      },
+      {
+        category: 'fix',
+        title: 'Master Vault ghost pruning & direct Home Library navigation',
+        detail:
+          'Master Vault now counts only existing linked stories in the library and safely prunes orphaned ghost keys once synced. The top-left back button now returns directly to the full Home Library without locking encrypted stories in RAM, and no-art stories center the reading column over a subtle ambient sky.',
+        tags: ['Master Vault', 'Navigation'],
+      },
+    ],
+  },
+  {
     version: '0.11.1',
     headline: 'Unlimited scene sheets, full Sheet AI settings & 0%-cache cost pre-calculation',
     summary:
       'Removes the total character cap on loaded in-scene character sheets, adds full Sheet AI model/provider/temperature configuration, and shows a live next-call token and 0%-cache USD cost pre-calculation in Settings and the Inspector.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'No 6,000-character cap on in-scene sheets (all matching sheets load in full)',
       'Full Sheet AI settings: model browser + direct model ID, provider routing, reasoning, temperature and output limit',

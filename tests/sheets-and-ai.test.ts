@@ -20,6 +20,8 @@ import {
   shouldAutoRunSheetAi,
 } from '../src/core/sheetAi.ts';
 import { DEFAULT_SETTINGS } from '../src/core/defaults.ts';
+import { parseStoryImport } from '../src/core/storyImport.ts';
+import { hydrateStory } from '../src/core/storage.ts';
 import { buildRequest, prefixHash } from '../src/core/prompts.ts';
 import { runTurn, undoLast, type Transport } from '../src/core/runTurn.ts';
 import { deleteMessage, retryLast, selectSwipe } from '../src/core/actions.ts';
@@ -558,5 +560,27 @@ describe('Entrega 2 — Text sheet parsing and Table 7.4 operations', () => {
     expect(estProj.turnsCovered).toBe(3);
     expect(estProj.outputBasis).toBe('history');
     expect(estProj.estimatedOutputTokens).toBe(120);
+  });
+
+  it('allows arbitrarily long character sheets (>20,000 chars) on import and hydration without truncation', () => {
+    const hugeSheet = `Vitals:\nHP: 999/999\n\nSkills:\n${Array.from({ length: 420 }, (_, i) => `!Tier ${i + 1} Spell - Detailed arcane formula and casting conditions for entry ${i + 1}`).join('\n')}`;
+    expect(hugeSheet.length).toBeGreaterThan(25_000);
+    const doc = {
+      format: 'sillynexus.story',
+      version: 2,
+      story: {
+        title: 'Endless Grimoire',
+        premise: 'A mage carries a massive sheet.',
+        opening: 'The grimoire opens.',
+        cast: [{ name: 'Ainz', isPlayer: true, sheet: hugeSheet }],
+      },
+    };
+    const imported = parseStoryImport(JSON.stringify(doc));
+    expect(imported.ok).toBe(true);
+    if (!imported.ok) return;
+    expect(imported.stories[0]!.sheets?.list[0]?.text).toBe(hugeSheet);
+    const hydrated = hydrateStory(JSON.parse(JSON.stringify(imported.stories[0]!)))!;
+    expect(hydrated.sheets?.list[0]?.text).toBe(hugeSheet);
+    expect(hydrated.sheets?.list[0]?.text.length).toBe(hugeSheet.length);
   });
 });

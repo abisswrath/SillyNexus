@@ -103,3 +103,91 @@ for (const [platform, width, height] of [['desktop', 1440, 900], ['mobile', 390,
     } finally { await ctx.close(); }
   });
 }
+
+test('import reconciles conflicting story protagonist into per-story notes without modifying saved protagonist', async ({ browser }) => {
+  test.setTimeout(120_000);
+  const ctx = await browser.newContext({ baseURL: APP, viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+  const p = await ctx.newPage(); p.setDefaultTimeout(15_000);
+  const savedName = uniqueMarker('SAVEDHERO');
+  const savedLook = uniqueMarker('SILVERHAIR');
+  const savedNotes = 'Likes quiet tea houses.';
+  const storyTitle = `Overlord Reconcile ${Date.now()}`;
+  const conflictSeed = {
+    format: 'sillynexus.story', version: 2,
+    story: {
+      title: storyTitle,
+      premise: 'Arrival near Carne Village.',
+      opening: 'Midnight bells echo.',
+      cast: [{
+        name: 'Alex',
+        role: 'Uncounted Level 1 Anomaly',
+        appearance: 'Borrowed dark traveller cloak.',
+        personality: 'Wary and tactical.',
+        notes: 'Arrived outside Carne Village at midnight.',
+        isPlayer: true,
+      }],
+    },
+  };
+  const jsonFile = { name: 'conflict.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(conflictSeed)) };
+  try {
+    await signIn(p); await connect(p); await showCard(p);
+    await card(p).getByRole('button', { name: /^Set up/ }).click();
+    const setup = p.getByRole('dialog', { name: 'Set up saved protagonist' });
+    await setup.getByLabel('Protagonist name', { exact: true }).fill(savedName);
+    await setup.getByLabel('Appearance (optional)', { exact: true }).fill(savedLook);
+    await setup.getByLabel('Notes (optional)', { exact: true }).fill(savedNotes);
+    await setup.getByLabel('Password', { exact: true }).fill(pw);
+    await setup.getByLabel('Confirm password', { exact: true }).fill(pw);
+    await setup.getByRole('button', { name: 'Encrypt and save' }).click();
+    await expect(setup).toHaveCount(0);
+
+    await p.getByTestId('import-drop').locator('input[type=file]').setInputFiles(jsonFile);
+    const d = p.getByRole('dialog', { name: 'Import stories', exact: true });
+    await d.getByLabel('Use my saved protagonist').check();
+    await expect(d.getByTestId('protagonist-reconcile')).toBeVisible();
+    await d.getByLabel('Protagonist password').fill(pw);
+    await d.getByTestId('protagonist-reconcile-unlock').click();
+    const ed = d.getByTestId('protagonist-reconcile-editor');
+    await expect(ed).toBeVisible({ timeout: 15_000 });
+    await expect(ed.getByLabel('Reconciled Name', { exact: true })).toHaveValue(savedName);
+    await expect(ed.getByLabel('Reconciled Role', { exact: true })).toHaveValue('Uncounted Level 1 Anomaly');
+    await expect(ed.getByLabel('Reconciled Appearance', { exact: true })).toHaveValue(savedLook);
+    const notesBox = ed.getByLabel('Reconciled Notes', { exact: true });
+    await expect(notesBox).toHaveValue(/\[Story original protagonist\]/);
+    await expect(notesBox).toHaveValue(/Original name: Alex/);
+    await expect(notesBox).toHaveValue(/Original appearance: Borrowed dark traveller cloak\./);
+    await notesBox.fill(`${await notesBox.inputValue()}\nPer-story only footnote.`);
+
+    await d.getByRole('button', { name: 'Import story', exact: true }).click();
+    await d.getByTestId('import-done').click();
+
+    await p.getByTestId('local-story-list').locator('li').filter({ hasText: storyTitle }).getByRole('button', { name: 'Open', exact: true }).click();
+    await expect(p.locator('.reader-title')).toHaveText(storyTitle);
+    await openSettings(p);
+    await p.getByRole('tab', { name: 'Overview', exact: true }).click();
+    await p.locator('summary').filter({ hasText: 'Protagonist & cast' }).click();
+    const cast = p.getByRole('complementary', { name: 'Cast' });
+    const player = cast.locator('details.sheet').filter({ has: p.getByText(savedName, { exact: true }) });
+    await player.locator('summary').click();
+    await expect(player.getByLabel('Name', { exact: true })).toHaveValue(savedName);
+    await expect(player.getByRole('textbox', { name: 'Role', exact: true })).toHaveValue('Uncounted Level 1 Anomaly');
+    await expect(player.getByRole('textbox', { name: 'Appearance', exact: true })).toHaveValue(savedLook);
+    const storyNotesVal = await player.getByRole('textbox', { name: 'Notes', exact: true }).inputValue();
+    expect(storyNotesVal).toContain('Original name: Alex');
+    expect(storyNotesVal).toContain('Per-story only footnote.');
+    await closeSettings(p);
+
+    // Saved server protagonist must remain completely untouched.
+    await showCard(p);
+    await card(p).getByRole('button', { name: /^Edit/ }).click();
+    const editSaved = p.getByRole('dialog', { name: 'Edit saved protagonist' });
+    await editSaved.getByLabel('Password', { exact: true }).fill(pw);
+    await editSaved.getByRole('button', { name: 'Unlock' }).click();
+    await expect(editSaved.getByRole('textbox', { name: 'Notes (optional)', exact: true })).toHaveValue(savedNotes, { timeout: 15_000 });
+    await editSaved.getByRole('button', { name: 'Cancel' }).click();
+    await card(p).getByRole('button', { name: /^Remove/ }).click();
+    await p.getByRole('dialog', { name: 'Remove saved protagonist' }).getByRole('button', { name: 'Remove' }).click();
+  } finally {
+    await ctx.close();
+  }
+});
