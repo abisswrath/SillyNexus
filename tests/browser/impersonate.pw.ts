@@ -99,10 +99,11 @@ test('Impersonate menu generates 3 options, lets the user pick, regenerate, or d
   });
   await expect(turn(page, 2)).toBeVisible();
 
-  // Verify cache-prefix invariance between the Impersonate request and the following normal turn.
+  // Verify Impersonate uses its compact dedicated prompt while the normal story turn keeps its own narrator system prompt.
   const wire = await requests(page);
   expect(wire.length).toBeGreaterThanOrEqual(4);
-  expect(wire[0]!.messages[0]).toEqual(wire.at(-1)!.messages[0]);
+  expect(wire[0]!.messages[0]?.content).toContain('protagonist dialogue and action coach');
+  expect(wire[0]!.messages[0]?.content).not.toEqual(wire.at(-1)!.messages[0]?.content);
 });
 
 test('Impersonate stays disabled before the story opens and cancels cleanly mid-flight', async ({ page }) => {

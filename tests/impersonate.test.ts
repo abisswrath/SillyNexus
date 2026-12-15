@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildImpersonateRequest,
+  IMPERSONATE_RECENT_TURNS,
   impersonateStyleCue,
   parseImpersonateOptions,
   runImpersonate,
   type ImpersonateProgress,
 } from '../src/core/impersonate.ts';
 import { DEFAULT_PROMPTS, DEFAULT_SETTINGS } from '../src/core/defaults.ts';
-import { buildRequest, outputReminder, prefixHash } from '../src/core/prompts.ts';
+import { outputReminder } from '../src/core/prompts.ts';
 import { hydrateStory } from '../src/core/storage.ts';
 import { newCharacter } from '../src/core/factory.ts';
 import type { ChatBody, GenerateOk } from '../src/core/types.ts';
@@ -28,28 +29,63 @@ const okReply = (content: string, patch: Partial<GenerateOk> = {}): GenerateOk =
   ...patch,
 });
 
-describe('Impersonate request building & prompt-cache invariant', () => {
+describe('Impersonate compact request building (last 3 turns only)', () => {
   it.each(['directed', 'player', 'own', 'free'] as const)(
-    'preserves the exact cached system + history prefix of buildRequest without tools or narrator reminders (%s)',
+    'sends a dedicated protagonist-coach prompt and only the last 3 turns without narrator rules, memory chapters, or tools (%s)',
     (control) => {
       const s = createSampleStory();
       s.play = { ...s.play!, protagonistControl: control, perspective: 'third', tense: 'past', language: 'Spanish (Spain)', notes: true };
-      const normal = buildRequest(s, settings, 'I inspect the door.');
+      s.cast = [
+        newCharacter({ name: 'Elena', role: 'Courier', personality: 'Sharp-tongued', isPlayer: true, present: true }),
+        newCharacter({ name: 'Garrick', role: 'Gatekeeper', personality: 'Suspicious', isPlayer: false, present: true }),
+        newCharacter({ name: 'Absent NPC', role: 'Offstage', isPlayer: false, present: false }),
+      ];
+      s.chapters = [{ id: 'ch1', number: 1, title: 'Old Chapter', summary: 'ANCIENT_CHAPTER_SECRET', fromTurn: 0, toTurn: 2, frozenAt: 1 }];
+      s.turns = Array.from({ length: 7 }, (_, i) => ({
+        id: `t${i}`,
+        kind: i === 0 ? 'opening' as const : 'action' as const,
+        input: i === 0 ? '' : `USER_TURN_${i}`,
+        narration: `NARRATION_TURN_${i}\n<notes>HIDDEN_NOTE_${i}</notes>`,
+        source: 'api' as const,
+        createdAt: i + 1,
+        model: 'synthetic/narrator',
+        usage: null,
+        toolEvents: [],
+        exchange: [],
+        snapshot: null,
+        rounds: [],
+        prefixHash: null,
+        firstDiff: null,
+      }));
+
       const imp = buildImpersonateRequest(s, settings);
-      if (!normal.ok) throw new Error(normal.reason);
       if (!imp.ok) throw new Error(imp.reason);
 
-      // Byte-identical system prefix + history keeps KV prompt cache hot before & after Impersonate.
-      expect(imp.body.messages[0]).toEqual(normal.body.messages[0]);
-      expect(prefixHash(imp.body)).toBe(prefixHash(normal.body));
-      expect(imp.body.messages.slice(0, -1)).toEqual(normal.body.messages.slice(0, -1));
+      expect(IMPERSONATE_RECENT_TURNS).toBe(3);
       expect(imp.body).not.toHaveProperty('tools');
 
-      const lastMsg = imp.body.messages.at(-1)?.content ?? '';
-      expect(lastMsg).toContain(DEFAULT_PROMPTS.impersonate);
-      expect(lastMsg).toContain('Spanish (Spain)');
-      expect(lastMsg).not.toContain(outputReminder(s));
-      expect(lastMsg).not.toContain('End a narrated reply with your updated notes');
+      const sys = imp.body.messages[0]?.content ?? '';
+      expect(imp.body.messages[0]?.role).toBe('system');
+      expect(sys).toContain(DEFAULT_PROMPTS.impersonate);
+      expect(sys).toContain('Name: Elena');
+      expect(sys).toContain('Garrick');
+      expect(sys).not.toContain('Absent NPC');
+      expect(sys).toContain('Spanish (Spain)');
+      expect(sys).not.toContain('ANCIENT_CHAPTER_SECRET');
+      expect(sys).not.toContain(outputReminder(s));
+      expect(sys).not.toContain('End a narrated reply with your updated notes');
+
+      const joined = imp.body.messages.map((m) => m.content).join('\n');
+      // Only the last 3 turns (turns 4, 5, 6) are included — never older turns 0..3 or hidden notes.
+      for (const oldIdx of [0, 1, 2, 3]) {
+        expect(joined).not.toContain(`NARRATION_TURN_${oldIdx}`);
+        expect(joined).not.toContain(`USER_TURN_${oldIdx}`);
+      }
+      for (const recentIdx of [4, 5, 6]) {
+        expect(joined).toContain(`NARRATION_TURN_${recentIdx}`);
+        expect(joined).toContain(`USER_TURN_${recentIdx}`);
+        expect(joined).not.toContain(`HIDDEN_NOTE_${recentIdx}`);
+      }
     },
   );
 

@@ -34,7 +34,7 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
     status: 'current',
     highlights: [
       'Redesigned .cp-* Character Panel, mobile left sidebar (no floating phone HUD), readable Sheets viewer & 17 distinct game menus',
-      'Impersonate button with 3 editable protagonist suggestions and byte-identical prompt caching',
+      'Impersonate button with 3 editable protagonist suggestions using a compact dedicated prompt (last 3 turns only)',
       'Protagonist conflict reconciliation on import (keeps replaced story details in per-story Notes without touching your saved protagonist)',
       'Removed the 8,000-char sheet limit, added editable verbatim reserve & realistic chapter word budgets, hid older model subversions behind a toggle, and fixed Master Vault ghost counts',
     ],
@@ -50,7 +50,7 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
         category: 'feature',
         title: 'Impersonate composer menu with 3 editable protagonist options',
         detail:
-          'Click Impersonate beside Continue to stream 3 distinct protagonist action/dialogue directions without adding a turn or breaking prompt caching. Pick one to drop into the composer for editing, click New ideas to re-roll, or close to keep your draft intact.',
+          'Click Impersonate beside Continue to stream 3 distinct protagonist action/dialogue directions using a dedicated high-craft prompt fed only the last 3 turns and protagonist/scene context (fast and low-cost, without adding a turn). Pick one to drop into the composer for editing, click New ideas to re-roll, or close to keep your draft intact.',
         tags: ['Composer', 'Cost & Cache'],
       },
       {

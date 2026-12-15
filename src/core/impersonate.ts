@@ -1,12 +1,14 @@
-import type { ChatBody, Settings, Story } from './types.ts';
+import type { Character, ChatBody, ChatMessage, Settings, Story } from './types.ts';
 import type { RunRequest, Transport } from './runTurn.ts';
 import { defaultPlay } from './defaults.ts';
 import { cleanLanguage } from './playStyle.ts';
-import { buildHistoryPrefix, buildStateBlock, finalizeChatBody, sheetsBlock } from './prompts.ts';
-import { selectSceneSheets } from './sheets.ts';
+import { visibleNarration } from './notes.ts';
+import { finalizeChatBody } from './prompts.ts';
 import { requestUsd } from './spend.ts';
 
 export const IMPERSONATE_OPTION_COUNT = 3;
+/** Send only the most recent 3 turns so Impersonate stays fast, cheap, and focused on the immediate moment. */
+export const IMPERSONATE_RECENT_TURNS = 3;
 
 export interface ImpersonateOption {
   label: string;
@@ -222,22 +224,77 @@ export function impersonateStyleCue(story: Story): string {
   return parts.join(' ');
 }
 
+function formatProtagonistContext(c: Character): string {
+  const lines = [`Name: ${c.name}`];
+  if (c.role.trim()) lines.push(`Role: ${c.role.trim()}`);
+  if (c.appearance.trim()) lines.push(`Appearance: ${c.appearance.trim()}`);
+  if (c.personality.trim()) lines.push(`Personality: ${c.personality.trim()}`);
+  if (c.notes.trim()) lines.push(`Notes: ${c.notes.trim()}`);
+  return lines.join('\n');
+}
+
+function buildImpersonateSystem(story: Story, instructions: string): string {
+  const sections: string[] = [instructions];
+
+  const storyBits: string[] = [];
+  if (story.title.trim()) storyBits.push(`Title: ${story.title.trim()}`);
+  if (story.premise.trim()) storyBits.push(`Premise: ${story.premise.trim()}`);
+  const sceneBits = [story.scene.scenery, story.scene.time, story.scene.background].filter((x) => typeof x === 'string' && x.trim());
+  if (sceneBits.length) storyBits.push(`Current scene: ${sceneBits.join(' · ')}`);
+  if (storyBits.length) sections.push(`## Story context\n${storyBits.join('\n')}`);
+
+  const player = story.cast.find((c) => c.isPlayer);
+  if (player) sections.push(`## Protagonist\n${formatProtagonistContext(player)}`);
+
+  const othersPresent = story.cast.filter((c) => !c.isPlayer && c.present);
+  if (othersPresent.length) {
+    const lines = othersPresent.map((c) => {
+      const details = [c.role.trim(), c.personality.trim()].filter(Boolean).join(' — ');
+      return details ? `- ${c.name}: ${details}` : `- ${c.name}`;
+    });
+    sections.push(`## Other characters in scene\n${lines.join('\n')}`);
+  }
+
+  if (story.sheets?.settings.enabled) {
+    const heroSheet = story.sheets.list.find((sh) => sh.isProtagonist || (player && sh.castId === player.id));
+    if (heroSheet && heroSheet.text.trim()) {
+      sections.push(`## Protagonist sheet (${heroSheet.name})\n${heroSheet.text.trim()}`);
+    }
+  }
+
+  const cue = impersonateStyleCue(story);
+  if (cue) sections.push(`## Style & language\n${cue}`);
+
+  const policy = story.app_global_policy?.text.trim();
+  if (policy) sections.push(policy);
+
+  return sections.join('\n\n');
+}
+
 /**
- * Builds the chat request for Impersonate while keeping `[system + history]` byte-identical
- * to `buildRequest`, so prompt caching stays warm before and after Impersonate.
+ * Builds a compact, dedicated chat request for Impersonate using only the protagonist/scene context
+ * and the latest 3 turns — never the full story transcript, chapters, codex, or narrator system prompt.
  */
 export function buildImpersonateRequest(story: Story, settings: Settings): ImpersonateBuildResult {
   if (!story.turns.length) return { ok: false, reason: 'Begin the story before using Impersonate.' };
   const prompt = story.prompts.impersonate.trim();
   if (!prompt) return { ok: false, reason: 'Set an Impersonate request in Custom prompts before using Impersonate.' };
-  const { messages, appendUser } = buildHistoryPrefix(story, settings);
-  const sceneSheets = story.sheets?.settings.enabled ? selectSceneSheets(story, '') : undefined;
-  appendUser([
-    buildStateBlock(story),
-    sheetsBlock(story, sceneSheets),
-    prompt,
-    impersonateStyleCue(story),
-  ].filter(Boolean).join('\n\n'));
+
+  const messages: ChatMessage[] = [{ role: 'system', content: buildImpersonateSystem(story, prompt) }];
+  const appendUser = (content: string) => {
+    const prev = messages.at(-1);
+    if (prev?.role === 'user') prev.content = `${prev.content}\n\n${content}`;
+    else messages.push({ role: 'user', content });
+  };
+
+  const recent = story.turns.slice(-IMPERSONATE_RECENT_TURNS);
+  for (const t of recent) {
+    if (t.kind === 'action' && t.input.trim()) appendUser(t.input.trim());
+    const text = visibleNarration(t.narration).trim();
+    if (text) messages.push({ role: 'assistant', content: text });
+  }
+
+  appendUser('Generate 3 distinct <option label="...">...</option> suggestions for what the protagonist says or does next, responding directly to the latest moment above.');
   return finalizeChatBody(story, settings, messages);
 }
 

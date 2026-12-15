@@ -133,7 +133,7 @@ Omit `prompts`, or individual keys, to keep the app defaults. An authored overri
 | `summaryArc` | Folds 5 loose chapters into one Part summary (turns `{{fromTurn}}`–`{{toTurn}}`). | `{{fromTurn}}`, `{{toTurn}}`, `{{maxWords}}`, `{{chapters}}` |
 | `summaryGuidance` | Appended when the user rewrites a chapter or Part with direction. | `{{guidance}}` |
 | `advance` | Composer **Continue**: a separate turn in which the narrator plays the protagonist. This instruction, not the editor draft, stays with the turn in history and Retry. | — |
-| `impersonate` | Composer **Impersonate**: asks the model for 3 editable protagonist action suggestions in the Impersonate menu, without adding a turn. | — |
+| `impersonate` | Composer **Impersonate**: dedicated protagonist-coach system instructions asking for 3 editable suggestions using only the protagonist/scene context and the last 3 turns, without adding a turn. | — |
 | `continue` | Inline **Extend**: append to the current reply without starting another turn. Existing packages keep their extension instruction. | — |
 | `retry` | **Retry+**: sent right after the reply it rewrites, so the scene stays and only the user's guidance changes it. | `{{guidance}}` |
 | `notes` | System, when Narrator's notes are on: asks for a short private plan (`<notes>…</notes>` including a `Now:` line). | — |

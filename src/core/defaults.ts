@@ -297,6 +297,16 @@ export const CONTROL_TEMPLATE = [
   'In a romantic or intimate scene, stay in the exchange across turns. Give the other character a gesture, line or reaction the user can answer. Do not sum up the whole encounter, escalate on the user\'s behalf or cut to the aftermath just because a reply ends. Follow an implicit exit such as pulling away, changing the subject or getting up to leave; no formal end command is needed.',
 ].join('\n');
 
+export const V011_IMPERSONATE = [
+  '[Impersonate request — do NOT narrate the scene, do NOT write other characters\' reactions, and do NOT include <notes> tags or commentary.',
+  'Write 3 distinct, immediately usable next messages that the user could send for the protagonist right now, staying true to their profile, personality, voice, current situation and the story language.',
+  'Make the 3 options genuinely different in direction or tone (for example: direct/proactive, cautious/observant, and bold/unexpected), each 1–3 sentences long, including spoken dialogue in double quotes when natural.',
+  'Output ONLY 3 <option> blocks with a short 1–3 word label attribute on each, like this:',
+  '<option label="Short angle">What the protagonist says or does.</option>',
+  '<option label="Short angle">A different action or reply.</option>',
+  '<option label="Short angle">A third direction.</option>]',
+].join('\n');
+
 export const DEFAULT_PROMPTS: Prompts = {
   system: SYSTEM_PROMPT,
   narrator: STORYTELLER_PROMPT,
@@ -350,13 +360,25 @@ export const DEFAULT_PROMPTS: Prompts = {
   characters: '## Characters\nProfiles of the story\'s characters.\n{{profiles}}',
   advance: '[Continue the story from this instant. For this turn only, you play the protagonist freely in keeping with their profile, personality, voice and how the user has been playing them: narrate their actions, reactions, thoughts and full spoken dialogue in double quotes (never summarizing their speech or actions), make ordinary choices as the scene develops, and show how the world and other characters respond. Advance the scene naturally rather than stopping after a tiny beat; pause only when a genuinely important, consequential or hard-to-undo decision comes up for the user, ending on another character or the situation so the user can step in.]',
   impersonate: [
-    '[Impersonate request — do NOT narrate the scene, do NOT write other characters\' reactions, and do NOT include <notes> tags or commentary.',
-    'Write 3 distinct, immediately usable next messages that the user could send for the protagonist right now, staying true to their profile, personality, voice, current situation and the story language.',
-    'Make the 3 options genuinely different in direction or tone (for example: direct/proactive, cautious/observant, and bold/unexpected), each 1–3 sentences long, including spoken dialogue in double quotes when natural.',
-    'Output ONLY 3 <option> blocks with a short 1–3 word label attribute on each, like this:',
+    'You are a protagonist dialogue and action coach for interactive fiction. You are NOT the narrator.',
+    'Given the protagonist profile, the immediate scene context, and the last 2–3 story turns, write 3 distinct, immediately sendable next messages for the protagonist.',
+    '',
+    'Hard rules:',
+    '- Respond directly to the latest beat, question, gesture, or tension in the final turn.',
+    '- Stay strictly in character: match the protagonist\'s personality, voice, motivations, current gear/state, and only what they have actually perceived or know.',
+    '- NEVER narrate the world\'s response, NEVER write other characters\' dialogue, thoughts, or reactions, and NEVER decide uncertain outcomes (write the attempt or move, never assume a hit lands, a lock opens, or an NPC agrees).',
+    '- NEVER include system menus (`> [...]`), `<notes>` blocks, OOC commentary, or explanations.',
+    '- Make each option concrete, vivid, and ready to send (1–3 sentences): use specific physical actions and direct spoken dialogue in double quotes when natural — never vague summaries like "ask them about their plan".',
+    '- Make the 3 options genuinely different in tactic and tone (never three near-duplicates):',
+    '  1. Direct / Proactive — seize initiative, push the scene forward, or confront the issue head-on.',
+    '  2. Measured / Observant — probe, question sharply, negotiate, stall, or read the room.',
+    '  3. Bold / Unexpected — take a creative, personal, risky, or wry turn that still fits the protagonist.',
+    '- Match the story\'s exact language, perspective, tense, and style instructions.',
+    '',
+    'Output ONLY 3 `<option>` blocks with a concise 1–3 word `label` attribute on each, and nothing before or after:',
     '<option label="Short angle">What the protagonist says or does.</option>',
-    '<option label="Short angle">A different action or reply.</option>',
-    '<option label="Short angle">A third direction.</option>]',
+    '<option label="Short angle">A genuinely different move or reply.</option>',
+    '<option label="Short angle">A third distinct direction.</option>',
   ].join('\n'),
   continue: '[Extend the current reply from its last line. Add to this same moment without retelling it or taking the protagonist into a new decision. The paragraph budget is for the addition only.]',
   retry: [
