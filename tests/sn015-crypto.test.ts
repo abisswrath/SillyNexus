@@ -257,6 +257,18 @@ describe('SN-015 media-less envelope (SN-014 call shapes)', () => {
     expect(o.story.updatedAt).toBe(20);
     expect(serializeEnvelope(u)).not.toContain('secret prompt');
   }, 30000);
+
+  it('v2 vaults accept large multi-megabyte story text (>5 MB) without hitting the legacy v1 4 MB cap', async () => {
+    const bigStory = JSON.stringify({ prose: 'A'.repeat(5 * 1024 * 1024) });
+    const r = await createVault(meta, bigStory, [], PW);
+    const serialized = serializeEnvelope(r.envelope);
+    expect(serialized.length).toBeLessThan(MAX_ENVELOPE_V2_BYTES);
+    const parsed = parseEnvelope(serialized);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const opened = await unlockVault(parsed.envelope, PW);
+    expect(opened.storyText.length).toBe(bigStory.length);
+  }, 30000);
 });
 
 describe('SN-015 bundles', () => {

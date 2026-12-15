@@ -3,8 +3,9 @@ import type { ChatBody, GenerateOk, Story } from '../src/core/types.ts';
 import { createSampleStory } from './fixtures.ts';
 import { DEFAULT_SETTINGS } from '../src/core/defaults.ts';
 import { buildRequest, buildStateBlock, buildSystem, codexChanges, profilesOf } from '../src/core/prompts.ts';
+import { takeSnapshot } from '../src/core/factory.ts';
 import { retryLast } from '../src/core/actions.ts';
-import { runTurn } from '../src/core/runTurn.ts';
+import { pruneSnapshots, runTurn } from '../src/core/runTurn.ts';
 import type { Transport } from '../src/core/runTurn.ts';
 import { hydrateStory, parseSave, parseStory, serializeSave } from '../src/core/storage.ts';
 
@@ -119,11 +120,55 @@ describe('SN-022 D3: pinned codex changes stay out of the cached system message 
     if (!imported.ok) throw new Error(imported.reason);
     const copy = imported.stories[0]!;
     expect(copy.codex[0]!.id).not.toBe(r.story.codex[0]!.id);
-    expect(copy.turns.at(-1)!.snapshot!.codex.map((e) => e.id)).toEqual(copy.codex.map((e) => e.id));
+    // Modern v0.11+ snapshots omit unchanged codex entries so large lorebooks are never multiplied across undo history.
+    expect(copy.turns.at(-1)!.snapshot!.codex).toBeUndefined();
     expect(copy.turns.at(-1)!.snapshot!.cast.map((c) => c.id)).toEqual(copy.cast.map((c) => c.id));
     expect(codexChanges(copy)).toBe('');
     expect(buildStateBlock(copy)).toBe('');
     expect(buildSystem(copy)).toBe(buildSystem(r.story));
+  });
+
+  it('prunes non-latest swipe/sheet caches and enforces a snapshot byte budget while keeping at least 5 undo turns', async () => {
+    const start = createSampleStory();
+    start.codex = Array.from({ length: 10 }, (_, i) => ({
+      id: `cx_${i}`, slug: `entry-${i}`, title: `Entry ${i}`, description: 'Lore', content: 'L'.repeat(15_000),
+      category: 'lore' as const, writable: false, origin: 'author' as const, pinned: false, revealed: true, keywords: [`kw${i}`],
+    }));
+    let s = start;
+    // Take 25 snapshots of a story with large cast bios (~450 KB/snapshot) so total exceeds 6 MB.
+    s.cast = Array.from({ length: 30 }, (_, i) => ({
+      ...start.cast[0]!, id: `c_${i}`, name: `Char ${i}`, isPlayer: i === 0,
+      appearance: 'A'.repeat(5000), personality: 'P'.repeat(5000), notes: 'N'.repeat(5000),
+    }));
+    const snap = takeSnapshot(s);
+    // Snapshot omits 150 KB of codex completely.
+    expect(snap.codex).toBeUndefined();
+    expect(JSON.stringify(snap).length).toBeLessThan(JSON.stringify(s.cast).length + 4000);
+
+    const turns = Array.from({ length: 25 }, (_, i) => ({
+      id: `t_${i}`, kind: 'action' as const, input: `Act ${i}`, narration: `Reply ${i}`,
+      createdAt: i + 1, source: 'api' as const, model: 'm', usage: null, toolEvents: [], exchange: [],
+      rounds: [], prefixHash: null, firstDiff: null,
+      snapshot: takeSnapshot(s),
+      preReplySheets: [{ id: 'sh1', name: 'Hero', aliases: [], castId: 'c_0', isProtagonist: true, text: 'S'.repeat(5000), status: 'active' as const, send: 'auto' as const, aiUpdates: true, origin: 'user' as const, updatedAt: 1 }],
+      sheetUpdate: { status: 'updated' as const, changes: [], rejected: [], rawResponse: 'raw', sheets: [{ id: 'sh1', name: 'Hero', aliases: [], castId: 'c_0', isProtagonist: true, text: 'S'.repeat(5000), status: 'active' as const, send: 'auto' as const, aiUpdates: true, origin: 'user' as const, updatedAt: 1 }] },
+      swipes: [{ narration: `Alt ${i}`, reasoning: null, toolEvents: [], exchange: [], rounds: [], usage: null, model: 'm', createdAt: i + 1, guidance: '', after: takeSnapshot(s) }],
+    }));
+    pruneSnapshots(turns);
+    // Non-latest turns drop preReplySheets, non-mechanical swipe.after, and cached sheetUpdate.sheets/rawResponse.
+    expect(turns[23]!.preReplySheets).toBeUndefined();
+    expect(turns[23]!.swipes![0]!.after).toBeNull();
+    expect(turns[23]!.sheetUpdate!.sheets).toBeUndefined();
+    expect(turns[23]!.sheetUpdate!.rawResponse).toBeUndefined();
+    // Latest turn keeps full swipe/sheet restore data.
+    expect(turns[24]!.preReplySheets).toBeDefined();
+    expect(turns[24]!.swipes![0]!.after).not.toBeNull();
+    expect(turns[24]!.sheetUpdate!.sheets).toBeDefined();
+    // At least the 5 newest snapshots survive, while older ones beyond the 6 MB byte cap are pruned.
+    const surviving = turns.filter((t) => t.snapshot !== null);
+    expect(surviving.length).toBeGreaterThanOrEqual(5);
+    expect(surviving.length).toBeLessThan(20);
+    for (let i = 20; i < 25; i++) expect(turns[i]!.snapshot).not.toBeNull();
   });
 
   it('still gives repeated stored ids in one list distinct ids on a copy', () => {

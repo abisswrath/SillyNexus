@@ -923,7 +923,8 @@ export interface Swipe {
 
 export interface Snapshot {
   cast: Character[];
-  codex: CodexEntry[];
+  /** Present only for legacy mechanics saves; modern v0.11+ turns never mutate codex so snapshots omit it to avoid multiplying large lorebooks. */
+  codex?: CodexEntry[];
   scene: Scene;
   /** Text character sheets prior to this turn (FIC-37). */
   sheets?: TextSheet[];

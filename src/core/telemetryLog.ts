@@ -183,9 +183,9 @@ export function buildTelemetryEntry(opts: {
   };
 }
 
-/** Keep full message payloads for at most the latest N entries (and under 4 MiB UTF-8 total) inside Story JSON so vault sync never hits 413; older entries keep full numerical metrics while disk JSONL retains every full turn. */
+/** Keep full message payloads for at most the latest N entries (and under 2 MiB UTF-8 total) inside Story JSON so vault saves stay lean; older entries keep full numerical metrics while disk JSONL retains every full turn. */
 export const MAX_IN_STORY_FULL_ENTRIES = 20;
-export const MAX_IN_STORY_TELEMETRY_BYTES = 4 * 1024 * 1024;
+export const MAX_IN_STORY_TELEMETRY_BYTES = 2 * 1024 * 1024;
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).byteLength;
 
 function stripEntryToMetrics(e: TelemetryEntry): TelemetryEntry {

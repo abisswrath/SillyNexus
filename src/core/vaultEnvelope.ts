@@ -8,8 +8,8 @@ export const VAULT_VERSION = 1;
 export const VAULT_VERSION_2 = 2;
 export const BUNDLE_FORMAT = 'sillynexus.vault-bundle';
 export const MAX_ENVELOPE_BYTES = 50 * 1024 * 1024;
-/** A v2 envelope holds only the story text and the media index. */
-export const MAX_ENVELOPE_V2_BYTES = 12 * 1024 * 1024;
+/** A v2 envelope holds only the story text and the media index; matches the 50 MiB server story ceiling. */
+export const MAX_ENVELOPE_V2_BYTES = 50 * 1024 * 1024;
 /** Sanity limits per story (v2): the real ceiling is the server's configured storage. */
 export const MAX_MEDIA_COUNT_V2 = 2048;
 export const MAX_MEDIA_TOTAL_BYTES_V2 = 1024 * 1024 * 1024;
@@ -24,8 +24,10 @@ export const MAX_MEDIA_TOTAL_BYTES = 32 * 1024 * 1024;
 export const MAX_MEDIA_ITEM_BYTES = 8 * 1024 * 1024;
 export const MAX_MEDIA_COUNT = 1024;
 export const MAX_MEDIA_HEADER_BYTES = 256 * 1024;
-/** Encrypted story wrapper ({mediaRev,text}) cap; keeps a 32 MiB media part inside the 50 MiB envelope. */
+/** Encrypted story wrapper ({mediaRev,text}) cap for legacy v1; keeps a 32 MiB media part inside the 50 MiB envelope. */
 export const MAX_STORY_PLAIN_BYTES = 4 * 1024 * 1024;
+/** Encrypted story wrapper ({text,media}) cap for v2 (images live in separate blobs); 36 MiB plaintext fits inside the 50 MiB envelope (~48.7 MiB base64). */
+export const MAX_STORY_PLAIN_BYTES_V2 = 36 * 1024 * 1024;
 export const TAG_BYTES = 16;
 export const IV_BYTES = 12;
 export const SALT_BYTES = 16;
@@ -226,7 +228,7 @@ function assertEnvelopeV2(value: Record<string, unknown>): VaultEnvelopeV2 {
   const story = validateMeta(o.story);
   const wraps = parseWraps(o.wraps);
   const p = exact(o.parts, ['story'], 'parts');
-  const storyPart = sealed(p.story, 'story', TAG_BYTES, MAX_STORY_PLAIN_BYTES + MAX_STORY_INDEX_BYTES + TAG_BYTES);
+  const storyPart = sealed(p.story, 'story', TAG_BYTES, MAX_STORY_PLAIN_BYTES_V2 + MAX_STORY_INDEX_BYTES + TAG_BYTES);
   if (!Array.isArray(o.media) || o.media.length > MAX_MEDIA_COUNT_V2) fail('invalid-envelope', 'Invalid vault: malformed media list.');
   const seen = new Set<string>();
   for (const id of o.media as unknown[]) {

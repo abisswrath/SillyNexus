@@ -27,11 +27,46 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.11.3',
+    headline: '36 MB Vault v2 story limit, snapshot bloat elimination & compact save-error banner',
+    summary:
+      'Raises encrypted Vault v2 story capacity 9× (from 4 MB to 36 MB plaintext / 50 MB envelope), stops large codex and cast entries from multiplying across undo snapshots and retries, and replaces the oversized save-error banner with a compact dismissible bar with direct Retry.',
+    status: 'current',
+    highlights: [
+      'Vault v2 story text limit raised from 4 MB → 36 MB (matching the server\'s 50 MB ceiling)',
+      'Snapshots omit unchanged codex entries and prune non-latest swipe/sheet caches (~70–88% smaller saves on large stories)',
+      'Compact save-error banner with direct Retry save and Hide (✕) controls on desktop and mobile',
+    ],
+    items: [
+      {
+        category: 'fix',
+        title: 'Raised encrypted Vault v2 story ceiling from 4 MB to 36 MB',
+        detail:
+          'Removed the legacy Vault v1 4 MB text bottleneck on v2 vaults (where images already live in separate encrypted blobs). Encrypted stories now support up to 36 MB of story JSON inside the 50 MB v2 envelope, matching the server limit.',
+        tags: ['Vault', 'Storage'],
+      },
+      {
+        category: 'improvement',
+        title: 'Eliminated per-turn codex & swipe snapshot bloat',
+        detail:
+          'Modern v0.11+ snapshots no longer clone unchanged codex lorebooks 20+ times across undo history or duplicate sheet lists across non-latest retries and Sheet AI updates. Older bloated saves shrink automatically on the next turn while always preserving at least the 5 newest undo/retry snapshots.',
+        tags: ['Storage', 'Performance'],
+      },
+      {
+        category: 'fix',
+        title: 'Compact, dismissible save-error banner with direct Retry',
+        detail:
+          'Tightened the save-error banner layout (especially on phones) and added Retry save and Hide (✕) buttons so a save error never traps the viewport.',
+        tags: ['UI / UX', 'Mobile'],
+      },
+    ],
+  },
+  {
     version: '0.11.2',
     headline: 'Character Panel & menu redesign, Impersonate, protagonist reconciliation, unlimited sheets & model browser cleanup',
     summary:
       'Overhauls the Character Panel, Sheets viewer, mobile left sidebar, and 17 game menus; adds the 3-option Impersonate composer menu, per-story protagonist import reconciliation, unlimited sheet length, editable memory reserve with realistic compression budgets, cleaner model version collapsing, and Master Vault ghost cleanup.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Redesigned .cp-* Character Panel, mobile left sidebar (no floating phone HUD), readable Sheets viewer & 17 distinct game menus',
       'Impersonate button with 3 editable protagonist suggestions using a compact dedicated prompt (last 3 turns only)',

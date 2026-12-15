@@ -921,7 +921,7 @@ function parseSnapshot(v: unknown): Snapshot | null {
   const sheets = Array.isArray(r.sheets) ? parseTextSheetsList(r.sheets) : undefined;
   return {
     cast: parseCast(r.cast),
-    codex: parseCodex(r.codex),
+    ...(Array.isArray(r.codex) ? { codex: parseCodex(r.codex) } : {}),
     scene: parseScene(r.scene),
     ...(sheets ? { sheets } : {}),
     ...(mechanics || r.mechanics === null ? { mechanics: mechanics ?? null } : {}),

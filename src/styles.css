@@ -854,10 +854,12 @@ html[data-motion="reduced"] .word-enter { animation: none; filter: none; }
 .save-indicator button { min-height: 44px; }
 @keyframes vault-pulse { 50% { opacity: 0.3; } }
 .reader .lock-open { min-height: 44px; min-width: 44px; flex: none; }
-.newer-banner { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; margin: 0; padding: 8px 20px; background: var(--ink3); border-bottom: 1px solid var(--ink4); }
-.newer-banner button { min-height: 44px; }
+.newer-banner { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; justify-content: space-between; margin: 0; padding: 7px 16px; background: var(--ink3); border-bottom: 1px solid var(--ink4); font-size: 13px; line-height: 1.4; }
+.newer-banner button { min-height: 34px; padding: 4px 10px; font-size: 12.5px; }
 .newer-banner.stale { flex-wrap: wrap; background: color-mix(in srgb, var(--danger) 10%, var(--ink3)); border-bottom-color: color-mix(in srgb, var(--danger) 45%, transparent); }
-.newer-banner.stale > span:first-child { flex: 1 1 320px; min-width: 0; }
+.newer-banner.stale .stale-msg { flex: 1 1 260px; min-width: 0; }
+.newer-banner.stale .stale-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.newer-banner.stale .stale-dismiss { min-width: 34px; padding: 4px 8px; }
 .lab-badge { flex: none; padding: 2px 8px; border: 1px solid var(--ink4); border-radius: 999px; background: var(--ink3); font-size: 0.72rem; letter-spacing: 0.08em; font-weight: 600; }
 .lab-list { display: grid; gap: 8px; margin: 8px 0; padding: 0; }
 .lab-card { display: grid; gap: 6px; padding: 10px 12px; background: var(--ink3); border: 1px solid var(--ink4); border-radius: 8px; }
@@ -869,8 +871,9 @@ html[data-motion="reduced"] .word-enter { animation: none; filter: none; }
   .save-indicator .state-label, .reader .lock-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .save-indicator.failed button { padding: 6px 8px; font-size: 12px; color: var(--danger); border-color: color-mix(in srgb, var(--danger) 60%, transparent); }
   .reader .lock-open { width: 44px; padding: 0; }
-  .newer-banner, .vault-notice { padding-left: 12px; padding-right: 12px; }
-  .newer-banner { flex-wrap: nowrap; font-size: 0.85rem; }
+  .newer-banner, .vault-notice { padding: 6px 10px; }
+  .newer-banner { flex-wrap: wrap; font-size: 0.8rem; gap: 6px; }
+  .newer-banner button { min-height: 34px; padding: 4px 9px; font-size: 12px; }
   .vault-dialog { padding: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { .save-indicator.saving .dot { animation: none; } }

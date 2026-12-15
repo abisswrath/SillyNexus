@@ -166,7 +166,7 @@ describe('playing an authored opening', () => {
     expect(before).toEqual(original);
     expect(story.scene).not.toBe(turn.swipes![1]!.after!.scene);
     expect(turn.swipes![1]!.after!.cast).not.toBe(turn.snapshot!.cast);
-    expect(turn.swipes![0]!.after!.codex).not.toBe(turn.swipes![1]!.after!.codex);
+    expect(turn.swipes![0]!.after!.codex).toBeUndefined();
     expect(openingTurn(story, 'gone')).toMatch(/already started/);
     expect(openingTurn(before, 'gone')).toMatch(/no longer available/);
     expect(openingTurn(imported({}), 'gone')).toMatch(/no authored openings/);
