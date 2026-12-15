@@ -116,7 +116,9 @@
           "properties": {
             "auto": { "type": "boolean" },
             "chapterTurns": { "type": "integer", "minimum": 5, "maximum": 100 },
+            "reservedTurns": { "type": "integer", "minimum": 5, "maximum": 100 },
             "compression": { "enum": ["high", "medium", "detailed"] },
+            "customMaxWords": { "type": "integer", "minimum": 100, "maximum": 6000 },
             "suggestCodex": { "type": "boolean" }
           }
         },

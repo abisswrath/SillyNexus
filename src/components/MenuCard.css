@@ -1,42 +1,45 @@
-/* Game-style system menus (17 templates + 4 atmospheric tones).
- * Built around SillyNexus's nocturnal velvet-lilac palette with high-contrast >=6:1 text,
- * tabular numerals, zero flicker, reduced-motion respect, and 360px mobile safety. */
+/* Game-style system menus (17 distinct templates + 4 atmospheric tones).
+ * Each template family carries its own dark-surface tint, header geometry, seal and accent color
+ * so Status, System Notice, Combat, Quest, Loot, Level Up, Message and Place are instantly recognizable. */
 
 .prose .md-panel.sn-menu,
 .sn-menu {
-  --tone: #c9bddc;
+  --tone: #bab2cf;
+  --surf-top: #1f1930;
+  --surf-bot: #130f20;
   position: relative;
-  margin: 1.15em 0 1.35em;
+  margin: 1.2em 0 1.4em;
   padding: 0;
   font-family: var(--sans);
-  font-size: 0.89em;
+  font-size: 0.88em;
   line-height: 1.55;
   font-variant-numeric: tabular-nums;
   color: var(--paper);
-  border: 1px solid color-mix(in srgb, var(--tone) 38%, #4a3a63);
-  border-radius: 12px;
-  background: linear-gradient(180deg, rgb(41 28 63 / 0.97), rgb(24 16 40 / 0.98));
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.08), 0 14px 28px -18px rgb(0 0 0 / 0.88);
+  border: 1px solid color-mix(in srgb, var(--tone) 42%, #3a3052);
+  border-radius: 13px;
+  background: linear-gradient(180deg, var(--surf-top), var(--surf-bot));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.08), 0 14px 30px -18px rgb(0 0 0 / 0.9);
   overflow: hidden;
 }
 
 .prose .md-panel.sn-menu:first-child { margin-top: 0; }
 
-/* Subtle diegetic corner notch accent on top corners */
+/* Luminous top edge highlight tinted to this template's accent */
 .sn-menu::before {
   content: "";
   position: absolute;
   inset: 0 0 auto 0;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--tone) 68%, transparent) 30%, color-mix(in srgb, var(--tone) 68%, transparent) 70%, transparent);
+  height: 1.5px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--tone) 78%, transparent) 24%, color-mix(in srgb, var(--tone) 78%, transparent) 76%, transparent);
   pointer-events: none;
 }
 
+.menu-ic,
 .sn-menu .menu-ic {
   flex: none;
-  width: 1.12em;
-  height: 1.12em;
-  color: var(--tone);
+  width: 1.08em;
+  height: 1.08em;
+  color: var(--tone, var(--amber));
 }
 
 /* Header */
@@ -44,9 +47,9 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 14px;
-  border-bottom: 1px solid color-mix(in srgb, var(--tone) 24%, transparent);
-  background: linear-gradient(90deg, color-mix(in srgb, var(--tone) 15%, transparent), transparent 72%);
+  padding: 10px 15px;
+  border-bottom: 1px solid color-mix(in srgb, var(--tone) 26%, transparent);
+  background: linear-gradient(95deg, color-mix(in srgb, var(--tone) 18%, transparent), color-mix(in srgb, var(--tone) 4%, transparent) 62%, transparent);
 }
 
 .sn-mh .sn-seal {
@@ -57,64 +60,87 @@
   height: 30px;
   border-radius: 9px;
   color: var(--tone);
-  background: color-mix(in srgb, var(--tone) 15%, transparent);
-  border: 1px solid color-mix(in srgb, var(--tone) 36%, transparent);
+  background: color-mix(in srgb, var(--tone) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tone) 42%, transparent);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12);
 }
 
-.sn-mh .sn-seal svg { width: 17px; height: 17px; }
+.sn-mh .sn-seal svg { width: 16px; height: 16px; }
 
 .sn-mh .sn-title {
   flex: 1;
   min-width: 0;
-  font-weight: 650;
-  letter-spacing: 0.01em;
-  color: color-mix(in srgb, var(--tone) 48%, white);
+  font-weight: 680;
+  letter-spacing: 0.012em;
+  color: color-mix(in srgb, var(--tone) 38%, white);
   overflow-wrap: anywhere;
+}
+
+.sn-kind {
+  flex: none;
+  font-size: 0.66em;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 6px;
+  color: color-mix(in srgb, var(--tone) 74%, white);
+  background: color-mix(in srgb, var(--tone) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tone) 28%, transparent);
 }
 
 .sn-pill {
   flex: none;
-  font-size: 0.78em;
-  line-height: 1.5;
-  padding: 1px 9px;
+  font-size: 0.76em;
+  line-height: 1.45;
+  padding: 2px 10px;
   border-radius: 999px;
-  font-weight: 600;
-  color: color-mix(in srgb, var(--tone) 62%, white);
-  border: 1px solid color-mix(in srgb, var(--tone) 42%, transparent);
-  background: color-mix(in srgb, var(--tone) 13%, transparent);
+  font-weight: 700;
+  color: color-mix(in srgb, var(--tone) 55%, white);
+  border: 1px solid color-mix(in srgb, var(--tone) 48%, transparent);
+  background: color-mix(in srgb, var(--tone) 16%, transparent);
 }
 
 /* Body & rows */
 .sn-mb {
-  padding: 10px 14px 12px;
+  padding: 12px 15px 14px;
   display: grid;
-  gap: 7px;
+  gap: 8px;
+  align-items: start;
 }
 
 .sn-mr {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   min-width: 0;
   flex-wrap: wrap;
 }
 
 .sn-mr .sn-l {
-  color: var(--dim);
+  color: color-mix(in srgb, var(--tone) 24%, #b9b0cf);
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
 .sn-mr .sn-g { flex: 1; min-width: 10px; }
-.sn-mr .sn-v { text-align: right; overflow-wrap: anywhere; }
+.sn-mr .sn-v { text-align: right; font-weight: 600; overflow-wrap: anywhere; }
 .sn-mr.sn-key .sn-v { flex: 1; }
 .sn-mr .sn-old { color: var(--dim); }
-.sn-mr .sn-note { color: var(--dim); font-size: 0.9em; overflow-wrap: anywhere; }
+.sn-mr .sn-note { color: var(--dim); font-size: 0.88em; overflow-wrap: anywhere; }
+.sn-mr .sn-subnote {
+  flex-basis: 100%;
+  margin-top: -3px;
+  padding-left: 24px;
+  font-size: 0.78em;
+  color: color-mix(in srgb, var(--tone) 22%, #a89ec0);
+  overflow-wrap: anywhere;
+}
 
 .sn-up { color: var(--ok); }
 .sn-dn { color: var(--danger); }
 .sn-eq { color: var(--amber2); }
-.sn-diff { font-weight: 650; white-space: nowrap; }
+.sn-diff { font-weight: 680; white-space: nowrap; }
 
 /* Progress & delta bars */
 .sn-bar {
@@ -123,6 +149,7 @@
   height: 8px;
   border-radius: 999px;
   background: rgb(255 255 255 / 0.11);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.4);
   position: relative;
   overflow: hidden;
 }
@@ -148,11 +175,11 @@
 }
 
 .sn-who b {
-  font-weight: 600;
+  font-weight: 650;
   padding: 2px 11px;
   border-radius: 8px;
-  background: rgb(255 255 255 / 0.06);
-  border: 1px solid rgb(255 255 255 / 0.14);
+  background: color-mix(in srgb, var(--tone) 10%, rgb(255 255 255 / 0.05));
+  border: 1px solid color-mix(in srgb, var(--tone) 28%, rgb(255 255 255 / 0.12));
 }
 
 .sn-who .menu-ic { width: 1.25em; height: 1.25em; }
@@ -160,29 +187,41 @@
 /* Rarity items */
 .sn-rar {
   flex: none;
-  font-size: 0.78em;
-  line-height: 1.5;
+  font-size: 0.76em;
+  line-height: 1.45;
   padding: 1px 8px;
   border-radius: 6px;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--rar, var(--tone));
-  border: 1px solid color-mix(in srgb, var(--rar, var(--tone)) 48%, transparent);
-  background: color-mix(in srgb, var(--rar, var(--tone)) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--rar, var(--tone)) 50%, transparent);
+  background: color-mix(in srgb, var(--rar, var(--tone)) 15%, transparent);
 }
 
-.sn-it .sn-n { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.sn-it .sn-n { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
 .sn-it .sn-q { color: var(--dim); font-weight: 500; }
 
 /* Checkboxes */
+.sn-mr.sn-check {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+
+.sn-mr.sn-check .sn-x {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .sn-box {
   flex: none;
+  margin-top: 2px;
   width: 17px;
   height: 17px;
   border-radius: 5px;
   border: 1.5px solid var(--tone);
   display: grid;
   place-items: center;
-  color: #19102a;
+  color: #0e1812;
 }
 
 .sn-done .sn-box { background: var(--tone); }
@@ -190,51 +229,52 @@
 .sn-done .sn-x {
   color: var(--dim);
   text-decoration: line-through;
-  text-decoration-color: rgb(255 255 255 / 0.32);
+  text-decoration-color: rgb(255 255 255 / 0.34);
 }
 
 /* Headings, lists, prose, gaps, cells */
 .sn-mhd {
   margin-top: 4px;
-  color: color-mix(in srgb, var(--tone) 62%, white);
-  font-weight: 650;
-  font-size: 0.94em;
-  letter-spacing: 0.015em;
+  color: color-mix(in srgb, var(--tone) 66%, white);
+  font-weight: 700;
+  font-size: 0.84em;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
 .sn-mtx { white-space: pre-wrap; overflow-wrap: anywhere; }
 .sn-mtx.b { font-weight: 650; color: var(--paper); }
 
 .sn-mli { display: flex; gap: 9px; align-items: baseline; }
-.sn-mli-bul { flex: none; color: var(--tone); font-weight: 650; min-width: 1em; }
+.sn-mli-bul { flex: none; color: var(--tone); font-weight: 700; min-width: 1em; }
 .sn-mli-txt { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
 .sn-mgap {
   height: 1px;
-  background: color-mix(in srgb, var(--tone) 20%, transparent);
+  background: color-mix(in srgb, var(--tone) 22%, transparent);
   margin: 2px 0;
 }
 
 .sn-mcells {
   display: flex;
   flex-wrap: wrap;
-  gap: 7px 18px;
+  gap: 8px 18px;
 }
 
 .sn-mcells .sn-mr { flex: 1 1 150px; }
 
 /* Highlighted damage / heal readout */
 .sn-hero {
-  padding: 7px 12px;
+  padding: 8px 13px;
   border-radius: 9px;
-  background: color-mix(in srgb, var(--tone) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--tone) 26%, transparent);
+  background: color-mix(in srgb, var(--tone) 15%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tone) 34%, transparent);
 }
 
 .sn-hero .sn-v {
-  font-size: 1.2em;
-  font-weight: 700;
-  color: color-mix(in srgb, var(--tone) 52%, white);
+  font-size: 1.24em;
+  font-weight: 750;
+  color: color-mix(in srgb, var(--tone) 46%, white);
 }
 
 /* Fade-in for newly streamed rows */
@@ -247,64 +287,105 @@
   to { opacity: 1; transform: none; }
 }
 
-/* ---------- 17 Template identities ---------- */
+/* ---------- 17 Distinct Template Worlds ---------- */
+
+/* Attack: crimson ember HUD with diagonal slash header */
+.sn-menu.t-attack {
+  --surf-top: #2c141d;
+  --surf-bot: #170b11;
+}
 .sn-menu.t-attack .sn-mh {
-  background: linear-gradient(115deg, color-mix(in srgb, var(--tone) 26%, transparent) 0 34%, transparent 34.3% 37%, color-mix(in srgb, var(--tone) 12%, transparent) 37.3% 43%, transparent 43.3%);
+  background: linear-gradient(115deg, color-mix(in srgb, var(--tone) 28%, transparent) 0 36%, transparent 36.4% 39%, color-mix(in srgb, var(--tone) 13%, transparent) 39.4% 45%, transparent 45.4%);
 }
 
+/* Defense: cobalt steel plate with recessed double frame */
 .sn-menu.t-defense {
-  outline: 1px solid color-mix(in srgb, var(--tone) 28%, transparent);
+  --surf-top: #122238;
+  --surf-bot: #0b1424;
+  outline: 1px solid color-mix(in srgb, var(--tone) 30%, transparent);
   outline-offset: -5px;
 }
 
+/* Enemy: dark wine boss plate with thick boss health bar */
+.sn-menu.t-enemy {
+  --surf-top: #2e111f;
+  --surf-bot: #170912;
+}
 .sn-menu.t-enemy .sn-mh .sn-title {
-  font-size: 1.12em;
+  font: 700 1.14em var(--serif);
   letter-spacing: 0.015em;
 }
 .sn-menu.t-enemy .sn-bar { height: 11px; }
 
-.sn-menu.t-skill .sn-mh .sn-seal { border-radius: 999px; }
+/* Skill: arcane amethyst with radial corner aura */
 .sn-menu.t-skill {
-  background-image: radial-gradient(110% 85% at 100% 0, color-mix(in srgb, var(--tone) 16%, transparent), transparent 56%), linear-gradient(180deg, rgb(41 28 63 / 0.97), rgb(24 16 40 / 0.98));
+  --surf-top: #241642;
+  --surf-bot: #140c26;
+  background-image: radial-gradient(110% 85% at 100% 0, color-mix(in srgb, var(--tone) 20%, transparent), transparent 56%), linear-gradient(180deg, var(--surf-top), var(--surf-bot));
 }
+.sn-menu.t-skill .sn-mh .sn-seal { border-radius: 999px; }
 
+/* Effect: ethereal plum with soft radial glow & italic lore */
 .sn-menu.t-effect {
-  background-image: linear-gradient(90deg, color-mix(in srgb, var(--tone) 13%, transparent), transparent 18%), linear-gradient(180deg, rgb(41 28 63 / 0.97), rgb(24 16 40 / 0.98));
+  --surf-top: #291338;
+  --surf-bot: #160a21;
+  background-image: radial-gradient(60% 100% at 0 50%, color-mix(in srgb, var(--tone) 15%, transparent), transparent 60%), linear-gradient(180deg, var(--surf-top), var(--surf-bot));
 }
 .sn-menu.t-effect .sn-mtx { font-style: italic; }
 
+/* Status: crystalline sapphire-cyan System window (YGGDRASIL / Solo Leveling vibe) */
+.sn-menu.t-status {
+  --surf-top: #112338;
+  --surf-bot: #0a1524;
+  border-color: color-mix(in srgb, var(--tone) 48%, #224466);
+  background-image: radial-gradient(80% 60% at 100% 0, rgb(88 212 255 / 0.12), transparent 60%), linear-gradient(180deg, var(--surf-top), var(--surf-bot));
+}
 .sn-menu.t-status .sn-mb {
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  column-gap: 24px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 22px;
 }
 .sn-menu.t-status .sn-mb > :is(.sn-mhd, .sn-mgap, .sn-mtx, .sn-who, .sn-mcells) { grid-column: 1 / -1; }
+.sn-menu.t-status .sn-mr.sn-key {
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 0.035);
+  border: 1px solid rgb(88 212 255 / 0.14);
+}
 
+/* Stats: crisp tabular comparison ledger */
+.sn-menu.t-stats {
+  --surf-top: #171a38;
+  --surf-bot: #0f1126;
+}
 .sn-menu.t-stats .sn-mb { gap: 0; padding-top: 4px; }
 .sn-menu.t-stats .sn-mr {
-  padding: 6px 0;
-  border-bottom: 1px solid rgb(255 255 255 / 0.07);
+  padding: 7px 0;
+  border-bottom: 1px solid rgb(255 255 255 / 0.08);
 }
 .sn-menu.t-stats .sn-mr:last-child { border-bottom: 0; }
 .sn-menu.t-stats .sn-diff { min-width: 4.5em; text-align: right; }
 
+/* Level Up: imperial gold ceremonial plaque with light sweep */
 .sn-menu.t-levelup {
-  border-color: color-mix(in srgb, var(--tone) 62%, transparent);
-  box-shadow: inset 0 1px 0 rgb(255 245 200 / 0.16), 0 18px 34px -16px color-mix(in srgb, var(--tone) 40%, rgb(0 0 0 / 0.9));
+  --surf-top: #312310;
+  --surf-bot: #1a1309;
+  border-color: color-mix(in srgb, var(--tone) 68%, transparent);
+  box-shadow: inset 0 1px 0 rgb(255 245 200 / 0.2), 0 18px 36px -16px color-mix(in srgb, var(--tone) 42%, rgb(0 0 0 / 0.92));
 }
 .sn-menu.t-levelup .sn-mh {
   justify-content: center;
   flex-direction: column;
   gap: 5px;
-  padding: 14px;
+  padding: 15px;
   text-align: center;
-  background: radial-gradient(72% 130% at 50% 0, color-mix(in srgb, var(--tone) 24%, transparent), transparent);
+  background: radial-gradient(75% 130% at 50% 0, color-mix(in srgb, var(--tone) 28%, transparent), transparent);
 }
-.sn-menu.t-levelup .sn-mh .sn-title { font: 600 1.28em var(--serif); }
+.sn-menu.t-levelup .sn-mh .sn-title { font: 700 1.3em var(--serif); }
 .sn-menu.t-levelup.md-enter::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(110deg, transparent 30%, rgb(255 228 150 / 0.22) 50%, transparent 70%);
+  background: linear-gradient(110deg, transparent 30%, rgb(255 228 150 / 0.24) 50%, transparent 70%);
   transform: translateX(-120%);
   animation: sn-level-sweep 0.9s var(--ease-out) 0.12s 1 forwards;
   pointer-events: none;
@@ -313,65 +394,118 @@
   to { transform: translateX(130%); }
 }
 
+/* Item: tinted dynamically by its rarity color */
 .sn-menu.t-item {
-  border-color: color-mix(in srgb, var(--rar, var(--tone)) 52%, #4a3a63);
+  --surf-top: color-mix(in srgb, var(--rar, var(--tone)) 15%, #151424);
+  --surf-bot: #10101c;
+  border-color: color-mix(in srgb, var(--rar, var(--tone)) 56%, #3a3450);
 }
 .sn-menu.t-item .sn-mh {
-  border-bottom-color: color-mix(in srgb, var(--rar, var(--tone)) 40%, transparent);
+  border-bottom-color: color-mix(in srgb, var(--rar, var(--tone)) 42%, transparent);
+  background: linear-gradient(95deg, color-mix(in srgb, var(--rar, var(--tone)) 22%, transparent), transparent 70%);
+}
+.sn-menu.t-item .sn-mh .sn-seal {
+  color: var(--rar, var(--tone));
+  border-color: color-mix(in srgb, var(--rar, var(--tone)) 48%, transparent);
+  background: color-mix(in srgb, var(--rar, var(--tone)) 16%, transparent);
 }
 .sn-menu.t-item .sn-mh .sn-title {
-  color: color-mix(in srgb, var(--rar, var(--tone)) 65%, white);
+  color: color-mix(in srgb, var(--rar, var(--tone)) 62%, white);
 }
 
+/* Loot: warm treasure chest amber */
+.sn-menu.t-loot {
+  --surf-top: #2c1f11;
+  --surf-bot: #18110a;
+}
+
+/* Inventory: warm leather/parchment pack */
+.sn-menu.t-inventory {
+  --surf-top: #251e16;
+  --surf-bot: #16120e;
+}
 .sn-menu.t-inventory .sn-mb {
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 7px 20px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 20px;
 }
 .sn-menu.t-inventory .sn-mb > :is(.sn-mhd, .sn-mgap, .sn-mtx) { grid-column: 1 / -1; }
 
+/* Shop: merchant ledger with dashed dividers & gold price column */
+.sn-menu.t-shop {
+  --surf-top: #2b1e10;
+  --surf-bot: #17100a;
+}
 .sn-menu.t-shop .sn-it {
-  padding: 4px 0;
-  border-bottom: 1px dashed rgb(255 255 255 / 0.13);
+  padding: 5px 0;
+  border-bottom: 1px dashed rgb(255 215 140 / 0.16);
 }
 .sn-menu.t-shop .sn-it:last-child { border-bottom: 0; }
 .sn-menu.t-shop .sn-it .sn-price {
   margin-left: auto;
   text-align: right;
-  color: color-mix(in srgb, var(--tone) 62%, white);
-  font-weight: 650;
+  color: color-mix(in srgb, var(--tone) 68%, white);
+  font-weight: 700;
   white-space: nowrap;
 }
 .sn-menu.t-shop .sn-it .sn-more {
   flex-basis: 100%;
   color: var(--dim);
-  font-size: 0.9em;
+  font-size: 0.88em;
 }
 
+/* Quest: forest-sage guild contract with crisp checklist */
+.sn-menu.t-quest {
+  --surf-top: #13261b;
+  --surf-bot: #0c1811;
+}
+
+/* Place: cartographic jade discovery banner */
+.sn-menu.t-place {
+  --surf-top: #102622;
+  --surf-bot: #0a1816;
+}
 .sn-menu.t-place .sn-mh {
-  padding: 18px 14px 10px;
-  background: radial-gradient(60% 120% at 82% 100%, color-mix(in srgb, var(--tone) 24%, transparent), transparent 60%), linear-gradient(170deg, transparent 55%, color-mix(in srgb, var(--tone) 16%, transparent) 56%);
+  padding: 18px 15px 11px;
+  background: radial-gradient(60% 120% at 84% 100%, color-mix(in srgb, var(--tone) 26%, transparent), transparent 62%), linear-gradient(170deg, transparent 54%, color-mix(in srgb, var(--tone) 17%, transparent) 55%);
 }
-.sn-menu.t-place .sn-mh .sn-title { font: 600 1.12em var(--serif); }
+.sn-menu.t-place .sn-mh .sn-title { font: 700 1.15em var(--serif); }
 
+/* Notice / System: ceremonial champagne-gold decree — sharply distinct from Status cyan */
+.sn-menu.t-notice {
+  --surf-top: #251f2d;
+  --surf-bot: #15111d;
+  border-color: color-mix(in srgb, var(--tone) 52%, #4a3f5c);
+  background-image: radial-gradient(75% 55% at 50% 0, rgb(242 216 136 / 0.14), transparent 70%), linear-gradient(180deg, var(--surf-top), var(--surf-bot));
+}
 .sn-menu.t-notice .sn-mh {
   justify-content: center;
-  background: none;
+  background: linear-gradient(90deg, transparent, rgb(242 216 136 / 0.11) 50%, transparent);
+  border-bottom-color: rgb(242 216 136 / 0.24);
 }
 .sn-menu.t-notice .sn-mh .sn-title {
   flex: none;
+  font: 680 1.05em var(--serif);
   text-align: center;
-  max-width: 82%;
+  max-width: 74%;
+  color: #f9e9b8;
 }
 .sn-menu.t-notice .sn-mh .sn-seal {
   border: 0;
   background: none;
+  box-shadow: none;
   width: 20px;
 }
-.sn-menu.t-notice .sn-mh::after { content: ""; width: 20px; }
-.sn-menu.t-notice .sn-mtx { text-align: center; }
+.sn-menu.t-notice .sn-mh .sn-kind { display: none; }
+.sn-menu.t-notice .sn-mtx {
+  text-align: center;
+  color: #efe5d0;
+  padding-inline: 6px;
+}
 
+/* Message: nocturnal letter / SMS sheet */
 .sn-menu.t-message {
-  background: linear-gradient(180deg, #1b2644, #141c34);
+  --surf-top: #152440;
+  --surf-bot: #0e182c;
 }
 .sn-menu.t-message .sn-mh {
   background: none;
@@ -382,7 +516,7 @@
   font-size: 1.03em;
   line-height: 1.65;
   background: rgb(255 255 255 / 0.06);
-  padding: 8px 13px;
+  padding: 9px 14px;
   border-radius: 4px 14px 14px 14px;
   justify-self: start;
   max-width: 100%;
@@ -390,15 +524,19 @@
 
 /* ---------- 4 Atmospheric tones ---------- */
 .sn-menu.tone-danger {
-  --tone: #ff8f86 !important;
-  border-color: #ff6f66;
-  box-shadow: inset 0 0 36px -14px rgb(255 80 70 / 0.55), 0 14px 28px -18px rgb(0 0 0 / 0.88);
+  --tone: #ff7c72 !important;
+  --surf-top: #311219;
+  --surf-bot: #19090d;
+  border-color: #ff665c;
+  box-shadow: inset 0 0 38px -14px rgb(255 80 70 / 0.55), 0 14px 28px -18px rgb(0 0 0 / 0.88);
 }
 
 .sn-menu.tone-holy {
-  --tone: #ffe2a0 !important;
+  --tone: #ffe29a !important;
+  --surf-top: #2f2518;
+  --surf-bot: #19130d;
   border-color: #e9c98a;
-  background-image: radial-gradient(90% 70% at 50% 0, rgb(255 226 160 / 0.2), transparent), linear-gradient(180deg, rgb(41 28 63 / 0.97), rgb(24 16 40 / 0.98));
+  background-image: radial-gradient(90% 70% at 50% 0, rgb(255 226 160 / 0.22), transparent), linear-gradient(180deg, var(--surf-top), var(--surf-bot));
 }
 
 .sn-menu.tone-quiet {
@@ -414,7 +552,7 @@
 .sn-menu.tone-corrupted {
   --tone: #f07fd0 !important;
   border: 1px dashed #d25ab4;
-  background: repeating-linear-gradient(0deg, rgb(240 127 208 / 0.045) 0 2px, transparent 2px 5px), linear-gradient(180deg, #2d1030, #160a1e);
+  background: repeating-linear-gradient(0deg, rgb(240 127 208 / 0.05) 0 2px, transparent 2px 5px), linear-gradient(180deg, #2d1030, #160a1e);
 }
 .sn-menu.tone-corrupted .sn-mh .sn-title {
   text-shadow: 1.5px 0 rgb(111 242 255 / 0.6), -1.5px 0 rgb(255 95 162 / 0.6);
@@ -423,13 +561,15 @@
 .sn-menu.tone-corrupted .sn-mtx:nth-child(even) { transform: translateX(5px); }
 .sn-menu.tone-corrupted .sn-mtx { letter-spacing: 0.015em; }
 
-/* Mobile: 360px safety, single-column grids, zero horizontal overflow */
-@media (max-width: 560px) {
+/* Mobile: crisp single-column layout at <=620px, zero horizontal overflow down to 360px */
+@media (max-width: 620px) {
   .sn-menu.t-status .sn-mb,
   .sn-menu.t-inventory .sn-mb {
     grid-template-columns: 1fr;
+    gap: 8px;
   }
-  .sn-mh { padding: 9px 11px; gap: 8px; }
-  .sn-mb { padding: 9px 11px 11px; }
+  .sn-mh { padding: 9px 12px; gap: 8px; }
+  .sn-mb { padding: 10px 12px 12px; }
+  .sn-kind { display: none; }
   .sn-menu.tone-corrupted .sn-mtx:nth-child(even) { transform: none; }
 }

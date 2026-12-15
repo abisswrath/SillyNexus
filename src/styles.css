@@ -491,9 +491,17 @@ html[data-motion="reduced"] .fn-card, html[data-motion="reduced"] .toast, html[d
 @media (max-width: 899px) and (prefers-reduced-motion: reduce) {
   html:not([data-motion="full"]) .reader .narrative, html:not([data-motion="full"]) .reader .director { transition: none !important; }
 }
-.reader .narrative { position: relative; grid-area: reading; min-height: 0; overflow-y: auto; padding: 26px clamp(16px, 4vw, 70px) 28px; background: transparent; overscroll-behavior: contain; scroll-padding: 24px; }
-@media (min-width: 900px) { .reader .narrative { padding-inline-end: var(--art-share); } }
-.reading-column { width: min(100%, 780px); min-height: 100%; margin-left: max(0px, calc((100vw - 1440px) / 2)); padding: 30px 34px 16px; background: #100b1bed; border-radius: 12px; }
+.reader .narrative { position: relative; grid-area: reading; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 26px clamp(16px, 3.5vw, 56px) 28px; background: transparent; overscroll-behavior: contain; scroll-padding: 24px; }
+@media (min-width: 900px) {
+  .reader .narrative { padding-inline-end: calc(var(--art-share) + 20px); }
+  .reader .play[data-char-panel="on"] { --art-share: 33%; }
+  .reader .play[data-has-art="off"] { --art-share: 0px; }
+  .reader .play[data-has-art="off"] .scene-viewport,
+  .reader .play[data-has-art="off"] .scene-caption { display: none; }
+  .reader .play[data-has-art="off"] .narrative { padding-inline: clamp(20px, 4vw, 56px); }
+  .reader .play[data-has-art="off"] .reading-column { width: min(100%, 860px); }
+}
+.reading-column { width: min(100%, 780px); min-height: 100%; margin-inline: auto; padding: 30px 34px 16px; background: #100b1bed; border-radius: 12px; }
 .reader .prose { max-width: 72ch; font: 400 var(--reading-font, 18px)/1.78 var(--sans); overflow-wrap: anywhere; }
 .reader .prose p { margin: 0 0 1.15em; white-space: pre-wrap; }
 .reader .prose .italic { color: #d7c6ea; }

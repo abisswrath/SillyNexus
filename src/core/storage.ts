@@ -140,11 +140,17 @@ export function parseMemory(v: unknown): MemorySettings {
   const r = rec(v) ?? {};
   const d = defaultMemory();
   const turns = Math.floor(fnum(r.chapterTurns, d.chapterTurns));
+  const rawReserved = nnum(r.reservedTurns);
+  const reservedTurns = rawReserved !== null ? Math.max(5, Math.min(100, Math.floor(rawReserved))) : undefined;
+  const rawCustomWords = nnum(r.customMaxWords);
+  const customMaxWords = rawCustomWords !== null && rawCustomWords >= 100 ? Math.min(6000, Math.round(rawCustomWords)) : undefined;
   const reasoning = parseReasoning(r.reasoning);
   const provider = parseProviderChoice(r.provider);
   return {
     chapterTurns: Math.max(5, Math.min(100, turns)),
+    ...(reservedTurns !== undefined && reservedTurns !== 20 ? { reservedTurns } : {}),
     compression: COMPRESSION_LEVELS.find((l) => l === r.compression) ?? d.compression,
+    ...(customMaxWords !== undefined ? { customMaxWords } : {}),
     model: str(r.model, 200, d.model) || d.model,
     maxTokens: str(r.maxTokens, 10, d.maxTokens),
     ...(reasoning ? { reasoning } : {}),

@@ -70,7 +70,7 @@ export function MenuRow({ row, base, animate = false }: { row: LineShape; base: 
       );
     case 'check':
       return (
-        <div className={`sn-mr${row.done ? ' sn-done' : ''}${anim}`}>
+        <div className={`sn-mr sn-check${row.done ? ' sn-done' : ''}${anim}`}>
           <span className="sn-box" aria-hidden="true">{row.done && <GameIcon name="check" className="" />}</span>
           <span className="sn-x"><InlineText text={row.text} /></span>
           <span className="sr">{row.done ? ' (done)' : ' (pending)'}</span>
@@ -106,12 +106,12 @@ export function MenuRow({ row, base, animate = false }: { row: LineShape; base: 
     case 'gauge': {
       const p = pctOf(row.value, row.max);
       return (
-        <div className={`sn-mr${anim}`}>
+        <div className={`sn-mr sn-gauge${anim}`}>
           <GameIcon name={iconForLabel(row.label)} />
           <span className="sn-l">{row.label}</span>
           <Bar label={row.label} pct={p} />
           <span className="sn-v">{`${row.value}/${row.max}`}</span>
-          {row.note && <span className="sn-note">{row.note}</span>}
+          {row.note && <span className="sn-subnote">{row.note}</span>}
         </div>
       );
     }
@@ -120,14 +120,14 @@ export function MenuRow({ row, base, animate = false }: { row: LineShape; base: 
       const dir = row.diff.startsWith('−') ? 'down' : 'up';
       const aria = `${row.label} from ${row.from} to ${row.to}${row.max ? ` of ${row.max}` : ''}${u}, ${dir} ${row.diff.replace(/^[+−]/, '')}`;
       return (
-        <div className={`sn-mr${anim}`} aria-label={aria}>
+        <div className={`sn-mr sn-change${anim}`} aria-label={aria}>
           <GameIcon name={iconForLabel(row.label)} />
           <span className="sn-l">{row.label}</span>
           {row.max ? <Bar label={row.label} pct={pctOf(row.to, row.max)} was={pctOf(row.from, row.max)} /> : <span className="sn-g" />}
           <span className="sn-old">{`${row.from} →`}</span>
           <span className={toneCls(row.good)}>{`${row.to}${row.max ? `/${row.max}` : ''}${u}`}</span>
           <span className={`sn-diff ${toneCls(row.good)}`}>{`(${row.diff})`}</span>
-          {row.note && <span className="sn-note">{row.note}</span>}
+          {row.note && <span className="sn-subnote">{row.note}</span>}
         </div>
       );
     }
@@ -198,6 +198,9 @@ export function MenuCard({
         <header className="sn-mh">
           <span className="sn-seal" aria-hidden="true"><GameIcon name={parsed.icon} className="" /></span>
           <span className="sn-title">{parsed.title || parsed.label}</span>
+          {parsed.named && parsed.title && fold(parsed.title) !== fold(parsed.label) && parsed.base !== 'generic' && (
+            <span className="sn-kind">{parsed.base === 'notice' ? 'System' : parsed.label}</span>
+          )}
           {parsed.pills.map((pill, i) => <span key={i} className="sn-pill">{pill}</span>)}
         </header>
       )}

@@ -399,14 +399,20 @@ export function parseNarration(source: string, opts: ParseOptions = {}): Block[]
           continue;
         }
         if (blank(x)) {
-          // Blank lines keep the panel together when another `>` line follows: one menu, not several.
+          // Blank lines keep the panel together when another `>` line follows, UNLESS it begins a new `[template]` menu.
           let k = j;
           while (k < all.length && blank(stripLead(all[k]!))) k++;
-          if (k < all.length && QUOTE.test(stripLead(all[k]!).text)) {
-            inner.push({ text: '', start: x.start });
-            rawLines.push('>');
-            j = k;
-            continue;
+          if (k < all.length) {
+            const nextQuote = QUOTE.exec(stripLead(all[k]!).text);
+            if (nextQuote) {
+              const nextBody = stripLead(all[k]!).text.slice(nextQuote[0].length).trim();
+              if (!isKnownBracketHeader(nextBody, opts.customMenus)) {
+                inner.push({ text: '', start: x.start });
+                rawLines.push('>');
+                j = k;
+                continue;
+              }
+            }
           }
         }
         break;

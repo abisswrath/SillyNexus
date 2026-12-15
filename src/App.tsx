@@ -1182,7 +1182,7 @@ export default function App() {
     if (plan.blocks.length > 0) {
       void runPackaging(story, [plan.blocks[0]!], true);
     }
-  }, [open?.epoch, story.id, story.turns.length, story.chapters.length, story.memory?.auto, story.memory?.chapterTurns, busy, pkg]);
+  }, [open?.epoch, story.id, story.turns.length, story.chapters.length, story.memory?.auto, story.memory?.chapterTurns, story.memory?.reservedTurns, busy, pkg]);
 
   const joinArcNow = async () => {
     if (!open || packagingRef.current) return;
@@ -1319,6 +1319,14 @@ export default function App() {
     setVaultNotice(r.ok
       ? 'This browser was cleared. Stories already uploaded to the server return, still locked, on the next sync.'
       : `Settings were cleared, but some stored stories could not be removed from this browser: ${r.message}`);
+  };
+  const returnToLibrary = async () => {
+    if (busyRef.current) return;
+    setPanel(null);
+    setHomeTab('library');
+    if (labRef.current.open) { await labCtl.close(); return; }
+    if (localRef.current.open) { await localCtl.close(); return; }
+    if (snapRef.current.open) await lockStory();
   };
   const lockStory = async () => {
     if (!open) return;
@@ -1835,6 +1843,14 @@ export default function App() {
   const showHeaderCost = presentation.showCost !== false && (!onLocalEndpoint || hasReportedCost);
   const showHeaderContext = presentation.showContextMeter !== false;
 
+  const hasSceneArt = Boolean(
+    story.backgrounds.length > 0
+    || story.foregrounds.length > 0
+    || (story.scene.background && story.scene.background !== 'none')
+    || (story.scene.foreground && story.scene.foreground !== 'none'),
+  );
+  const fixedCharPanel = sheetsOn && !!protagHit && charPanelOpen && viewportW >= 1200 && !theaterMode;
+
   return (
     <div
       className="app reader"
@@ -1844,7 +1860,7 @@ export default function App() {
     >
       <a className="skip" href="#draft">Skip to the director input</a>
       <header className="bar reader-bar">
-        <button type="button" className="ghost library-back" aria-label="Open stories" title="Stories" disabled={busy} onClick={() => { if (labOpen) void labCtl.close(); if (localOpen) void localCtl.close(); setPanel('stories'); }}>‹</button>
+        <button type="button" className="ghost library-back" aria-label="Open stories" title="Back to Library" disabled={busy} onClick={() => void returnToLibrary()}>‹</button>
         <h1 className="reader-title" title={story.title}>{story.title}</h1>
         {labOpen && <span className="lab-badge" title={LAB_BADGE_TIP}>LAB</span>}
         {localOpen && !localSnap.remote && <span className="lab-badge" title="Stored locally in this browser (offline). Syncs automatically when connected to your SillyNexus server.">LOCAL</span>}
@@ -1916,7 +1932,14 @@ export default function App() {
             busy={busy}
           />
         )}
-        <section className="play" aria-label="Story" data-scene={sceneMode ? 'on' : undefined} onClick={(e) => { if (sceneMode && !(e.target as HTMLElement).closest('.scene-open')) setSceneMode(false); }}>
+        <section
+          className="play"
+          aria-label="Story"
+          data-scene={sceneMode ? 'on' : undefined}
+          data-has-art={hasSceneArt ? 'on' : 'off'}
+          data-char-panel={fixedCharPanel ? 'on' : 'off'}
+          onClick={(e) => { if (sceneMode && !(e.target as HTMLElement).closest('.scene-open')) setSceneMode(false); }}
+        >
           <div className="scene-canvas">
             <Scene scenery={story.scene.scenery} time={story.scene.time} backgrounds={story.backgrounds} foregrounds={story.foregrounds} background={story.scene.background} foreground={story.scene.foreground} foregroundLabel={story.scene.foregroundLabel} />
           </div>

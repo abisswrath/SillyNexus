@@ -526,11 +526,15 @@ export const LEGACY_SUMMARY = [
 ].join('\n');
 
 export const RESERVED_TURNS = 20;
+export const RESERVED_TURNS_MIN = 5;
+export const RESERVED_TURNS_MAX = 100;
+export const CUSTOM_WORDS_MIN = 100;
+export const CUSTOM_WORDS_MAX = 6000;
 export const DEFAULT_SUMMARY_MODEL = 'z-ai/glm-5.3-uncensored';
 export const COMPRESSION_LABELS: Record<CompressionLevel, { label: string; hint: string; wordsPerTurn: number }> = {
-  high: { label: 'High compression — events only', hint: 'Events, decisions and open threads; no prose or quotes.', wordsPerTurn: 6 },
-  medium: { label: 'Balanced', hint: 'Decisions, changes and open threads in short prose.', wordsPerTurn: 15 },
-  detailed: { label: 'Detailed — keeps voices and key dialogue', hint: 'Adds character voice, key dialogue, emotional beats and sensory anchors.', wordsPerTurn: 30 },
+  high: { label: 'High compression — events only', hint: 'Key events, decisions, promises and open threads; no prose or quotes.', wordsPerTurn: 15 },
+  medium: { label: 'Balanced', hint: 'Plot beats, decisions, relationship shifts and consequences in clear prose.', wordsPerTurn: 35 },
+  detailed: { label: 'Detailed — keeps voices and key dialogue', hint: 'Preserves character voice, key verbatim dialogue, emotional beats and sensory anchors.', wordsPerTurn: 75 },
 };
 export const PROMPT_FOR_LEVEL: Record<CompressionLevel, 'summaryHigh' | 'summary' | 'summaryDetailed'> = { high: 'summaryHigh', medium: 'summary', detailed: 'summaryDetailed' };
 
