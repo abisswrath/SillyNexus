@@ -27,7 +27,7 @@
   inset: 0;
   height: var(--app-height, 100dvh);
   background: rgb(5 3 14 / 0.74);
-  z-index: 60;
+  z-index: 48;
   display: flex;
   justify-content: flex-start;
   overscroll-behavior: contain;

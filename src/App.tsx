@@ -342,6 +342,18 @@ export default function App() {
   }, [spendCount, balanceAfterSpend, orAfterSpend]);
   const presentation = { ...DEFAULT_PRESENTATION, ...settings.presentation };
   const theaterMode = presentation.layout === 'theater';
+  const prevFixedEligibleRef = useRef(viewportW >= 1200 && !theaterMode);
+  useEffect(() => {
+    const eligible = viewportW >= 1200 && !theaterMode;
+    if (prevFixedEligibleRef.current === eligible) return;
+    prevFixedEligibleRef.current = eligible;
+    if (!eligible) {
+      // Switching to Theater Mode or narrower viewport never unexpectedly pops an overlay scrim over the story.
+      setCharPanelOpen(false);
+    } else {
+      try { setCharPanelOpen(localStorage.getItem('sillynexus.charpanel.v1') !== 'closed'); } catch { /* ignore */ }
+    }
+  }, [viewportW, theaterMode]);
   const reduced = settings.motion === 'reduced' || (settings.motion === 'system' && systemReduced);
   const loadModels = useCallback(async (signal: AbortSignal) => {
     const result = await requestModels(settings.baseUrl, apiKey, signal);
@@ -485,7 +497,11 @@ export default function App() {
   }, [busy, epoch, heldPolicyAt, policyAt, policyReadable, masterSnap.unlocked, updateStory]);
   const replaceStory = (next: Story) => { if (open && store().update(open.epoch, next).ok) revRef.current++; };
 
-  const openSheets = (where?: SheetDestination) => { setSheetDestination(where); setPanel('sheets'); };
+  const openSheets = (where?: SheetDestination) => {
+    if (!(viewportW >= 1200 && !theaterMode)) setCharPanelOpen(false);
+    setSheetDestination(where);
+    setPanel('sheets');
+  };
   const toggleCharPanel = () => {
     setCharPanelOpen((prev) => {
       const next = !prev;
