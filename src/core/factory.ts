@@ -66,7 +66,7 @@ export function clone<T>(v: T): T {
 export function takeSnapshot(s: Story): Snapshot {
   return clone({
     cast: s.cast,
-    codex: s.codex,
+    ...(s.mechanics ? { codex: s.codex } : {}),
     scene: s.scene,
     ...(s.sheets ? { sheets: s.sheets.list } : {}),
     ...(s.mechanics ? { mechanics: s.mechanics } : {}),

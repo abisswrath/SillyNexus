@@ -2,7 +2,7 @@
 // native WebCrypto AES-GCM for the story and media parts. Pure: no storage, logging, or global state.
 // Note: JS cannot guarantee memory zeroization; owned transient byte buffers are overwritten best-effort only.
 import {
-  IV_BYTES, KDF_CREATE, KDF_LIMITS, KEY_BYTES, SALT_BYTES, MAX_STORY_PLAIN_BYTES, MAX_STORY_INDEX_BYTES, VAULT_FORMAT, VAULT_VERSION, VAULT_VERSION_2,
+  IV_BYTES, KDF_CREATE, KDF_LIMITS, KEY_BYTES, SALT_BYTES, MAX_STORY_PLAIN_BYTES, MAX_STORY_PLAIN_BYTES_V2, MAX_STORY_INDEX_BYTES, VAULT_FORMAT, VAULT_VERSION, VAULT_VERSION_2,
   MAX_MEDIA_COUNT_V2, MAX_MEDIA_ITEM_BYTES, MAX_MEDIA_TOTAL_BYTES_V2, MEDIA_BLOB_OVERHEAD, MEDIA_ID_RE, MEDIA_MAGIC,
   VaultError, assertEnvelope, b64decode, b64encode, checkItem, packMedia, serializeEnvelope, unpackMedia, validateMeta,
 } from './vaultEnvelope.ts';
@@ -159,7 +159,7 @@ async function sealStoryV2(key: CryptoKey, meta: VaultMeta, text: string, index:
   const idx = JSON.stringify(indexObject(index));
   if (idx.length > MAX_STORY_INDEX_BYTES) throw new VaultError('invalid-media', 'Media index is too large.');
   const plain = enc.encode(JSON.stringify({ text, media: JSON.parse(idx) }));
-  if (plain.length > MAX_STORY_PLAIN_BYTES + idx.length + 32) { wipe(plain); throw new VaultError('too-large', 'Story text is too large for a vault (4 MB limit).'); }
+  if (plain.length > MAX_STORY_PLAIN_BYTES_V2 + idx.length + 32) { wipe(plain); throw new VaultError('too-large', 'Story text is too large for a vault (36 MB limit).'); }
   try { return await seal(key, plain, aadStoryV2(meta)); } finally { wipe(plain); }
 }
 async function openStoryV2(key: CryptoKey, env: VaultEnvelopeV2): Promise<{ text: string; index: MediaIndex }> {

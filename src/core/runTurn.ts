@@ -88,9 +88,57 @@ export function sumUsage(list: (Usage | null)[]): Usage | null {
   };
 }
 
-/** Keep pre-turn snapshots only for the most recent turns. */
+function trimSheetUpdatePayload(rec: NonNullable<Turn['sheetUpdate']>): void {
+  if (rec.status !== 'review') {
+    delete rec.sheets;
+    delete rec.proposed;
+  }
+  delete rec.rawResponse;
+}
+
+/**
+ * Keep undo snapshots for the most recent `keep` turns (bounded so massive codex/cast histories
+ * don't multiply story JSON size 25x) and strip non-latest swipe/sheet-list caches that can never be replayed.
+ * Always retains at least the 5 newest turn snapshots.
+ */
+const MAX_SNAPSHOT_TOTAL_CHARS = 6 * 1024 * 1024;
+const MIN_SNAPSHOT_KEEP = 5;
+
 export function pruneSnapshots(turns: Turn[], keep = SNAPSHOT_KEEP): void {
+  const lastIdx = turns.length - 1;
+  // 1. Non-latest turns never use swipe switching (`swipeUnavailableReason` restricts swiping to the latest turn),
+  //    preReplySheets (latest-turn retry/delete only), or full cached sheet lists inside sheetUpdate.
+  for (let i = 0; i < lastIdx; i++) {
+    const t = turns[i]!;
+    if (t.preReplySheets) delete t.preReplySheets;
+    if (t.sheetUpdate) trimSheetUpdatePayload(t.sheetUpdate);
+    if (t.swipes) {
+      for (const sw of t.swipes) {
+        if (sw.sheetUpdate) trimSheetUpdatePayload(sw.sheetUpdate);
+        const hasLegacyMech = !!sw.receipts?.length || sw.after?.mechanics !== undefined;
+        if (!hasLegacyMech) sw.after = null;
+      }
+    }
+  }
+  // 2. Drop pre-turn snapshots older than `keep`.
   for (let i = 0; i < turns.length - keep; i++) turns[i]!.snapshot = null;
+
+  // 3. Soft byte budget for remaining pre-turn snapshots: strip redundant codex copies from non-mechanical
+  //    snapshots (recovers bloated saves automatically) and keep newest first, always preserving >= MIN_SNAPSHOT_KEEP.
+  let usedChars = 0;
+  let kept = 0;
+  for (let i = lastIdx; i >= 0; i--) {
+    const snap = turns[i]!.snapshot;
+    if (!snap) continue;
+    if (snap.codex && snap.mechanics === undefined) delete snap.codex;
+    kept++;
+    const size = JSON.stringify(snap).length;
+    if (kept > MIN_SNAPSHOT_KEEP && usedChars + size > MAX_SNAPSHOT_TOTAL_CHARS) {
+      turns[i]!.snapshot = null;
+    } else {
+      usedChars += size;
+    }
+  }
 }
 
 /** The legacy per-reply Extend instruction, retained for consumers of this export. */
@@ -233,7 +281,7 @@ export function restoreSnapshot(story: Story, snapshot: Snapshot): void {
     const { name, role, appearance, personality, notes } = profile;
     return { ...c, name, role, appearance, personality, notes };
   });
-  story.codex = s.codex;
+  if (s.codex) story.codex = s.codex;
   story.scene = s.scene;
   if (s.sheets && story.sheets) {
     story.sheets = { ...story.sheets, list: s.sheets };
@@ -262,12 +310,18 @@ export async function runTurn(story: Story, settings: Settings, input: string | 
   const preTurnSnap = opts.preTurnSnapshot ?? takeSnapshot(story);
   // FIC-16: Wake waiting sheets mentioned by the player so they join THIS request immediately.
   let prepared = story;
+  let sheetsWoken = false;
   if (story.sheets?.list.length && input) {
     const allNames = [...new Set([...story.cast.map((c) => c.name), ...story.sheets.list.map((s) => s.name)])];
     const woken = wakeWaitingSheets(story.sheets.list, allNames, input);
-    if (woken.woken.length) prepared = { ...story, sheets: { ...story.sheets, list: woken.sheets } };
+    if (woken.woken.length) {
+      prepared = { ...story, sheets: { ...story.sheets, list: woken.sheets } };
+      sheetsWoken = true;
+    }
   }
-  const preReplySheets = opts.preReplySheets ?? (prepared.sheets ? clone(prepared.sheets.list) : undefined);
+  // Only store preReplySheets separately when panel actions or waiting-sheet wakeups changed sheets from preTurnSnap.
+  const preReplySheets = opts.preReplySheets
+    ?? (sheetsWoken && prepared.sheets ? clone(prepared.sheets.list) : undefined);
   const advance = opts.advance ? prepared.prompts.advance : undefined;
   const built = buildRequest(prepared, settings, input, { advance, panelNote: opts.panelNote });
   if (!built.ok) return { ok: false, aborted: false, message: built.reason, requests: [] };

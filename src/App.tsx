@@ -21,7 +21,7 @@ import { hasOpeningChoice, openingTurn } from './core/openings.ts';
 import { SETTINGS_KEY, collectMediaRefs, loadSettings, saveSettings } from './core/storage.ts';
 const SETUP_KEY = 'sillynexus.setup.v1';
 import { visibleNarration } from './core/notes.ts';
-import { canUndo, runTurn, undoLast } from './core/runTurn.ts';
+import { canUndo, pruneSnapshots, runTurn, undoLast } from './core/runTurn.ts';
 import type { LiveFunctionActivity, RunOptions, RunRequest, RunResult, Transport } from './core/runTurn.ts';
 import { applySpend, emptySession, fmtUsd, ledgerTotal, sessionAdd, usdOf } from './core/spend.ts';
 import type { SessionSpend, SpendKind, SpendRequest } from './core/spend.ts';
@@ -206,6 +206,7 @@ export default function App() {
   const releases = useReleaseCheck(reachable && auth === 'ready' && serverUpdates);
   // Unsaved changes that cannot be stored because another device or tab saved first (or saving keeps failing).
   const [stale, setStale] = useState<string | null>(null);
+  const [staleDismissedKey, setStaleDismissedKey] = useState<string | null>(null);
   const [keepMine, setKeepMine] = useState(false);
   const [keptAs, setKeptAs] = useState<string | null>(null);
   const [reopen, setReopen] = useState<{ id: string; title: string } | null>(null);
@@ -420,6 +421,7 @@ export default function App() {
     setError(null);
     setPanel((p) => (p === 'stories' || p === 'settings' || p === 'studio' ? p : null));
     setStale(null);
+    setStaleDismissedKey(null);
     setKeepMine(false);
     setKeptAs(null);
     prevBodies.current.clear();
@@ -636,10 +638,19 @@ export default function App() {
         }
       }
 
-      const storedRecord = { ...rec, sheets: finalList };
+      // Keep the full sheet snapshot only on an active swipe entry (for swipe switching); never duplicate it on turn.sheetUpdate.
+      const swipeRecord = { ...rec, sheets: finalList };
+      const lightRecord = { ...rec };
+      delete lightRecord.sheets;
       updateStory((s) => {
         const baseSt = s.sheets ?? defaultStorySheets(true);
         const appliedLog = rec.changes.filter((c) => ['added', 'changed', 'removed', 'created', 'moved'].includes(c.result));
+        const nextTurns = s.turns.map((t) => {
+          if (t.id !== targetTurn.id) return t;
+          const swipes = t.swipes?.map((sw, idx) => (idx === targetSwipe ? { ...sw, sheetUpdate: swipeRecord } : sw));
+          return { ...t, sheetUpdate: lightRecord, ...(swipes ? { swipes } : {}) };
+        });
+        pruneSnapshots(nextTurns);
         return {
           ...s,
           sheets: {
@@ -650,11 +661,7 @@ export default function App() {
             pendingActions: nextPending,
             manualFixes: rec.status === 'failed' || rec.status === 'review' ? baseSt.manualFixes : [],
           },
-          turns: s.turns.map((t) => {
-            if (t.id !== targetTurn.id) return t;
-            const swipes = t.swipes?.map((sw, idx) => (idx === targetSwipe ? { ...sw, sheetUpdate: storedRecord } : sw));
-            return { ...t, sheetUpdate: storedRecord, ...(swipes ? { swipes } : {}) };
-          }),
+          turns: nextTurns,
         };
       });
     })();
@@ -2012,7 +2019,7 @@ export default function App() {
           showContextMeter={showHeaderContext}
           onOpen={() => { setPanel('inspector'); refreshBalance(); refreshOrBalance(); }}
         />
-        <SaveIndicator save={open.save} onRetry={() => void store().flush()} />
+        <SaveIndicator save={open.save} onRetry={() => { setStaleDismissedKey(null); void store().flush(); }} />
         {!labOpen && !localOpen && <button type="button" className="ghost lock-open" aria-label="Lock story" title="Lock story" disabled={busy} onClick={() => void lockStory()}><span aria-hidden="true">🔒</span><span className="lock-text"> Lock</span></button>}
         <button
           type="button"
@@ -2034,23 +2041,36 @@ export default function App() {
         <button type="button" className="ghost settings-open" title="Settings" aria-haspopup="dialog" aria-expanded={panel === 'menu'} disabled={busy} onClick={() => setPanel('menu')}><Icon kind="settings" /><span className="btn-label">Settings</span></button>
       </header>
       {updateReady && <UpdateBanner busy={busy} beforeReload={() => store().flush()} />}
-      {stale || open.save.state === 'failed' ? (
-        <div className="newer-banner stale" role="alert" data-testid="stale-banner">
-          <span>
-            {stale ?? `Your latest changes could not be saved. ${open.save.message ?? ''}`}{' '}
-            {labOpen ? LAB_STALE_NOTE : keptAs ? `Your version was saved as “${keptAs}”. You can now discard the changes here and reopen the saved story.` : 'Keep your version as a separate story, or discard the unsaved changes and reopen the latest saved version.'}
-          </span>
-          <span className="row tight wrap">
-            {!keptAs && !labOpen && <button type="button" className="ghost" onClick={() => setKeepMine(true)}>Keep my version as a separate story…</button>}
-            <button type="button" className="ghost danger" onClick={() => void discardAndReopen()}>Discard my changes and reopen</button>
-          </span>
-        </div>
-      ) : open.newer && (
-        <div className="newer-banner" role="status">
-          <span>A newer version of this story is available from another device.{busy ? ' Reloading stops the reply being written.' : ''}</span>
-          <button type="button" className="ghost" onClick={() => void reloadNewer()}>Reload</button>
-        </div>
-      )}
+      {(() => {
+        const failKey = stale ?? (open.save.state === 'failed' ? `failed:${open.save.message ?? ''}` : null);
+        if (failKey && staleDismissedKey !== failKey) {
+          return (
+            <div className="newer-banner stale" role="alert" data-testid="stale-banner">
+              <span className="stale-msg">
+                {stale ?? `Could not save: ${open.save.message ?? 'Unknown error.'}`}{' '}
+                {labOpen ? LAB_STALE_NOTE : keptAs ? `Copy saved as “${keptAs}”.` : 'Retry, save a separate copy, or discard unsaved changes.'}
+              </span>
+              <span className="stale-actions">
+                {!stale && open.save.state === 'failed' && (
+                  <button type="button" className="ghost" onClick={() => { setStaleDismissedKey(null); void store().flush(); }}>Retry save</button>
+                )}
+                {!keptAs && !labOpen && <button type="button" className="ghost" onClick={() => setKeepMine(true)}>Keep my version as a separate story…</button>}
+                <button type="button" className="ghost danger" onClick={() => void discardAndReopen()}>Discard my changes and reopen</button>
+                <button type="button" className="ghost stale-dismiss" aria-label="Hide save warning" title="Hide banner" onClick={() => setStaleDismissedKey(failKey)}>✕</button>
+              </span>
+            </div>
+          );
+        }
+        if (open.newer) {
+          return (
+            <div className="newer-banner" role="status">
+              <span>A newer version of this story is available from another device.{busy ? ' Reloading stops the reply being written.' : ''}</span>
+              <button type="button" className="ghost" onClick={() => void reloadNewer()}>Reload</button>
+            </div>
+          );
+        }
+        return null;
+      })()}
       {vaultNotice && <p className="note vault-notice" role="status">{vaultNotice}</p>}
       {open.brokenMedia?.length ? <p className="note vault-notice" role="status" data-testid="broken-media">{brokenMediaNotice(open.brokenMedia.length)}</p> : null}
       <main className="theatre">

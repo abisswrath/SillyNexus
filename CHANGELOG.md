@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.3 — 36 MB Vault v2 story ceiling, snapshot bloat fix & compact save-error banner
+
+- **Raised Vault v2 story text limit from 4 MB → 36 MB (9× larger).** The old 4 MB cap was a legacy Vault v1 constraint from when images shared the same 50 MB envelope. In Vault v2 images live in separate blobs, so encrypted stories now accept up to **36 MB** of story JSON (`50 MB` envelope, matching the server ceiling) without blocking long campaigns.
+- **Eliminated ~70–88% of hidden per-turn snapshot bloat.** Modern v0.11+ snapshots no longer duplicate unchanged `codex` lorebooks into every turn/swipe snapshot, no longer store redundant `preReplySheets` or duplicate `sheetUpdate.sheets` copies, automatically prune non-latest swipe/sheet caches (and recover old bloated saves on the next turn), and enforce a 6 MB snapshot byte budget while always keeping at least the 5 newest undo turns.
+- **Non-blocking save-error banner.** Compacted the save-error banner on desktop and mobile so it never takes over the screen, added a direct **Retry save** button, and added a **Hide (`✕`)** button while keeping the header save status visible.
+
 ## 0.11.2 — Character Panel & game menu redesign, Impersonate, protagonist reconciliation, unlimited sheets, cleaner model browser & Master Vault fixes
 
 - **Redesigned Character Panel, Sheets viewer & 17 distinct game menus.** Fixed the `.pp-*` CSS collision with `ProviderPicker` by isolating the Protagonist Side Panel in its own `.cp-*` namespace with fixed header/footer, smooth native scroll, 2-column Attributes grid (with `−`/`+` point spenders for both `:` and space syntax), horizontal Wealth bar, compact gear/inventory rows, and a true left sidebar drawer on mobile with section filter tabs (hiding the floating HUD on phones). Fixed oversized SVG icons in `SheetsPanel` with explicit `16×16` sizes and a structured `RenderedTextSheet` view. Gave all 17 RPG menu templates distinct palettes/headers and split consecutive `> [template]` blocks into separate cards.
