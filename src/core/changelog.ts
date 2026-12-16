@@ -27,11 +27,39 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.12.1',
+    headline: 'Reasoning token counter & parenthetical stat support',
+    summary:
+      'Displays token count instead of word count in the Reasoning disclosure across narrator turns and Story Architect, and ensures space-separated attributes with parenthetical modifiers (like "Strength 12 (+1 melee)") render with working +/- steppers in the Character Panel.',
+    status: 'current',
+    highlights: [
+      'Reasoning tab now shows exact provider-reported reasoning tokens (or ~estimate while streaming) instead of word count',
+      'Story Architect thinking/reasoning disclosures also track and display token counts',
+      'Space-separated stats with parenthetical modifiers (e.g. "Strength 12 (+1 melee)") now parse cleanly in the Character Panel',
+    ],
+    items: [
+      {
+        category: 'improvement',
+        title: 'Show tokens instead of words in Reasoning disclosures',
+        detail:
+          'Replaced the word counter in both the reader Reasoning tab (TurnView) and Story Architect thinking/reasoning disclosures with provider-reported reasoning tokens (falling back to ~estimate during live streaming or when a provider omits reasoning_tokens).',
+        tags: ['Reader', 'Reasoning', 'Story Architect'],
+      },
+      {
+        category: 'fix',
+        title: 'Recognize parenthetical stat modifiers without colons in Character Panel',
+        detail:
+          'Updated line parsing so attributes written like "Strength 12 (+1 melee)" parse as structured stats instead of plain text, keeping their value aligned and enabling +/- point spending buttons.',
+        tags: ['Character Panel', 'Sheets'],
+      },
+    ],
+  },
+  {
     version: '0.12.0',
     headline: 'Full-codebase audit hardening, prompt-cache diagnostics, streaming bundle export & UI performance',
     summary:
       'Addresses findings from a 100% line-by-line audit across persistence, narrative engine, prompt caching, server security, authoring schemas, and UI rendering — plus streaming encrypted bundle exports and a 25-turn soak/contract test suite.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Master Vault conflict-backup recovery UI, key rotation with new recovery key, and removal of unsafe offline keyring auto-pruning',
       'Separated Last exchange vs Last background exchange in Inspector, narration-only cache ratio, and OpenRouter/OpenAI cache affinity keys',

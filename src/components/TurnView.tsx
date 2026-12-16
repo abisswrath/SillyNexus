@@ -8,6 +8,7 @@ import { Narration } from './Narration.tsx';
 import type { MessagePart } from '../core/actions.ts';
 import { narratorNotes, visibleNarration } from '../core/notes.ts';
 import { DEFAULT_PRESENTATION } from '../core/defaults.ts';
+import { estimateTokens } from '../core/prompts.ts';
 import { fmtPct, fmtTokens, hasModelRequests, statsOf } from './stats.ts';
 import { allVersionsTotal, fmtTotal, fmtUsd, usdOf } from '../core/spend.ts';
 
@@ -64,6 +65,26 @@ export function reasoningOf(t: Turn): string {
     .map((r) => r.reasoning?.trim() ?? '')
     .filter(Boolean)
     .join('\n\n');
+}
+
+/** Exact provider-reported reasoning tokens when available; falls back to an estimate while streaming or when omitted. */
+export function reasoningTokenCount(t: Turn, reasoning: string): { count: number; estimated: boolean } {
+  const fromStats = statsOf(t).reasoningTokens;
+  if (typeof fromStats === 'number' && Number.isFinite(fromStats) && fromStats > 0) {
+    return { count: Math.round(fromStats), estimated: false };
+  }
+  const fromUsage = t.usage?.reasoningTokens;
+  if (typeof fromUsage === 'number' && Number.isFinite(fromUsage) && fromUsage > 0) {
+    return { count: Math.round(fromUsage), estimated: false };
+  }
+  const fromRounds = t.rounds
+    .filter((r) => r.purpose !== 'media')
+    .map((r) => r.usage?.reasoningTokens)
+    .filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0);
+  if (fromRounds.length > 0) {
+    return { count: Math.round(fromRounds.reduce((a, b) => a + b, 0)), estimated: false };
+  }
+  return { count: estimateTokens(reasoning.trim()), estimated: true };
 }
 
 function Stat({ label, value, title }: { label: string; value: string; title?: string }) {
@@ -267,14 +288,17 @@ export const TurnView = memo(function TurnView({
         <>
           {pending && activity && <p className="hint" role="status">{streaming && round !== undefined
             ? `Round ${round + 1} · live preview` : 'Turn preview · not saved yet'}</p>}
-          {reasoning && (
-            <details className="turn-disclosure reasoning" open={presentation.expandReasoning || undefined}>
-              <summary>
-                <span aria-hidden="true">✧</span> Reasoning <span className="muted">· {reasoning.split(/\s+/).length.toLocaleString('en-US')} words</span>
-              </summary>
-              <div className="reasoning-body">{reasoning}</div>
-            </details>
-          )}
+          {reasoning && (() => {
+            const rt = reasoningTokenCount(t, reasoning);
+            return (
+              <details className="turn-disclosure reasoning" open={presentation.expandReasoning || undefined}>
+                <summary title={rt.estimated ? 'Estimated reasoning tokens (exact count not reported by provider)' : 'Reasoning tokens reported by the provider'}>
+                  <span aria-hidden="true">✧</span> Reasoning <span className="muted">· {rt.estimated ? '~' : ''}{rt.count.toLocaleString('en-US')} {rt.count === 1 ? 'token' : 'tokens'}</span>
+                </summary>
+                <div className="reasoning-body">{reasoning}</div>
+              </details>
+            );
+          })()}
           <TurnOutcomes activity={pending ? activity : undefined}
             receipts={pending ? undefined : swipe ? swipe.receipts : t.receipts} rolls={pending ? undefined : t.playerRolls} />
           {t.narration || pending

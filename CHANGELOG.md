@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.1 — Reasoning token counter & parenthetical stat support
+
+- **Show token count instead of word count on the Reasoning disclosure.** Both the narrator turn **Reasoning** tab (`TurnView`) and **Story Architect** thinking/reasoning disclosures now display exact provider-reported `reasoning_tokens` (e.g. `· 312 tokens`), falling back to a live estimate (`· ~180 tokens`) while streaming or when a provider does not report reasoning token usage separately.
+- **Recognize space-separated stats with parenthetical modifiers in Character Panel.** Lines like `Strength 12 (+1 melee)` now parse as structured stats so their values and `−`/`+` attribute point steppers work seamlessly alongside colon-separated stats.
+
 ## 0.12.0 — Full-codebase audit hardening, prompt-cache diagnostics, streaming bundle export & UI performance
 
 - **Persistence, Master Vault & Sync hardening.**
