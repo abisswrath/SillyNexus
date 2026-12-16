@@ -48,6 +48,7 @@ function MediaSlotSection({
   kind,
   slots,
   lib,
+  encrypted,
   onChange,
   vnMeter,
 }: {
@@ -56,12 +57,18 @@ function MediaSlotSection({
   kind: 'fg' | 'bg' | 'ill';
   slots: CharacterMediaSlot[];
   lib: CharacterLibraryController;
+  encrypted: boolean;
   onChange: (updater: (prev: CharacterMediaSlot[]) => CharacterMediaSlot[]) => void;
   vnMeter?: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const uploadFiles = async (files: FileList | File[]) => {
     const list = [...files];
@@ -69,17 +76,23 @@ function MediaSlotSection({
     setBusy(true);
     setErr(null);
     const added: CharacterMediaSlot[] = [];
-    for (const f of list) {
-      const r = await lib.putImage(f);
-      if (r.ok) {
-        const cleanLabel = f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 80) || 'Artwork';
-        added.push({ label: cleanLabel, media: r.id });
-      } else {
-        setErr(r.reason);
+    try {
+      for (const f of list) {
+        const r = await lib.putImage(f);
+        if (!mountedRef.current) return;
+        if (r.ok) {
+          const cleanLabel = f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 80) || 'Artwork';
+          added.push({ label: cleanLabel, media: r.id });
+        } else {
+          setErr(r.reason);
+        }
       }
+      if (added.length && mountedRef.current) onChange((prev) => [...prev, ...added]);
+    } catch (e) {
+      if (mountedRef.current) setErr(e instanceof Error ? e.message : 'Could not save uploaded image.');
+    } finally {
+      if (mountedRef.current) setBusy(false);
     }
-    setBusy(false);
-    if (added.length) onChange((prev) => [...prev, ...added]);
   };
 
   const pct = Math.min(100, Math.round((slots.length / VN_READY_TARGET) * 100));
@@ -107,7 +120,7 @@ function MediaSlotSection({
       )}
       <div className="row tight wrap">
         <button type="button" className="ghost" disabled={busy} onClick={() => inputRef.current?.click()}>
-          {busy ? 'Encrypting & saving…' : `+ Add ${title.toLowerCase()}`}
+          {busy ? (encrypted ? 'Encrypting & saving…' : 'Saving…') : `+ Add ${title.toLowerCase()}`}
         </button>
         <input
           ref={inputRef}
@@ -126,7 +139,7 @@ function MediaSlotSection({
             return (
               <li key={`${s.media}-${i}`} className="iz-media-tile">
                 <div className={`iz-media-frame${kind === 'fg' ? ' fg' : ''}`}>
-                  {url ? <img src={url} alt={s.label} /> : <span className="hint">Encrypted</span>}
+                  {url ? <img src={url} alt={s.label} /> : <span className="hint">{encrypted ? 'Encrypted' : 'Unavailable'}</span>}
                 </div>
                 <input
                   value={s.label}
@@ -156,12 +169,14 @@ function MediaSlotSection({
 function CharacterEditor({
   initial,
   lib,
+  encrypted,
   onSave,
   onCancel,
   onExport,
 }: {
   initial: LibraryCharacter;
   lib: CharacterLibraryController;
+  encrypted: boolean;
   onSave: (char: LibraryCharacter) => Promise<void>;
   onCancel: () => void;
   onExport?: () => void;
@@ -170,9 +185,15 @@ function CharacterEditor({
   const [tab, setTab] = useState<'profile' | 'media' | 'package'>('profile');
   const [previewDesc, setPreviewDesc] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [uploadingCover, setUploadingCover] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const coverRef = useRef<HTMLInputElement>(null);
   const descRef = useRef<HTMLTextAreaElement>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const insertToken = (field: 'summary' | 'description', token = '{{user}}') => {
     setChar((c) => ({ ...c, [field]: `${c[field]}${c[field] && !c[field].endsWith(' ') ? ' ' : ''}${token}` }));
@@ -180,22 +201,33 @@ function CharacterEditor({
   };
 
   const uploadCover = async (file: File | undefined) => {
-    if (!file) return;
+    if (!file || uploadingCover) return;
+    setUploadingCover(true);
     setError(null);
-    const r = await lib.putImage(file);
-    if (!r.ok) { setError(r.reason); return; }
-    setChar((c) => ({ ...c, cover: r.id }));
+    try {
+      const r = await lib.putImage(file);
+      if (!mountedRef.current) return;
+      if (!r.ok) { setError(r.reason); return; }
+      setChar((c) => ({ ...c, cover: r.id }));
+    } catch (e) {
+      if (mountedRef.current) setError(e instanceof Error ? e.message : 'Could not save cover image.');
+    } finally {
+      if (mountedRef.current) setUploadingCover(false);
+    }
   };
 
   const submit = async () => {
+    if (saving) return;
     if (!char.name.trim()) { setError('Give the character a name.'); setTab('profile'); return; }
     setSaving(true);
     setError(null);
     try {
       await onSave(char);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not save character.');
-      setSaving(false);
+      if (mountedRef.current) {
+        setError(e instanceof Error ? e.message : 'Could not save character.');
+        setSaving(false);
+      }
     }
   };
 
@@ -320,8 +352,8 @@ function CharacterEditor({
               <CharCoverPreview char={char} lib={lib} />
               <div className="stack tight">
                 <div className="row tight wrap">
-                  <button type="button" className="ghost" onClick={() => coverRef.current?.click()}>
-                    {char.cover ? 'Replace Custom Cover' : 'Upload Custom Cover'}
+                  <button type="button" className="ghost" disabled={uploadingCover} onClick={() => coverRef.current?.click()}>
+                    {uploadingCover ? (encrypted ? 'Encrypting & saving…' : 'Saving…') : char.cover ? 'Replace Custom Cover' : 'Upload Custom Cover'}
                   </button>
                   {char.cover && (
                     <button type="button" className="ghost danger-text" onClick={() => setChar({ ...char, cover: undefined })}>
@@ -347,6 +379,7 @@ function CharacterEditor({
             kind="fg"
             slots={char.foregrounds}
             lib={lib}
+            encrypted={encrypted}
             vnMeter
             onChange={(updater) => setChar((cur) => ({ ...cur, foregrounds: updater(cur.foregrounds) }))}
           />
@@ -356,6 +389,7 @@ function CharacterEditor({
             kind="bg"
             slots={char.backgrounds}
             lib={lib}
+            encrypted={encrypted}
             onChange={(updater) => setChar((cur) => ({ ...cur, backgrounds: updater(cur.backgrounds) }))}
           />
           <MediaSlotSection
@@ -364,6 +398,7 @@ function CharacterEditor({
             kind="ill"
             slots={char.illustrations}
             lib={lib}
+            encrypted={encrypted}
             onChange={(updater) => setChar((cur) => ({ ...cur, illustrations: updater(cur.illustrations) }))}
           />
         </div>
@@ -409,16 +444,30 @@ export function CharacterLibraryPage({
   const [filter, setFilter] = useState<'all' | 'npc' | 'persona'>('all');
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState<LibraryCharacter | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; warn?: boolean } | null>(null);
+  const [importing, setImporting] = useState(false);
   const importRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    void lib.ensureUnlocked(remoteOn);
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  useEffect(() => {
+    void lib.ensureUnlocked(remoteOn).catch(() => {});
   }, [master.unlocked, master.configured, remoteOn, lib]);
+
+  useEffect(() => {
+    if (!snap.unlocked) setEditing(null);
+  }, [snap.unlocked]);
 
   const downloadPkg = (id: string) => {
     const pkg = lib.exportPackage(id);
-    if (!pkg) return;
+    if (!pkg) {
+      setNotice({ text: 'Could not export this character package.', warn: true });
+      return;
+    }
     const url = URL.createObjectURL(pkg.blob);
     const a = document.createElement('a');
     a.href = url;
@@ -428,24 +477,35 @@ export function CharacterLibraryPage({
   };
 
   const doImport = async (f: File | undefined) => {
-    if (!f) return;
+    if (!f || importing) return;
+    setImporting(true);
     setNotice(null);
-    const r = await lib.importPackage(f);
-    if (r.ok) setNotice(`Imported “${r.character.name}” with ${r.character.foregrounds.length} sprites.`);
-    else setNotice(r.message);
+    try {
+      const r = await lib.importPackage(f);
+      if (!mountedRef.current) return;
+      if (r.ok) setNotice({ text: `Imported “${r.character.name}” with ${r.character.foregrounds.length} sprites.` });
+      else setNotice({ text: r.message, warn: true });
+    } catch (e) {
+      if (mountedRef.current) setNotice({ text: e instanceof Error ? e.message : 'Could not import character package.', warn: true });
+    } finally {
+      if (mountedRef.current) setImporting(false);
+    }
   };
 
   if (editing && snap.unlocked) {
     return (
       <CharacterEditor
+        key={editing.id}
         initial={editing}
         lib={lib}
+        encrypted={snap.mode === 'encrypted'}
         onCancel={() => setEditing(null)}
         onExport={snap.characters.some((c) => c.id === editing.id) ? () => downloadPkg(editing.id) : undefined}
         onSave={async (updated) => {
           await lib.upsert(updated);
+          if (!mountedRef.current) return;
           setEditing(null);
-          setNotice(snap.mode === 'encrypted' ? `Saved “${updated.name}” (encrypted).` : `Saved “${updated.name}”${remoteOn ? ' (synced to server).' : ' (saved locally).'}`);
+          setNotice({ text: snap.mode === 'encrypted' ? `Saved “${updated.name}” (encrypted).` : `Saved “${updated.name}”${remoteOn ? ' (synced to server).' : ' (saved locally).'}` });
         }}
       />
     );
@@ -470,8 +530,8 @@ export function CharacterLibraryPage({
           <button type="button" disabled={!snap.unlocked || busy} onClick={() => setEditing(newLibraryCharacter())}>
             <Icon kind="plus" size={18} /> Create Character
           </button>
-          <button type="button" className="ghost" disabled={!snap.unlocked || busy} onClick={() => importRef.current?.click()}>
-            Import Package…
+          <button type="button" className="ghost" disabled={!snap.unlocked || busy || importing} onClick={() => importRef.current?.click()}>
+            {importing ? 'Importing…' : 'Import Package…'}
           </button>
           <input
             ref={importRef}
@@ -503,7 +563,7 @@ export function CharacterLibraryPage({
         </p>
       )}
       {snap.error && <p className="warn" role="alert">{snap.error}</p>}
-      {notice && <p className="note" role="status">{notice}</p>}
+      {notice && <p className={notice.warn ? 'warn' : 'note'} role={notice.warn ? 'alert' : 'status'}>{notice.text}</p>}
 
       {snap.unlocked && (
         <>
@@ -529,7 +589,7 @@ export function CharacterLibraryPage({
             />
           </div>
 
-          {snap.busy && <p className="note">Decrypting Character Library…</p>}
+          {snap.busy && <p className="note">{snap.mode === 'encrypted' ? 'Decrypting Character Library…' : 'Loading Character Library…'}</p>}
           {!snap.busy && filtered.length === 0 && (
             <div className="iz-card" style={{ textAlign: 'center', alignItems: 'center', padding: '36px 20px' }}>
               <h3>{snap.characters.length ? 'No matching characters' : 'Your Character Library is empty'}</h3>
@@ -567,7 +627,9 @@ export function CharacterLibraryPage({
                         className="ghost danger-text"
                         onClick={() => {
                           if (window.confirm(`Delete “${c.name}” from Character Library? Stories already using copies of this character are untouched.`)) {
-                            void lib.remove(c.id);
+                            void lib.remove(c.id).catch((e) => {
+                              if (mountedRef.current) setNotice({ text: e instanceof Error ? e.message : `Could not delete “${c.name}”.`, warn: true });
+                            });
                           }
                         }}
                       >

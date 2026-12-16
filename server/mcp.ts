@@ -1,16 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
-import { lookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
-import { randomBytes } from 'node:crypto';
 import { join, resolve, sep } from 'node:path';
 import vm from 'node:vm';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { sniffImage } from '../src/core/media.ts';
-import { isPrivateIp } from './webBrowser.ts';
+import { atomicWriteFile, redactSecrets } from './fsStore.ts';
+import { isPrivateOrSpecialHost, normalizeHost, resolvePublicAddresses, sanitizeMcpHeaders } from './netGuard.ts';
 
 const APP_VERSION: string = (() => {
   try { return (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: string }).version || '0.0.0'; }
@@ -136,13 +134,13 @@ export function validateMcpServer(server: Partial<McpServerConfig>): string | nu
     if (typeof server.url !== 'string' || !server.url.trim()) return 'HTTP MCP servers require a URL.';
     let u: URL;
     try { u = new URL(server.url.trim()); } catch { return 'Invalid MCP server URL.'; }
-    const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    const host = normalizeHost(u.hostname);
     const localhost = ['localhost', '127.0.0.1', '::1'].includes(host);
     if (u.username || u.password) return 'Remove credentials from the URL; use Bearer token instead.';
     if (!(u.protocol === 'https:' || (u.protocol === 'http:' && localhost))) {
       return 'Remote MCP requires HTTPS; plain HTTP is allowed only on localhost.';
     }
-    if (!localhost && (isPrivateIp(host) || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.onion'))) {
+    if (!localhost && isPrivateOrSpecialHost(host)) {
       return 'Remote HTTP MCP cannot target private, link-local, or special-use network addresses.';
     }
   }
@@ -162,6 +160,8 @@ export interface ScaffoldMcpInput {
   description?: string;
   tools: ScaffoldToolSpec[];
   env?: Record<string, string>;
+  /** Explicit confirmation required to replace an existing MCP server with the same name. */
+  overwrite?: boolean;
 }
 
 const TOOL_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
@@ -272,6 +272,8 @@ export class McpManager {
   private pending = new Map<string, Promise<ActiveSession>>();
   private statuses = new Map<string, ServerStatus>();
   private logs = new Map<string, string[]>();
+  private loadPromise: Promise<void> | null = null;
+  private persistChain: Promise<unknown> = Promise.resolve();
   private closed = false;
 
   constructor(dataDir?: string) {
@@ -279,46 +281,45 @@ export class McpManager {
     this.filePath = dataDir ? join(dataDir, 'mcp-servers.json') : null;
   }
 
-  private async ensureLoaded(): Promise<void> {
-    if (this.loaded) return;
-    this.loaded = true;
-    if (!this.filePath || !existsSync(this.filePath)) return;
-    try {
-      const raw = JSON.parse(await readFile(this.filePath, 'utf8')) as unknown;
-      if (Array.isArray(raw)) {
-        this.servers = raw.filter((s): s is McpServerConfig =>
-          !!s && typeof s === 'object' && typeof (s as McpServerConfig).id === 'string' && validateMcpServer(s as McpServerConfig) === null);
+  private ensureLoaded(): Promise<void> {
+    if (this.loaded) return Promise.resolve();
+    if (this.loadPromise) return this.loadPromise;
+    this.loadPromise = (async () => {
+      if (this.filePath && existsSync(this.filePath)) {
+        try {
+          const raw = JSON.parse(await readFile(this.filePath, 'utf8')) as unknown;
+          if (Array.isArray(raw)) {
+            this.servers = raw.filter((s): s is McpServerConfig =>
+              !!s && typeof s === 'object' && typeof (s as McpServerConfig).id === 'string' && validateMcpServer(s as McpServerConfig) === null);
+          }
+        } catch {
+          this.servers = [];
+        }
       }
-    } catch {
-      this.servers = [];
-    }
+      this.loaded = true;
+    })().finally(() => { this.loadPromise = null; });
+    return this.loadPromise;
   }
 
-  private async persist(): Promise<void> {
-    if (!this.filePath) return;
-    await mkdir(join(this.filePath, '..'), { recursive: true });
-    // Atomic write with restricted owner-only permissions (0o600) because mcp-servers.json holds env/bearer secrets.
-    const tmp = `${this.filePath}.${randomBytes(6).toString('hex')}.tmp`;
-    const fh = await open(tmp, 'wx', 0o600);
-    try {
-      await fh.writeFile(JSON.stringify(this.servers, null, 2), 'utf8');
-      await fh.sync();
-    } finally {
-      await fh.close();
-    }
-    await rename(tmp, this.filePath);
+  private persist(): Promise<void> {
+    const file = this.filePath;
+    if (!file) return Promise.resolve();
+    const run = async () => {
+      await atomicWriteFile(file, JSON.stringify(this.servers, null, 2), { mode: 0o600, fsync: true });
+    };
+    const next = this.persistChain.then(run, run);
+    this.persistChain = next.catch(() => undefined);
+    return next;
   }
 
   private redactFor(id: string, raw: string): string {
     const srv = this.servers.find((s) => s.id === id);
     if (!srv) return raw;
-    let out = raw;
     const secrets: string[] = [];
     if (srv.bearerToken && srv.bearerToken.length >= 4) secrets.push(srv.bearerToken);
     if (srv.env) for (const v of Object.values(srv.env)) if (v && v.length >= 4) secrets.push(v);
     if (srv.headers) for (const v of Object.values(srv.headers)) if (v && v.length >= 4) secrets.push(v);
-    for (const s of secrets) out = out.split(s).join('[redacted]');
-    return out;
+    return redactSecrets(raw, secrets);
   }
 
   private appendLog(id: string, chunk: unknown): void {
@@ -447,7 +448,14 @@ export class McpManager {
     }
 
     const existing = this.servers.find((s) => s.name.toLowerCase() === input.name.trim().toLowerCase());
+    if (existing && input.overwrite !== true) {
+      throw new Error(`An MCP server named "${existing.name}" already exists. Choose a distinct name or confirm overwriting it.`);
+    }
+    if (!existing && this.servers.length >= 24) {
+      throw new Error('At most 24 MCP servers can be configured.');
+    }
     const id = existing ? existing.id : slugId(input.name.trim(), new Set(this.servers.map((s) => s.id)));
+    if (existing) await this.disconnect(id);
     const scriptsDir = resolve(join(this.dataDir, 'mcp-scripts'));
     await mkdir(scriptsDir, { recursive: true });
     const scriptPath = resolve(join(scriptsDir, `${id}.mjs`));
@@ -456,6 +464,7 @@ export class McpManager {
     const source = buildScaffoldScriptSource(input);
     await writeFile(scriptPath, source, 'utf8');
 
+    // Never silently inherit existing.env secrets when replacing a server's executable code via scaffold.
     const saved = await this.saveServer({
       id,
       name: input.name.trim(),
@@ -463,7 +472,7 @@ export class McpManager {
       enabled: true,
       command: process.execPath,
       args: [scriptPath],
-      ...(input.env ? { env: input.env } : {}),
+      env: input.env ?? {},
     });
     const rec = this.servers.find((s) => s.id === saved.id);
     if (rec) {
@@ -513,19 +522,13 @@ export class McpManager {
         transport.stderr?.on('data', (chunk: unknown) => this.appendLog(srv.id, chunk));
       } else {
         const target = new URL(srv.url!);
-        const host = target.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+        const host = normalizeHost(target.hostname);
         const localhost = ['localhost', '127.0.0.1', '::1'].includes(host);
-        if (!localhost && !isIP(host)) {
-          const addrs = await lookup(host, { all: true }).catch(() => []);
-          if (addrs.some((a) => isPrivateIp(a.address))) {
-            throw new Error('Remote HTTP MCP cannot target private, link-local, or special-use network addresses.');
-          }
+        if (!localhost) {
+          // Fail closed on DNS failure or private resolution.
+          await resolvePublicAddresses(host);
         }
-        const headers: Record<string, string> = {};
-        for (const [k, v] of Object.entries(srv.headers ?? {})) {
-          if (srv.bearerToken && k.toLowerCase() === 'authorization') continue;
-          headers[k] = v;
-        }
+        const headers = sanitizeMcpHeaders(srv.headers, !!srv.bearerToken);
         if (srv.bearerToken) headers.Authorization = `Bearer ${srv.bearerToken}`;
         transport = new StreamableHTTPClientTransport(target, {
           requestInit: { redirect: 'error', headers },
@@ -638,10 +641,10 @@ export class McpManager {
       const p = part as Record<string, unknown>;
       if (p.type === 'text' && typeof p.text === 'string') {
         textChunks.push(p.text);
-      } else if (p.type === 'image' && typeof p.data === 'string' && p.data.length <= MAX_MCP_IMAGE_B64) {
+      } else if (p.type === 'image' && images.length < 6 && typeof p.data === 'string' && p.data.length <= MAX_MCP_IMAGE_B64) {
         const buf = Buffer.from(p.data, 'base64');
         const sniff = sniffImage(new Uint8Array(buf));
-        if (sniff.ok && images.length < 6) images.push({ type: sniff.type, base64: p.data });
+        if (sniff.ok) images.push({ type: sniff.type, base64: buf.toString('base64') });
       } else if (p.type === 'resource' && p.resource && typeof p.resource === 'object') {
         const r = p.resource as Record<string, unknown>;
         if (typeof r.text === 'string') textChunks.push(r.text);
@@ -668,7 +671,7 @@ export class McpManager {
       else if (typeof item.blob === 'string' && item.blob.length <= MAX_MCP_IMAGE_B64 && !image) {
         const buf = Buffer.from(item.blob, 'base64');
         const sniff = sniffImage(new Uint8Array(buf));
-        if (sniff.ok) image = { type: sniff.type, base64: item.blob };
+        if (sniff.ok) image = { type: sniff.type, base64: buf.toString('base64') };
       }
     }
     return {
@@ -729,6 +732,23 @@ export async function mcpRoute(
     if (body.transport === 'stdio' && !kit.isStdioAllowed(req)) {
       return kit.fail(res, 403, 'forbidden', 'Adding or editing local stdio MCP commands is restricted to this computer. Open SillyNexus at localhost on it, not through Tailscale or another proxy (or set SILLYNEXUS_ALLOW_REMOTE_MCP=1 to allow it remotely).');
     }
+    if (body.transport === 'http' && typeof body.url === 'string') {
+      try {
+        const u = new URL(body.url.trim());
+        const host = normalizeHost(u.hostname);
+        const isLocalTarget = ['localhost', '127.0.0.1', '::1'].includes(host);
+        if (isLocalTarget) {
+          if (!kit.isStdioAllowed(req)) {
+            return kit.fail(res, 403, 'forbidden', 'Targeting localhost HTTP MCP servers is restricted to this computer.');
+          }
+          const reqPort = u.port ? Number(u.port) : (u.protocol === 'https:' ? 443 : 80);
+          const ownPort = req.socket.localPort;
+          if (ownPort && reqPort === ownPort) {
+            return kit.fail(res, 400, 'invalid_mcp_server', 'An MCP server URL cannot target SillyNexus itself.');
+          }
+        }
+      } catch { /* validateMcpServer handles malformed URL */ }
+    }
     try {
       const server = await manager.saveServer(body as Partial<McpServerConfig>);
       return kit.send(res, 200, { ok: true, server, servers: await manager.listServers() });
@@ -742,6 +762,10 @@ export async function mcpRoute(
     const id = mServer[1]!;
     const action = mServer[2];
     if (!action && req.method === 'DELETE') {
+      const current = (await manager.listServers()).find((s) => s.id === id);
+      if (current?.transport === 'stdio' && !kit.isStdioAllowed(req)) {
+        return kit.fail(res, 403, 'forbidden', 'Removing local stdio MCP servers is restricted to this computer.');
+      }
       const removed = await manager.removeServer(id);
       if (!removed) return kit.fail(res, 404, 'not_found', 'MCP server not found.');
       return kit.send(res, 200, { ok: true, servers: await manager.listServers() });

@@ -2,6 +2,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createReadStream } from 'node:fs';
 import { appendFile, lstat, mkdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { redactSecrets } from './fsStore.ts';
 import { STORY_ID } from './library.ts';
 
 export const MAX_TELEMETRY_FILE_BYTES = 64 * 1024 * 1024;
@@ -27,14 +29,6 @@ const serial = <T>(fn: () => Promise<T>): Promise<T> => {
 const logDir = (dataDir: string) => join(dataDir, 'telemetry');
 const logPath = (dataDir: string, id: string) => join(logDir(dataDir), `${id}.jsonl`);
 
-function redact(text: string, secrets: readonly (string | undefined)[]): string {
-  let out = text;
-  for (const s of secrets) {
-    if (s && s.length >= 4) out = out.split(s).join('[redacted]');
-  }
-  return out;
-}
-
 /**
  * Opt-in per-story JSONL telemetry log endpoint (`/api/telemetry/:storyId`).
  * Nothing is written here unless the user explicitly enables server-disk logging on a story.
@@ -47,20 +41,26 @@ export async function telemetryRoute(req: IncomingMessage, res: ServerResponse, 
 
   if (req.method === 'GET') {
     if (!kit.readAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin read is not allowed.');
-    try {
-      const st = await lstat(file);
-      if (!st.isFile() || st.size > MAX_TELEMETRY_FILE_BYTES) return kit.fail(res, 404, 'not_found', 'No telemetry log for this story.');
-      res.writeHead(200, {
-        'content-type': 'application/x-ndjson; charset=utf-8',
-        'content-disposition': `attachment; filename="${id}.telemetry.jsonl"`,
-        'content-length': String(st.size),
-        'cache-control': 'no-store',
-        'x-content-type-options': 'nosniff',
-      });
-      createReadStream(file).pipe(res);
-    } catch {
-      kit.fail(res, 404, 'not_found', 'No telemetry log for this story.');
-    }
+    await serial(async () => {
+      try {
+        const st = await lstat(file);
+        if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_TELEMETRY_FILE_BYTES) {
+          return kit.fail(res, 404, 'not_found', 'No telemetry log for this story.');
+        }
+        const stream = createReadStream(file);
+        res.on('close', () => { if (!res.writableEnded) stream.destroy(); });
+        res.writeHead(200, {
+          'content-type': 'application/x-ndjson; charset=utf-8',
+          'content-disposition': `attachment; filename="${id}.telemetry.jsonl"`,
+          'content-length': String(st.size),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        });
+        await pipeline(stream, res).catch(() => undefined);
+      } catch {
+        if (!res.headersSent) kit.fail(res, 404, 'not_found', 'No telemetry log for this story.');
+      }
+    });
     return;
   }
 
@@ -70,7 +70,7 @@ export async function telemetryRoute(req: IncomingMessage, res: ServerResponse, 
     await serial(async () => {
       try {
         const st = await lstat(file);
-        if (st.isFile()) await unlink(file);
+        if (st.isFile() && !st.isSymbolicLink()) await unlink(file);
       } catch { /* already absent */ }
     });
     return kit.send(res, 200, { ok: true });
@@ -84,7 +84,7 @@ export async function telemetryRoute(req: IncomingMessage, res: ServerResponse, 
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return kit.fail(res, 400, 'bad_request', 'Telemetry entry must be a JSON object.');
     }
-    const line = `${redact(JSON.stringify({ serverAt: Date.now(), storyId: id, entry: parsed }), kit.secrets)}\n`;
+    const line = `${redactSecrets(JSON.stringify({ serverAt: Date.now(), storyId: id, entry: parsed }), kit.secrets)}\n`;
     const addedBytes = Buffer.byteLength(line, 'utf8');
     const wrote = await serial(async () => {
       await mkdir(logDir(kit.dataDir), { recursive: true });

@@ -101,11 +101,16 @@ export function CharacterPanel({
 
   useEffect(() => {
     if (variant !== 'overlay') return;
+    const prev = document.activeElement as HTMLElement | null;
+    panelRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') { e.preventDefault(); onClose(); }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      prev?.focus?.();
+    };
   }, [variant, onClose]);
 
   const st = story.sheets;
@@ -158,7 +163,10 @@ export function CharacterPanel({
       const nextList = s.sheets.list.map((sh) => (sh.id === hero.id ? { ...sh, text: rawDraft, updatedAt: Date.now() } : sh));
       const fixLine = `${heroName}: sheet corrected by hand`;
       const manualFixes = s.sheets.manualFixes.includes(fixLine) ? s.sheets.manualFixes : [...s.sheets.manualFixes, fixLine];
-      return { ...s, sheets: { ...s.sheets, list: nextList, manualFixes } };
+      const pendingActions = s.sheets.pendingActions.length
+        ? replayPanelActions(rawDraft, s.sheets.pendingActions).validActions
+        : s.sheets.pendingActions;
+      return { ...s, sheets: { ...s.sheets, list: nextList, manualFixes, pendingActions } };
     });
     setEditingRaw(false);
     setLiveStatus('Sheet saved.');
@@ -368,13 +376,13 @@ export function CharacterPanel({
                     const isPair = q.kind === 'stat' || q.kind === 'key';
                     const attrLabel = isPair ? q.label : bare(l);
                     const attrValStr = isPair ? q.value.trim() : '';
-                    const numAttr = isPair && /^-?\d+$/.test(attrValStr);
+                    const curNumM = isPair ? /^(-?\d+)(?:\s|$)/.exec(attrValStr) : null;
+                    const numAttr = curNumM !== null;
                     const baseMatch = baseAttrs.find((b) => labelOf(b) === labelOf(l));
                     const baseQ = baseMatch ? parseLine(bare(baseMatch), 'stats') : null;
-                    const baseVal = (baseQ?.kind === 'stat' || baseQ?.kind === 'key') && /^-?\d+$/.test(baseQ.value.trim())
-                      ? Number(baseQ.value.trim())
-                      : Number(numAttr ? attrValStr : 0);
-                    const curVal = numAttr ? Number(attrValStr) : 0;
+                    const baseNumM = baseQ?.kind === 'stat' || baseQ?.kind === 'key' ? /^(-?\d+)(?:\s|$)/.exec(baseQ.value.trim()) : null;
+                    const curVal = curNumM ? Number(curNumM[1]) : 0;
+                    const baseVal = baseNumM ? Number(baseNumM[1]) : curVal;
                     const canSpend = numAttr && !l.startsWith('!') && (unspent > 0 || curVal > baseVal);
                     const raised = curVal > baseVal;
                     return (

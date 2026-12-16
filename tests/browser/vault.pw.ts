@@ -110,7 +110,7 @@ for (const [name, viewport] of viewports) {
       await dup.getByRole('button', { name: 'Duplicate', exact: true }).click();
       await expect(dup).toHaveCount(0);
       await expect(storyCard(page, copy)).toHaveCount(1);
-      await page.getByRole('button', { name: /^Close/ }).first().click();
+      await storyCard(page, title).getByRole('button', { name: /^Return to / }).click();
 
       const current = (await page.locator('.reader-title').textContent())!;
       await lockStory(page, current);

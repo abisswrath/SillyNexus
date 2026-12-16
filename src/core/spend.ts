@@ -62,7 +62,7 @@ export type SpendKind = 'narration' | 'media' | 'summary' | 'sheets';
 
 export interface SpendRequest {
   response?: GenerateResponse | null;
-  purpose?: 'narration' | 'media' | 'sheets';
+  purpose?: 'narration' | 'media' | 'sheets' | 'summary' | 'impersonate';
 }
 
 function add(b: SpendBucket, usd: number | null): SpendBucket {
@@ -86,7 +86,7 @@ export function recordSpend(ledger: SpendLedger | undefined, since: number, requ
   const base = ledger ?? emptyLedger(since);
   const out: SpendLedger = { ...base, sheets: base.sheets ?? bucket() };
   for (const r of requests) {
-    const k: SpendKind = kind ?? (r.purpose === 'media' ? 'media' : r.purpose === 'sheets' ? 'sheets' : 'narration');
+    const k: SpendKind = kind ?? (r.purpose === 'media' ? 'media' : r.purpose === 'sheets' ? 'sheets' : r.purpose === 'summary' ? 'summary' : 'narration');
     out[k] = add(out[k] ?? bucket(), requestUsd(r));
   }
   if (inFlight) {

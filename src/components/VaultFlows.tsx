@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { ConflictPreview, LegacyEntry, MigrationOutcome, ReadableCopy, VaultController, VaultResult } from '../core/vaultTypes.ts';
 import { PASSWORD_MAX } from '../core/vaultTypes.ts';
 import { emptySecret, NewPasswordFields, RecoveryKeyDialog, secretValid, VaultDialog } from './VaultDialog.tsx';
@@ -65,17 +65,37 @@ export function UnlockDialog({ title, intro, onSubmit, onClose, rememberLabel, r
   const [reveal, setReveal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const id = useId();
+  const handleClose = () => {
+    if (busy) return;
+    setSecret('');
+    setError(null);
+    onClose();
+  };
   const submit = async () => {
+    if (busy || !secret) return;
     setBusy(true);
     setError(null);
-    const e = await onSubmit(secret, kind, remember);
-    setBusy(false);
-    if (e) setError(e);
+    try {
+      const e = await onSubmit(secret, kind, remember);
+      if (!mountedRef.current) return;
+      setBusy(false);
+      if (e) setError(e);
+      else setSecret('');
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setBusy(false);
+      setError(err instanceof Error ? err.message : 'Unlock failed.');
+    }
   };
   const recovery = kind === 'recovery';
   return (
-    <VaultDialog title={`Unlock “${title}”`} onClose={onClose}>
+    <VaultDialog title={`Unlock “${title}”`} onClose={busy ? undefined : handleClose} dismissible={!busy}>
       <form className="stack" onSubmit={(e) => { e.preventDefault(); e.stopPropagation(); void submit(); }}>
         {intro && <p className="note">{intro}</p>}
         <div className="field">
@@ -92,13 +112,13 @@ export function UnlockDialog({ title, intro, onSubmit, onClose, rememberLabel, r
           </label>
         )}
         {error && <p className="warn" role="alert">{error}</p>}
-        <button type="button" className="link-button" onClick={() => { setKind(recovery ? 'password' : 'recovery'); setSecret(''); setError(null); }}>{recovery ? 'Use my password instead' : 'Use a recovery key instead'}</button>
+        <button type="button" className="link-button" disabled={busy} onClick={() => { setKind(recovery ? 'password' : 'recovery'); setSecret(''); setError(null); }}>{recovery ? 'Use my password instead' : 'Use a recovery key instead'}</button>
         {alternateLabel && onAlternate && (
-          <button type="button" className="link-button" onClick={onAlternate}>{alternateLabel}</button>
+          <button type="button" className="link-button" disabled={busy} onClick={() => { setSecret(''); onAlternate(); }}>{alternateLabel}</button>
         )}
         <Actions>
           <button type="submit" disabled={busy || !secret}>{busy ? 'Unlocking…' : 'Unlock'}</button>
-          <button type="button" className="ghost" onClick={onClose}>Cancel</button>
+          <button type="button" className="ghost" disabled={busy} onClick={handleClose}>Cancel</button>
         </Actions>
       </form>
     </VaultDialog>
@@ -110,16 +130,36 @@ export function SetPasswordDialog({ title, intro, submitLabel, onSubmit, onClose
   const [v, setV] = useState({ ...emptySecret });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const handleClose = () => {
+    if (busy) return;
+    setV({ ...emptySecret });
+    setError(null);
+    onClose();
+  };
   return (
-    <VaultDialog title={title} onClose={busy ? undefined : onClose} dismissible={!busy}>
+    <VaultDialog title={title} onClose={busy ? undefined : handleClose} dismissible={!busy}>
       <form className="stack" onSubmit={async (e) => {
         e.preventDefault();
         e.stopPropagation();
+        if (busy || !secretValid(v)) return;
         setBusy(true);
         setError(null);
-        const err = await onSubmit(v.password, v.recovery);
-        setBusy(false);
-        if (err) setError(err);
+        try {
+          const err = await onSubmit(v.password, v.recovery);
+          if (!mountedRef.current) return;
+          setBusy(false);
+          if (err) setError(err);
+          else setV({ ...emptySecret });
+        } catch (x) {
+          if (!mountedRef.current) return;
+          setBusy(false);
+          setError(x instanceof Error ? x.message : 'Operation failed.');
+        }
       }}>
         {intro && <p className="note">{intro}</p>}
         {children}
@@ -127,41 +167,63 @@ export function SetPasswordDialog({ title, intro, submitLabel, onSubmit, onClose
         {error && <p className="warn" role="alert">{error}</p>}
         <Actions>
           <button type="submit" disabled={busy || !secretValid(v)}>{busy ? 'Working…' : submitLabel}</button>
-          <button type="button" className="ghost" disabled={busy} onClick={onClose}>Cancel</button>
+          <button type="button" className="ghost" disabled={busy} onClick={handleClose}>Cancel</button>
         </Actions>
       </form>
     </VaultDialog>
   );
 }
 
-export function ChangePasswordDialog({ title, onSubmit, onClose }: { title: string; onSubmit: Submit<[string, string, 'password' | 'recovery']>; onClose: () => void }) {
+export function ChangePasswordDialog({ title, hint, onSubmit, onClose }: { title: string; hint?: string; onSubmit: Submit<[string, string, 'password' | 'recovery']>; onClose: () => void }) {
   const [kind, setKind] = useState<'password' | 'recovery'>('password');
   const [current, setCurrent] = useState('');
   const [v, setV] = useState({ ...emptySecret });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const handleClose = () => {
+    if (busy) return;
+    setCurrent('');
+    setV({ ...emptySecret });
+    setError(null);
+    onClose();
+  };
   const recovery = kind === 'recovery';
   return (
-    <VaultDialog title={`Change password for “${title}”`} onClose={busy ? undefined : onClose} dismissible={!busy}>
+    <VaultDialog title={`Change password for “${title}”`} onClose={busy ? undefined : handleClose} dismissible={!busy}>
       <form className="stack" onSubmit={async (e) => {
         e.preventDefault();
+        e.stopPropagation();
+        if (busy || !current || !secretValid(v)) return;
         setBusy(true);
         setError(null);
-        const err = await onSubmit(current, v.password, kind);
-        setBusy(false);
-        if (err) setError(err);
+        try {
+          const err = await onSubmit(current, v.password, kind);
+          if (!mountedRef.current) return;
+          setBusy(false);
+          if (err) setError(err);
+          else { setCurrent(''); setV({ ...emptySecret }); }
+        } catch (x) {
+          if (!mountedRef.current) return;
+          setBusy(false);
+          setError(x instanceof Error ? x.message : 'Could not change password.');
+        }
       }}>
         <label className="field">
           <span className="label">{recovery ? 'Recovery key' : 'Current password'}</span>
           <input data-autofocus key={kind} type="password" autoComplete={recovery ? 'off' : 'current-password'} spellCheck={false} value={current} maxLength={PASSWORD_MAX} onChange={(e) => setCurrent(e.target.value)} />
         </label>
-        <button type="button" className="link-button" onClick={() => { setKind(recovery ? 'password' : 'recovery'); setCurrent(''); }}>{recovery ? 'Use my current password instead' : 'Use a recovery key instead'}</button>
+        <button type="button" className="link-button" disabled={busy} onClick={() => { setKind(recovery ? 'password' : 'recovery'); setCurrent(''); setError(null); }}>{recovery ? 'Use my current password instead' : 'Use a recovery key instead'}</button>
         <NewPasswordFields value={v} onChange={setV} showRecovery={false} />
-        <p className="hint">The new password is needed from now on. Exports and copies made before the change still open with the old password, and an existing recovery key keeps working. The story stays open.</p>
+        <p className="hint">{hint ?? 'The new password is needed from now on. Exports and copies made before the change still open with the old password, and an existing recovery key keeps working. The story stays open.'}</p>
         {error && <p className="warn" role="alert">{error}</p>}
         <Actions>
           <button type="submit" disabled={busy || !current || !secretValid(v)}>{busy ? 'Changing…' : 'Change password'}</button>
-          <button type="button" className="ghost" disabled={busy} onClick={onClose}>Cancel</button>
+          <button type="button" className="ghost" disabled={busy} onClick={handleClose}>Cancel</button>
         </Actions>
       </form>
     </VaultDialog>
@@ -171,17 +233,31 @@ export function ChangePasswordDialog({ title, onSubmit, onClose }: { title: stri
 export function ConfirmDialog({ title, body, confirmLabel, danger, onConfirm, onClose }: { title: string; body: React.ReactNode; confirmLabel: string; danger?: boolean; onConfirm: Submit<[]>; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   return (
-    <VaultDialog title={title} onClose={onClose} dismissible={!busy}>
+    <VaultDialog title={title} onClose={busy ? undefined : onClose} dismissible={!busy}>
       <div className="stack">
         {body}
         {error && <p className="warn" role="alert">{error}</p>}
         <Actions>
           <button type="button" data-autofocus className={danger ? 'danger' : ''} disabled={busy} onClick={async () => {
+            if (busy) return;
             setBusy(true);
-            const e = await onConfirm();
-            setBusy(false);
-            if (e) setError(e);
+            setError(null);
+            try {
+              const e = await onConfirm();
+              if (!mountedRef.current) return;
+              setBusy(false);
+              if (e) setError(e);
+            } catch (x) {
+              if (!mountedRef.current) return;
+              setBusy(false);
+              setError(x instanceof Error ? x.message : 'Action failed.');
+            }
           }}>{busy ? 'Working…' : confirmLabel}</button>
           <button type="button" className="ghost" disabled={busy} onClick={onClose}>Cancel</button>
         </Actions>
@@ -209,7 +285,17 @@ export function MigrationDialog(p: MigrationProps) {
   const [report, setReport] = useState<MigrationOutcome[] | null>(null);
   const [key, setKey] = useState<string | null>(null);
   const [removing, setRemoving] = useState<MigrationOutcome | null>(null);
-  const [removeError, setRemoveError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const handleClose = () => {
+    if (busy) return;
+    setV({ ...emptySecret });
+    setError(null);
+    p.onClose();
+  };
 
   if (key) return <RecoveryKeyDialog recoveryKey={key} label="It unlocks every story in this migration batch." onDone={() => setKey(null)} />;
 
@@ -223,18 +309,23 @@ export function MigrationDialog(p: MigrationProps) {
           <p className="warn">This permanently deletes the unencrypted copies of “{removing.title}” that SillyNexus knows about. It cannot be undone. The protected copy was verified and stays.</p>
           <ul className="plain">{removing.readable.map((c, i) => <li key={i}>{copyLabel(c)}</li>)}</ul>
           <p className="hint">Copies outside this app, such as old exports, OneDrive or other backups, are not affected and may still be readable.</p>
-          {removeError && <p className="warn" role="alert">{removeError}</p>}
         </>}
-        onClose={() => { setRemoving(null); setRemoveError(null); }}
+        onClose={() => setRemoving(null)}
         onConfirm={async () => {
           const failed: string[] = [];
+          const remaining: ReadableCopy[] = [];
           for (const c of cleanupOrder(removing.readable)) {
             const r = await p.removeReadable(removing.id, c);
-            if (!r.ok) failed.push(r.message);
+            if (!r.ok) {
+              failed.push(r.message);
+              remaining.push(c);
+            }
           }
-          setReport((rep) => rep?.map((o) => o.id === removing.id ? { ...o, readable: failed.length ? o.readable : [] } : o) ?? rep);
+          if (mountedRef.current) {
+            setReport((rep) => rep?.map((o) => o.id === removing.id ? { ...o, readable: remaining } : o) ?? rep);
+          }
           if (failed.length) return failed.join(' ');
-          setRemoving(null);
+          if (mountedRef.current) setRemoving(null);
           return null;
         }}
       />
@@ -262,7 +353,7 @@ export function MigrationDialog(p: MigrationProps) {
               </li>
             ))}
           </ul>
-          <Actions><button type="button" data-autofocus onClick={p.onClose}>Close</button></Actions>
+          <Actions><button type="button" data-autofocus onClick={handleClose}>Close</button></Actions>
         </div>
       </VaultDialog>
     );
@@ -270,16 +361,26 @@ export function MigrationDialog(p: MigrationProps) {
 
   const toggle = (id: string) => setIds((cur) => cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]);
   return (
-    <VaultDialog key="pick" title="Protect existing stories" wide onClose={busy ? undefined : p.onClose} dismissible={!busy}>
+    <VaultDialog key="pick" title="Protect existing stories" wide onClose={busy ? undefined : handleClose} dismissible={!busy}>
       <form className="stack" onSubmit={async (e) => {
         e.preventDefault();
+        e.stopPropagation();
+        if (busy || ids.length === 0 || !secretValid(v)) return;
         setBusy(true);
         setError(null);
-        const r = await p.migrate(ids, v.password, v.recovery);
-        setBusy(false);
-        if (!r.ok) return setError(r.message);
-        setReport(r.value.outcomes);
-        if (r.value.recoveryKey) setKey(r.value.recoveryKey);
+        try {
+          const r = await p.migrate(ids, v.password, v.recovery);
+          if (!mountedRef.current) return;
+          setBusy(false);
+          if (!r.ok) return setError(r.message);
+          setV({ ...emptySecret });
+          setReport(r.value.outcomes);
+          if (r.value.recoveryKey) setKey(r.value.recoveryKey);
+        } catch (x) {
+          if (!mountedRef.current) return;
+          setBusy(false);
+          setError(x instanceof Error ? x.message : 'Migration failed.');
+        }
       }}>
         <p className="note">These stories are stored unencrypted. Protecting copies them into the encrypted vault and verifies each copy. Nothing readable is deleted in this step. All stories chosen here share one password.</p>
         <ul className="vault-list legacy-pick">
@@ -298,7 +399,7 @@ export function MigrationDialog(p: MigrationProps) {
         {error && <p className="warn" role="alert">{error}</p>}
         <Actions>
           <button type="submit" disabled={busy || ids.length === 0 || !secretValid(v)}>{busy ? 'Protecting…' : `Protect ${ids.length} ${ids.length === 1 ? 'story' : 'stories'}`}</button>
-          <button type="button" className="ghost" disabled={busy} onClick={p.onClose}>Cancel</button>
+          <button type="button" className="ghost" disabled={busy} onClick={handleClose}>Cancel</button>
         </Actions>
       </form>
     </VaultDialog>

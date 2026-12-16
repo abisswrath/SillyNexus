@@ -160,6 +160,8 @@ export function StorylineCreator({
   linkedIdsRef.current = linkedCharIds;
   const mountedRef = useRef(true);
   const imgAbortRef = useRef<AbortController | null>(null);
+  const genBusyRef = useRef(false);
+  const creatingRef = useRef(false);
 
   // Protection & Save
   const [protectionMode, setProtectionMode] = useState<ProtectionMode>(() => initialProtectionMode(masterUnlocked, settings.encryptByDefault));
@@ -176,7 +178,7 @@ export function StorylineCreator({
     });
   }, [masterUnlocked, settings.encryptByDefault, secure]);
   useEffect(() => {
-    void characterLibrary.ensureUnlocked(remoteOn);
+    void characterLibrary.ensureUnlocked(remoteOn).catch(() => {});
   }, [master.unlocked, master.configured, remoteOn]);
 
   const urlsRef = useRef<string[]>([]);
@@ -195,13 +197,15 @@ export function StorylineCreator({
 
   const loadBlueprint = (bp: (typeof STUDIO_BLUEPRINTS)[number]) => {
     setDraft(structuredClone(bp.draft));
-    if (bp.draft.playStyle.language && LANGUAGES.includes(bp.draft.playStyle.language)) setLanguage(bp.draft.playStyle.language);
+    const bpLang = bp.draft.playStyle.language;
+    setLanguage(bpLang && LANGUAGES.includes(bpLang) ? bpLang : 'English');
     setOpeningIdx(0);
     setGenError(null);
     setAiOpen(false);
   };
 
   const runAiArchitect = async () => {
+    if (genBusyRef.current) return;
     const ep = validateEndpoint(settings.baseUrl);
     if (!ep.ok) { setGenError(ep.reason); return; }
     if (!hasKey) { setGenError('Add your API key in Settings → Connection first.'); return; }
@@ -210,21 +214,28 @@ export function StorylineCreator({
     abortRef.current?.abort();
     const ac = new AbortController();
     abortRef.current = ac;
+    genBusyRef.current = true;
     setGenerating(true);
     setGenError(null);
     setGenCost(null);
-    const res = await requestGenerate(ep.url, apiKey, built.body, ac.signal);
-    if (!mountedRef.current) return;
-    setGenerating(false);
-    if ('aborted' in res) return;
-    if (!res.ok) { setGenError(res.error.message); return; }
-    const usage = normalizeUsage(res.usage, res.providerExtras);
-    if (usage?.costUsd !== null && usage?.costUsd !== undefined) setGenCost(fmtUsd(usage.costUsd));
-    const parsed = parseStudioDraft(res.content, { ...concept, language });
-    if (!parsed.ok) { setGenError(parsed.message); return; }
-    setDraft({ ...parsed.draft, playStyle: { ...parsed.draft.playStyle, language } });
-    setOpeningIdx(0);
-    setAiOpen(false);
+    try {
+      const res = await requestGenerate(ep.url, apiKey, built.body, ac.signal);
+      if (!mountedRef.current || ac.signal.aborted) return;
+      if ('aborted' in res) return;
+      if (!res.ok) { setGenError(res.error.message); return; }
+      const usage = normalizeUsage(res.usage, res.providerExtras);
+      if (usage?.costUsd !== null && usage?.costUsd !== undefined) setGenCost(fmtUsd(usage.costUsd));
+      const parsed = parseStudioDraft(res.content, { ...concept, language });
+      if (!parsed.ok) { setGenError(parsed.message); return; }
+      setDraft({ ...parsed.draft, playStyle: { ...parsed.draft.playStyle, language } });
+      setOpeningIdx(0);
+      setAiOpen(false);
+    } catch (err) {
+      if (mountedRef.current && !ac.signal.aborted) setGenError(err instanceof Error ? err.message : 'Storyline generation failed.');
+    } finally {
+      genBusyRef.current = false;
+      if (mountedRef.current) setGenerating(false);
+    }
   };
 
   const uploadFiles = async (slot: 'cover' | 'bg' | 'fg', files: FileList | File[]) => {
@@ -256,19 +267,24 @@ export function StorylineCreator({
     imgAbortRef.current = ac;
     setArtError(null);
     setImgBusy(prompt);
-    const r = await requestGenerateImage(ep.url, apiKey, imgModel.trim(), prompt, '1024x1536');
-    if (!mountedRef.current || ac.signal.aborted) return;
-    setImgBusy(null);
-    if (!r.ok) { setArtError(r.message); return; }
-    const bytes = fromBase64(r.data);
-    if (!bytes) { setArtError('Could not decode generated image.'); return; }
-    const asset = await blobToAsset(new Blob([bytes as BlobPart], { type: r.type }), label);
-    if (typeof asset === 'string') { if (mountedRef.current) setArtError(asset); return; }
-    if (!mountedRef.current || ac.signal.aborted) { URL.revokeObjectURL(asset.url); return; }
-    if (slot === 'cover') {
-      setCover((prev) => { if (prev) URL.revokeObjectURL(prev.url); return asset; });
-    } else if (slot === 'bg') setBackgrounds((cur) => [...cur, asset]);
-    else setForegrounds((cur) => [...cur, asset]);
+    try {
+      const r = await requestGenerateImage(ep.url, apiKey, imgModel.trim(), prompt, '1024x1536');
+      if (!mountedRef.current || ac.signal.aborted) return;
+      if (!r.ok) { setArtError(r.message); return; }
+      const bytes = fromBase64(r.data);
+      if (!bytes) { setArtError('Could not decode generated image.'); return; }
+      const asset = await blobToAsset(new Blob([bytes as BlobPart], { type: r.type }), label);
+      if (typeof asset === 'string') { if (mountedRef.current) setArtError(asset); return; }
+      if (!mountedRef.current || ac.signal.aborted) { URL.revokeObjectURL(asset.url); return; }
+      if (slot === 'cover') {
+        setCover((prev) => { if (prev) URL.revokeObjectURL(prev.url); return asset; });
+      } else if (slot === 'bg') setBackgrounds((cur) => [...cur, asset]);
+      else setForegrounds((cur) => [...cur, asset]);
+    } catch (err) {
+      if (mountedRef.current && !ac.signal.aborted) setArtError(err instanceof Error ? err.message : 'Image generation failed.');
+    } finally {
+      if (mountedRef.current) setImgBusy(null);
+    }
   };
 
   const toggleLinkCharacter = async (lc: LibraryCharacter) => {
@@ -339,6 +355,10 @@ export function StorylineCreator({
     for (const item of items) {
       const asset = await blobToAsset(new Blob([item.bytes as BlobPart], { type: item.type }), item.label, item.character);
       if (typeof asset === 'string') continue;
+      if (!mountedRef.current) {
+        URL.revokeObjectURL(asset.url);
+        return added;
+      }
       if (item.slot === 'cover') {
         setCover((prev) => { if (prev) URL.revokeObjectURL(prev.url); return asset; });
       } else if (item.slot === 'background') {
@@ -418,42 +438,52 @@ export function StorylineCreator({
   };
 
   const submitStory = async () => {
+    if (creatingRef.current) return;
+    creatingRef.current = true;
     setCreating(true);
     setCreateError(null);
-    const mediaBundle: StudioMediaBundle = {
-      ...(cover ? { cover: { id: cover.id, type: cover.type, bytes: cover.bytes } } : {}),
-      backgrounds: backgrounds.map((b) => ({ label: b.label, id: b.id, type: b.type, bytes: b.bytes })),
-      foregrounds: foregrounds.map((f) => ({ label: f.label, character: f.character, id: f.id, type: f.type, bytes: f.bytes })),
-    };
-    const cleanedDraft: StudioDraft = {
-      ...draft,
-      openings: draft.openings.filter((o) => o.narration.trim().length > 0),
-      // "Leave blank for always-on": an entry without keywords is pinned, or it would never reach the narrator.
-      codex: draft.codex.map((e) => (e.keywords?.length ? e : { ...e, pinned: true })),
-    };
-    let story = buildStoryFromStudio(cleanedDraft, {
-      endpoint: settings.baseUrl,
-      mediaPicker: mediaPickerOn && (backgrounds.length > 0 || foregrounds.length > 0),
-      media: mediaBundle,
-    });
-    if (policy.on) {
-      try { story = attachPolicy(story, await resolvePolicy(policy.password)); }
-      catch (e) {
-        setCreating(false);
-        return setCreateError(e instanceof Error ? e.message : 'The app global policy could not be read.');
+    try {
+      const mediaBundle: StudioMediaBundle = {
+        ...(cover ? { cover: { id: cover.id, type: cover.type, bytes: cover.bytes } } : {}),
+        backgrounds: backgrounds.map((b) => ({ label: b.label, id: b.id, type: b.type, bytes: b.bytes })),
+        foregrounds: foregrounds.map((f) => ({ label: f.label, character: f.character, id: f.id, type: f.type, bytes: f.bytes })),
+      };
+      const cleanedDraft: StudioDraft = {
+        ...draft,
+        openings: draft.openings.filter((o) => o.narration.trim().length > 0),
+        // "Leave blank for always-on": an entry without keywords is pinned, or it would never reach the narrator.
+        codex: draft.codex.map((e) => (e.keywords?.length ? e : { ...e, pinned: true })),
+      };
+      let story = buildStoryFromStudio(cleanedDraft, {
+        endpoint: settings.baseUrl,
+        mediaPicker: mediaPickerOn && (backgrounds.length > 0 || foregrounds.length > 0),
+        media: mediaBundle,
+      });
+      if (policy.on) {
+        try { story = attachPolicy(story, await resolvePolicy(policy.password)); }
+        catch (e) {
+          if (mountedRef.current) setCreateError(e instanceof Error ? e.message : 'The app global policy could not be read.');
+          return;
+        }
       }
+      const vaultMedia: VaultMediaItem[] = [
+        ...(cover ? [{ id: cover.id, type: cover.type, bytes: cover.bytes }] : []),
+        ...backgrounds.map((b) => ({ id: b.id, type: b.type, bytes: b.bytes })),
+        ...foregrounds.map((f) => ({ id: f.id, type: f.type, bytes: f.bytes })),
+      ];
+      const err = await onCreate(story, vaultMedia, {
+        mode: protectionMode,
+        ...(protectionMode === 'password' ? { password: secret.password, recovery: secret.recovery } : {}),
+      });
+      if (!mountedRef.current) return;
+      if (err) setCreateError(err);
+      else { setSecret({ ...emptySecret }); setPolicy(noPolicy); }
+    } catch (e) {
+      if (mountedRef.current) setCreateError(e instanceof Error ? e.message : 'Could not create the storyline.');
+    } finally {
+      creatingRef.current = false;
+      if (mountedRef.current) setCreating(false);
     }
-    const vaultMedia: VaultMediaItem[] = [
-      ...(cover ? [{ id: cover.id, type: cover.type, bytes: cover.bytes }] : []),
-      ...backgrounds.map((b) => ({ id: b.id, type: b.type, bytes: b.bytes })),
-      ...foregrounds.map((f) => ({ id: f.id, type: f.type, bytes: f.bytes })),
-    ];
-    const err = await onCreate(story, vaultMedia, {
-      mode: protectionMode,
-      ...(protectionMode === 'password' ? { password: secret.password, recovery: secret.recovery } : {}),
-    });
-    setCreating(false);
-    if (err) setCreateError(err);
   };
 
   const safeOpeningIdx = Math.min(openingIdx, Math.max(0, draft.openings.length - 1));
@@ -506,7 +536,19 @@ export function StorylineCreator({
             <span className="sc-readiness-bar" aria-hidden="true"><span style={{ transform: `scaleX(${readinessPct / 100})` }} /></span>
             <span>{readinessPct}% ready</span>
           </span>
-          {onCancel && <button type="button" className="ghost" onClick={onCancel}>‹ Back to Library</button>}
+          {onCancel && (
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => {
+                abortRef.current?.abort();
+                imgAbortRef.current?.abort();
+                onCancel();
+              }}
+            >
+              ‹ Back to Library
+            </button>
+          )}
         </div>
       </div>
 
@@ -1012,7 +1054,7 @@ export function StorylineCreator({
               <input
                 type="checkbox"
                 role="switch"
-                checked={draft.sheetsEnabled === true || draft.mechanicsPack !== 'none' || draft.cast.some((c) => !!c.sheet?.trim())}
+                checked={draft.sheetsEnabled !== false && (draft.sheetsEnabled === true || draft.mechanicsPack !== 'none' || draft.cast.some((c) => !!c.sheet?.trim()))}
                 onChange={(e) => setDraft({ ...draft, sheetsEnabled: e.target.checked, mechanicsPack: e.target.checked ? 'sheets_only' : 'none', customMechanics: undefined })}
               />
             </label>

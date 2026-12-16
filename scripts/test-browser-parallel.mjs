@@ -17,12 +17,22 @@ const cli = join('node_modules', '@playwright', 'test', 'cli.js');
 function run(cmd, args, opts = {}) {
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { stdio: opts.log ? ['ignore', 'pipe', 'pipe'] : 'inherit', env: { ...process.env, ...opts.env }, shell: opts.shell ?? false });
-    if (opts.log) {
-      const out = createWriteStream(opts.log);
-      child.stdout.pipe(out);
-      child.stderr.pipe(out);
+    const out = opts.log ? createWriteStream(opts.log) : null;
+    if (out) {
+      child.stdout.pipe(out, { end: false });
+      child.stderr.pipe(out, { end: false });
     }
-    child.on('close', (code) => resolve(code ?? 1));
+    let settled = false;
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      if (!out) return resolve(code);
+      out.once('finish', () => resolve(code));
+      out.once('error', () => resolve(code));
+      out.end();
+    };
+    child.on('error', () => finish(1));
+    child.on('close', (code) => finish(code ?? 1));
   });
 }
 
@@ -38,7 +48,7 @@ const results = await Promise.all(Array.from({ length: shards }, async (_, i) =>
   const code = await run(process.execPath, [cli, 'test', `--shard=${i + 1}/${shards}`, '--reporter=line', ...extra], {
     log,
     // Each shard compiles tests into its own cache; a shared one collides on Windows (EPERM).
-    env: { SN_TEST_PORT: String(basePort + i * 2), SN_TEST_PROVIDER_PORT: String(basePort + i * 2 + 1), PWTEST_CACHE_DIR: join(tmpdir(), `sillynexus-pw-cache-${i + 1}`) },
+    env: { SN_TEST_PORT: String(basePort + i * 2), SN_TEST_PROVIDER_PORT: String(basePort + i * 2 + 1), PWTEST_CACHE_DIR: join(tmpdir(), `sillynexus-pw-cache-${process.pid}-${i + 1}`) },
   });
   console.log(`  shard ${i + 1}/${shards} finished (${code === 0 ? 'ok' : 'failures'}) · ${log}`);
   return { i, code, log };

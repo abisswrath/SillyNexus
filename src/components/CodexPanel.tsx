@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CodexCategory, CodexEntry, CodexSuggestion, Story } from '../core/types.ts';
 import { CODEX_CATEGORIES } from '../core/types.ts';
 import { newId } from '../core/ids.ts';
@@ -133,14 +133,20 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
 
 /** Comma-separated trigger words. The typed text stays as is while editing; the cleaned list is saved. */
 function KeysField({ keys, onChange }: { keys: string[]; onChange: (keys: string[]) => void }) {
-  const [draft, setDraft] = useState(keys.join(', '));
+  const joined = keys.join(', ');
+  const [draft, setDraft] = useState(joined);
+  const focused = useRef(false);
+  useEffect(() => {
+    if (!focused.current) setDraft(joined);
+  }, [joined]);
   return (
     <Field label="Trigger words" hint={`Comma-separated, up to ${MAX_KEYS}. Whole words, any capitalisation. Without any, the entry is only sent when pinned.`}>
       <input
         value={draft}
         placeholder="e.g. Marrow Quay, the Lantern Guild"
+        onFocus={() => { focused.current = true; }}
         onChange={(ev) => { setDraft(ev.target.value); onChange(cleanKeys(ev.target.value)); }}
-        onBlur={() => setDraft(cleanKeys(draft).join(', '))}
+        onBlur={() => { focused.current = false; setDraft(cleanKeys(draft).join(', ')); }}
       />
     </Field>
   );

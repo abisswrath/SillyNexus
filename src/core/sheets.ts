@@ -130,9 +130,28 @@ export function valueOf(line: string): string {
   return m ? labelOf(m[2]!) : '';
 }
 
+const TRAILING_QTY_RE = /(^|\s|\()([x×]\s?)(\d{1,6})(?=\)?(?:\s+[-–—(]|$))/u;
+const LEADING_QTY_RE = /^((?:[-*•]\s+)?)(\d{1,6})(\s?[x×]\s)/u;
+
 export function qtyOf(line: string): number | null {
   const m = /(?:\s|\()[x×]\s?(\d{1,6})\)?(?:\s+[-–—(]|$)/u.exec(line) ?? /^(?:[-*•]\s+)?(\d{1,6})\s?[x×]\s/u.exec(line);
   return m ? Number(m[1]) : null;
+}
+
+/** Replaces the matched quantity token in an inventory line using the exact anchored branch that matched. */
+export function replaceQty(line: string, nextQty: number): string {
+  if (TRAILING_QTY_RE.test(line)) return line.replace(TRAILING_QTY_RE, `$1$2${nextQty}`);
+  if (LEADING_QTY_RE.test(line)) return line.replace(LEADING_QTY_RE, `$1${nextQty}$3`);
+  return line;
+}
+
+/** Inserts ` x<n>` before any trailing ` - note` or ` (to sell)` suffix so R.item grammar stays valid. */
+function appendQtyToUnnumbered(line: string, qty: number): string {
+  const suffix = /(\s+[-–—]\s+.+|\s*\((?:to sell|for sale)\)\s*)$/iu.exec(line);
+  if (suffix && suffix.index > 0) {
+    return `${line.slice(0, suffix.index).trimEnd()} x${qty}${suffix[0]}`;
+  }
+  return `${line.trimEnd()} x${qty}`;
 }
 
 interface AmountInfo {
@@ -147,7 +166,7 @@ function amountOf(line: string): AmountInfo | null {
   if (q !== null) {
     return {
       n: q,
-      put: (n) => line.replace(/([x×]\s?)\d{1,6}/u, `$1${n}`).replace(/^((?:[-*•]\s+)?)\d{1,6}(\s?[x×]\s)/u, `$1${n}$2`),
+      put: (n) => replaceQty(line, n),
     };
   }
   const m = re(`^(!?\\s*[^\\d]{1,60}?\\s*:?\\s+)(${NUM_RE_SRC})((?:\\s*/\\s*${NUM_RE_SRC})?${UNIT_RE_SRC}(?:\\s*\\(.*\\))?)$`).exec(line);
@@ -277,7 +296,7 @@ export function readSheetUpdate(
         continue;
       }
     }
-    const head = /^[+\-−•*]/.test(line) ? null : headingOf(line);
+    const head = /^(?:[+\-−•]|\*(?!\*))/.test(line) ? null : headingOf(line);
     if (head !== null) {
       // Ignore prose lead-in lines like "Here are the changes:"
       if (/^(?:here are|changes|updated|cambios|actualizaciones)/i.test(head)) continue;
@@ -357,12 +376,13 @@ export function applySheetOps(text: string, ops: readonly SheetOp[]): { text: st
         full = l
           .replace(/^!\s*/, '')
           .replace(/^[-*•]\s+/, '')
+          .replace(/^\d{1,6}\s?[x×]\s+/u, '')
           .replace(/\s*(?:\([x×]\s?\d{1,6}\)|[x×]\s?\d{1,6})(?=\s|$)/u, '')
           .replace(/\s*\((?:to sell|for sale)\)/i, '')
           .trim();
       }
       if (!spoken.has(labelOf(item)) && !isLineLocked(l)) {
-        if (q > 1) box.lines[i] = l.replace(/([x×]\s?)\d{1,6}/u, `$1${q - 1}`);
+        if (q > 1) box.lines[i] = replaceQty(l, q - 1);
         else box.lines.splice(i, 1);
         log.push({ result: 'moved', before: l, after: 'Equipment' });
       }
@@ -399,8 +419,16 @@ export function applySheetOps(text: string, ops: readonly SheetOp[]): { text: st
       continue;
     }
     if (hit && hit.s.key !== 'Equipment') {
-      const had = amountOf(hit.l);
-      const said = amountOf(line);
+      // Inside Inventory, quantities are strictly xN / Nx tokens — never numbers inside descriptions like `- restores 25 HP`.
+      const isInv = hit.s.key === 'Inventory';
+      const invQty = isInv ? qtyOf(hit.l) : null;
+      const saidQty = isInv ? qtyOf(line) : null;
+      const had: AmountInfo | null = isInv
+        ? (invQty !== null ? { n: invQty, put: (v: number) => replaceQty(hit.l, v) } : null)
+        : amountOf(hit.l);
+      const said: AmountInfo | null = isInv
+        ? (saidQty !== null ? { n: saidQty, put: (v: number) => replaceQty(line, v) } : null)
+        : amountOf(line);
       let n: number | null = null;
       if (had && said && !had.signed) {
         if (o.op === 'remove') {
@@ -417,9 +445,10 @@ export function applySheetOps(text: string, ops: readonly SheetOp[]): { text: st
         log.push({ result: 'changed', before: hit.l, after: next });
         continue;
       }
-      // Adding an unnumbered inventory item (`+ Health potion`) stacks +1 onto an existing stack/single item.
-      if (o.op === 'add' && hit.s.key === 'Inventory' && said === null) {
-        const next = had ? had.put(had.n + 1) : `${hit.l} x2`;
+      // Adding an inventory item onto an existing stack or unnumbered single item (`+ Health potion` or `+ Health potion x2`).
+      if (o.op === 'add' && hit.s.key === 'Inventory' && (said === null || (!had && said.n > 0 && !said.gauge))) {
+        const delta = said && !said.gauge && said.n > 0 ? said.n : 1;
+        const next = had ? had.put(had.n + delta) : appendQtyToUnnumbered(hit.l, 1 + delta);
         hit.s.lines[hit.i] = next;
         log.push({ result: 'changed', before: hit.l, after: next });
         continue;
@@ -431,7 +460,7 @@ export function applySheetOps(text: string, ops: readonly SheetOp[]): { text: st
         continue;
       }
       drop(hit);
-      log.push({ result: 'removed', before: hit.l });
+      log.push({ result: 'removed', before: hit.l, section: hit.s.title });
       continue;
     }
     if (hit) {
@@ -555,7 +584,16 @@ export function applySheetUpdate(
         continue;
       }
       created++;
-      const text = printSheet(parseSheet(b.body.map((l) => l.replace(/^\+\s*/, '')).join('\n')));
+      const expandBody = (lines: readonly string[]) => lines.flatMap((l) => {
+        if (/^\+\s*/.test(l)) {
+          const stripped = l.replace(/^\+\s*/, '');
+          const s = splitSection(stripped);
+          if (s.section) return [`${s.section}:`, s.rest];
+          return [stripped];
+        }
+        return [l];
+      }).join('\n');
+      const text = printSheet(parseSheet(expandBody(b.body)));
       const createdSheet: TextSheet = {
         id: newId('sh'),
         name: castMatch?.name || b.name,
@@ -583,7 +621,16 @@ export function applySheetUpdate(
     const had = countSheetLines(cur.text);
     // Filling an empty sheet (FIC-17): treat body as full initial sheet if it was empty
     if (!cur.text.trim() && b.body.length > 0) {
-      const text = printSheet(parseSheet(b.body.map((l) => l.replace(/^\+\s*/, '')).join('\n')));
+      const expanded = b.body.flatMap((l) => {
+        if (/^\+\s*/.test(l)) {
+          const stripped = l.replace(/^\+\s*/, '');
+          const s = splitSection(stripped);
+          if (s.section) return [`${s.section}:`, s.rest];
+          return [stripped];
+        }
+        return [l];
+      }).join('\n');
+      const text = printSheet(parseSheet(expanded));
       next[at] = { ...cur, text, firstReadDone: true, updatedAt: now };
       changes.push({ id: newId('sc'), at: now, turnId: opts.turnId, sheetId: cur.id, sheetName: cur.name, by: 'ai', result: 'created', after: text });
       continue;
@@ -638,17 +685,36 @@ export function mergeManualEdits(
     seen.add(aiSheet.id);
     const cur = curById.get(aiSheet.id);
     const started = startById.get(aiSheet.id);
-    if (!cur || !started || cur.text === started.text) {
+    // User deleted this sheet while Sheet AI was running: never resurrect it.
+    if (started && !cur) continue;
+    // Brand-new sheet created by AI (was not in started): keep it.
+    if (!cur || !started) {
       merged.push(aiSheet);
       continue;
     }
-    // User edited cur.text while AI was running: keep any line whose text changed in cur vs started.
+    // User didn't edit text, but may have edited metadata (name/aliases/send/status/aiUpdates): keep `cur`'s metadata.
+    if (cur.text === started.text) {
+      merged.push({ ...cur, text: aiSheet.text, firstReadDone: aiSheet.firstReadDone || cur.firstReadDone, updatedAt: Math.max(cur.updatedAt, aiSheet.updatedAt) });
+      continue;
+    }
+    // User edited cur.text while AI was running: keep user-edited lines and respect user-deleted lines unless AI explicitly updated them.
     const startLines = new Map<string, string>();
     for (const sec of parseSheet(started.text)) for (const l of sec.lines) startLines.set(`${sec.key}:${labelOf(l)}`, l);
     const curLines = new Map<string, { sec: SheetSection; line: string }>();
     for (const sec of parseSheet(cur.text)) for (const l of sec.lines) curLines.set(`${sec.key}:${labelOf(l)}`, { sec, line: l });
 
     const aiSections = parseSheet(aiSheet.text);
+    // Respect lines the user deleted during the run (unless AI explicitly changed the line's value).
+    for (const [k, startLine] of startLines) {
+      if (curLines.has(k)) continue;
+      const colon = k.indexOf(':');
+      const secKey = k.slice(0, colon);
+      const lbl = k.slice(colon + 1);
+      const targetSec = aiSections.find((s) => s.key === secKey);
+      if (!targetSec) continue;
+      const idx = targetSec.lines.findIndex((l) => labelOf(l) === lbl && l === startLine);
+      if (idx >= 0) targetSec.lines.splice(idx, 1);
+    }
     for (const [k, { sec: curSec, line: curLine }] of curLines) {
       if (startLines.get(k) === curLine) continue; // untouched by user
       const targetSec = aiSections.find((s) => s.key === curSec.key) ?? (() => {
@@ -792,7 +858,7 @@ export function undoSheetChange(sheets: readonly TextSheet[], history: readonly 
     }
     if (!found) return { ok: false, reason: 'This line changed again later.' };
   } else if (entry.result === 'removed' && entry.before !== undefined) {
-    const where = homeOf(entry.before);
+    const where = entry.section || homeOf(entry.before);
     const key = sectionKey(where);
     let sec = secs.find((s) => s.key === key);
     if (!sec) { sec = { title: where, key, implicit: false, locked: false, lines: [] }; secs.push(sec); }

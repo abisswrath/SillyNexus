@@ -19,7 +19,7 @@ import { optimizeImage, optimizeUploadsEnabled } from '../core/imageOptimize.ts'
 import { fmtUsd } from '../core/spend.ts';
 import { normalizeUsage } from '../core/usage.ts';
 import type { VaultMediaItem } from '../core/vaultEnvelope.ts';
-import { Field } from './common.tsx';
+import { Field, handleTablistKeyDown } from './common.tsx';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
 import { emptySecret } from './VaultDialog.tsx';
 import { initialProtectionMode, ProtectionChoice, protectionReady, type ProtectionMode } from './ProtectionChoice.tsx';
@@ -86,7 +86,7 @@ export function StoryStudio({
     idea: '',
     genre: 'Isekai Fantasy',
     tone: 'Expressive anime / light-novel feel',
-    language: 'English',
+    language: defaultPlayStyle?.language || 'English',
     openingCount: 2,
     playStyle: defaultPlayStyle ?? DEFAULT_PLAY_STYLE,
     mechanicsPack: 'none',
@@ -96,6 +96,8 @@ export function StoryStudio({
   const [genError, setGenError] = useState<string | null>(null);
   const [genCost, setGenCost] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const genBusyRef = useRef(false);
+  const creatingRef = useRef(false);
 
   // Artwork staged in memory until story creation
   const [cover, setCover] = useState<StudioAsset | null>(null);
@@ -148,7 +150,15 @@ export function StoryStudio({
     setTab('core');
   };
 
+  const handleClose = () => {
+    abortRef.current?.abort();
+    imgAbortRef.current?.abort();
+    setSecret({ ...emptySecret });
+    onClose();
+  };
+
   const generateDraft = async () => {
+    if (genBusyRef.current) return;
     const ep = validateEndpoint(settings.baseUrl);
     if (!ep.ok) { setGenError(ep.reason); return; }
     if (!hasKey) { setGenError('Add your API key in Settings → Connection first.'); return; }
@@ -157,20 +167,41 @@ export function StoryStudio({
     abortRef.current?.abort();
     const ac = new AbortController();
     abortRef.current = ac;
+    genBusyRef.current = true;
     setGenerating(true);
     setGenError(null);
     setGenCost(null);
-    const res = await requestGenerate(ep.url, apiKey, built.body, ac.signal);
-    setGenerating(false);
-    if ('aborted' in res) return;
-    if (!res.ok) { setGenError(res.error.message); return; }
-    const usage = normalizeUsage(res.usage, res.providerExtras);
-    if (usage?.costUsd !== null && usage?.costUsd !== undefined) setGenCost(fmtUsd(usage.costUsd));
-    const parsed = parseStudioDraft(res.content, concept);
-    if (!parsed.ok) { setGenError(parsed.message); return; }
-    setDraft(parsed.draft);
-    setStep('edit');
-    setTab('core');
+    try {
+      const res = await requestGenerate(ep.url, apiKey, built.body, ac.signal);
+      if (!mountedRef.current || ac.signal.aborted) return;
+      if ('aborted' in res) return;
+      if (!res.ok) { setGenError(res.error.message); return; }
+      const usage = normalizeUsage(res.usage, res.providerExtras);
+      if (usage?.costUsd !== null && usage?.costUsd !== undefined) setGenCost(fmtUsd(usage.costUsd));
+      const parsed = parseStudioDraft(res.content, concept);
+      if (!parsed.ok) { setGenError(parsed.message); return; }
+      setDraft(parsed.draft);
+      setStep('edit');
+      setTab('core');
+    } catch (err) {
+      if (mountedRef.current && !ac.signal.aborted) setGenError(err instanceof Error ? err.message : 'Draft generation failed.');
+    } finally {
+      genBusyRef.current = false;
+      if (mountedRef.current) setGenerating(false);
+    }
+  };
+
+  const copyPrompt = async (key: string, text: string) => {
+    if (!navigator.clipboard?.writeText) {
+      setArtError('Clipboard copying is unavailable here.');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      if (mountedRef.current) setCopiedPrompt(key);
+    } catch {
+      if (mountedRef.current) setArtError('Could not copy prompt to clipboard.');
+    }
   };
 
   const uploadArt = async (slot: 'cover' | 'bg' | 'fg', file: File | undefined, label?: string) => {
@@ -199,48 +230,66 @@ export function StoryStudio({
     imgAbortRef.current = ac;
     setArtError(null);
     setImgBusy(prompt);
-    const r = await requestGenerateImage(ep.url, apiKey, imgModel.trim(), prompt, '1024x1536');
-    if (!mountedRef.current || ac.signal.aborted) return;
-    setImgBusy(null);
-    if (!r.ok) { setArtError(r.message); return; }
-    const bytes = fromBase64(r.data);
-    if (!bytes) { setArtError('Could not decode generated image.'); return; }
-    const blob = new Blob([bytes as BlobPart], { type: r.type });
-    const asset = await fileToAsset(blob, label);
-    if (typeof asset === 'string') { if (mountedRef.current) setArtError(asset); return; }
-    if (!mountedRef.current || ac.signal.aborted) { URL.revokeObjectURL(asset.url); return; }
-    asset.id = randomHex32();
-    if (slot === 'cover') {
-      setCover((prev) => { if (prev) URL.revokeObjectURL(prev.url); return asset; });
-    } else if (slot === 'bg') setBackgrounds((cur) => [...cur, asset]);
-    else setForegrounds((cur) => [...cur, asset]);
+    try {
+      const r = await requestGenerateImage(ep.url, apiKey, imgModel.trim(), prompt, '1024x1536');
+      if (!mountedRef.current || ac.signal.aborted) return;
+      if (!r.ok) { setArtError(r.message); return; }
+      const bytes = fromBase64(r.data);
+      if (!bytes) { setArtError('Could not decode generated image.'); return; }
+      const blob = new Blob([bytes as BlobPart], { type: r.type });
+      const asset = await fileToAsset(blob, label);
+      if (typeof asset === 'string') { if (mountedRef.current) setArtError(asset); return; }
+      if (!mountedRef.current || ac.signal.aborted) { URL.revokeObjectURL(asset.url); return; }
+      asset.id = randomHex32();
+      if (slot === 'cover') {
+        setCover((prev) => { if (prev) URL.revokeObjectURL(prev.url); return asset; });
+      } else if (slot === 'bg') setBackgrounds((cur) => [...cur, asset]);
+      else setForegrounds((cur) => [...cur, asset]);
+    } catch (err) {
+      if (mountedRef.current && !ac.signal.aborted) setArtError(err instanceof Error ? err.message : 'Image generation failed.');
+    } finally {
+      if (mountedRef.current) setImgBusy(null);
+    }
   };
 
   const submitStory = async () => {
-    if (!draft) return;
+    if (!draft || creatingRef.current) return;
+    creatingRef.current = true;
     setCreating(true);
     setCreateError(null);
-    const mediaBundle: StudioMediaBundle = {
-      ...(cover ? { cover: { id: cover.id, type: cover.type, bytes: cover.bytes } } : {}),
-      backgrounds: backgrounds.map((b) => ({ label: b.label, id: b.id, type: b.type, bytes: b.bytes })),
-      foregrounds: foregrounds.map((f) => ({ label: f.label, character: f.character, id: f.id, type: f.type, bytes: f.bytes })),
-    };
-    const story = buildStoryFromStudio(draft, {
-      endpoint: settings.baseUrl,
-      mediaPicker: backgrounds.length > 0 || foregrounds.length > 0,
-      media: mediaBundle,
-    });
-    const vaultMedia: VaultMediaItem[] = [
-      ...(cover ? [{ id: cover.id, type: cover.type, bytes: cover.bytes }] : []),
-      ...backgrounds.map((b) => ({ id: b.id, type: b.type, bytes: b.bytes })),
-      ...foregrounds.map((f) => ({ id: f.id, type: f.type, bytes: f.bytes })),
-    ];
-    const err = await onCreate(story, vaultMedia, {
-      mode: protectionMode,
-      ...(protectionMode === 'password' ? { password: secret.password, recovery: secret.recovery } : {}),
-    });
-    setCreating(false);
-    if (err) setCreateError(err);
+    try {
+      const mediaBundle: StudioMediaBundle = {
+        ...(cover ? { cover: { id: cover.id, type: cover.type, bytes: cover.bytes } } : {}),
+        backgrounds: backgrounds.map((b) => ({ label: b.label, id: b.id, type: b.type, bytes: b.bytes })),
+        foregrounds: foregrounds.map((f) => ({ label: f.label, character: f.character, id: f.id, type: f.type, bytes: f.bytes })),
+      };
+      const cleanedDraft: StudioDraft = {
+        ...draft,
+        openings: draft.openings.filter((o) => o.narration.trim().length > 0),
+      };
+      const story = buildStoryFromStudio(cleanedDraft, {
+        endpoint: settings.baseUrl,
+        mediaPicker: backgrounds.length > 0 || foregrounds.length > 0,
+        media: mediaBundle,
+      });
+      const vaultMedia: VaultMediaItem[] = [
+        ...(cover ? [{ id: cover.id, type: cover.type, bytes: cover.bytes }] : []),
+        ...backgrounds.map((b) => ({ id: b.id, type: b.type, bytes: b.bytes })),
+        ...foregrounds.map((f) => ({ id: f.id, type: f.type, bytes: f.bytes })),
+      ];
+      const err = await onCreate(story, vaultMedia, {
+        mode: protectionMode,
+        ...(protectionMode === 'password' ? { password: secret.password, recovery: secret.recovery } : {}),
+      });
+      if (!mountedRef.current) return;
+      if (err) setCreateError(err);
+      else setSecret({ ...emptySecret });
+    } catch (e) {
+      if (mountedRef.current) setCreateError(e instanceof Error ? e.message : 'Could not create the story.');
+    } finally {
+      creatingRef.current = false;
+      if (mountedRef.current) setCreating(false);
+    }
   };
 
   const canCreate = !disabled && !creating && !!draft?.title.trim() && !!draft?.premise.trim()
@@ -285,7 +334,17 @@ export function StoryStudio({
               <input value={concept.genre} onChange={(e) => setConcept((c) => ({ ...c, genre: e.target.value }))} />
             </Field>
             <Field label="Story language">
-              <input value={concept.language} placeholder="English, Español…" onChange={(e) => setConcept((c) => ({ ...c, language: e.target.value }))} />
+              <input
+                value={concept.language}
+                placeholder="English, Español…"
+                onChange={(e) => {
+                  const language = e.target.value;
+                  setConcept((c) => {
+                    const { language: _prev, ...restStyle } = c.playStyle;
+                    return { ...c, language, playStyle: language.trim() ? { ...restStyle, language } : restStyle };
+                  });
+                }}
+              />
             </Field>
           </div>
           <div className="studio-grid-2">
@@ -300,10 +359,14 @@ export function StoryStudio({
               </select>
             </Field>
           </div>
-          <PlayStyleEditor label="Play style" value={concept.playStyle} onChange={(playStyle) => setConcept((c) => ({ ...c, playStyle }))} />
+          <PlayStyleEditor
+            label="Play style"
+            value={concept.playStyle}
+            onChange={(playStyle) => setConcept((c) => ({ ...c, playStyle, language: playStyle.language ?? '' }))}
+          />
           <label className="switch">
             <span>Enable character sheets (free-text, background Sheet AI)</span>
-            <input type="checkbox" role="switch" checked={concept.sheetsEnabled === true || concept.mechanicsPack !== 'none'} onChange={(e) => setConcept((c) => ({ ...c, sheetsEnabled: e.target.checked, mechanicsPack: e.target.checked ? 'sheets_only' : 'none' }))} />
+            <input type="checkbox" role="switch" checked={concept.sheetsEnabled !== false && (concept.sheetsEnabled === true || concept.mechanicsPack !== 'none')} onChange={(e) => setConcept((c) => ({ ...c, sheetsEnabled: e.target.checked, mechanicsPack: e.target.checked ? 'sheets_only' : 'none' }))} />
           </label>
           <label className="switch">
             <span>Game-style menus</span>
@@ -318,12 +381,14 @@ export function StoryStudio({
                 ✦ Generate Story Blueprint
               </button>
             )}
-            <button type="button" className="ghost" onClick={onClose}>Cancel</button>
+            <button type="button" className="ghost" onClick={handleClose}>Cancel</button>
           </div>
         </section>
       </div>
     );
   }
+
+  const studioTabs: readonly StudioTab[] = ['core', 'cast', 'codex', 'openings', 'art'];
 
   return (
     <div className="studio">
@@ -333,11 +398,11 @@ export function StoryStudio({
       </div>
 
       <div className="studio-tabs" role="tablist" aria-label="Studio draft sections">
-        <button type="button" role="tab" aria-selected={tab === 'core'} onClick={() => setTab('core')}>Core</button>
-        <button type="button" role="tab" aria-selected={tab === 'cast'} onClick={() => setTab('cast')}>Cast ({draft.cast.length})</button>
-        <button type="button" role="tab" aria-selected={tab === 'codex'} onClick={() => setTab('codex')}>Lorebook ({draft.codex.length})</button>
-        <button type="button" role="tab" aria-selected={tab === 'openings'} onClick={() => setTab('openings')}>Openings ({draft.openings.length})</button>
-        <button type="button" role="tab" aria-selected={tab === 'art'} onClick={() => setTab('art')}>Art ({(cover ? 1 : 0) + backgrounds.length + foregrounds.length})</button>
+        <button type="button" role="tab" aria-selected={tab === 'core'} tabIndex={tab === 'core' ? 0 : -1} onClick={() => setTab('core')} onKeyDown={(e) => handleTablistKeyDown(e, studioTabs, tab, setTab)}>Core</button>
+        <button type="button" role="tab" aria-selected={tab === 'cast'} tabIndex={tab === 'cast' ? 0 : -1} onClick={() => setTab('cast')} onKeyDown={(e) => handleTablistKeyDown(e, studioTabs, tab, setTab)}>Cast ({draft.cast.length})</button>
+        <button type="button" role="tab" aria-selected={tab === 'codex'} tabIndex={tab === 'codex' ? 0 : -1} onClick={() => setTab('codex')} onKeyDown={(e) => handleTablistKeyDown(e, studioTabs, tab, setTab)}>Lorebook ({draft.codex.length})</button>
+        <button type="button" role="tab" aria-selected={tab === 'openings'} tabIndex={tab === 'openings' ? 0 : -1} onClick={() => setTab('openings')} onKeyDown={(e) => handleTablistKeyDown(e, studioTabs, tab, setTab)}>Openings ({draft.openings.length})</button>
+        <button type="button" role="tab" aria-selected={tab === 'art'} tabIndex={tab === 'art' ? 0 : -1} onClick={() => setTab('art')} onKeyDown={(e) => handleTablistKeyDown(e, studioTabs, tab, setTab)}>Art ({(cover ? 1 : 0) + backgrounds.length + foregrounds.length})</button>
       </div>
 
       {tab === 'core' && (
@@ -362,7 +427,12 @@ export function StoryStudio({
           <PlayStyleEditor label="Play style" value={draft.playStyle} onChange={(playStyle) => setDraft({ ...draft, playStyle })} />
           <label className="switch">
             <span>Enable character sheets (free-text, background Sheet AI)</span>
-            <input type="checkbox" role="switch" checked={draft.sheetsEnabled === true || draft.mechanicsPack !== 'none'} onChange={(e) => setDraft({ ...draft, sheetsEnabled: e.target.checked, mechanicsPack: e.target.checked ? 'sheets_only' : 'none' })} />
+            <input
+              type="checkbox"
+              role="switch"
+              checked={draft.sheetsEnabled !== false && (draft.sheetsEnabled === true || draft.mechanicsPack !== 'none' || draft.cast.some((c) => !!c.sheet?.trim()))}
+              onChange={(e) => setDraft({ ...draft, sheetsEnabled: e.target.checked, mechanicsPack: e.target.checked ? 'sheets_only' : 'none', customMechanics: undefined })}
+            />
           </label>
           <label className="switch">
             <span>Game-style menus</span>
@@ -501,7 +571,7 @@ export function StoryStudio({
                 </label>
                 {draft.artPrompts.cover && (
                   <>
-                    <button type="button" className="ghost small-btn" onClick={() => { void navigator.clipboard?.writeText(draft.artPrompts.cover); setCopiedPrompt('cover'); }}>
+                    <button type="button" className="ghost small-btn" onClick={() => void copyPrompt('cover', draft.artPrompts.cover)}>
                       {copiedPrompt === 'cover' ? 'Copied' : 'Copy prompt'}
                     </button>
                     {imgModel.trim() && (
@@ -521,7 +591,7 @@ export function StoryStudio({
               <div key={i} className="studio-item">
                 <p className="studio-prompt-text"><strong>Suggested background {i + 1}:</strong> {prompt}</p>
                 <div className="row tight wrap">
-                  <button type="button" className="ghost small-btn" onClick={() => { void navigator.clipboard?.writeText(prompt); setCopiedPrompt(`bg-${i}`); }}>
+                  <button type="button" className="ghost small-btn" onClick={() => void copyPrompt(`bg-${i}`, prompt)}>
                     {copiedPrompt === `bg-${i}` ? 'Copied' : 'Copy prompt'}
                   </button>
                   {imgModel.trim() && (
@@ -553,7 +623,7 @@ export function StoryStudio({
               <div key={i} className="studio-item">
                 <p className="studio-prompt-text"><strong>Suggested sprite {i + 1}:</strong> {prompt}</p>
                 <div className="row tight wrap">
-                  <button type="button" className="ghost small-btn" onClick={() => { void navigator.clipboard?.writeText(prompt); setCopiedPrompt(`fg-${i}`); }}>
+                  <button type="button" className="ghost small-btn" onClick={() => void copyPrompt(`fg-${i}`, prompt)}>
                     {copiedPrompt === `fg-${i}` ? 'Copied' : 'Copy prompt'}
                   </button>
                   {imgModel.trim() && (
@@ -595,7 +665,7 @@ export function StoryStudio({
           <button type="button" disabled={!canCreate} onClick={() => void submitStory()}>
             {creating ? (protectionMode === 'local' ? 'Creating…' : 'Encrypting & creating…') : '✦ Create & Play Story'}
           </button>
-          <button type="button" className="ghost" disabled={creating} onClick={onClose}>Cancel</button>
+          <button type="button" className="ghost" disabled={creating} onClick={handleClose}>Cancel</button>
         </div>
       </div>
     </div>

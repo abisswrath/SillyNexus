@@ -4,7 +4,7 @@
  * against background Sheet AI updates are deterministic and lossless.
  */
 import { fold } from './lines.ts';
-import { applySheetOps, labelOf, parseSheet, printSheet, qtyOf, sectionKey, type SheetSection } from './sheets.ts';
+import { applySheetOps, labelOf, parseSheet, printSheet, qtyOf, replaceQty, sectionKey, type SheetSection } from './sheets.ts';
 import { render } from './prompts.ts';
 import type { PanelAction, Story } from './types.ts';
 
@@ -51,8 +51,14 @@ export function replayPanelActions(baseText: string, actions: readonly PanelActi
     const i = x.lines.findIndex((l) => labelOf(l) === fold(label) || fold(itemDisplayName(l)) === fold(label));
     return i >= 0 ? [x, i] : null;
   };
-  const setNum = (line: string, n: number) => line.replace(/(-?\d+)(?!.*\d)/, String(n));
-  const numOf = (line: string) => Number(/(-?\d+)(?!.*\d)/.exec(line)?.[1] ?? 0);
+  // Match the primary stat number right after the attribute label (never a trailing parenthetical like `(+1 melee)`).
+  const PRIMARY_NUM_RE = /^(!?\s*[^\d:(]{1,60}?\s*:?\s+)(-?\d+)/u;
+  const setNum = (line: string, n: number) =>
+    PRIMARY_NUM_RE.test(line) ? line.replace(PRIMARY_NUM_RE, `$1${n}`) : line.replace(/(-?\d+)(?!.*\d)/, String(n));
+  const numOf = (line: string) => {
+    const m = PRIMARY_NUM_RE.exec(line) ?? /(-?\d+)(?!.*\d)/.exec(line);
+    return Number(m?.[m.length - 1] ?? 0);
+  };
 
   for (const act of actions) {
     if (act.type === 'point') {
@@ -82,6 +88,10 @@ export function replayPanelActions(baseText: string, actions: readonly PanelActi
       }
       const line = `${act.slot ? `${act.slot}: ` : ''}${act.item}`;
       const r = applySheetOps(printSheet(sections), [{ op: act.slot ? 'set' : 'add', section: 'Equipment', line }]);
+      if (r.log.some((entry) => entry.result === 'locked')) {
+        droppedNotices.push(`${act.slot || act.item} is locked and cannot be replaced.`);
+        continue;
+      }
       sections = parseSheet(r.text);
       validActions.push(act);
       continue;
@@ -129,7 +139,7 @@ export function replayPanelActions(baseText: string, actions: readonly PanelActi
       const curLine = invHit[0].lines[invHit[1]]!;
       const q = qtyOf(curLine);
       if (q !== null && q > 1) {
-        invHit[0].lines[invHit[1]] = curLine.replace(/([x×]\s?)\d{1,6}/u, `$1${q - 1}`).replace(/^\d{1,6}(\s?[x×]\s)/u, `${q - 1}$1`);
+        invHit[0].lines[invHit[1]] = replaceQty(curLine, q - 1);
       } else {
         invHit[0].lines.splice(invHit[1], 1);
       }
@@ -216,10 +226,14 @@ export function computeNetPanelDiff(baseText: string, playedText: string): NetPa
   };
   const beforeBag = countBag(x);
   const afterBag = countBag(y);
-  const equippedNowSet = new Set(out.equip.map((e) => fold(e.item)));
+  const equippedNowCount = new Map<string, number>();
+  for (const e of out.equip) {
+    const k = fold(e.item);
+    equippedNowCount.set(k, (equippedNowCount.get(k) ?? 0) + 1);
+  }
   for (const [k, b] of beforeBag) {
     const aQty = afterBag.get(k)?.qty ?? 0;
-    const expectedDelta = equippedNowSet.has(k) ? 1 : 0;
+    const expectedDelta = equippedNowCount.get(k) ?? 0;
     if (b.qty - expectedDelta > aQty) out.drop.push(b.name);
   }
 

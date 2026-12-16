@@ -37,6 +37,7 @@ export const CUSTOM_TOOL_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 export const CUSTOM_PARAM_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/;
 
 const RESERVED_TOOLS = new Set<string>(MECH_TOOLS);
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const str = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max).trim() : '');
 const whole = (v: unknown, fallback: number, min: number, max: number) =>
   typeof v === 'number' && Number.isFinite(v) ? clamp(Math.trunc(v), min, max) : fallback;
@@ -55,7 +56,7 @@ function parseColumn(raw: unknown): CustomColumn | null {
   if (!isObj(raw)) return null;
   const name = str(raw.name, 48);
   const type = CUSTOM_COLUMN_TYPES.find((t) => t === raw.type) ?? 'text';
-  if (!name) return null;
+  if (!name || UNSAFE_KEYS.has(name)) return null;
   const col: CustomColumn = { name, type };
   if (type === 'number' || type === 'gauge') {
     if (typeof raw.min === 'number' && Number.isFinite(raw.min)) col.min = clamp(Math.trunc(raw.min), -NUMBER_LIMIT, NUMBER_LIMIT);
@@ -152,7 +153,7 @@ export function parseCustomStores(raw: unknown, sheetIds: ReadonlySet<string>): 
 function parseParam(raw: unknown): CustomFunctionParam | null {
   if (!isObj(raw)) return null;
   const name = str(raw.name, 40);
-  if (!CUSTOM_PARAM_NAME_RE.test(name)) return null;
+  if (!CUSTOM_PARAM_NAME_RE.test(name) || UNSAFE_KEYS.has(name)) return null;
   const type = CUSTOM_PARAM_TYPES.find((t) => t === raw.type) ?? 'string';
   const description = str(raw.description, 240);
   const required = raw.required === true;
@@ -178,7 +179,8 @@ function parseAction(raw: unknown): CustomAction | null {
   if (isObj(raw.cells)) {
     const cells: Record<string, string> = {};
     for (const [k, v] of Object.entries(raw.cells).slice(0, CUSTOM_LIMITS.columns)) {
-      if (k.trim() && typeof v === 'string') cells[k.slice(0, 48)] = v.slice(0, 400);
+      const key = k.slice(0, 48);
+      if (key.trim() && !UNSAFE_KEYS.has(key.trim()) && typeof v === 'string') cells[key] = v.slice(0, 400);
     }
     if (Object.keys(cells).length) action.cells = cells;
   }
@@ -328,7 +330,8 @@ function resolveNumber(tpl: string | undefined, args: Obj, label: string): numbe
   if (tpl === undefined || !tpl.trim()) fail('invalid_arguments', `${label} is missing`);
   const exact = EXACT_PLACEHOLDER.exec(tpl.trim());
   if (exact) {
-    const v = args[exact[1]!];
+    const k = exact[1]!;
+    const v = Object.hasOwn(args, k) ? args[k] : undefined;
     if (typeof v === 'number' && Number.isFinite(v)) return clamp(v, -NUMBER_LIMIT, NUMBER_LIMIT);
     if (typeof v === 'string' && v.trim() && Number.isFinite(Number(v.trim()))) return clamp(Number(v.trim()), -NUMBER_LIMIT, NUMBER_LIMIT);
     fail('invalid_arguments', `${label} must be a number`);
@@ -470,11 +473,11 @@ export function executeCustomFunction(
           if (rows.length >= CUSTOM_LIMITS.rows) fail('limit_reached', `"${store.name}" allows at most ${CUSTOM_LIMITS.rows} rows`, 'constraint');
           const cells: Record<string, CustomCellValue> = {};
           for (const c of cols) cells[c.name] = initialCell(c);
-          cells[keyCol] = keyVal;
+          cells[keyCol] = coerceCell(keyVal, cols.find((c) => c.name === keyCol) ?? { name: keyCol, type: 'text' });
           row = { id: mint('r', new Set(rows.map((r) => r.id)), env.rng), ...(targetSheet ? { sheetId: targetSheet.id } : {}), cells };
           rows.push(row);
         } else if (isChar && !explicitKey && targetSheet) {
-          row.cells[keyCol] = targetSheet.name;
+          row.cells[keyCol] = coerceCell(targetSheet.name, cols.find((c) => c.name === keyCol) ?? { name: keyCol, type: 'text' });
         }
         const curNum = typeof row.cells[col.name] === 'number' ? (row.cells[col.name] as number) : 0;
         const rawNext = Math.round((curNum + delta) * 100) / 100;
@@ -516,10 +519,13 @@ export function executeCustomFunction(
         const store = findStore(m, action.storeId, isChar ? 'character_table' : 'table');
         const keyCol = store.keyColumn ?? store.columns?.[0]?.name ?? 'Name';
         const targetSheet: MechSheet | null = isChar ? resolveSheet(m, resolveString(action.sheet, args) ?? '') : null;
-        const keyVal = (resolveString(action.rowKey, args) ?? targetSheet?.name ?? '').trim();
+        const explicitKey = resolveString(action.rowKey, args);
+        const keyVal = (explicitKey ?? targetSheet?.name ?? '').trim();
         if (!keyVal) fail('invalid_arguments', `Missing row key for "${store.name}"`);
         const rows = (store.rows ??= []);
-        const idx = rows.findIndex((r) => (!isChar || r.sheetId === targetSheet!.id) && fold(String(r.cells[keyCol] ?? '')) === fold(keyVal));
+        const idx = isChar && !explicitKey
+          ? rows.findIndex((r) => r.sheetId === targetSheet!.id)
+          : rows.findIndex((r) => (!isChar || r.sheetId === targetSheet!.id) && fold(String(r.cells[keyCol] ?? '')) === fold(keyVal));
         if (idx < 0) fail('not_found', `No row "${keyVal}" found in "${store.name}"`, 'constraint');
         rows.splice(idx, 1);
         store.rev++;
@@ -604,7 +610,8 @@ export function executeCustomFunction(
         const target = resolveSheet(m, resolveString(action.sheet, args) ?? '');
         const itemName = (resolveString(action.field, args) ?? '').trim().slice(0, 60);
         if (!itemName) fail('invalid_arguments', 'Missing item name');
-        const qty = action.value?.trim() ? Math.max(1, Math.trunc(resolveNumber(action.value, args, 'qty'))) : 1;
+        const qty = action.value?.trim() ? Math.trunc(resolveNumber(action.value, args, 'qty')) : 1;
+        if (qty < 1 || qty > 10000) fail('invalid_arguments', 'Item quantity must be between 1 and 10000');
         const idx = hasName(target.items, itemName);
         if (action.kind === 'sheet_item_add') {
           const notes = resolveString(action.note, args)?.trim().slice(0, 200);

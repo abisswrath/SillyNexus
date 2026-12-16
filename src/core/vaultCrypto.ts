@@ -387,20 +387,27 @@ export async function openVaultWithKey(envelope: VaultEnvelope, key: CryptoKey, 
  * Version 2: `media` is the new image index (undefined keeps the existing one); the blobs themselves are managed with sealMediaBlob.
  * Version 1 (legacy, until converted): `media` is the array of images to repack (undefined keeps the sealed media part).
  */
-export async function updateVault<E extends VaultEnvelope>(envelope: E, key: CryptoKey, meta: VaultMeta, storyText: string, media?: VaultMediaItem[] | MediaIndex): Promise<E> {
+export async function updateVault<E extends VaultEnvelope>(
+  envelope: E,
+  key: CryptoKey,
+  meta: VaultMeta,
+  storyText: string,
+  media?: VaultMediaItem[] | MediaIndex,
+  opts?: { verifiedKey?: boolean },
+): Promise<E> {
   const env = assertEnvelope(envelope);
   const m = validateMeta(meta);
   if (m.id !== env.story.id || m.createdAt !== env.story.createdAt) throw new VaultError('invalid-input', 'Story id and creation time cannot change.');
   if (env.version === VAULT_VERSION) {
     if (media instanceof Map) throw new VaultError('invalid-input', 'Convert the vault before changing its image index.');
-    await openStoryV1(key, env); // proves the key matches this envelope before anything is replaced
+    if (!opts?.verifiedKey) await openStoryV1(key, env); // proves the key matches this envelope before anything is replaced
     const mediaPart = media === undefined ? env.parts.media : await sealMediaV1(key, m.id, media);
     const storyPart = await sealStoryV1(key, m, storyText, mediaPart.rev);
     return checkSize<VaultEnvelopeV1>({ ...env, story: m, parts: { story: storyPart, media: mediaPart } }) as E;
   }
   if (Array.isArray(media)) throw new VaultError('invalid-input', 'Images are sealed individually; pass the image index.');
-  const current = await openStoryV2(key, env);
-  const index = media ?? current.index;
+  const index = opts?.verifiedKey && media instanceof Map ? media : (media ?? (await openStoryV2(key, env)).index);
+  if (!opts?.verifiedKey && media instanceof Map) await openStoryV2(key, env);
   const storyPart = await sealStoryV2(key, m, storyText, index);
   return checkSize<VaultEnvelopeV2>({ ...env, story: m, parts: { story: storyPart }, media: [...index.keys()] }) as E;
 }

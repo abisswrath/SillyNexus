@@ -381,6 +381,7 @@ export function parseStudioDraft(raw: string, concept: StudioConcept): { ok: tru
     foregrounds: Array.isArray(artObj.foregrounds) ? artObj.foregrounds.filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim().slice(0, 1000)).slice(0, 6) : [],
   };
 
+  const language = concept.language.trim() || concept.playStyle.language;
   return {
     ok: true,
     draft: {
@@ -389,8 +390,10 @@ export function parseStudioDraft(raw: string, concept: StudioConcept): { ok: tru
       narratorPrompt: txt(parsed.narratorPrompt, 10000),
       scenery,
       time,
-      playStyle: concept.playStyle,
+      playStyle: { ...concept.playStyle, ...(language ? { language } : {}) },
       mechanicsPack: concept.mechanicsPack,
+      ...(concept.sheetsEnabled !== undefined ? { sheetsEnabled: concept.sheetsEnabled } : {}),
+      ...(concept.menusEnabled !== undefined ? { menusEnabled: concept.menusEnabled } : {}),
       cast,
       codex,
       openings,
@@ -452,10 +455,12 @@ export function buildStoryFromStudio(
   const backgrounds = (media?.backgrounds ?? []).map((b) => ({ label: b.label, media: b.id }));
   const foregrounds = (media?.foregrounds ?? []).map((f) => ({ label: f.label, media: f.id, ...(f.character ? { character: f.character } : {}) }));
 
-  const wantSheets = draft.sheetsEnabled === true
+  const wantSheets = draft.sheetsEnabled !== false && (
+    draft.sheetsEnabled === true
     || draft.mechanicsPack !== 'none'
     || draft.cast.some((c) => !!c.sheet?.trim())
-    || !!draft.customMechanics;
+    || !!draft.customMechanics
+  );
 
   let baseStory: Story = {
     id: newId('s'),
@@ -492,7 +497,7 @@ export function buildStoryFromStudio(
     updatedAt: now,
   };
 
-  if (draft.customMechanics) {
+  if (draft.customMechanics && draft.sheetsEnabled !== false) {
     baseStory = migrateLegacyMechanics({ ...baseStory, mechanics: structuredClone(draft.customMechanics) }, opts.endpoint);
     baseStory.mechanics = undefined;
   } else if (wantSheets) {

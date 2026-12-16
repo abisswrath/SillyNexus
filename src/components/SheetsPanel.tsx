@@ -12,6 +12,7 @@ import {
   WARN_SHEET_CHARS,
 } from '../core/sheets.ts';
 import { estimateTokens } from '../core/prompts.ts';
+import { visibleNarration } from '../core/notes.ts';
 import { Field } from './common.tsx';
 import { MenuRow } from './MenuCard.tsx';
 import { GameIcon } from './MenuIcons.tsx';
@@ -178,6 +179,7 @@ export function SheetsPanel({
       list: cur.list.filter((x) => x.id !== sh.id),
       // FIC-18: Deleting someone's sheet adds them to excluded so Sheet AI will not recreate it.
       excluded: sh.isProtagonist ? cur.excluded : [...new Set([...cur.excluded, sh.name, ...(sh.castId ? [sh.castId] : [])])],
+      ...(sh.isProtagonist ? { pendingActions: [] } : {}),
     }));
     setSelectedId(null);
     setEditing(false);
@@ -212,11 +214,13 @@ export function SheetsPanel({
     if (!target || target.id === from.id) return;
     const mergedText = printSheet([...parseSheet(target.text), ...parseSheet(from.text)]);
     const aliases = [...new Set([...target.aliases, from.name, ...from.aliases].filter((a) => fold(a) !== fold(target.name)))];
+    const nextProtag = target.isProtagonist || from.isProtagonist || undefined;
+    const nextCastId = target.castId ?? from.castId ?? null;
     setSheets((cur) => ({
       ...cur,
       list: cur.list
         .filter((x) => x.id !== from.id)
-        .map((x) => (x.id === target.id ? { ...x, text: mergedText, aliases, updatedAt: Date.now() } : x)),
+        .map((x) => (x.id === target.id ? { ...x, text: mergedText, aliases, castId: nextCastId, ...(nextProtag ? { isProtagonist: true } : {}), updatedAt: Date.now() } : x)),
     }));
     setMergeTargetId('');
     setSelectedId(target.id);
@@ -226,13 +230,22 @@ export function SheetsPanel({
   const handleUndoChange = (changeId: string) => {
     const res = undoSheetChange(st.list, st.history, changeId);
     if (!res.ok) { setNotice(res.reason); return; }
-    setSheets((cur) => ({ ...cur, list: res.sheets, history: res.history }));
+    const mark = (changes?: NonNullable<Story['sheets']>['history']) => changes?.map((c) => (c.id === changeId ? { ...c, undone: true } : c));
+    update((s) => ({
+      ...s,
+      sheets: { ...(s.sheets ?? defaultStorySheets(false)), list: res.sheets, history: res.history },
+      turns: s.turns.map((t) => ({
+        ...t,
+        ...(t.sheetUpdate ? { sheetUpdate: { ...t.sheetUpdate, changes: mark(t.sheetUpdate.changes) ?? [] } } : {}),
+        ...(t.swipes ? { swipes: t.swipes.map((sw) => (sw.sheetUpdate ? { ...sw, sheetUpdate: { ...sw.sheetUpdate, changes: mark(sw.sheetUpdate.changes) ?? [] } } : sw)) } : {}),
+      })),
+    }));
     setNotice('Change undone.');
   };
 
   // Grouping for roster view (FIC-35)
   const allNames = [...new Set([...story.cast.map((c) => c.name), ...list.map((s) => s.name)])];
-  const recentText = story.turns.slice(-2).map((t) => `${t.input}\n${t.narration}`).join('\n');
+  const recentText = story.turns.slice(-2).map((t) => `${t.input}\n${visibleNarration(t.narration)}`).join('\n');
   const q = search.trim().toLowerCase();
   const filtered = list.filter((s) => !q || [s.name, ...s.aliases].some((n) => n.toLowerCase().includes(q)));
 

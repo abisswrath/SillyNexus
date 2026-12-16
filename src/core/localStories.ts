@@ -11,8 +11,9 @@
  */
 import type { Story } from './types.ts';
 import type { OpenStory, VaultResult } from './vaultTypes.ts';
-import type { VaultMediaItem } from './vaultEnvelope.ts';
+import { MEDIA_ID_RE, type VaultMediaItem } from './vaultEnvelope.ts';
 import { MAX_MEDIA_BYTES, sniffImage, toBase64 } from './media.ts';
+import { remapStoryMediaIds } from './mediaRefs.ts';
 import { collectMediaRefs, hydrateStory, SAVE_FORMAT, SAVE_VERSION, type MediaExport } from './storage.ts';
 import { newId } from './ids.ts';
 import * as api from '../api.ts';
@@ -23,6 +24,37 @@ const DB_VERSION = 1;
 const STORY_STORE = 'stories';
 const MEDIA_STORE = 'media';
 const PENDING_DELETES_KEY = 'sillynexus.plainDeletes.v1';
+const PLAIN_SYNC_META_KEY = 'sillynexus.plainSyncMeta.v1';
+
+interface PlainSyncMeta {
+  base: Record<string, number>;
+  conflicted: Record<string, number>;
+}
+
+function loadPlainSyncMeta(): PlainSyncMeta {
+  try {
+    const raw = globalThis.localStorage?.getItem(PLAIN_SYNC_META_KEY);
+    if (!raw) return { base: {}, conflicted: {} };
+    const p = JSON.parse(raw) as Partial<PlainSyncMeta> | null;
+    const nums = (o: unknown): Record<string, number> =>
+      o && typeof o === 'object' && !Array.isArray(o)
+        ? Object.fromEntries(Object.entries(o as Record<string, unknown>).filter(([, v]) => typeof v === 'number' && Number.isFinite(v))) as Record<string, number>
+        : {};
+    return { base: nums(p?.base), conflicted: nums(p?.conflicted) };
+  } catch { return { base: {}, conflicted: {} }; }
+}
+function savePlainSyncMeta(meta: PlainSyncMeta): void {
+  try {
+    if (!Object.keys(meta.base).length && !Object.keys(meta.conflicted).length) globalThis.localStorage?.removeItem(PLAIN_SYNC_META_KEY);
+    else globalThis.localStorage?.setItem(PLAIN_SYNC_META_KEY, JSON.stringify(meta));
+  } catch { /* ignore */ }
+}
+
+function randomHex32(): string {
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  return [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
 
 function loadPendingDeletes(): Record<string, number> {
   try {
@@ -302,11 +334,42 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
   let remoteOn = false;
   let syncing: Promise<void> | null = null;
   let pendingDeletes: Record<string, number> = loadPendingDeletes();
-  const syncedIds = new Set<string>();
-  const conflictedIds = new Set<string>();
+  let syncMeta: PlainSyncMeta = loadPlainSyncMeta();
+  const syncedIds = new Set<string>(Object.keys(syncMeta.base));
+  const conflictedIds = new Set<string>(Object.keys(syncMeta.conflicted));
+  const deleteGen = new Map<string, number>();
+  let openSeq = 0;
+  let uploadChain: Promise<void> = Promise.resolve();
   const urls = new Map<string, string>();
   const coverUrls = new Map<string, string>();
   let started = false;
+
+  const persistMeta = () => savePlainSyncMeta(syncMeta);
+  const setBase = (id: string, rev: number) => {
+    syncMeta = { ...syncMeta, base: { ...syncMeta.base, [id]: rev } };
+    syncedIds.add(id);
+    persistMeta();
+  };
+  const setConflicted = (id: string, rev: number) => {
+    syncMeta = { ...syncMeta, conflicted: { ...syncMeta.conflicted, [id]: rev } };
+    conflictedIds.add(id);
+    persistMeta();
+  };
+  const clearConflicted = (id: string) => {
+    if (!conflictedIds.has(id)) return;
+    conflictedIds.delete(id);
+    const { [id]: _removed, ...rest } = syncMeta.conflicted;
+    syncMeta = { ...syncMeta, conflicted: rest };
+    persistMeta();
+  };
+  const forgetMeta = (id: string) => {
+    syncedIds.delete(id);
+    conflictedIds.delete(id);
+    const { [id]: _b, ...base } = syncMeta.base;
+    const { [id]: _c, ...conflicted } = syncMeta.conflicted;
+    syncMeta = { base, conflicted };
+    persistMeta();
+  };
 
   const markPendingDelete = (id: string) => {
     pendingDeletes = { ...pendingDeletes, [id]: Date.now() };
@@ -334,16 +397,18 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
     catch { return null; }
   }
 
-  async function pushOne(story: Story, mediaList?: readonly { id: string; type: string; bytes: Uint8Array }[]): Promise<{ ok: boolean; status?: number }> {
+  async function pushOne(story: Story, mediaList?: readonly { id: string; type: string; bytes: Uint8Array }[], force = false): Promise<{ ok: boolean; status?: number }> {
     if (!remoteOn || !remote) return { ok: false };
+    const startDelGen = deleteGen.get(story.id) ?? 0;
     try {
       const refs = [...collectMediaRefs(story)];
       if (refs.length > 0) {
         const miss = await remote.missingPlainMedia(story.id, refs);
-        if (!miss.ok) return { ok: false, status: miss.status };
+        if (!miss.ok || (deleteGen.get(story.id) ?? 0) !== startDelGen) return { ok: false, status: miss.ok ? 0 : miss.status };
         if (miss.missing.length > 0) {
           const map = mediaList ? new Map(mediaList.map((m) => [m.id, m])) : null;
           for (const mid of miss.missing) {
+            if ((deleteGen.get(story.id) ?? 0) !== startDelGen) return { ok: false };
             const item = map?.get(mid) ?? (await backend.getMedia(story.id, mid));
             if (!item) return { ok: false };
             const uploaded = await remote.putPlainMedia(story.id, mid, item.type, item.bytes);
@@ -351,9 +416,14 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
           }
         }
       }
-      const r = await remote.putPlainStory(story.id, story);
+      if ((deleteGen.get(story.id) ?? 0) !== startDelGen) return { ok: false };
+      const base = force ? undefined : syncMeta.base[story.id];
+      const r = await remote.putPlainStory(story.id, story, force, base);
       if (r.ok) {
-        syncedIds.add(story.id);
+        if ((deleteGen.get(story.id) ?? 0) === startDelGen) {
+          setBase(story.id, r.updatedAt);
+          clearConflicted(story.id);
+        }
         return { ok: true };
       }
       return { ok: false, status: r.status };
@@ -365,8 +435,9 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
   async function pullStoryFromServer(id: string, startClearGen: number): Promise<Story | null> {
     if (!remoteOn || !remote) return null;
     const startEditGen = editGen;
+    const startDelGen = deleteGen.get(id) ?? 0;
     const got = await remote.getPlainStory(id);
-    if (!got.ok || clearGen !== startClearGen) return null;
+    if (!got.ok || clearGen !== startClearGen || (deleteGen.get(id) ?? 0) !== startDelGen || Object.hasOwn(pendingDeletes, id)) return null;
     const hydrated = hydrateStory(got.story);
     if (!hydrated) return null;
     // Fetch any referenced images not yet cached locally (cover + scenes + portraits).
@@ -374,20 +445,22 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
     const pulledBlobs: Array<{ id: string; type: string; bytes: Uint8Array }> = [];
     for (const mid of refs) {
       const exists = await backend.getMedia(id, mid);
-      if (clearGen !== startClearGen) return null;
+      if (clearGen !== startClearGen || (deleteGen.get(id) ?? 0) !== startDelGen) return null;
       if (!exists) {
         const img = await remote.getPlainMedia(id, mid);
-        if (clearGen !== startClearGen) return null;
+        if (clearGen !== startClearGen || (deleteGen.get(id) ?? 0) !== startDelGen) return null;
         if (img) {
           await backend.putMedia(id, mid, img.type, img.bytes);
           pulledBlobs.push({ id: mid, ...img });
         }
       }
     }
-    // Never overwrite a story the user edited locally (or is actively saving) while this GET was in flight.
-    if (clearGen !== startClearGen || (snap.open?.id === id && (dirty || saving || conflictedIds.has(id) || editGen !== startEditGen))) return null;
+    // Never overwrite a story the user edited, deleted, or is saving while this GET was in flight.
+    if (clearGen !== startClearGen || (deleteGen.get(id) ?? 0) !== startDelGen || Object.hasOwn(pendingDeletes, id)) return null;
+    if (snap.open?.id === id && (dirty || saving || conflictedIds.has(id) || editGen !== startEditGen)) return null;
     await backend.putStory(hydrated);
-    syncedIds.add(id);
+    setBase(id, hydrated.updatedAt);
+    clearConflicted(id);
     if (snap.open?.id === id) {
       for (const b of pulledBlobs) {
         const prev = urls.get(b.id);
@@ -403,29 +476,31 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
     if (!remoteOn || !remote) return;
     const myClearGen = clearGen;
     try {
-      // Wait for any in-flight local save to settle so we see its conflict/ACK status before pulling.
+      // Wait for any in-flight local save/upload to settle so we see its conflict/ACK status before pulling.
       if (saving) await saving.catch(() => undefined);
-      if (clearGen !== myClearGen) return;
+      await uploadChain.catch(() => undefined);
+      if (!remoteOn || clearGen !== myClearGen) return;
       // 0) Replay any offline deletions before pulling so deleted stories cannot be resurrected.
       for (const [delId, delAt] of Object.entries(pendingDeletes)) {
-        if (clearGen !== myClearGen) return;
+        if (!remoteOn || clearGen !== myClearGen) return;
         const delRes = await remote.deletePlainStory(delId);
         if (delRes.ok || delRes.status === 404) {
           if (pendingDeletes[delId] === delAt) clearPendingDelete(delId);
         }
       }
 
+      if (!remoteOn || clearGen !== myClearGen) return;
       const listed = await remote.listPlainStories();
-      if (!listed.ok || clearGen !== myClearGen) return;
+      if (!listed.ok || !remoteOn || clearGen !== myClearGen) return;
       const local = await backend.list();
-      if (clearGen !== myClearGen) return;
+      if (!remoteOn || clearGen !== myClearGen) return;
       const localMap = new Map(local.map((m) => [m.id, m]));
       const remoteMap = new Map(listed.stories.map((m) => [m.id, m]));
       const deletedMap = new Map(listed.deleted.map((d) => [d.id, d.at]));
 
       // 1) Pull new or newer stories from server
       for (const rm of listed.stories) {
-        if (clearGen !== myClearGen) return;
+        if (!remoteOn || clearGen !== myClearGen) return;
         if (Object.hasOwn(pendingDeletes, rm.id)) continue;
         syncedIds.add(rm.id);
         const lm = localMap.get(rm.id);
@@ -435,16 +510,18 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
             continue;
           }
           const pulled = await pullStoryFromServer(rm.id, myClearGen);
-          if (clearGen !== myClearGen) return;
+          if (!remoteOn || clearGen !== myClearGen) return;
           if (pulled && snap.open?.id === rm.id && !dirty && !saving && !conflictedIds.has(rm.id)) {
             set({ open: { ...snap.open, story: pulled, newer: false } });
           }
+        } else if (lm.updatedAt === rm.updatedAt && syncMeta.base[rm.id] !== rm.updatedAt) {
+          setBase(rm.id, rm.updatedAt);
         }
       }
 
       // 2) Push local-only or newer local stories, respecting server tombstones
       for (const lm of local) {
-        if (clearGen !== myClearGen) return;
+        if (!remoteOn || clearGen !== myClearGen) return;
         const rm = remoteMap.get(lm.id);
         if (!rm) {
           const delAt = deletedMap.get(lm.id);
@@ -460,14 +537,20 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
               set({ open: null });
             }
             await backend.deleteStory(lm.id);
-            syncedIds.delete(lm.id);
+            forgetMeta(lm.id);
             continue;
           }
           const st = await backend.getStory(lm.id);
-          if (st && clearGen === myClearGen) await pushOne(st);
+          if (st && remoteOn && clearGen === myClearGen) await pushOne(st);
         } else if (lm.updatedAt > rm.updatedAt) {
           const st = await backend.getStory(lm.id);
-          if (st && clearGen === myClearGen) await pushOne(st);
+          if (st && remoteOn && clearGen === myClearGen) {
+            const pushed = await pushOne(st);
+            if (!pushed.ok && pushed.status === 409) {
+              setConflicted(lm.id, lm.updatedAt);
+              if (snap.open?.id === lm.id) patchOpen((x) => ({ ...x, newer: true }));
+            }
+          }
         }
       }
       if (clearGen === myClearGen) await refreshList();
@@ -475,12 +558,14 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
   }
 
   async function refreshList() {
+    const startClearGen = clearGen;
     const rawStories = await backend.list();
+    if (clearGen !== startClearGen) return;
     const stories = rawStories.map((m) => ({
       ...m,
       stored: (remoteOn && syncedIds.has(m.id) ? 'both' : 'device') as 'device' | 'both',
     }));
-    // Hydrate shelf cover previews for local stories.
+    // Hydrate shelf cover previews for local stories, revoking any replaced URLs on concurrent calls.
     const live = new Set<string>();
     for (const m of stories) {
       if (!m.cover) continue;
@@ -488,9 +573,14 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       live.add(ck);
       if (!coverUrls.has(ck)) {
         const blob = await backend.getMedia(m.id, m.cover);
+        if (clearGen !== startClearGen) return;
         if (blob) {
           const u = makeUrl(blob.bytes, blob.type);
-          if (u) coverUrls.set(ck, u);
+          if (u) {
+            const existing = coverUrls.get(ck);
+            if (existing) { try { URL.revokeObjectURL(existing); } catch { /* ignore */ } }
+            coverUrls.set(ck, u);
+          }
         }
       }
     }
@@ -503,6 +593,23 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
     set({ ready: true, stories });
   }
 
+  function enqueueBackgroundPush(toSave: Story, at: number) {
+    if (!remoteOn) return;
+    uploadChain = uploadChain.then(async () => {
+      if (!remoteOn) return;
+      const pushed = await pushOne(toSave);
+      if (!pushed.ok && pushed.status === 409) {
+        setConflicted(toSave.id, toSave.updatedAt);
+        if (epoch === at && snap.open?.id === toSave.id) {
+          patchOpen((x) => ({ ...x, newer: true, save: { state: 'saved', savedAt: Date.now() } }));
+        }
+        await refreshList();
+      } else if (pushed.ok) {
+        await refreshList();
+      }
+    }).catch(() => undefined);
+  }
+
   async function save(): Promise<VaultResult> {
     const o = snap.open;
     if (!o) return ok(undefined);
@@ -511,29 +618,25 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
     dirty = false;
     const at = o.epoch;
     const toSave = o.story;
+    const startDelGen = deleteGen.get(toSave.id) ?? 0;
     patchOpen((x) => ({ ...x, save: { ...x.save, state: 'saving' } }));
     let outcome: VaultResult = ok(undefined);
     saving = (async () => {
       try {
+        if ((deleteGen.get(toSave.id) ?? 0) !== startDelGen) return;
+        // Persist locally to IndexedDB first without blocking on slow network uploads.
         await backend.putStory(toSave);
-        if (remoteOn) {
-          const pushed = await pushOne(toSave);
-          if (!pushed.ok && pushed.status === 409 && epoch === at && snap.open) {
-            conflictedIds.add(toSave.id);
-            patchOpen((x) => ({ ...x, newer: true, save: { state: 'saved', savedAt: Date.now() } }));
-            await refreshList();
-            return;
-          }
-          if (pushed.ok) conflictedIds.delete(toSave.id);
-        }
         if (epoch !== at || !snap.open) return;
         patchOpen((x) => ({ ...x, save: dirty ? { state: 'unsaved' } : { state: 'saved', savedAt: Date.now() } }));
         await refreshList();
+        enqueueBackgroundPush(toSave, at);
       } catch (e) {
-        dirty = true;
         const msg = e instanceof Error ? e.message : 'Could not save the story.';
         outcome = err(msg);
-        patchOpen((x) => ({ ...x, save: { state: 'failed', message: msg } }));
+        if (epoch === at && snap.open) {
+          dirty = true;
+          patchOpen((x) => ({ ...x, save: { state: 'failed', message: msg } }));
+        }
       }
     })();
     try { await saving; } finally { saving = null; }
@@ -576,10 +679,24 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       }
       try {
         clearPendingDelete(story.id);
-        const clean: Story = { ...story, updatedAt: Date.now() };
-        for (const m of media) await backend.putMedia(clean.id, m.id, m.type, m.bytes);
+        // Re-key any legacy non-32-hex media IDs (e.g. 64-hex SHA-256 from v1 vaults or legacy saves) to fresh 32-hex IDs.
+        const remap = new Map<string, string>();
+        const cleanMedia = media.map((m) => {
+          if (MEDIA_ID_RE.test(m.id)) return m;
+          const nextId = remap.get(m.id) ?? randomHex32();
+          remap.set(m.id, nextId);
+          return { ...m, id: nextId };
+        });
+        const remappedStory = remap.size ? remapStoryMediaIds(story, remap) : story;
+        const clean: Story = { ...remappedStory, updatedAt: Date.now() };
+        for (const m of cleanMedia) await backend.putMedia(clean.id, m.id, m.type, m.bytes);
         await backend.putStory(clean);
-        if (remoteOn) await pushOne(clean, media);
+        if (remoteOn) {
+          const pushed = await pushOne(clean, cleanMedia, true);
+          if (!pushed.ok && pushed.status === 409) {
+            setConflicted(clean.id, clean.updatedAt);
+          }
+        }
         await refreshList();
         if (openNow) {
           const opened = await c.open(clean.id);
@@ -593,32 +710,38 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
 
     async open(id) {
       if (snap.open?.id === id) return ok(undefined);
+      const seq = ++openSeq;
       if (snap.open) {
         const r = await c.close();
         if (!r.ok) return r;
+        if (seq !== openSeq) return ok(undefined);
       }
       let story = await backend.getStory(id);
       if (!story && remoteOn) story = await pullStoryFromServer(id, clearGen);
+      if (seq !== openSeq) return ok(undefined);
       if (!story) return err('That story could not be found.', 'not-found');
-      revokeOpenUrls();
       // Hydrate any missing image blobs from the server on demand
       const refs = [...collectMediaRefs(story)];
       if (remoteOn && remote) {
         for (const mid of refs) {
+          if (seq !== openSeq) return ok(undefined);
           if (!(await backend.getMedia(id, mid))) {
             const img = await remote.getPlainMedia(id, mid);
+            if (seq !== openSeq) return ok(undefined);
             if (img) await backend.putMedia(id, mid, img.type, img.bytes);
           }
         }
       }
       const blobs = await backend.listMedia(id);
+      if (seq !== openSeq) return ok(undefined);
+      revokeOpenUrls();
       for (const b of blobs) {
         const u = makeUrl(b.bytes, b.type);
         if (u) urls.set(b.id, u);
       }
       epoch++;
       dirty = false;
-      set({ open: { id, epoch, story, save: { state: 'saved', savedAt: Date.now() }, newer: false, conflicts: [] } });
+      set({ open: { id, epoch, story, save: { state: 'saved', savedAt: Date.now() }, newer: conflictedIds.has(id), conflicts: [] } });
       return ok(undefined);
     },
 
@@ -769,21 +892,23 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
     },
 
     async remove(id) {
+      deleteGen.set(id, (deleteGen.get(id) ?? 0) + 1);
       if (snap.open?.id === id) {
+        if (timer) { clearTimeout(timer); timer = null; }
         epoch++;
         dirty = false;
         revokeOpenUrls();
         set({ open: null });
       }
-      const wasSynced = syncedIds.has(id);
+      if (saving) await saving.catch(() => undefined);
       await backend.deleteStory(id);
-      syncedIds.delete(id);
-      conflictedIds.delete(id);
+      forgetMeta(id);
       if (remoteOn && remote) {
         const res = await remote.deletePlainStory(id).catch(() => ({ ok: false as const, status: 0, message: 'offline' }));
         if (res.ok || res.status === 404) clearPendingDelete(id);
         else markPendingDelete(id);
-      } else if (wasSynced) {
+      } else {
+        // Always record pending delete when offline/signed-out so a previously synced story cannot resurrect on reconnect.
         markPendingDelete(id);
       }
       await refreshList();
@@ -792,11 +917,15 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
 
     async clearDevice() {
       clearGen++;
+      openSeq++;
       if (timer) { clearTimeout(timer); timer = null; }
       if (saving) await saving.catch(() => undefined);
+      await uploadChain.catch(() => undefined);
       if (syncing) await syncing.catch(() => undefined);
       epoch++;
       dirty = false;
+      syncMeta = { base: {}, conflicted: {} };
+      savePlainSyncMeta(syncMeta);
       syncedIds.clear();
       conflictedIds.clear();
       pendingDeletes = {};

@@ -8,6 +8,7 @@ import { providerParameter } from './providers.ts';
 import { selectSceneSheets, type SceneSheetsSelection } from './sheets.ts';
 import { buildMemoryText, hasMemoryContent, memoryEndTurn } from './chapters.ts';
 import { cleanLanguage } from './playStyle.ts';
+import { isOpenRouter } from './endpoint.ts';
 import { renderLore, triggeredLore } from './lore.ts';
 
 export function render(template: string, vars: Record<string, string>): string {
@@ -89,8 +90,16 @@ function tidy(s: string): string {
   return s.replace(/\n{3,}/g, '\n\n').trim();
 }
 
-/** Lines that are only a template heading or rule, with nothing under them, are dropped with the empty state. */
-const EMPTY_STATE = /^(?:-{3,}|#+[^\n]*|\s)*$/;
+/** Lines that are only a template heading or rule, with nothing under them, are dropped with the empty state (linear time, ReDoS-safe). */
+function isEmptyState(s: string): boolean {
+  for (const line of s.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (/^-{3,}$/.test(trimmed) || /^#/.test(trimmed)) continue;
+    return false;
+  }
+  return true;
+}
 
 /**
  * Volatile per-turn state, only ever appended to the final user message. A custom template without {{codex}} gets
@@ -102,7 +111,7 @@ export function buildStateBlock(story: Story): string {
   const template = story.prompts.state;
   const block = tidy(render(template, { cast: '', codex }));
   const out = tidy([block, template.includes('{{codex}}') ? '' : codex].filter(Boolean).join('\n\n'));
-  return EMPTY_STATE.test(out) ? '' : out;
+  return isEmptyState(out) ? '' : out;
 }
 
 const CAST_POINTER = '(see the character profiles in this message)';
@@ -257,7 +266,9 @@ export function buildHistoryPrefix(story: Story, settings: Settings): {
   };
   const history = historyTurns(story, settings.historyLimit);
   for (const t of history) {
-    const text = t.kind === 'continue' ? t.input : userText(story, t.kind === 'opening' ? null : t.input);
+    const text = t.kind === 'continue'
+      ? t.input
+      : (t.kind === 'action' && t.input === '' && t.panelNote ? '' : userText(story, t.kind === 'opening' ? null : t.input));
     appendUser([renderLore(t.lore), text, t.panelNote ?? ''].filter(Boolean).join('\n\n'));
     // Notes stay out of the history: old plans would pile up, and dropping them later would break the cached prefix.
     if (t.narration) messages.push({ role: 'assistant', content: visibleNarration(t.narration) });
@@ -306,6 +317,17 @@ export function finalizeChatBody(
   const max = (story.play?.maxTokens || settings.maxTokens).trim();
   if (max !== '' && Number.isInteger(Number(max)) && Number(max) > 0) body.max_tokens = Number(max);
   if (settings.includeUsage) body.include_usage = true;
+  if (story.id) {
+    if (isOpenRouter(settings.baseUrl)) {
+      body.session_id = `sn_${story.id}`.slice(0, 128);
+    } else {
+      try {
+        if (new URL(settings.baseUrl).hostname.toLowerCase() === 'api.openai.com') {
+          body.prompt_cache_key = `sn_${story.id}`.slice(0, 128);
+        }
+      } catch { /* ignore invalid baseUrl */ }
+    }
+  }
   return { ok: true, body };
 }
 

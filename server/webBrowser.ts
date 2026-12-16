@@ -1,14 +1,25 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import http from 'node:http';
 import https from 'node:https';
-import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
-import { sniffImage } from '../src/core/media.ts';
+import { MAX_MEDIA_BYTES, sniffImage } from '../src/core/media.ts';
+import {
+  createPinnedLookup,
+  isPrivateIp,
+  isPrivateOrSpecialHost,
+  normalizeHost,
+  resolvePublicAddresses,
+  type ValidatedAddress,
+} from './netGuard.ts';
+
+export { isPrivateIp };
 
 export const MAX_HTML_BYTES = 4 * 1024 * 1024;
-export const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+export const MAX_IMAGE_BYTES = MAX_MEDIA_BYTES;
 const MAX_PREVIEW_BYTES = 4 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
+const MAX_PLAYWRIGHT_SUBRESOURCES = 60;
+const MAX_PLAYWRIGHT_TOTAL_BYTES = 24 * 1024 * 1024;
 const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 export interface WebKit {
@@ -67,62 +78,16 @@ export interface BrowseResult {
 export interface FetchedImage {
   ok: true;
   url: string;
+  finalUrl?: string;
   type: string;
   bytes: number;
   base64: string;
 }
 
-function isPrivateIpv4Octets(a: number, b: number): boolean {
-  if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-  if (a >= 224) return true; // multicast/reserved
-  return false;
-}
-
-/**
- * Checks whether an IPv4 or IPv6 address (including WHATWG-normalized hex IPv4-mapped IPv6 like
- * `::ffff:7f00:1`, NAT64 `64:ff9b::`, ULA, link-local, loopback, and multicast) is private/non-global.
- */
-export function isPrivateIp(ip: string): boolean {
-  const clean = ip.trim().replace(/^\[|\]$/g, '').toLowerCase();
-  if (!clean || clean === '::1' || clean === '::' || clean === '0.0.0.0') return true;
-  if (/^(?:fe[89ab][0-9a-f]:|fc|fd|ff|64:ff9b:|2001:db8:|100::)/.test(clean)) return true;
-
-  // Expanded all-zero loopback such as 0:0:0:0:0:0:0:1 or 0:0:0:0:0:0:0:0
-  if (/^(?:0{1,4}:){7}0{0,3}[01]$/.test(clean)) return true;
-
-  // IPv4-mapped IPv6 in dotted form (::ffff:127.0.0.1) or WHATWG hex form (::ffff:7f00:1 / 0:0:0:0:0:ffff:7f00:1)
-  const mappedDotted = /^(?:(?:0{1,4}:){5}|::)ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(clean);
-  if (mappedDotted) return isPrivateIpv4Octets(Number(mappedDotted[1]), Number(mappedDotted[2]));
-  const mappedHex = /^(?:(?:0{1,4}:){5}|::)ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(clean);
-  if (mappedHex) {
-    const hi = parseInt(mappedHex[1]!, 16);
-    const a = (hi >> 8) & 0xff;
-    const b = hi & 0xff;
-    return isPrivateIpv4Octets(a, b);
-  }
-  // IPv4-compatible legacy IPv6 (::127.0.0.1 or ::7f00:1)
-  const compatHex = /^::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(clean);
-  if (compatHex) {
-    const hi = parseInt(compatHex[1]!, 16);
-    return isPrivateIpv4Octets((hi >> 8) & 0xff, hi & 0xff);
-  }
-
-  if (isIP(clean) === 4) {
-    const parts = clean.split('.').map(Number);
-    return isPrivateIpv4Octets(parts[0]!, parts[1]!);
-  }
-  return false;
-}
-
 export interface SafeResolvedUrl {
   url: URL;
-  /** Validated IP address pinned for the outbound TCP connection to prevent DNS rebinding (TOCTOU). */
-  pinnedAddress?: string;
-  pinnedFamily?: 4 | 6;
+  /** Validated IP addresses pinned for the outbound TCP connection to prevent DNS rebinding (TOCTOU). */
+  pinnedAddresses?: ValidatedAddress[];
 }
 
 /** Validates an external HTTP(S) URL and resolves + verifies every DNS address against private/loopback/metadata ranges. */
@@ -139,7 +104,7 @@ export async function resolveSafeWebUrl(raw: string, allowLoopback = false): Pro
   if (u.username || u.password) {
     throw new Error('URLs with embedded credentials are not allowed.');
   }
-  const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const host = normalizeHost(u.hostname);
   if (!host) throw new Error('Missing URL hostname.');
   if (host.endsWith('.onion') || host.endsWith('.local') || host.endsWith('.internal')) {
     throw new Error('Private or special-use domains are not allowed.');
@@ -148,22 +113,11 @@ export async function resolveSafeWebUrl(raw: string, allowLoopback = false): Pro
     if (host === 'localhost' || host.endsWith('.localhost')) {
       throw new Error('Localhost URLs are blocked by web browser SSRF protection.');
     }
-    const ipVer = isIP(host);
-    if (ipVer) {
-      if (isPrivateIp(host)) throw new Error('Private or loopback IP addresses are blocked.');
-      return { url: u, pinnedAddress: host, pinnedFamily: ipVer as 4 | 6 };
+    if (isPrivateOrSpecialHost(host)) {
+      throw new Error('Private or loopback IP addresses are blocked.');
     }
-    let addrs: Array<{ address: string; family: number }>;
-    try {
-      addrs = await lookup(host, { all: true });
-    } catch {
-      throw new Error(`Could not resolve host "${host}".`);
-    }
-    if (!addrs.length || addrs.some((a) => isPrivateIp(a.address))) {
-      throw new Error(`Host "${host}" resolves to a private or loopback IP address.`);
-    }
-    const chosen = addrs[0]!;
-    return { url: u, pinnedAddress: chosen.address, pinnedFamily: chosen.family === 6 ? 6 : 4 };
+    const pinnedAddresses = await resolvePublicAddresses(host);
+    return { url: u, pinnedAddresses };
   }
   return { url: u };
 }
@@ -172,7 +126,7 @@ export async function assertSafeWebUrl(raw: string, allowLoopback = false): Prom
   return (await resolveSafeWebUrl(raw, allowLoopback)).url;
 }
 
-/** Performs one DNS-pinned HTTP(S) GET so the TCP socket connects strictly to the already-validated IP (closes DNS rebinding TOCTOU). */
+/** Performs one DNS-pinned HTTP(S) GET so the TCP socket connects strictly to the already-validated IPs (closes DNS rebinding TOCTOU). */
 function pinnedGetOnce(
   resolved: SafeResolvedUrl,
   headers: Record<string, string>,
@@ -183,25 +137,17 @@ function pinnedGetOnce(
     const u = resolved.url;
     const isHttps = u.protocol === 'https:';
     const mod = isHttps ? https : http;
+    const rawHost = u.hostname.replace(/^\[|\]$/g, '');
     const opts: https.RequestOptions = {
       protocol: u.protocol,
-      hostname: u.hostname.replace(/^\[|\]$/g, ''),
+      hostname: rawHost,
       port: u.port ? Number(u.port) : (isHttps ? 443 : 80),
       path: `${u.pathname}${u.search}`,
       method: 'GET',
       headers,
       signal,
-      ...(isHttps ? { servername: u.hostname.replace(/^\[|\]$/g, '') } : {}),
-      ...(resolved.pinnedAddress ? {
-        lookup: ((_host, lookupOpts, cb) => {
-          const family = resolved.pinnedFamily ?? 4;
-          if (lookupOpts && typeof lookupOpts === 'object' && lookupOpts.all) {
-            (cb as (err: NodeJS.ErrnoException | null, addresses: Array<{ address: string; family: number }>) => void)(null, [{ address: resolved.pinnedAddress!, family }]);
-          } else {
-            (cb as (err: NodeJS.ErrnoException | null, address: string, family: number) => void)(null, resolved.pinnedAddress!, family);
-          }
-        }) as https.RequestOptions['lookup'],
-      } : {}),
+      ...(isHttps && isIP(rawHost) === 0 ? { servername: rawHost } : {}),
+      ...(resolved.pinnedAddresses?.length ? { lookup: createPinnedLookup(resolved.pinnedAddresses) } : {}),
     };
     const req = mod.request(opts, (res) => {
       const status = res.statusCode ?? 0;
@@ -252,6 +198,7 @@ async function fetchSafe(
   const headers = {
     'User-Agent': DEFAULT_UA,
     Accept: accept,
+    'Accept-Encoding': 'identity',
     'Accept-Language': 'en-US,en;q=0.9',
     DNT: '1',
   };
@@ -286,11 +233,40 @@ function attr(tag: string, name: string): string {
   return m ? cleanText(m[1] ?? m[2] ?? m[3] ?? '') : '';
 }
 
+/** Linear-time removal of `<tag ...>...</tag>` blocks so adversarial unclosed tags never trigger O(N²) regex scans. */
+function stripPairedTags(html: string, tags: readonly string[]): string {
+  let out = html;
+  for (const tag of tags) {
+    const low = out.toLowerCase();
+    const openNeedle = `<${tag}`;
+    const closeNeedle = `</${tag}`;
+    let pos = 0;
+    let built = '';
+    while (pos < out.length) {
+      const start = low.indexOf(openNeedle, pos);
+      if (start < 0) { built += out.slice(pos); break; }
+      const nextCh = low[start + openNeedle.length] ?? '';
+      if (nextCh && !/[\s/>]/.test(nextCh)) {
+        built += out.slice(pos, start + openNeedle.length);
+        pos = start + openNeedle.length;
+        continue;
+      }
+      built += out.slice(pos, start);
+      const close = low.indexOf(closeNeedle, start + openNeedle.length);
+      if (close < 0) { pos = out.length; break; }
+      const closeEnd = low.indexOf('>', close + closeNeedle.length);
+      pos = closeEnd >= 0 ? closeEnd + 1 : out.length;
+      built += ' ';
+    }
+    out = built;
+  }
+  return out;
+}
+
 function htmlToMarkdown(html: string): string {
-  return html
-    .replace(/<(script|style|svg|noscript|iframe|template)[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<(h[1-4])[^>]*>([\s\S]*?)<\/\1>/gi, (_m, tag: string, inner: string) => `\n\n${'#'.repeat(Number(tag[1]) || 2)} ${cleanText(inner)}\n`)
-    .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (_m, inner: string) => `\n- ${cleanText(inner)}`)
+  return stripPairedTags(html, ['script', 'style', 'svg', 'noscript', 'iframe', 'template'])
+    .replace(/<(h[1-4])[^>]{0,200}>([\s\S]{0,600}?)<\/\1>/gi, (_m, tag: string, inner: string) => `\n\n${'#'.repeat(Number(tag[1]) || 2)} ${cleanText(inner)}\n`)
+    .replace(/<li[^>]{0,200}>([\s\S]{0,1000}?)<\/li>/gi, (_m, inner: string) => `\n- ${cleanText(inner)}`)
     .replace(/<(p|div|section|article|tr|br|hr)[^>]*\/?>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
@@ -355,10 +331,7 @@ export function buildFastSnapshot(html: string, pageUrl: string, status = 200, m
     }
   }
 
-  const stripped = html
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, '');
+  const stripped = stripPairedTags(html, ['script', 'style', 'noscript']);
 
   // 2) <img> tags (supporting lazy data-src & srcset)
   for (const m of stripped.matchAll(/<img\b([^>]+)>/gi)) {
@@ -372,14 +345,14 @@ export function buildFastSnapshot(html: string, pageUrl: string, status = 200, m
   }
 
   const headings: string[] = [];
-  for (const m of stripped.matchAll(/<(h[1-3])[^>]*>([\s\S]*?)<\/\1>/gi)) {
+  for (const m of stripped.matchAll(/<(h[1-3])[^>]{0,200}>([\s\S]{0,600}?)<\/\1>/gi)) {
     const t = cleanText(m[2]!);
     if (t && headings.length < 20) headings.push(t.slice(0, 160));
   }
 
   const links: BrowserLink[] = [];
   const seenLink = new Set<string>();
-  for (const m of stripped.matchAll(/<a\b([^>]*href=["']([^"']+)["'][^>]*)>([\s\S]*?)<\/a>/gi)) {
+  for (const m of stripped.matchAll(/<a\b([^>]{0,600}href=["']([^"']+)["'][^>]{0,400})>([\s\S]{0,600}?)<\/a>/gi)) {
     let abs: string;
     try {
       const u = new URL(m[2]!, parsed.href);
@@ -439,7 +412,10 @@ async function browseWithPlaywright(
     signal?.throwIfAborted();
     const pw = await import('playwright').catch(() => null);
     if (!pw?.chromium) throw new Error('Playwright Chromium is not installed.');
-    const browser = await pw.chromium.launch({ headless: true });
+    const browser = await pw.chromium.launch({
+      headless: true,
+      args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--disable-background-networking'],
+    });
     const onAbort = () => { void browser.close().catch(() => undefined); };
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
@@ -447,23 +423,34 @@ async function browseWithPlaywright(
       const context = await browser.newContext({
         viewport: { width: 1280, height: 800 },
         userAgent: DEFAULT_UA,
+        serviceWorkers: 'block',
       });
       const page = await context.newPage();
+      // Block WebSockets completely so JS-rendered pages cannot probe localhost/LAN ws:// targets.
+      if (typeof page.routeWebSocket === 'function') {
+        await page.routeWebSocket('**/*', (ws) => ws.close());
+      }
+      let reqCount = 0;
+      let totalBytes = 0;
       // Route EVERY outbound HTTP(S) request through our DNS-pinned SSRF-validated fetchSafe()
-      // so Chromium never opens direct sockets or bypasses DNS pinning.
+      // so Chromium never opens direct sockets or bypasses DNS pinning, bounded in count and bytes.
       await page.route('**/*', async (route) => {
         const req = route.request();
         const reqUrl = req.url();
         if (reqUrl.startsWith('data:') || reqUrl.startsWith('blob:') || reqUrl === 'about:blank') return route.continue();
         if (signal?.aborted || req.method() !== 'GET') return route.abort('blockedbyclient');
+        if (reqCount >= MAX_PLAYWRIGHT_SUBRESOURCES || totalBytes >= MAX_PLAYWRIGHT_TOTAL_BYTES) return route.abort('blockedbyclient');
+        reqCount++;
         try {
           const isImg = req.resourceType() === 'image';
+          const remaining = MAX_PLAYWRIGHT_TOTAL_BYTES - totalBytes;
           const fetched = await fetchSafe(reqUrl, {
             accept: isImg ? 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5' : '*/*',
-            maxBytes: isImg ? MAX_IMAGE_BYTES : MAX_HTML_BYTES,
+            maxBytes: Math.min(isImg ? MAX_IMAGE_BYTES : MAX_HTML_BYTES, remaining),
             signal,
             allowLoopback,
           });
+          totalBytes += fetched.bytes.byteLength;
           await route.fulfill({
             status: fetched.status,
             contentType: fetched.contentType || 'application/octet-stream',
@@ -628,17 +615,21 @@ export async function searchWeb(
     if (fetched.status === 200) {
       const html = new TextDecoder().decode(fetched.bytes);
       const hits: SearchHit[] = [];
-      const re = /<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:<a[^>]+class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>|<div[^>]+class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/div>)?/gi;
-      for (const m of html.matchAll(re)) {
+      const blocks = html.split(/<div[^>]+class="[^"]*\bresult\b[^"]*"[^>]*>/i).slice(1);
+      for (const block of blocks) {
         if (hits.length >= limit) break;
-        let href = m[1]!;
+        const aM = /<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]{0,600}?)<\/a>/i.exec(block)
+          ?? /<a[^>]+href="([^"]+)"[^>]+class="[^"]*result__a[^"]*"[^>]*>([\s\S]{0,600}?)<\/a>/i.exec(block);
+        if (!aM) continue;
+        let href = aM[1]!;
         try {
           const parsed = new URL(href, 'https://duckduckgo.com');
           const uddg = parsed.searchParams.get('uddg');
           href = uddg ? decodeURIComponent(uddg) : parsed.href;
         } catch { continue; }
         if (!/^https?:\/\//i.test(href)) continue;
-        hits.push({ title: cleanText(m[2]!), url: href, snippet: cleanText(m[3] || m[4] || '').slice(0, 280) });
+        const snipM = /<(?:a|div)[^>]+class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]{0,1200}?)<\/(?:a|div)>/i.exec(block);
+        hits.push({ title: cleanText(aM[2]!), url: href, snippet: cleanText(snipM?.[1] || '').slice(0, 280) });
       }
       if (hits.length) return { query: q, engine: 'duckduckgo', results: hits };
     }
@@ -684,7 +675,8 @@ export async function fetchWebImage(
   if (!sniff.ok) throw new Error(sniff.reason);
   return {
     ok: true,
-    url: fetched.url,
+    url: rawUrl,
+    ...(fetched.url !== rawUrl ? { finalUrl: fetched.url } : {}),
     type: sniff.type,
     bytes: fetched.bytes.byteLength,
     base64: Buffer.from(fetched.bytes).toString('base64'),

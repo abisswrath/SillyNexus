@@ -59,14 +59,26 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-function tarExtract(archive: string, into: string): Promise<void> {
+function tarExtract(archive: string, into: string, timeoutMs = 120_000): Promise<void> {
   // bsdtar (Windows 10+, macOS) and GNU tar both read .tar.gz; GitHub tarballs have one top-level folder.
   return new Promise((resolve, reject) => {
     // Relative paths: GNU tar (Git for Windows) reads 'C:\...' as a remote host, bsdtar does not mind either way.
     const cwd = dirname(archive);
     const p = spawn('tar', ['-xzf', basename(archive), '-C', relative(cwd, into) || '.', '--strip-components=1'], { cwd, stdio: 'ignore', windowsHide: true });
-    p.on('error', reject);
-    p.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`tar exited with code ${code}`))));
+    let done = false;
+    const finish = (err?: Error) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (err) reject(err);
+      else resolve();
+    };
+    const timer = setTimeout(() => {
+      try { p.kill('SIGKILL'); } catch { /* ignore */ }
+      finish(new Error('tar extraction timed out'));
+    }, timeoutMs);
+    p.on('error', (e) => finish(e));
+    p.on('exit', (code) => finish(code === 0 ? undefined : new Error(`tar exited with code ${code}`)));
   });
 }
 
@@ -98,9 +110,11 @@ export function createUpdater(opts: UpdateOptions) {
         redirect: 'follow',
         signal: ac.signal,
       });
-      if (r.status === 404) return { ok: false, code: 'update_unavailable', message: 'No release has been published yet.' };
-      if (!r.ok) return { ok: false, code: 'update_unavailable', message: `GitHub answered HTTP ${r.status}. Try again later.` };
-      const j = (await r.json()) as Record<string, unknown>;
+      if (r.status === 404) { await r.body?.cancel().catch(() => undefined); return { ok: false, code: 'update_unavailable', message: 'No release has been published yet.' }; }
+      if (!r.ok) { await r.body?.cancel().catch(() => undefined); return { ok: false, code: 'update_unavailable', message: `GitHub answered HTTP ${r.status}. Try again later.` }; }
+      const rawText = await r.text();
+      if (Buffer.byteLength(rawText, 'utf8') > 512 * 1024) return { ok: false, code: 'update_unavailable', message: 'GitHub release response was unexpectedly large.' };
+      const j = JSON.parse(rawText) as Record<string, unknown>;
       const latest = typeof j.tag_name === 'string' ? j.tag_name.replace(/^v/i, '') : null;
       const newer = !!latest && compareVersions(latest, opts.currentVersion) > 0;
       const tarball = typeof j.tarball_url === 'string' ? j.tarball_url : null;
@@ -171,13 +185,14 @@ export function createUpdater(opts: UpdateOptions) {
 
   async function install(): Promise<{ ok: true; version: string; restarting: boolean } | UpdateFailure> {
     if (installing) return { ok: false, code: 'update_failed', message: 'An update is already being installed.' };
-    const status = await check(true);
-    if (!status.ok) return status;
-    if (!status.newer) return { ok: false, code: 'update_unavailable', message: 'SillyNexus is already up to date.' };
-    if (!status.canInstall || !cache?.tarball) return { ok: false, code: 'update_unavailable', message: status.installNote ?? 'This update cannot be installed from the app.' };
     installing = true;
-    const work = await mkdtemp(join(tmpdir(), 'sillynexus-update-'));
+    let work: string | null = null;
     try {
+      const status = await check(true);
+      if (!status.ok) return status;
+      if (!status.newer) return { ok: false, code: 'update_unavailable', message: 'SillyNexus is already up to date.' };
+      if (!status.canInstall || !cache?.tarball) return { ok: false, code: 'update_unavailable', message: status.installNote ?? 'This update cannot be installed from the app.' };
+      work = await mkdtemp(join(tmpdir(), 'sillynexus-update-'));
       const archive = join(work, 'release.tar.gz');
       const staging = join(work, 'app');
       await mkdir(staging, { recursive: true });
@@ -204,7 +219,7 @@ export function createUpdater(opts: UpdateOptions) {
       return { ok: false, code: 'update_failed', message: `The update could not be installed: ${(e as Error).message} Nothing was changed if the download failed; otherwise download the release manually.` };
     } finally {
       installing = false;
-      await rm(work, { recursive: true, force: true }).catch(() => undefined);
+      if (work) await rm(work, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 

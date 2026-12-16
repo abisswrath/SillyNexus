@@ -6,6 +6,21 @@ import type { UpdateStatus } from '../api.ts';
 const PREFS_KEY = 'sillynexus.updates.v1';
 const RESTART_LIMIT_MS = 10 * 60 * 1000;
 
+function sleep(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(id);
+      resolve(false);
+    };
+    const id = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 interface Prefs { auto: boolean; lastAt: number; dismissed: string | null }
 
 function loadPrefs(): Prefs {
@@ -43,6 +58,20 @@ export function useReleaseCheck(enabled: boolean): ReleaseCheck {
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState<ReleaseCheck['installing']>(null);
   const autoDone = useRef(false);
+  const mountedRef = useRef(true);
+  const runSeqRef = useRef(0);
+  const installingRef = useRef(false);
+  const installAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      runSeqRef.current++;
+      installingRef.current = false;
+      installAbortRef.current?.abort();
+    };
+  }, []);
 
   const save = useCallback((p: Partial<Prefs>) => {
     setPrefs((old) => {
@@ -53,11 +82,19 @@ export function useReleaseCheck(enabled: boolean): ReleaseCheck {
   }, []);
 
   const run = useCallback(async (force: boolean) => {
+    const seq = ++runSeqRef.current;
     setChecking(true);
-    const r = await fetchUpdateStatus(force);
-    setChecking(false);
-    if (r.ok) { setStatus(r); setError(null); } else setError(r.message);
-    save({ lastAt: Date.now() });
+    try {
+      const r = await fetchUpdateStatus(force);
+      if (!mountedRef.current || seq !== runSeqRef.current) return;
+      setChecking(false);
+      if (r.ok) { setStatus(r); setError(null); } else setError(r.message);
+      save({ lastAt: Date.now() });
+    } catch {
+      if (!mountedRef.current || seq !== runSeqRef.current) return;
+      setChecking(false);
+      setError('Could not check for updates. Check your connection and try again.');
+    }
   }, [save]);
 
   useEffect(() => {
@@ -68,20 +105,41 @@ export function useReleaseCheck(enabled: boolean): ReleaseCheck {
   }, [enabled, prefs.auto, run]);
 
   const install = useCallback(async () => {
-    if (!status?.latest) return;
+    if (!status?.latest || installingRef.current) return;
     const target = status.latest;
+    installingRef.current = true;
+    installAbortRef.current?.abort();
+    const ac = new AbortController();
+    installAbortRef.current = ac;
     setInstalling({ text: `Downloading SillyNexus ${target}…` });
-    const r = await installUpdate();
-    if (!r.ok) { setInstalling({ text: r.message, failed: true }); return; }
-    setInstalling({ text: `Installed ${target}. SillyNexus is restarting: installing components and rebuilding can take a few minutes. This page reloads by itself.` });
-    const until = Date.now() + RESTART_LIMIT_MS;
-    await new Promise((res) => setTimeout(res, 3000));
-    while (Date.now() < until) {
-      const h = await fetchHealth();
-      if (h.reachable && h.version === target) { window.location.reload(); return; }
-      await new Promise((res) => setTimeout(res, 3000));
+    try {
+      const r = await installUpdate();
+      if (!mountedRef.current || ac.signal.aborted) return;
+      if (!r.ok) {
+        installingRef.current = false;
+        setInstalling({ text: r.message, failed: true });
+        return;
+      }
+      setInstalling({ text: `Installed ${target}. SillyNexus is restarting: installing components and rebuilding can take a few minutes. This page reloads by itself.` });
+      const until = Date.now() + RESTART_LIMIT_MS;
+      if (!(await sleep(3000, ac.signal))) return;
+      while (Date.now() < until) {
+        if (!mountedRef.current || ac.signal.aborted) return;
+        try {
+          const h = await fetchHealth();
+          if (!mountedRef.current || ac.signal.aborted) return;
+          if (h.reachable && h.version === target) { window.location.reload(); return; }
+        } catch { /* server still restarting */ }
+        if (!(await sleep(3000, ac.signal))) return;
+      }
+      if (!mountedRef.current || ac.signal.aborted) return;
+      installingRef.current = false;
+      setInstalling({ text: 'SillyNexus has not come back yet. Check the SillyNexus window on the computer that runs it for errors, then reload this page.', failed: true });
+    } catch {
+      if (!mountedRef.current || ac.signal.aborted) return;
+      installingRef.current = false;
+      setInstalling({ text: 'Could not install the update. Check your connection and try again.', failed: true });
     }
-    setInstalling({ text: 'SillyNexus has not come back yet. Check the SillyNexus window on the computer that runs it for errors, then reload this page.', failed: true });
   }, [status?.latest]);
 
   return {

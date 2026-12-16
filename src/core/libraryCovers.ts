@@ -186,7 +186,7 @@ let runtime: CoverRuntime = { backend: null, encode: browserEncode, prefs: null,
 let memOff = false;
 let globalEpoch = 0;
 const idEpoch = new Map<string, number>();
-const inflight = new Map<string, { src: string; rev: number; p: Promise<void> }>();
+const inflight = new Map<string, { src: string; rev: number; hasMedia: boolean; p: Promise<void> }>();
 const listeners = new Set<(id: string | null) => void>();
 let problem: string | null = null;
 let channel: BroadcastChannel | null = null;
@@ -284,10 +284,11 @@ export async function setLibraryCoversEnabled(enabled: boolean): Promise<void> {
 }
 
 // ---------- crypto ----------
-const aad = (id: string) => new TextEncoder().encode(`sn-cover-v1|${id}`);
-async function seal(id: string, t: CoverThumb, key: CryptoKey): Promise<{ iv: Uint8Array; data: Uint8Array }> {
+const aadLegacy = (id: string) => new TextEncoder().encode(`sn-cover-v1|${id}`);
+const aadV2 = (id: string, src: string, type: string) => new TextEncoder().encode(`sn-cover-v2|${id}|${src}|${type}`);
+async function seal(id: string, src: string, t: CoverThumb, key: CryptoKey): Promise<{ iv: Uint8Array; data: Uint8Array }> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad(id) as BufferSource }, key, t.bytes as BufferSource));
+  const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv as BufferSource, additionalData: aadV2(id, src, t.type) as BufferSource }, key, t.bytes as BufferSource));
   return { iv, data };
 }
 
@@ -299,7 +300,12 @@ export async function readLibraryCover(id: string, updatedAt: number): Promise<B
     if (!row || row.rev !== updatedAt) return null;
     const key = await backend().key(false);
     if (!key) return null;
-    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: row.iv as BufferSource, additionalData: aad(id) as BufferSource }, key, row.data as BufferSource);
+    let plain: ArrayBuffer;
+    try {
+      plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: row.iv as BufferSource, additionalData: aadV2(id, row.src, row.type) as BufferSource }, key, row.data as BufferSource);
+    } catch {
+      plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: row.iv as BufferSource, additionalData: aadLegacy(id) as BufferSource }, key, row.data as BufferSource);
+    }
     return new Blob([plain], { type: row.type });
   } catch { return null; }
 }
@@ -322,7 +328,8 @@ const bump = (id: string) => { const n = (idEpoch.get(id) ?? 0) + 1; idEpoch.set
 export function recordLibraryCover(id: string, rev: number, cover: CoverInput | null): Promise<void> {
   if (!libraryCoversEnabled() || !libraryCoversSupported()) return Promise.resolve();
   const same = inflight.get(id);
-  if (cover && same && same.src === cover.src && same.rev === rev) return same.p;
+  const hasMedia = !!cover?.media;
+  if (cover && same && same.src === cover.src && same.rev === rev && (!hasMedia || same.hasMedia)) return same.p;
   const g = globalEpoch;
   const e = bump(id);
   const valid = () => g === globalEpoch && e === idEpoch.get(id) && libraryCoversEnabled();
@@ -348,7 +355,7 @@ export function recordLibraryCover(id: string, rev: number, cover: CoverInput | 
           const fits = !!thumb && thumb.bytes.length > 0 && thumb.bytes.length <= COVER_THUMB_MAX_BYTES && /^image\/(webp|jpeg)$/.test(thumb.type);
           if (valid()) {
             const key = fits ? await backend().key({ gen: tok.gen }) : null;
-            const sealed = fits && key ? await seal(id, thumb!, key) : null;
+            const sealed = fits && key ? await seal(id, cover.src, thumb!, key) : null;
             failed = !sealed;
             const applied = await backend().update(id, tok, (cur) => {
               if (!valid() || (cur && cur.rev > rev)) return undefined;
@@ -369,7 +376,7 @@ export function recordLibraryCover(id: string, rev: number, cover: CoverInput | 
     }
   })();
   self.p = p;
-  if (cover) inflight.set(id, { src: cover.src, rev, p });
+  if (cover) inflight.set(id, { src: cover.src, rev, hasMedia, p });
   return p;
 }
 

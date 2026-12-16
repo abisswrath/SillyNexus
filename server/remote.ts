@@ -1,6 +1,7 @@
 // Guided remote access: HTTPS on the home network with a self-signed certificate, and Tailscale Serve.
 // Settings are stored in .env.local and take effect after a restart (automatic with the launcher).
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { isLoopback, MIN_PASSPHRASE } from './auth.ts';
@@ -28,18 +29,32 @@ export function lanAddresses(ifaces = networkInterfaces()): string[] {
   return real.size ? [...real] : [...virtual];
 }
 
-/** Loads the home-network certificate from `dir`, or makes a new one when the addresses changed or it expires soon. */
+function atomicWriteSync(file: string, content: string, mode?: number): void {
+  const tmp = `${file}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    writeFileSync(tmp, content, mode !== undefined ? { encoding: 'utf8', mode } : 'utf8');
+    renameSync(tmp, file);
+  } catch (e) {
+    try { unlinkSync(tmp); } catch { /* ignore */ }
+    throw e;
+  }
+}
+
+/** Loads the home-network certificate from `dir`, or makes a new one when the addresses changed, key/cert mismatch, or it expires soon. */
 export function ensureLanCert(dir: string, names: readonly string[]): { key: string; cert: string } {
   const keyFile = join(dir, 'lan-key.pem');
   const certFile = join(dir, 'lan-cert.pem');
   if (existsSync(keyFile) && existsSync(certFile)) {
-    const cert = readFileSync(certFile, 'utf8');
-    if (certCovers(cert, names)) return { key: readFileSync(keyFile, 'utf8'), cert };
+    try {
+      const cert = readFileSync(certFile, 'utf8');
+      const key = readFileSync(keyFile, 'utf8');
+      if (certCovers(cert, names, new Date(), key)) return { key, cert };
+    } catch { /* regenerate */ }
   }
   const made = createSelfSigned(names);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(keyFile, made.key, { mode: 0o600 });
-  writeFileSync(certFile, made.cert);
+  atomicWriteSync(keyFile, made.key, 0o600);
+  atomicWriteSync(certFile, made.cert);
   return { key: made.key, cert: made.cert };
 }
 
@@ -91,6 +106,8 @@ export interface RemoteDeps {
   /** Addresses the running HTTPS listener's certificate covers. */
   lanCertAddresses: string[];
   lanFingerprint: string | null;
+  /** Optional live check confirming the LAN HTTPS listener actually bound (false after EADDRINUSE). */
+  lanActive?: () => boolean;
   tailscale: Runner | null;
   persist: (name: string, value: string | undefined) => Promise<void>;
   /** Optional multi-key atomic transaction (preferred over sequential persist calls). */
@@ -104,11 +121,13 @@ const tsUrl = (host: string | null) => (host ? `https://${host}` : null);
 
 export function createRemoteControl(d: RemoteDeps) {
   let pendingRestart = false;
+  let applyChain: Promise<unknown> = Promise.resolve();
   const addresses = d.addresses ?? (() => lanAddresses());
 
   async function status(): Promise<RemoteStatus> {
     const now = addresses();
     const lanPort = d.running.lanPort ?? DEFAULT_LAN_PORT;
+    const lanOn = d.running.lanPort !== null && (d.lanActive ? d.lanActive() : true);
     const ts = await tailscaleInfo(d.tailscale, d.appPort);
     const servedHost = ts.dnsName && ts.servedOn ? (ts.servedOn === 443 ? ts.dnsName : `${ts.dnsName}:${ts.servedOn}`) : null;
     const allowed = !!servedHost && (d.running.tailscaleHost === servedHost || d.manualHosts.includes(servedHost));
@@ -120,12 +139,12 @@ export function createRemoteControl(d: RemoteDeps) {
       bindHost: d.bindHost,
       manualHosts: d.manualHosts,
       lan: {
-        enabled: d.running.lanPort !== null,
+        enabled: lanOn,
         port: lanPort,
         addresses: now,
-        urls: d.running.lanPort !== null ? now.map((a) => `https://${a}:${lanPort}`) : [],
-        fingerprint: d.running.lanPort !== null ? d.lanFingerprint : null,
-        addressChanged: d.running.lanPort !== null && now.some((a) => !d.lanCertAddresses.includes(a)),
+        urls: lanOn ? now.map((a) => `https://${a}:${lanPort}`) : [],
+        fingerprint: lanOn ? d.lanFingerprint : null,
+        addressChanged: lanOn && now.some((a) => !d.lanCertAddresses.includes(a)),
       },
       tailscale: { ...ts, enabled: allowed, url: allowed ? tsUrl(servedHost) : null },
       envOverrides: d.envOverrides,
@@ -133,26 +152,28 @@ export function createRemoteControl(d: RemoteDeps) {
     };
   }
 
-  async function apply(req: ApplyRequest): Promise<ApplyResult> {
+  async function applyInner(req: ApplyRequest): Promise<ApplyResult> {
     const bad = (message: string): ApplyResult => ({ ok: false, status: 400, code: 'bad_request', message });
     const lan = req.lan ?? d.running.lanPort !== null;
     const lanPort = req.lanPort ?? d.running.lanPort ?? DEFAULT_LAN_PORT;
     if (!Number.isInteger(lanPort) || lanPort < 1024 || lanPort > 65535 || lanPort === d.appPort) return bad('Choose a home-network port between 1024 and 65535, different from the app’s own port.');
-    // .env.local values are read trimmed, so the saved passphrase is too.
+    // .env.local values are read trimmed, so the saved passphrase is too. Reject newlines before touching Tailscale.
     const passphrase = req.passphrase?.trim() || undefined;
     const clearPass = req.clearPassphrase === true;
+    if (passphrase !== undefined && /[\r\n]/.test(passphrase)) return bad('The access passphrase must be a single line.');
     if (passphrase !== undefined && (passphrase.length < MIN_PASSPHRASE || passphrase.length > 1024)) return bad(`The access passphrase needs at least ${MIN_PASSPHRASE} characters.`);
     const wantsTs = req.tailscale ?? d.running.tailscaleHost !== null;
     const exposed = lan || wantsTs || !isLoopback(d.bindHost) || d.manualHosts.length > 0;
     const willHavePass = clearPass ? false : (passphrase !== undefined || d.passphraseSet);
     const wantsNoAuth = req.noAuth === true ? true : req.noAuth === false ? false : (d.noAuth === true && passphrase === undefined);
     if (exposed && !willHavePass && !wantsNoAuth) return bad('Choose an access passphrase first (or explicitly allow passwordless access on your private network).');
+    const clearNoAuthOnPass = willHavePass && (d.noAuth === true || req.noAuth !== undefined);
     const writes = [
       'SILLYNEXUS_LAN',
       'SILLYNEXUS_LAN_PORT',
       'SILLYNEXUS_TAILSCALE_HOST',
       ...(passphrase !== undefined || clearPass ? ['SILLYNEXUS_PASSPHRASE'] : []),
-      ...(req.noAuth !== undefined || clearPass ? ['SILLYNEXUS_NO_AUTH'] : []),
+      ...(req.noAuth !== undefined || clearPass || clearNoAuthOnPass ? ['SILLYNEXUS_NO_AUTH'] : []),
     ];
     const locked = d.envOverrides.filter((n) => writes.includes(n));
     if (locked.length) return bad(`These settings come from the system environment, not .env.local, so they cannot be changed here: ${locked.join(', ')}.`);
@@ -182,7 +203,7 @@ export function createRemoteControl(d: RemoteDeps) {
     const batch: Array<readonly [string, string | undefined]> = [];
     if (clearPass) batch.push(['SILLYNEXUS_PASSPHRASE', undefined]);
     else if (passphrase !== undefined) batch.push(['SILLYNEXUS_PASSPHRASE', passphrase]);
-    if (req.noAuth !== undefined || clearPass) {
+    if (req.noAuth !== undefined || clearPass || clearNoAuthOnPass) {
       const saveNoAuth = !willHavePass && wantsNoAuth && exposed;
       batch.push(['SILLYNEXUS_NO_AUTH', saveNoAuth ? 'on' : undefined]);
     }
@@ -194,6 +215,12 @@ export function createRemoteControl(d: RemoteDeps) {
     pendingRestart = true;
     if (d.launcher) setTimeout(d.restart, 400);
     return { ok: true, restarting: d.launcher, tailscaleUrl: tsUrl(tailscaleHost) };
+  }
+
+  function apply(req: ApplyRequest): Promise<ApplyResult> {
+    const next = applyChain.then(() => applyInner(req), () => applyInner(req));
+    applyChain = next.catch(() => undefined);
+    return next;
   }
 
   return { status, apply };

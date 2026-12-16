@@ -15,7 +15,7 @@ import {
   changePassword as rewrapPassword, type MediaIndex, type UnlockResult,
 } from './vaultCrypto.ts';
 import {
-  BUNDLE_FORMAT, isMediaBlob, MAX_MEDIA_COUNT_V2, MAX_MEDIA_ITEM_BYTES, MAX_MEDIA_TOTAL_BYTES_V2, parseBundle, parseEnvelope, serializeBundle,
+  BUNDLE_FORMAT, isMediaBlob, MAX_MEDIA_COUNT_V2, MAX_MEDIA_ITEM_BYTES, MAX_MEDIA_TOTAL_BYTES_V2, parseBundle, parseEnvelope, serializeBundleBlob,
   serializeEnvelope, VaultError, type VaultEnvelope, type VaultEnvelopeV2, type VaultMediaItem,
 } from './vaultEnvelope.ts';
 import { createVaultStore, type PutResult, type VaultJournal, type VaultRecord, type VaultStore } from './vaultStore.ts';
@@ -417,12 +417,13 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
     if (!o.dirty && !o.mediaDirty) return OK;
     const rev = o.rev;
     const story = o.story;
-    const index = o.mediaDirty ? new Map(o.index) : undefined;
+    const index = new Map(o.index);
     const dead = new Set(o.dead);
     setSave(o, { state: 'saving' });
     try {
       const updatedAt = Math.max(now(), o.updatedAt + 1);
-      const env = await updateVault(o.envelope, o.key, metaOf(story, o.createdAt, updatedAt), JSON.stringify(story), index);
+      // Key already unlocked o.envelope, so skip redundant full-story decrypt+parse on every autosave.
+      const env = await updateVault(o.envelope, o.key, metaOf(story, o.createdAt, updatedAt), JSON.stringify(story), index, { verifiedKey: true });
       if (o.closed) return fail('locked', 'This story is locked.');
       const res = await store.withLock(o.id, async (): Promise<PutResult> => {
         if (o.closed) return { ok: false, reason: 'stale', message: 'This story was closed before it could be saved.' };
@@ -430,12 +431,13 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
         const rec = recordOf(env, cur?.journal ?? 'native', cur?.remnants ?? []);
         return store.put(rec, o.updatedAt);
       });
-      if (o.closed) return res.ok ? OK : fail('locked', 'This story is locked.');
       if (!res.ok) {
+        if (o.closed) return fail('locked', 'This story is locked.');
         if (res.reason === 'stale') o.newer = true;
         setSave(o, { state: 'failed', message: res.message });
         return fromStore(res);
       }
+      // Once committed to IndexedDB, finish post-commit bookkeeping/GC even if closed mid-await.
       o.envelope = env;
       o.updatedAt = updatedAt;
       syncOpenCover(o, story);
@@ -444,6 +446,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
       const info = recs.get(o.id);
       recs.set(o.id, { ...info, id: o.id, title: env.story.title, createdAt: info?.createdAt ?? o.createdAt, updatedAt });
       scheduleAutoSync();
+      if (o.closed) return OK;
       if (o.rev === rev) {
         o.dirty = false;
         o.mediaDirty = false;
@@ -817,21 +820,25 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
     return remote.putStory(id, text, base, opts);
   }
   /** Fetches the images of a v2 envelope the device lacks. A 404 is tolerated (that image is reported broken on open). */
-  async function fetchBlobs(id: string, env: VaultEnvelopeV2): Promise<{ ok: true; fetched: string[] } | { ok: false; status: number; message: string }> {
-    const have = new Set((await store.listBlobs(id)).map((b) => b.mediaId));
+  async function fetchBlobs(id: string, env: VaultEnvelopeV2): Promise<
+    | { ok: true; fetched: string[] }
+    | { ok: false; storeReason: 'stale' | 'quota' | 'io'; message: string }
+    | { ok: false; status: number; message: string }
+  > {
+    const have = new Set((await store.listBlobIds(id)).map((b) => b.mediaId));
     const need = env.media.filter((m) => !have.has(m));
     const fetched: string[] = [];
-    let err: { status: number; message: string } | null = null;
+    let err: ({ storeReason: 'stale' | 'quota' | 'io'; message: string } | { status: number; message: string }) | null = null;
     await pool(need, async (mid) => {
       const g = await remoteMedia.getMedia(id, mid);
       if (!g.ok) { if (g.status === 404) return true; err = { status: g.status, message: g.message }; return false; }
       if (!isMediaBlob(g.bytes)) { err = { status: 502, message: 'The server returned an image that is not valid.' }; return false; }
       const w = await store.putBlob(id, mid, g.bytes);
-      if (!w.ok) { err = { status: 0, message: w.message }; return false; }
+      if (!w.ok) { err = { storeReason: w.reason, message: w.message }; return false; }
       fetched.push(mid);
       return true;
     });
-    return err ? { ok: false, ...(err as { status: number; message: string }) } : { ok: true, fetched };
+    return err ? { ok: false, ...(err as { storeReason: 'stale' | 'quota' | 'io'; message: string } | { status: number; message: string }) } : { ok: true, fetched };
   }
   async function downloadInto(id: string, expected: number | null): Promise<VaultResult<VaultRecord>> {
     const g = await remote.getStory(id);
@@ -841,7 +848,11 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
     let fetched: string[] = [];
     if (p.envelope.version === 2) {
       const f = await fetchBlobs(id, p.envelope);
-      if (!f.ok) { setRemoteFailure(f.status); return fromRemote(f); }
+      if (!f.ok) {
+        if ('storeReason' in f) return fail(f.storeReason, f.message);
+        setRemoteFailure(f.status);
+        return fromRemote(f);
+      }
       fetched = f.fetched;
     }
     const res = await store.withLock(id, async () => {
@@ -901,11 +912,11 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
     const markConflict = (o: Open) => { o.newer = true; setSave(o, { state: 'failed', message: CONFLICT_MSG }); };
 
     for (const id of ids) {
-      if (unauthorized) break;
+      if (unauthorized || !remoteOn) break;
       if (id === flushFailedId) continue;
       const rem = remoteById.get(id);
       const local = recs.get(id);
-      const isOpen = open?.id === id && !open.closed;
+      const curOpen = () => (open?.id === id && !open.closed ? open : null);
       try {
         if (!local) {
           const t = meta.tombstones[id];
@@ -929,15 +940,20 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
         const localChanged = base === undefined || local.updatedAt !== base;
         if (!rem && !localChanged && remoteDeleted.has(id)) {
           // unchanged here since the last sync and deleted on another device (positive tombstone evidence)
-          if (isOpen) continue;
+          if (curOpen()) continue;
           const d = await store.withLock(id, () => store.delete(id, local.updatedAt));
-          if (d.ok) { recs.delete(id); dropCover(id); delete meta.base[id]; delete meta.conflicted[id]; } else failed.add(id);
+          if (d.ok) {
+            // Reclaim encrypted IDB blobs so remote deletions never leak up to 1 GiB/story.
+            try { await store.deleteBlobs(id, (await store.listBlobIds(id)).map((b) => b.mediaId)); } catch { /* ignore */ }
+            recs.delete(id); dropCover(id); delete meta.base[id]; delete meta.conflicted[id];
+          } else failed.add(id);
           continue;
         }
         // a story merely missing from the server (lost or restored file) is uploaded again below
         const conflictedAt = meta.conflicted[id];
         if (conflictedAt !== undefined) {
-          if (isOpen) { markConflict(open!); continue; }
+          const op = curOpen();
+          if (op) { markConflict(op); continue; }
           if (rem && local.updatedAt === conflictedAt) {
             // this version is already kept on the server as a conflict copy: take the server's version
             const d = await downloadInto(id, local.updatedAt);
@@ -956,7 +972,8 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
           if (put.conflict && !conflictNames.includes(put.conflict.copy)) conflictNames = [...conflictNames, put.conflict.copy];
           if (put.conflict?.kept === 'server') {
             meta.conflicted[id] = rec.updatedAt;
-            if (isOpen) { markConflict(open!); continue; }
+            const op = curOpen();
+            if (op) { markConflict(op); continue; }
             download = true;
           } else apply(id, put.updatedAt);
         } else if (remoteChanged) {
@@ -965,11 +982,16 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
           apply(id, local.updatedAt);
         }
         if (download) {
-          if (isOpen) { open!.newer = true; publishOpen(); continue; }
+          const op = curOpen();
+          if (op) { op.newer = true; publishOpen(); continue; }
           const d = await downloadInto(id, local.updatedAt);
           if (d.ok) { apply(id, d.value.updatedAt); delete meta.conflicted[id]; } else failed.add(id);
         }
       } catch { failed.add(id); }
+    }
+    if (!remoteOn) {
+      writeSyncMeta(storage, meta);
+      return fail('unauthorized', 'Signed out during sync.');
     }
     writeSyncMeta(storage, meta);
     failedIds = failed;
@@ -1097,14 +1119,16 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
     },
     async exportForMigration(id, secret, kind = 'password') {
       const startGen = gen;
-      if (open && !open.closed && open.id === id) {
-        const flushed = await flushOpen(open);
+      const o = open && !open.closed && open.id === id ? open : null;
+      if (o) {
+        const flushed = await flushOpen(o);
         if (!flushed.ok) return flushed;
-        if (open.broken.size > 0 || open.media.size < open.index.size) {
+        if (gen !== startGen || o.closed || open !== o) return fail('locked', STALE_MSG);
+        if (o.broken.size > 0 || o.media.size < o.index.size) {
           return fail('corrupt', 'One or more images in this story could not be loaded. Migration was cancelled so nothing is lost.');
         }
-        const media: VaultMediaItem[] = [...open.media.values()].map((m) => ({ id: m.id, type: m.type, bytes: m.bytes.slice() }));
-        return ok({ story: structuredClone(open.story), media });
+        const media: VaultMediaItem[] = [...o.media.values()].map((m) => ({ id: m.id, type: m.type, bytes: m.bytes.slice() }));
+        return ok({ story: structuredClone(o.story), media });
       }
       if (!secret) return fail('locked', 'Enter the story password to decrypt it for migration.');
       if (!ID_RE.test(id)) return fail('not-found', 'Invalid story id.');
@@ -1255,9 +1279,11 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
         const story: Story = { ...carryPolicy(copy, o.story), title: title.trim().slice(0, 200) || `${o.story.title} (copy)`, createdAt: stamp, updatedAt: stamp };
         const refs = collectMediaRefs(story);
         const media = [...o.media.values()].filter((m) => refs.has(m.id)).map((m) => ({ ...m, bytes: m.bytes.slice() }));
-        const sealed = await sealNew(story, media, password, recovery, 'native', []);
-        if (!sealed.ok) return sealed;
-        return ok<CreatedVault>({ id: story.id, ...(sealed.created.recoveryKey ? { recoveryKey: sealed.created.recoveryKey } : {}) });
+        try {
+          const sealed = await sealNew(story, media, password, recovery, 'native', []);
+          if (!sealed.ok) return sealed;
+          return ok<CreatedVault>({ id: story.id, ...(sealed.created.recoveryKey ? { recoveryKey: sealed.created.recoveryKey } : {}) });
+        } finally { zero(media); }
       });
     },
     async remove(id) {
@@ -1281,18 +1307,20 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
             }
             if (!remoteList.some((m) => m.id === id)) await deleteConflictsOf(id);
           } else if (l.code !== 'network') return l;
-          else serverBase = base ?? rec?.updatedAt;
+          else if (!rec) return fail('network', 'That server-only story cannot be deleted while offline.');
+          else serverBase = base ?? rec.updatedAt;
         }
         if (rec) {
           const d = await store.withLock(id, () => store.delete(id, rec.updatedAt));
           if (!d.ok) return fromStore(d);
-          try { await store.deleteBlobs(id, (await store.listBlobs(id)).map((b) => b.mediaId)); } catch { /* unreferenced blobs are never read */ }
+          try { await store.deleteBlobs(id, (await store.listBlobIds(id)).map((b) => b.mediaId)); } catch { /* unreferenced blobs are never read */ }
         } else if (!remoteOn) return fail('not-found', 'That story is not stored on this device.');
         recs.delete(id);
         dropCover(id);
         if (serverBase !== undefined) meta.tombstones[id] = serverBase;
         else if (!remoteOn && base !== undefined) { meta.tombstones[id] = base; }
         delete meta.base[id];
+        delete meta.conflicted[id];
         writeSyncMeta(storage, meta);
         return OK;
       });
@@ -1315,9 +1343,9 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
           if (!b) return fail('invalid-media', 'An image of this story is missing on this device, so it cannot be exported completely.');
           blobs.set(mid, b);
         }
-        let text: string;
-        try { text = serializeBundle(p.envelope, blobs); } catch (e) { return failFrom(e); }
-        return ok<ExportFile>({ name: `${id}.sillynexus-vault.json`, blob: new Blob([text], { type: 'application/json' }) });
+        let blob: Blob;
+        try { blob = serializeBundleBlob(p.envelope, blobs); } catch (e) { return failFrom(e); }
+        return ok<ExportFile>({ name: `${id}.sillynexus-vault.json`, blob });
       });
     },
     async importEncrypted(text) {
@@ -1383,19 +1411,27 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
             let current: ImportStepId = 'encrypt';
             let reported = false;
             ev('encrypt', 'running', 0, media.length);
-            const sealed = await sealNew(st, media, input.password, shared ? shared.raw : false, 'native', [], {
-              onSealed: (d, t) => ev('encrypt', 'running', d, t),
-              onSaving: (run) => {
-                if (run) { ev('encrypt', 'done', media.length, media.length); current = 'save-images'; ev('save-images', 'running', 0, media.length); }
-              },
-              onSaved: (d, t) => ev('save-images', 'running', d, t),
-              onVerifyStart: () => { ev('save-images', 'done', media.length, media.length); current = 'verify'; ev('verify', 'running', 0, media.length); },
-              onVerify: (d, t) => ev('verify', 'running', d, t),
-              onVerifyFailed: (message) => { reported = true; emit({ step: 'verify', status: 'failed', story, stories: n, message }); },
-              onCommitting: () => { ev('verify', 'done', media.length, media.length); current = 'save-story'; ev('save-story', 'running'); },
-            });
+            let sealed: Awaited<ReturnType<typeof sealNew>>;
+            try {
+              sealed = await sealNew(st, media, input.password, shared ? shared.raw : false, 'native', [], {
+                onSealed: (d, t) => ev('encrypt', 'running', d, t),
+                onSaving: (run) => {
+                  if (run) { ev('encrypt', 'done', media.length, media.length); current = 'save-images'; ev('save-images', 'running', 0, media.length); }
+                },
+                onSaved: (d, t) => ev('save-images', 'running', d, t),
+                onVerifyStart: () => { ev('save-images', 'done', media.length, media.length); current = 'verify'; ev('verify', 'running', 0, media.length); },
+                onVerify: (d, t) => ev('verify', 'running', d, t),
+                onVerifyFailed: (message) => { reported = true; emit({ step: 'verify', status: 'failed', story, stories: n, message }); },
+                onCommitting: () => { ev('verify', 'done', media.length, media.length); current = 'save-story'; ev('save-story', 'running'); },
+              });
+            } finally { zero(media); }
             if (!sealed.ok) {
               if (!reported) emit({ step: current, status: 'failed', story, stories: n, message: sealed.message });
+              // If earlier stories in a multi-story batch already sealed under the shared recovery key, still return them + the recovery key.
+              if (ids.length > 0 && shared) {
+                outcomes.push({ id, images: 0, verified: false, upload: 'warning', message: sealed.message });
+                return ok<ImportedVaults>({ ids, outcomes, recoveryKey: shared.text });
+              }
               return sealed;
             }
             ev('save-story', 'done');
@@ -1549,10 +1585,12 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
         const o = open;
         if (!o || o.closed) return fail('locked', 'No story is open.');
         if (o.dirty || o.mediaDirty) return fail('conflict', 'This story has unsaved changes.');
+        const startRev = o.rev;
         const g = gen;
         const stale = () => g !== gen || o.closed || open !== o;
         await o.chain;
         if (stale()) return fail('locked', STALE_MSG);
+        if (o.rev !== startRev || o.dirty || o.mediaDirty) return fail('conflict', 'This story was edited while reloading.');
         if (remoteOn) {
           const l = await refreshRemote();
           if (stale()) return fail('locked', STALE_MSG);
@@ -1616,8 +1654,10 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
           items = loaded.items; broken = loaded.broken;
         }
         if (stale()) { zero(items); return fail('locked', STALE_MSG); }
+        if (o.rev !== startRev || o.dirty || o.mediaDirty) { zero(items); return fail('conflict', 'This story was edited while reloading.'); }
         const story = hydrateText(o.id, storyText);
         if (!story) { zero(items); return fail('corrupt', 'The vault is damaged or has been modified.'); }
+        if (o.timer) { clearTimeout(o.timer); o.timer = null; }
         const oldIds = [...o.index.keys()];
         revokeUrls(o);
         zeroLater(o, [...o.media.values()]);
@@ -1629,9 +1669,12 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
         o.envelope = env2;
         o.updatedAt = env2.story.updatedAt;
         o.story = story;
+        o.dirty = false;
+        o.mediaDirty = false;
         o.epoch = ++epochCounter;
         o.newer = false;
         o.save = { state: 'saved' };
+        syncOpenCover(o, story);
         clearConflict();
         await sweepBlobs(o.id, oldIds, env2);
         publishOpen();
@@ -1822,9 +1865,13 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
       let index: MediaIndex;
       if (p.envelope.version === 2) {
         const f = await fetchBlobs(o.id, p.envelope);
-        if (!f.ok) { setRemoteFailure(f.status); return fromRemote(f); }
+        if (!f.ok) {
+          if ('storeReason' in f) return fail(f.storeReason, f.message);
+          setRemoteFailure(f.status);
+          return fromRemote(f);
+        }
         written.push(...f.fetched);
-        const have = new Set((await store.listBlobs(o.id)).map((b) => b.mediaId));
+        const have = new Set((await store.listBlobIds(o.id)).map((b) => b.mediaId));
         if (p.envelope.media.some((m) => !have.has(m))) return fail('invalid-media', 'An image of the other version is missing, so it cannot be restored yet.');
         index = u.index;
       } else {
@@ -1842,17 +1889,24 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
       }
       if (stale()) { await sweepBlobs(o.id, written.filter((m) => !o.index.has(m)), null); return fail('locked', STALE_MSG); }
       const ts = Math.max(now(), oursAt + 1, o.updatedAt + 1);
-      const env = await updateVault(o.envelope, o.key, metaOf(theirs, o.createdAt, ts), JSON.stringify(theirs), index);
+      // Preserve p.envelope's password wraps when v2 (so a remote password change is never reverted by o.envelope).
+      const baseEnv: VaultEnvelopeV2 = p.envelope.version === 2 ? p.envelope : { ...o.envelope, wraps: p.envelope.wraps.map((w) => ({ ...w })) };
+      const env = await updateVault(baseEnv, o.key, metaOf(theirs, o.createdAt, ts), JSON.stringify(theirs), index, { verifiedKey: true });
+      // Upload to server BEFORE overwriting local IDB and sweeping local blobs so network/401 failure never diverges local vs server.
+      const put = await putWithMedia(o.id, serializeEnvelope(env), staleBase);
+      if (!put.ok) {
+        await sweepBlobs(o.id, written.filter((m) => !o.index.has(m)), null);
+        setRemoteFailure(put.status);
+        return fromRemote(put);
+      }
       const res = await store.withLock(o.id, async (): Promise<PutResult> => {
         const cur = await store.get(o.id);
         if (!cur) return { ok: false, reason: 'stale', message: 'The story is no longer stored on this device.' };
         return store.put(recordOf(env, cur.journal, cur.remnants), cur.updatedAt);
       });
-      if (!res.ok) { await sweepBlobs(o.id, written.filter((m) => !o.index.has(m)), null); return fromStore(res); }
+      if (!res.ok) return fromStore(res);
+      recs.set(o.id, { id: o.id, title: env.story.title, createdAt: o.createdAt, updatedAt: env.story.updatedAt });
       await sweepBlobs(o.id, [...o.index.keys()], env);
-      // the stale base makes the server keep its current primary (the post-conflict edits) as a conflict copy
-      const put = await putWithMedia(o.id, serializeEnvelope(env), staleBase);
-      if (!put.ok) { setRemoteFailure(put.status); return fromRemote(put); }
       if (put.conflict && !conflictNames.includes(put.conflict.copy)) conflictNames = [...conflictNames, put.conflict.copy];
       if (put.conflict?.kept !== 'server') { const m = readSyncMeta(storage); m.base[o.id] = put.updatedAt; writeSyncMeta(storage, m); }
       const d = await remote.deleteLibraryConflict(name, r.revision);
@@ -1883,16 +1937,27 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
   async function protect(c: Cand, kinds: Kind[], separate: boolean, password: string, recovery: Uint8Array | false): Promise<MigrationOutcome> {
     const { story: src, from } = chosen(c, kinds);
     const covered = coveredKinds(c, kinds, from, src);
-    const { items, missing } = await sourceMedia(c, from, src);
+    let { items, missing } = await sourceMedia(c, from, src);
     let story = src;
     if (separate) {
       const copy = parseStory(JSON.parse(JSON.stringify(src)));
-      if (!copy) return { id: c.id, title: src.title, ok: false, verified: false, message: 'That readable copy cannot be protected.', readable: readableFor(c.id) };
+      if (!copy) { zero(items); return { id: c.id, title: src.title, ok: false, verified: false, message: 'That readable copy cannot be protected.', readable: readableFor(c.id) }; }
       story = { ...carryPolicy(copy, src), title: `${src.title} (other copy)`.slice(0, 200), createdAt: src.createdAt, updatedAt: Math.max(now(), src.updatedAt) };
+      // Filter items against the normalized separate copy (which drops snapshots older than SNAPSHOT_KEEP) so sealedMatches succeeds.
+      const keepRefs = collectMediaRefs(story);
+      const dropped = items.filter((m) => !keepRefs.has(m.id));
+      zero(dropped);
+      items = items.filter((m) => keepRefs.has(m.id));
     }
     const out = (okFlag: boolean, verified: boolean, message: string): MigrationOutcome =>
       ({ id: story.id, title: story.title, ok: okFlag, verified, message, readable: readableFor(okFlag ? story.id : c.id) });
-    const sealed = await sealNew(story, items, password, recovery ? recovery.slice() : false, 'sealed', [...remnantCodes(c, covered, new Set(items.map((m) => m.id))), UNVERIFIED]);
+    const recCopy = recovery ? recovery.slice() : false;
+    let sealed: Awaited<ReturnType<typeof sealNew>>;
+    try {
+      sealed = await sealNew(story, items, password, recCopy, 'sealed', [...remnantCodes(c, covered, new Set(items.map((m) => m.id))), UNVERIFIED]);
+    } finally {
+      if (recCopy) recCopy.fill(0);
+    }
     if (!sealed.ok) { zero(items); return out(false, false, sealed.message); }
     const u = await unlockVault(sealed.created.envelope, password);
     const same = await sealedMatches(story.id, u, story, items);

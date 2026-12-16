@@ -8,11 +8,12 @@
  * - Neither the master password, the unwrapped CryptoKey, nor any story secret is ever persisted in plaintext;
  *   all decrypted state lives strictly in RAM and is wiped on lock, sign-out, or tab reload.
  */
-import { changePassword as rewrapVault, createVault, openVaultWithKey, unlockVault, updateVault } from './vaultCrypto.ts';
+import { createVault, openVaultWithKey, unlockVault, updateVault } from './vaultCrypto.ts';
 import type { SecretKind } from './vaultCrypto.ts';
 import { parseEnvelope, serializeEnvelope, type VaultEnvelopeV2 } from './vaultEnvelope.ts';
 import { decideSync, type LocalPreset, type ServerPreset, type SyncResult } from './protectedPreset.ts';
 import type { StorageLike } from './storage.ts';
+import { apiFetch } from '../api.ts';
 
 export const MASTER_VAULT_ID = 'master-vault';
 export const MASTER_VAULT_TITLE = 'Master vault';
@@ -34,6 +35,7 @@ export interface MasterKeyring {
     savedProtagonist?: string;
     characterLibrary?: string;
   };
+  presetUpdatedAt?: Partial<Record<'extraPrompt' | 'savedProtagonist' | 'characterLibrary', number>>;
 }
 
 export interface MasterVaultSnapshot {
@@ -97,16 +99,20 @@ function parseKeyring(text: string): MasterKeyring {
     if (typeof p.savedProtagonist === 'string' && p.savedProtagonist) presets.savedProtagonist = p.savedProtagonist;
     if (typeof p.characterLibrary === 'string' && p.characterLibrary) presets.characterLibrary = p.characterLibrary;
   }
-  return { version: 1, stories, presets };
+  const presetUpdatedAt: NonNullable<MasterKeyring['presetUpdatedAt']> = {};
+  if (o.presetUpdatedAt && typeof o.presetUpdatedAt === 'object' && !Array.isArray(o.presetUpdatedAt)) {
+    const pu = o.presetUpdatedAt as Record<string, unknown>;
+    for (const k of ['extraPrompt', 'savedProtagonist', 'characterLibrary'] as const) {
+      if (typeof pu[k] === 'number' && Number.isFinite(pu[k])) presetUpdatedAt[k] = pu[k] as number;
+    }
+  }
+  return { version: 1, stories, presets, ...(Object.keys(presetUpdatedAt).length ? { presetUpdatedAt } : {}) };
 }
 
 function defaultRemote(): MasterVaultRemote {
   const req = async (method: string, body?: unknown) => {
-    const res = await fetch(`/api/${MASTER_VAULT_ID}`, {
+    const res = await apiFetch(`/api/${MASTER_VAULT_ID}`, {
       method,
-      credentials: 'same-origin',
-      cache: 'no-store',
-      referrerPolicy: 'no-referrer',
       ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
     });
     const json: Record<string, unknown> = res.ok ? (await res.json() as Record<string, unknown>) : {};
@@ -128,8 +134,8 @@ export interface MasterVaultController {
   unlock(secret: string, kind?: SecretKind): Promise<void>;
   /** Immediately drops the master key and decrypted keyring from RAM. */
   lock(): void;
-  /** Re-wraps the Master Vault under a new master password, preserving all stored story secrets. */
-  changePassword(current: string, next: string, kind?: SecretKind): Promise<void>;
+  /** Rotates the Master Vault data key and master password, preserving all stored story secrets. */
+  changePassword(current: string, next: string, kind?: SecretKind): Promise<{ recoveryKey?: string }>;
   /** Stores or updates one story's secret inside the unlocked Master Vault and re-seals immediately. */
   putStorySecret(storyId: string, secret: string, kind?: SecretKind): Promise<void>;
   /** Removes one story's secret from the unlocked Master Vault (e.g. when deleting the story). */
@@ -150,6 +156,8 @@ export interface MasterVaultController {
   sync(): Promise<SyncResult>;
   /** True when a local conflict backup envelope exists after a cross-device password rotation conflict. */
   hasConflictBackup(): boolean;
+  /** Decrypts a saved `.conflict` backup envelope and merges any missing/newer story & preset secrets into the unlocked Master Vault. */
+  mergeConflictBackup(secret: string, kind?: SecretKind): Promise<{ mergedStories: number }>;
   /** Removes any stored local conflict backup envelope. */
   discardConflictBackup(): void;
   /** Clears only local browser state (used by "Clear this browser"). */
@@ -172,6 +180,8 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
   let sessionGen = 0;
   let writeChain: Promise<void> = Promise.resolve();
   let runningSync: Promise<SyncResult> | null = null;
+  let syncRerun = false;
+  let deferredServerSync = false;
 
   function withCrossTabLock<T>(fn: () => Promise<T>): Promise<T> {
     const locks = typeof navigator !== 'undefined' ? (navigator as Navigator & { locks?: { request<R>(name: string, cb: () => Promise<R>): Promise<R> } }).locks : undefined;
@@ -257,6 +267,7 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
         version: 1,
         stories: { ...baseRing.stories },
         presets: { ...baseRing.presets },
+        ...(baseRing.presetUpdatedAt ? { presetUpdatedAt: { ...baseRing.presetUpdatedAt } } : {}),
       };
       if (!mutate(nextRing)) {
         if (sessionGen === myGen && storedEnv && storedEnv.story.updatedAt > curEnv.story.updatedAt) {
@@ -268,13 +279,42 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
       }
       const updatedAt = Math.max(now(), env.story.updatedAt + 1);
       const meta = { id: MASTER_VAULT_ID, title: MASTER_VAULT_TITLE, createdAt: env.story.createdAt, updatedAt };
-      const sealed = await updateVault(env, key, meta, JSON.stringify(nextRing));
+      const sealed = await updateVault(env, key, meta, JSON.stringify(nextRing), new Map(), { verifiedKey: true });
       if (sessionGen !== myGen) throw new Error('Master Vault was locked while saving.');
+      // Persist to localStorage BEFORE mutating RAM so QuotaExceededError never leaves unpersisted secrets in RAM.
+      saveLocal({ base: cur.base, envelope: serializeEnvelope(sealed), updatedAt, removed: false });
       sessionEnv = sealed as VaultEnvelopeV2;
       sessionRing = nextRing;
-      saveLocal({ base: cur.base, envelope: serializeEnvelope(sealed), updatedAt, removed: false });
+      emit();
       void sync();
     }));
+  }
+
+  function mergeKeyrings(target: MasterKeyring, incoming: MasterKeyring): { changed: boolean; mergedStories: number } {
+    let changed = false;
+    let mergedStories = 0;
+    for (const [sid, entry] of Object.entries(incoming.stories)) {
+      if (!Object.hasOwn(target.stories, sid) || entry.addedAt > target.stories[sid]!.addedAt) {
+        target.stories[sid] = entry;
+        changed = true;
+        mergedStories++;
+      }
+    }
+    const targetTimes = target.presetUpdatedAt ?? {};
+    const inTimes = incoming.presetUpdatedAt ?? {};
+    for (const k of ['extraPrompt', 'savedProtagonist', 'characterLibrary'] as const) {
+      if (!incoming.presets[k]) continue;
+      const inAt = inTimes[k] ?? 0;
+      const tgtAt = targetTimes[k] ?? 0;
+      if (!target.presets[k] || (inAt > tgtAt && incoming.presets[k] !== target.presets[k])) {
+        target.presets[k] = incoming.presets[k];
+        if (inAt > 0) {
+          target.presetUpdatedAt = { ...(target.presetUpdatedAt ?? {}), [k]: inAt };
+        }
+        changed = true;
+      }
+    }
+    return { changed, mergedStories };
   }
 
   function serverOf(code: number, json: Record<string, unknown>): ServerPreset | null {
@@ -293,75 +333,86 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
         const got = await remote.get();
         const server = serverOf(got.status, got.json);
         if (!server) return { ok: false, offline: true };
-        const local = loadLocal();
-        const d = decideSync(local, server);
-        if (d.replaced) replaced = true;
-        if (d.action === 'noop') {
-          if (server.kind === 'some' && local.base !== server.updatedAt && local.updatedAt === server.updatedAt) {
-            saveLocal({ ...local, base: server.updatedAt });
-          }
-          return { ok: true, replaced };
-        }
-        if (d.action === 'clear') {
-          sessionGen++;
-          sessionKey = null; sessionEnv = null; sessionRing = null;
-          saveLocal(emptyLocal());
-          return { ok: true, replaced };
-        }
-        if (d.action === 'take' && server.kind === 'some') {
-          const nextEnv = parseMasterEnvelope(server.envelope);
-          // If this device had unsynced local keyring edits, merge them when unlocked with the same key, or archive a local encrypted backup before taking server state so no story key is ever silently dropped.
-          const localDirty = !!local.envelope && local.updatedAt !== local.base;
-          if (localDirty && sessionKey && sessionRing && nextEnv) {
-            try {
-              const serverOpened = await openVaultWithKey(nextEnv, sessionKey, false);
-              const mergedRing = parseKeyring(serverOpened.storyText);
-              let merged = false;
-              for (const [sid, entry] of Object.entries(sessionRing.stories)) {
-                if (!Object.hasOwn(mergedRing.stories, sid) || entry.addedAt > mergedRing.stories[sid]!.addedAt) {
-                  mergedRing.stories[sid] = entry;
-                  merged = true;
-                }
-              }
-              for (const k of ['extraPrompt', 'savedProtagonist', 'characterLibrary'] as const) {
-                if (sessionRing.presets[k] && !mergedRing.presets[k]) {
-                  mergedRing.presets[k] = sessionRing.presets[k];
-                  merged = true;
-                }
-              }
-              if (merged) {
-                const updatedAt = Math.max(now(), nextEnv.story.updatedAt + 1);
-                const meta = { id: MASTER_VAULT_ID, title: MASTER_VAULT_TITLE, createdAt: nextEnv.story.createdAt, updatedAt };
-                const sealed = await updateVault(nextEnv, sessionKey, meta, JSON.stringify(mergedRing));
-                sessionEnv = sealed as VaultEnvelopeV2;
-                sessionRing = mergedRing;
-                saveLocal({ base: server.updatedAt, envelope: serializeEnvelope(sealed), updatedAt, removed: false });
-                continue;
-              }
-            } catch {
-              // Different master key (password rotated on another device): preserve local encrypted copy under a backup key before taking server envelope.
-              try { getStorage()?.setItem(`${MASTER_VAULT_STORAGE_KEY}.conflict`, local.envelope!); } catch { /* best-effort backup */ }
+
+        // Evaluate and commit local/server merge under serializeWrite + cross-tab lock so concurrent writes can never be overwritten.
+        const step = await serializeWrite(() => withCrossTabLock(async (): Promise<
+          | { done: true; res: SyncResult }
+          | { done: false; retry: true }
+          | { done: false; retry: false; upload: boolean; local: LocalPreset; base: number | null }
+        > => {
+          const local = loadLocal();
+          const d = decideSync(local, server);
+          if (d.replaced) replaced = true;
+          if (d.action === 'noop') {
+            deferredServerSync = false;
+            if (server.kind === 'some' && local.base !== server.updatedAt && local.updatedAt === server.updatedAt) {
+              saveLocal({ ...local, base: server.updatedAt });
             }
-          } else if (localDirty && local.envelope) {
-            try { getStorage()?.setItem(`${MASTER_VAULT_STORAGE_KEY}.conflict`, local.envelope); } catch { /* best-effort backup */ }
+            return { done: true, res: { ok: true, replaced } };
           }
-          // Always bump sessionGen on remote replacement (even if currently locked) to invalidate any in-flight unlock().
-          sessionGen++;
-          sessionKey = null; sessionEnv = null; sessionRing = null;
-          saveLocal({ envelope: server.envelope, updatedAt: server.updatedAt, base: server.updatedAt, removed: false });
-          return { ok: true, replaced };
-        }
-        const upload = d.action === 'upload';
-        const base = server.kind === 'some' ? server.updatedAt : null;
-        const r = upload ? await remote.put(local.envelope!, base) : await remote.del(base);
+          if (d.action === 'clear') {
+            deferredServerSync = false;
+            sessionGen++;
+            sessionKey = null; sessionEnv = null; sessionRing = null;
+            saveLocal(emptyLocal());
+            return { done: true, res: { ok: true, replaced } };
+          }
+          if (d.action === 'take' && server.kind === 'some') {
+            const nextEnv = parseMasterEnvelope(server.envelope);
+            const localDirty = !!local.envelope && local.updatedAt !== local.base;
+            if (localDirty && !sessionKey) {
+              // Locked with unsynced offline keys: NEVER overwrite localStorage before unlocking; defer merge until unlock().
+              deferredServerSync = true;
+              return { done: true, res: { ok: true, replaced: false } };
+            }
+            if (localDirty && sessionKey && sessionRing && nextEnv) {
+              try {
+                const serverOpened = await openVaultWithKey(nextEnv, sessionKey, false);
+                const mergedRing = parseKeyring(serverOpened.storyText);
+                const { changed } = mergeKeyrings(mergedRing, sessionRing);
+                if (changed) {
+                  const updatedAt = Math.max(now(), nextEnv.story.updatedAt + 1);
+                  const meta = { id: MASTER_VAULT_ID, title: MASTER_VAULT_TITLE, createdAt: nextEnv.story.createdAt, updatedAt };
+                  const sealed = await updateVault(nextEnv, sessionKey, meta, JSON.stringify(mergedRing), new Map(), { verifiedKey: true });
+                  saveLocal({ base: server.updatedAt, envelope: serializeEnvelope(sealed), updatedAt, removed: false });
+                  sessionEnv = sealed as VaultEnvelopeV2;
+                  sessionRing = mergedRing;
+                  deferredServerSync = false;
+                  emit();
+                  return { done: false, retry: true };
+                }
+              } catch {
+                // Different master key (password rotated on another device): preserve local encrypted copy under a backup key before taking server envelope.
+                try { getStorage()?.setItem(`${MASTER_VAULT_STORAGE_KEY}.conflict`, local.envelope!); } catch { /* best-effort backup */ }
+              }
+            }
+            deferredServerSync = false;
+            sessionGen++;
+            sessionKey = null; sessionEnv = null; sessionRing = null;
+            saveLocal({ envelope: server.envelope, updatedAt: server.updatedAt, base: server.updatedAt, removed: false });
+            return { done: true, res: { ok: true, replaced } };
+          }
+          const upload = d.action === 'upload';
+          const base = server.kind === 'some' ? server.updatedAt : null;
+          return { done: false, retry: false, upload, local, base };
+        }));
+
+        if (step.done) return step.res;
+        if (step.retry) continue;
+
+        const r = step.upload ? await remote.put(step.local.envelope!, step.base) : await remote.del(step.base);
         if (r.status === 412) continue;
         if (r.status !== 200 || r.json.ok !== true) return { ok: false, offline: r.status >= 500 || r.status === 401 };
-        const current = loadLocal();
-        if (current.envelope === local.envelope && current.removed === local.removed) {
-          saveLocal(upload ? { ...local, base: local.updatedAt } : emptyLocal());
-          return { ok: true, replaced };
-        }
-        saveLocal({ ...current, base: upload ? local.updatedAt : null });
+
+        await serializeWrite(() => withCrossTabLock(async () => {
+          const current = loadLocal();
+          if (current.envelope === step.local.envelope && current.removed === step.local.removed) {
+            saveLocal(step.upload ? { ...step.local, base: step.local.updatedAt } : emptyLocal());
+          } else {
+            saveLocal({ ...current, base: step.upload ? step.local.updatedAt : null });
+          }
+        }));
+        return { ok: true, replaced };
       }
       return { ok: false };
     } catch {
@@ -370,7 +421,19 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
   }
 
   const sync = (): Promise<SyncResult> => {
-    runningSync ??= runSync().finally(() => { runningSync = null; });
+    if (runningSync) {
+      syncRerun = true;
+      return runningSync;
+    }
+    const loop = async (): Promise<SyncResult> => {
+      let last: SyncResult = { ok: true };
+      do {
+        syncRerun = false;
+        last = await runSync();
+      } while (syncRerun && last.ok);
+      return last;
+    };
+    runningSync = loop().finally(() => { runningSync = null; });
     return runningSync;
   };
 
@@ -382,7 +445,7 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
     getSnapshot: () => cachedSnap,
 
     async setup(password, recovery) {
-      return serializeWrite(async () => {
+      return serializeWrite(() => withCrossTabLock(async () => {
         const myGen = sessionGen;
         const prev = loadLocal();
         if (prev.envelope) throw new Error('A Master Vault already exists. Unlock it instead.');
@@ -397,13 +460,14 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
           { kdf: MASTER_VAULT_KDF },
         );
         if (sessionGen !== myGen) throw new Error('Master Vault setup was cancelled.');
+        saveLocal({ base: prev.base, envelope: serializeEnvelope(created.envelope), updatedAt: ts, removed: false });
         sessionKey = created.key;
         sessionEnv = created.envelope;
         sessionRing = ring;
-        saveLocal({ base: prev.base, envelope: serializeEnvelope(created.envelope), updatedAt: ts, removed: false });
+        emit();
         void sync();
         return created.recoveryKey ? { recoveryKey: created.recoveryKey } : {};
-      });
+      }));
     },
 
     async unlock(secret, kind = 'password') {
@@ -412,12 +476,15 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
       const env = parseMasterEnvelope(local.envelope);
       if (!env) throw new Error('No Master Vault is set up on this device.');
       const res = await unlockVault(env, secret, kind);
-      if (sessionGen !== myGen) return;
+      if (sessionGen !== myGen) {
+        throw new Error('Master Vault changed while unlocking. Please try again.');
+      }
       const ring = parseKeyring(res.storyText);
       sessionKey = res.key;
       sessionEnv = env;
       sessionRing = ring;
       emit();
+      if (deferredServerSync) void sync();
     },
 
     lock() {
@@ -434,18 +501,30 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
         const local = loadLocal();
         const env = parseMasterEnvelope(local.envelope);
         if (!env) throw new Error('No Master Vault is set up.');
-        const rewrapped = await rewrapVault(env, current, next, kind, MASTER_VAULT_KDF);
-        const unlocked = await unlockVault(rewrapped, next, 'password');
+        const unlocked = await unlockVault(env, current, kind);
         if (sessionGen !== myGen) throw new Error('Master Vault was locked during password change.');
-        // Ensure no other tab modified the envelope while we derived Argon2 keys.
         const after = loadLocal();
         if (after.envelope !== local.envelope) throw new Error('Master Vault was modified in another tab. Try changing the password again.');
+        const hadRecovery = env.wraps.some((w) => w.kind === 'recovery');
+        const ts = Math.max(now(), env.story.updatedAt + 1);
         const ring = parseKeyring(unlocked.storyText);
-        sessionKey = unlocked.key;
-        sessionEnv = rewrapped;
+        // Rotate to a brand-new random data key (DK) so an older compromised ciphertext + password can never decrypt future story secrets.
+        const rotated = await createVault(
+          { id: MASTER_VAULT_ID, title: MASTER_VAULT_TITLE, createdAt: env.story.createdAt, updatedAt: ts },
+          JSON.stringify(ring),
+          [],
+          next,
+          hadRecovery,
+          { kdf: MASTER_VAULT_KDF },
+        );
+        if (sessionGen !== myGen) throw new Error('Master Vault was locked during password change.');
+        saveLocal({ base: local.base, envelope: serializeEnvelope(rotated.envelope), updatedAt: ts, removed: false });
+        sessionKey = rotated.key;
+        sessionEnv = rotated.envelope;
         sessionRing = ring;
-        saveLocal({ base: local.base, envelope: serializeEnvelope(rewrapped), updatedAt: rewrapped.story.updatedAt, removed: false });
+        emit();
         void sync();
+        return rotated.recoveryKey ? { recoveryKey: rotated.recoveryKey } : {};
       }));
     },
 
@@ -505,6 +584,7 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
         if (prev === next) return false;
         if (next) ring.presets[which] = next;
         else delete ring.presets[which];
+        ring.presetUpdatedAt = { ...(ring.presetUpdatedAt ?? {}), [which]: now() };
         return true;
       });
     },
@@ -518,14 +598,35 @@ export function createMasterVault(opts: { storage?: StorageLike; remote?: Master
       sessionKey = null;
       sessionEnv = null;
       sessionRing = null;
-      saveLocal({ ...emptyLocal(), base: loadLocal().base, removed: true });
-      void sync();
+      deferredServerSync = false;
+      void serializeWrite(() => withCrossTabLock(async () => {
+        saveLocal({ ...emptyLocal(), base: loadLocal().base, removed: true });
+      })).finally(() => { void sync(); });
     },
 
     sync,
 
     hasConflictBackup() {
       return !!getStorage()?.getItem(`${MASTER_VAULT_STORAGE_KEY}.conflict`);
+    },
+
+    async mergeConflictBackup(secret, kind = 'password') {
+      if (!sessionKey || !sessionRing) throw new Error('Unlock the Master Vault first.');
+      const raw = getStorage()?.getItem(`${MASTER_VAULT_STORAGE_KEY}.conflict`);
+      if (!raw) return { mergedStories: 0 };
+      const env = parseMasterEnvelope(raw);
+      if (!env) throw new Error('Saved conflict backup is damaged.');
+      const opened = await unlockVault(env, secret, kind);
+      const incoming = parseKeyring(opened.storyText);
+      let mergedStories = 0;
+      await persistRing((ring) => {
+        const res = mergeKeyrings(ring, incoming);
+        mergedStories = res.mergedStories;
+        return res.changed;
+      });
+      getStorage()?.removeItem(`${MASTER_VAULT_STORAGE_KEY}.conflict`);
+      emit();
+      return { mergedStories };
     },
 
     discardConflictBackup() {

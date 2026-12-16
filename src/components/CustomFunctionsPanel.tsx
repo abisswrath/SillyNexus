@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type {
   CustomAction,
   CustomActionKind,
@@ -14,12 +14,48 @@ import type {
   Mechanics,
 } from '../core/types.ts';
 import { CUSTOM_ACTION_KINDS, CUSTOM_COLUMN_TYPES, CUSTOM_PARAM_TYPES, CUSTOM_STORE_KINDS } from '../core/types.ts';
-import { CUSTOM_LIMITS, CUSTOM_PRESETS, executeCustomFunction, validCustomFunctionName, validateCustomArgs } from '../core/mechanics/custom.ts';
+import { CUSTOM_LIMITS, CUSTOM_PARAM_NAME_RE, CUSTOM_PRESETS, executeCustomFunction, validCustomFunctionName, validateCustomArgs } from '../core/mechanics/custom.ts';
 import { mint } from '../core/mechanics/common.ts';
 import { Field } from './common.tsx';
 import './CustomFunctionsPanel.css';
 
 type Apply = (edit: Mechanics | string) => string | null;
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function actionNeededStoreKind(kind: CustomActionKind): CustomStoreKind | undefined {
+  if (kind.startsWith('text_')) return 'text';
+  if (kind.startsWith('char_table_')) return 'character_table';
+  if (kind.startsWith('table_')) return 'table';
+  return undefined;
+}
+
+function actionIssue(a: CustomAction, stores: readonly CustomStore[]): string | null {
+  const neededKind = actionNeededStoreKind(a.kind);
+  if (neededKind) {
+    const store = stores.find((s) => s.id === a.storeId);
+    if (!store) return `Choose a target ${STORE_KIND_LABELS[neededKind].toLowerCase()}.`;
+    if (store.kind !== neededKind) return `Selected store "${store.name}" is not a ${STORE_KIND_LABELS[neededKind].toLowerCase()}.`;
+  }
+  if ((a.kind === 'table_upsert' || a.kind === 'table_add' || a.kind === 'table_delete') && !a.rowKey?.trim()) {
+    return 'Specify a row key (or {{param}}).';
+  }
+  if (a.kind.startsWith('char_table_') || a.kind.startsWith('sheet_')) {
+    if (!a.sheet?.trim()) return 'Specify a target character sheet (name, id, or {{param}}).';
+  }
+  if ((a.kind === 'table_add' || a.kind === 'char_table_add' || a.kind.startsWith('sheet_')) && !a.field?.trim()) {
+    return a.kind.includes('table_add')
+      ? 'Specify the numeric/gauge column name to modify.'
+      : a.kind.includes('item')
+        ? 'Specify an item name (or {{param}}).'
+        : a.kind.includes('condition')
+          ? 'Specify a condition name (or {{param}}).'
+          : 'Specify a stat name (or {{param}}).';
+  }
+  if (a.kind === 'roll_dice' && !a.value?.trim()) {
+    return 'Specify dice notation (e.g. 1d20 or {{dice}}).';
+  }
+  return null;
+}
 
 const STORE_KIND_LABELS: Record<CustomStoreKind, string> = {
   table: 'Standalone table',
@@ -68,10 +104,14 @@ function StoreEditor({ m, store, apply, onDelete }: {
   const [newColType, setNewColType] = useState<CustomColumnType>('text');
   const [newColMax, setNewColMax] = useState('100');
   const [newRowSheet, setNewRowSheet] = useState(m.sheets[0]?.id ?? '');
+  const [colError, setColError] = useState<string | null>(null);
+  const [storeError, setStoreError] = useState<string | null>(null);
+  const effectiveRowSheet = m.sheets.some((s) => s.id === newRowSheet) ? newRowSheet : (m.sheets[0]?.id ?? '');
 
   const patchStore = (patch: Partial<CustomStore>) => {
     const stores = (m.customStores ?? []).map((s) => (s.id === store.id ? { ...s, ...patch, rev: s.rev + 1 } : s));
-    apply({ ...m, customStores: stores });
+    const problem = apply({ ...m, customStores: stores });
+    setStoreError(problem);
   };
 
   const cols = store.columns ?? [];
@@ -79,17 +119,24 @@ function StoreEditor({ m, store, apply, onDelete }: {
 
   const addColumn = () => {
     const name = newColName.trim().slice(0, 48);
-    if (!name || cols.length >= CUSTOM_LIMITS.columns) return;
-    if (cols.some((c) => c.name.toLowerCase() === name.toLowerCase())) return;
+    if (!name) { setColError('Enter a column name.'); return; }
+    if (UNSAFE_KEYS.has(name)) { setColError(`"${name}" is a reserved property name. Choose another column name.`); return; }
+    if (cols.length >= CUSTOM_LIMITS.columns) { setColError(`At most ${CUSTOM_LIMITS.columns} columns are allowed per table.`); return; }
+    if (cols.some((c) => c.name.toLowerCase() === name.toLowerCase())) { setColError(`Column "${name}" already exists.`); return; }
     const maxN = Number(newColMax);
+    if (newColType === 'gauge' && (!Number.isFinite(maxN) || Math.trunc(maxN) <= 0)) {
+      setColError('Gauge maximum must be a positive number.');
+      return;
+    }
     const col: CustomColumn = {
       name,
       type: newColType,
-      ...(newColType === 'gauge' ? { min: 0, max: Number.isFinite(maxN) && maxN > 0 ? Math.trunc(maxN) : 100 } : {}),
+      ...(newColType === 'gauge' ? { min: 0, max: Math.trunc(maxN) } : {}),
     };
     const nextCols = [...cols, col];
     const nextRows = rows.map((r) => ({ ...r, cells: { ...r.cells, [name]: defaultCellValue(col) } }));
     patchStore({ columns: nextCols, rows: nextRows, keyColumn: store.keyColumn ?? name });
+    setColError(null);
     setNewColName('');
   };
 
@@ -106,9 +153,9 @@ function StoreEditor({ m, store, apply, onDelete }: {
   };
 
   const addRow = () => {
-    if (rows.length >= CUSTOM_LIMITS.rows) return;
-    if (store.kind === 'character_table' && !newRowSheet && !m.sheets.length) return;
-    const sheetId = store.kind === 'character_table' ? (newRowSheet || m.sheets[0]!.id) : undefined;
+    if (rows.length >= CUSTOM_LIMITS.rows) { setStoreError(`At most ${CUSTOM_LIMITS.rows} rows are allowed.`); return; }
+    if (store.kind === 'character_table' && !effectiveRowSheet) return;
+    const sheetId = store.kind === 'character_table' ? effectiveRowSheet : undefined;
     const sheetName = sheetId ? m.sheets.find((s) => s.id === sheetId)?.name ?? '' : '';
     const cells: Record<string, CustomCellValue> = {};
     for (const col of cols) cells[col.name] = defaultCellValue(col);
@@ -178,19 +225,20 @@ function StoreEditor({ m, store, apply, onDelete }: {
                 ))}
               </div>
               <div className="cf-grid-3">
-                <input maxLength={48} placeholder="New column name" value={newColName} onChange={(e) => setNewColName(e.target.value)} />
-                <select value={newColType} onChange={(e) => setNewColType(e.target.value as CustomColumnType)}>
+                <input maxLength={48} placeholder="New column name" value={newColName} onChange={(e) => { setNewColName(e.target.value); setColError(null); }} />
+                <select value={newColType} onChange={(e) => { setNewColType(e.target.value as CustomColumnType); setColError(null); }}>
                   {CUSTOM_COLUMN_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
                 </select>
                 {newColType === 'gauge' ? (
                   <div className="row tight">
-                    <input type="number" placeholder="Max" value={newColMax} onChange={(e) => setNewColMax(e.target.value)} />
+                    <input type="number" min={1} placeholder="Max" value={newColMax} onChange={(e) => { setNewColMax(e.target.value); setColError(null); }} />
                     <button type="button" className="ghost small-btn" disabled={!newColName.trim()} onClick={addColumn}>Add col</button>
                   </div>
                 ) : (
                   <button type="button" className="ghost small-btn" disabled={!newColName.trim()} onClick={addColumn}>Add column</button>
                 )}
               </div>
+              {colError && <p className="warn" role="alert">{colError}</p>}
             </div>
 
             {rows.length > 0 && (() => {
@@ -238,16 +286,17 @@ function StoreEditor({ m, store, apply, onDelete }: {
 
             <div className="row tight wrap">
               {store.kind === 'character_table' && (
-                <select value={newRowSheet} onChange={(e) => setNewRowSheet(e.target.value)} style={{ flex: '1 1 160px' }}>
+                <select value={effectiveRowSheet} onChange={(e) => setNewRowSheet(e.target.value)} style={{ flex: '1 1 160px' }}>
                   {m.sheets.length === 0 && <option value="">Create a sheet first</option>}
                   {m.sheets.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                 </select>
               )}
-              <button type="button" className="ghost small-btn" disabled={store.kind === 'character_table' && !m.sheets.length} onClick={addRow}>+ Add row</button>
+              <button type="button" className="ghost small-btn" disabled={store.kind === 'character_table' && !effectiveRowSheet} onClick={addRow}>+ Add row</button>
             </div>
           </>
         )}
 
+        {storeError && <p className="warn" role="alert">{storeError}</p>}
         <div className="row tight">
           <button type="button" className="ghost small-btn danger-text" onClick={onDelete}>Delete data store</button>
         </div>
@@ -341,6 +390,11 @@ function FunctionEditor({ m, fn, apply, onDelete }: {
   const [testInputs, setTestInputs] = useState<Record<string, string>>({});
   const [testOutput, setTestOutput] = useState<{ ok: boolean; text: string } | null>(null);
 
+  useEffect(() => {
+    setNameDraft(fn.name);
+    setNameError(null);
+  }, [fn.name]);
+
   const save = (patch: Partial<CustomFunctionDef>) => {
     apply({ ...m, customFunctions: fns.map((f) => (f.id === fn.id ? { ...f, ...patch } : f)) });
   };
@@ -350,6 +404,13 @@ function FunctionEditor({ m, fn, apply, onDelete }: {
     const err = validCustomFunctionName(val, fns, fn.id);
     setNameError(err);
     if (!err) save({ name: val.trim() });
+  };
+
+  const paramIssue = (p: CustomFunctionParam, idx: number): string | null => {
+    if (!CUSTOM_PARAM_NAME_RE.test(p.name)) return 'Parameter name must start with a letter and use only letters, digits, or _.';
+    if (UNSAFE_KEYS.has(p.name)) return `"${p.name}" is reserved. Choose another parameter name.`;
+    if (fn.parameters.some((other, j) => j !== idx && other.name === p.name)) return `Duplicate parameter name "${p.name}".`;
+    return null;
   };
 
   const addParam = () => {
@@ -390,6 +451,14 @@ function FunctionEditor({ m, fn, apply, onDelete }: {
   };
 
   const runTest = (commit: boolean) => {
+    if (fn.actions.length === 0) {
+      setTestOutput({ ok: false, text: 'Add at least one action before testing this function.' });
+      return;
+    }
+    const badParam = fn.parameters.map((p, idx) => paramIssue(p, idx)).find(Boolean);
+    if (badParam) { setTestOutput({ ok: false, text: badParam }); return; }
+    const badAction = fn.actions.map((a) => actionIssue(a, stores)).find(Boolean);
+    if (badAction) { setTestOutput({ ok: false, text: badAction }); return; }
     const args: Record<string, unknown> = {};
     for (const p of fn.parameters) {
       const raw = testInputs[p.name];
@@ -440,36 +509,40 @@ function FunctionEditor({ m, fn, apply, onDelete }: {
             <h4>Parameters ({fn.parameters.length})</h4>
             <button type="button" className="ghost small-btn" onClick={addParam}>+ Add parameter</button>
           </div>
-          {fn.parameters.map((p, i) => (
-            <div key={i} className="cf-row-box">
-              <div className="cf-grid-3">
-                <Field label="Name">
-                  <input className="mono" maxLength={40} value={p.name} onChange={(e) => patchParam(i, { name: e.target.value.replace(/[^a-zA-Z0-9_]/g, '') })} />
+          {fn.parameters.map((p, i) => {
+            const pErr = paramIssue(p, i);
+            return (
+              <div key={i} className="cf-row-box">
+                <div className="cf-grid-3">
+                  <Field label="Name">
+                    <input className="mono" maxLength={40} value={p.name} aria-invalid={!!pErr} onChange={(e) => patchParam(i, { name: e.target.value.replace(/[^a-zA-Z0-9_]/g, '') })} />
+                  </Field>
+                  <Field label="Type">
+                    <select value={p.type} onChange={(e) => patchParam(i, { type: e.target.value as CustomParamType })}>
+                      {CUSTOM_PARAM_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+                    </select>
+                  </Field>
+                  <label className="check" style={{ alignSelf: 'end', minHeight: 38 }}>
+                    <input type="checkbox" checked={p.required} onChange={(e) => patchParam(i, { required: e.target.checked })} />
+                    Required
+                  </label>
+                </div>
+                {pErr && <p className="warn" role="alert">{pErr}</p>}
+                <Field label="Description">
+                  <input maxLength={240} value={p.description} placeholder="Explain what the narrator should pass" onChange={(e) => patchParam(i, { description: e.target.value })} />
                 </Field>
-                <Field label="Type">
-                  <select value={p.type} onChange={(e) => patchParam(i, { type: e.target.value as CustomParamType })}>
-                    {CUSTOM_PARAM_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
-                  </select>
-                </Field>
-                <label className="check" style={{ alignSelf: 'end', minHeight: 38 }}>
-                  <input type="checkbox" checked={p.required} onChange={(e) => patchParam(i, { required: e.target.checked })} />
-                  Required
-                </label>
+                {p.type === 'string' && (
+                  <Field label="Allowed values (optional, comma-separated)">
+                    <input value={(p.enum ?? []).join(', ')} placeholder="e.g. Friendly, Neutral, Hostile" onChange={(e) => {
+                      const list = e.target.value.split(',').map((s) => s.trim()).filter(Boolean).slice(0, CUSTOM_LIMITS.enumValues);
+                      patchParam(i, { enum: list.length ? list : undefined });
+                    }} />
+                  </Field>
+                )}
+                <button type="button" className="ghost small-btn danger-text" style={{ alignSelf: 'flex-start' }} onClick={() => save({ parameters: fn.parameters.filter((_, idx) => idx !== i) })}>Remove parameter</button>
               </div>
-              <Field label="Description">
-                <input maxLength={240} value={p.description} placeholder="Explain what the narrator should pass" onChange={(e) => patchParam(i, { description: e.target.value })} />
-              </Field>
-              {p.type === 'string' && (
-                <Field label="Allowed values (optional, comma-separated)">
-                  <input value={(p.enum ?? []).join(', ')} placeholder="e.g. Friendly, Neutral, Hostile" onChange={(e) => {
-                    const list = e.target.value.split(',').map((s) => s.trim()).filter(Boolean).slice(0, CUSTOM_LIMITS.enumValues);
-                    patchParam(i, { enum: list.length ? list : undefined });
-                  }} />
-                </Field>
-              )}
-              <button type="button" className="ghost small-btn danger-text" style={{ alignSelf: 'flex-start' }} onClick={() => save({ parameters: fn.parameters.filter((_, idx) => idx !== i) })}>Remove parameter</button>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         <div className="stack tight">
@@ -477,25 +550,39 @@ function FunctionEditor({ m, fn, apply, onDelete }: {
             <h4>Deterministic actions ({fn.actions.length})</h4>
             <button type="button" className="ghost small-btn" onClick={addAction}>+ Add action</button>
           </div>
+          {fn.actions.length === 0 && (
+            <p className="warn" role="status">Add at least one action — functions with no actions are not offered to the narrator.</p>
+          )}
           {fn.parameters.length > 0 && (
             <div className="cf-chip-row">
               <span className="hint">Use parameter placeholders:</span>
-              {fn.parameters.map((p) => (
-                <span key={p.name} className="cf-var-chip">{`{{${p.name}}}`}</span>
+              {fn.parameters.map((p, idx) => (
+                <span key={`${p.name}-${idx}`} className="cf-var-chip">{`{{${p.name}}}`}</span>
               ))}
             </div>
           )}
           {fn.actions.map((a, i) => {
-            const needsStore = a.kind.startsWith('table_') || a.kind.startsWith('char_table_') || a.kind.startsWith('text_');
-            const neededKind: CustomStoreKind | undefined = a.kind.startsWith('text_') ? 'text' : a.kind.startsWith('char_table_') ? 'character_table' : a.kind.startsWith('table_') ? 'table' : undefined;
+            const neededKind = actionNeededStoreKind(a.kind);
+            const needsStore = neededKind !== undefined;
             const matchingStores = neededKind ? stores.filter((s) => s.kind === neededKind) : stores;
             const pickedStore = stores.find((s) => s.id === a.storeId);
             const needsSheet = a.kind.startsWith('char_table_') || a.kind.startsWith('sheet_') || a.kind === 'roll_dice';
             const hasPriorRoll = a.kind !== 'roll_dice' && fn.actions.slice(0, i).some((prev) => prev.kind === 'roll_dice');
+            const aErr = actionIssue(a, stores);
             return (
               <div key={i} className="cf-row-box">
                 <Field label={`Action ${i + 1}`}>
-                  <select value={a.kind} onChange={(e) => patchAction(i, { kind: e.target.value as CustomActionKind })}>
+                  <select value={a.kind} onChange={(e) => {
+                    const nextKind = e.target.value as CustomActionKind;
+                    const nextStoreKind = actionNeededStoreKind(nextKind);
+                    const curStoreOk = nextStoreKind !== undefined && stores.some((s) => s.id === a.storeId && s.kind === nextStoreKind);
+                    const keepsCells = nextKind === 'table_upsert' || nextKind === 'char_table_upsert' || nextKind === 'table_add' || nextKind === 'char_table_add';
+                    patchAction(i, {
+                      kind: nextKind,
+                      storeId: curStoreOk ? a.storeId : undefined,
+                      ...(keepsCells ? {} : { cells: undefined }),
+                    });
+                  }}>
                     {CUSTOM_ACTION_KINDS.map((k) => <option key={k} value={k}>{ACTION_KIND_LABELS[k]}</option>)}
                   </select>
                 </Field>
@@ -579,6 +666,7 @@ function FunctionEditor({ m, fn, apply, onDelete }: {
                     <input value={a.note ?? ''} placeholder={a.kind === 'sheet_stat_set' ? 'e.g. 20' : 'e.g. {{note}}'} onChange={(e) => patchAction(i, { note: e.target.value })} />
                   </Field>
                 )}
+                {aErr && <p className="warn" role="alert">{aErr}</p>}
                 <button type="button" className="ghost small-btn danger-text" style={{ alignSelf: 'flex-start' }} onClick={() => save({ actions: fn.actions.filter((_, idx) => idx !== i) })}>Remove action</button>
               </div>
             );
@@ -670,7 +758,9 @@ export function CustomFunctionsTab({ m, apply }: { m: Mechanics; apply: Apply })
       <div className="cf-card">
         <h4>Create custom function</h4>
         <div className="cf-grid-2">
-          <Field label="Function name" hint="Letters, numbers, _ or -."><input className="mono" maxLength={64} value={name} placeholder="e.g. cast_ritual, log_secret" onChange={(e) => setName(e.target.value)} /></Field>
+          <Field label="Function name" hint="Must start with a letter; letters, numbers, _ or - (max 64 chars).">
+            <input className="mono" maxLength={64} value={name} placeholder="e.g. cast_ritual, log_secret" onChange={(e) => { setName(e.target.value); setError(null); }} />
+          </Field>
           <Field label="Description for the narrator"><input maxLength={600} value={desc} placeholder="When should the narrator call this?" onChange={(e) => setDesc(e.target.value)} /></Field>
         </div>
         {error && <p className="warn" role="alert">{error}</p>}

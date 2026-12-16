@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Story } from '../core/types.ts';
 import { attachPolicy, detachPolicy, POLICY_MAX_CHARS, POLICY_TITLE, policyIssue, policyPreset, policyReady, policyVersion, resolvePolicy, storytellerTail } from '../core/appPolicy.ts';
 import { DEFAULT_PROMPTS } from '../core/defaults.ts';
@@ -66,17 +66,34 @@ export function StoryPolicySection({ story, update, unencrypted, busy }: { story
   const [password, setPassword] = useState('');
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      setPassword('');
+    };
+  }, []);
+  useEffect(() => {
+    setPassword('');
+    setError(null);
+  }, [story.id]);
   const held = story.app_global_policy;
   const stale = !!held && st.updatedAt !== null && st.updatedAt > held.updatedAt;
   const old = held ? storytellerTail(story.prompts.narrator) : null;
   const attach = async () => {
+    if (working || busy) return;
     setWorking(true); setError(null);
     try {
       const policy = await resolvePolicy(password);
+      if (!mountedRef.current) return;
       update((s) => (s.id === story.id ? attachPolicy(s, policy) : s));
       setPassword('');
-    } catch (e) { setError(e instanceof Error ? e.message : 'The app global policy could not be read.'); }
-    setWorking(false);
+    } catch (e) {
+      if (mountedRef.current) setError(e instanceof Error ? e.message : 'The app global policy could not be read.');
+    } finally {
+      if (mountedRef.current) setWorking(false);
+    }
   };
   const blocked = busy || working;
   return <details className="settings-section" data-testid="story-policy">

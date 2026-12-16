@@ -39,7 +39,7 @@ import {
 import { validateEndpoint } from '../core/endpoint.ts';
 import { fromBase64, sniffImage } from '../core/media.ts';
 import { fmtUsd } from '../core/spend.ts';
-import { Drawer, Field } from './common.tsx';
+import { Drawer, Field, handleTablistKeyDown } from './common.tsx';
 import { Markdown } from './Markdown.tsx';
 import { ModelBadge } from './ModelBadge.tsx';
 import { ModelPicker } from './ModelPicker.tsx';
@@ -147,6 +147,9 @@ export function StoryArchitectPanel({
   const [lastCachePct, setLastCachePct] = useState<number | null>(null);
   const [totalBatchedOps, setTotalBatchedOps] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
+  const browserAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
   const mcpImageCacheRef = useRef<Map<string, { type: string; base64: string }>>(new Map());
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -185,6 +188,9 @@ export function StoryArchitectPanel({
   const promptQueueRef = useRef<Promise<unknown>>(Promise.resolve());
 
   const cancelPendingPrompts = () => {
+    setUnlockPw('');
+    setScaffoldEnvText('');
+    setScaffoldEnvErr(null);
     if (unlockReqRef.current) {
       const r = unlockReqRef.current;
       unlockReqRef.current = null;
@@ -217,12 +223,31 @@ export function StoryArchitectPanel({
   });
 
   useEffect(() => {
-    void listMcpServers().then((r) => { if (r.ok) setMcpServers(r.servers); });
+    mountedRef.current = true;
+    void listMcpServers().then((r) => {
+      if (!mountedRef.current) return;
+      if (r.ok) setMcpServers(r.servers);
+      else setMcpError(r.message);
+    }, () => {});
     return () => {
+      mountedRef.current = false;
       abortRef.current?.abort();
+      browserAbortRef.current?.abort();
       cancelPendingPrompts();
     };
   }, []);
+
+  useEffect(() => {
+    if (!unlockReq && !scaffoldReq) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancelPendingPrompts();
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [unlockReq, scaffoldReq]);
 
   useEffect(() => {
     const end = chatEndRef.current;
@@ -237,7 +262,7 @@ export function StoryArchitectPanel({
 
   const askLocalPassword = (id: string, title: string, error?: string): Promise<string | null> =>
     enqueuePrompt(() => new Promise((resolve) => {
-      if (abortRef.current?.signal.aborted) return resolve(null);
+      if (!mountedRef.current || abortRef.current?.signal.aborted) return resolve(null);
       let settled = false;
       const done = (v: string | null) => {
         if (settled) return;
@@ -245,7 +270,10 @@ export function StoryArchitectPanel({
         abortRef.current?.signal.removeEventListener('abort', onAbort);
         resolve(v);
       };
-      const onAbort = () => { setUnlockReq(null); done(null); };
+      const onAbort = () => {
+        if (mountedRef.current) { setUnlockReq(null); setUnlockPw(''); }
+        done(null);
+      };
       abortRef.current?.signal.addEventListener('abort', onAbort, { once: true });
       setUnlockPw('');
       setUnlockReq({ id, title, error, resolve: done });
@@ -276,7 +304,7 @@ export function StoryArchitectPanel({
 
   const sendMessage = async (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
-    if (!text || busy) return;
+    if (!text || busyRef.current) return;
     const ep = validateEndpoint(settings.baseUrl);
     if (!ep.ok) {
       setChat((c) => [...c, { id: `e-${Date.now()}`, role: 'assistant', text: '', error: ep.reason, at: Date.now() }]);
@@ -290,6 +318,7 @@ export function StoryArchitectPanel({
     if (!overrideText) setInput('');
     const snapshotBefore = structuredClone(draftRef.current);
     setChat((c) => [...c, { id: `u-${Date.now()}`, role: 'user', text, at: Date.now() }]);
+    busyRef.current = true;
     setBusy(true);
     setLiveText('');
     setLiveReasoning('');
@@ -299,132 +328,154 @@ export function StoryArchitectPanel({
     const ac = new AbortController();
     abortRef.current = ac;
 
-    const res = await runArchitectTurn(text, history, {
-      settings,
-      endpoint: ep.url,
-      modelChoice: modelChoice ?? undefined,
-      reasoningOverride: reasoningOverride.trim() || undefined,
-      permissions: perms,
-      mcpImageCache: mcpImageCacheRef.current,
-      getDraft: () => draftRef.current,
-      setDraft: (next) => {
-        draftRef.current = next;
-        onDraftChange(next);
-      },
-      getMediaSummary: mediaSummary,
-      addMedia: onAddMedia,
-      importLibraryCharacters: onImportLibraryCharacters,
-      listLibraryCharacters: () => libraryCharacters,
-      listExistingStories: () => existingStories,
-      readExistingStory: readStoryWithLocalPrompt,
-      updateAppSettings: onPatchSettings
-        ? onPatchSettings
-        : async () => ({ ok: false, reason: 'App settings changes are not wired in this view.' }),
-      getMcpServers: () => mcpRef.current,
-      generate: (body, sig, onDelta) => requestGenerate(ep.url, apiKey, body, sig, onDelta),
-      webSearch: (queries, maxResults, sig) => webSearchBatch(queries, maxResults, sig),
-      webBrowse: (urls, opts) => webBrowseBatch(urls, opts),
-      webFetchImages: (urls, sig) => webFetchImagesBatch(urls, sig),
-      generateImage: async (prompt, aspectRatio, sig) => {
-        if (sig.aborted) return { ok: false, message: 'Cancelled.' };
-        const im = imageModel.trim();
-        if (!im) return { ok: false, message: 'Set an image model ID in the Media tab first.' };
-        const size = aspectRatio === '1:1' ? '1024x1024' : '1024x1536';
-        const g = await requestGenerateImage(ep.url, apiKey, im, prompt, size);
-        if (!g.ok) return { ok: false, message: g.message };
-        const bytes = fromBase64(g.data);
-        if (!bytes) return { ok: false, message: 'Could not decode image.' };
-        const sn = sniffImage(bytes);
-        if (!sn.ok) return { ok: false, message: sn.reason };
-        return { ok: true, bytes, type: sn.type };
-      },
-      callMcpBatch: (calls, sig) => callMcpBatch(calls, sig),
-      readMcpResource: (serverId, uri, sig) => readMcpResource(serverId, uri, sig),
-      scaffoldMcpServer: async (spec) => {
-        const approval = await enqueuePrompt(() => new Promise<{ env?: Record<string, string> } | null>((resolve) => {
-          if (abortRef.current?.signal.aborted) return resolve(null);
-          let settled = false;
-          const done = (v: { env?: Record<string, string> } | null) => {
-            if (settled) return;
-            settled = true;
-            abortRef.current?.signal.removeEventListener('abort', onAbort);
-            resolve(v);
-          };
-          const onAbort = () => { setScaffoldReq(null); done(null); };
-          abortRef.current?.signal.addEventListener('abort', onAbort, { once: true });
-          setScaffoldEnvText('');
-          setScaffoldEnvErr(null);
-          setScaffoldReq({ spec, resolve: done });
-        }));
-        if (!approval) return { ok: false, message: 'User declined scaffolding this local MCP server.' };
-        const built = await scaffoldMcpServer({ ...spec, ...(approval.env ? { env: approval.env } : {}) });
-        if (!built.ok) return built;
-        setMcpServers(built.servers);
-        mcpRef.current = built.servers;
-        return { ok: true, server: built.server };
-      },
-      onBrowserPages: (pages) => {
-        const firstOk = pages.find((p) => p.ok);
-        if (firstOk) {
-          setActivePage(firstOk);
-          setBrowserQuery(firstOk.url);
-        }
-      },
-      onTrace: (trace) => setLiveTraces((cur) => [...cur, trace]),
-      onRoundStart: () => {
-        // A new round starts a new paragraph of thinking; earlier rounds stay in the log.
-        if (reasoningLogRef.current && !reasoningLogRef.current.endsWith('\n\n')) reasoningLogRef.current += '\n\n';
-        setLiveText('');
-        setLiveTool('');
-      },
-      onStreamDelta: (d) => {
-        if (d.reasoning) {
-          reasoningLogRef.current += d.reasoning;
-          setLiveReasoning(reasoningLogRef.current);
-        }
-        if (d.content) setLiveText((cur) => cur + d.content);
-        if (d.tool) setLiveTool(d.tool.name);
-      },
-    }, ac.signal);
+    try {
+      const res = await runArchitectTurn(text, history, {
+        settings,
+        endpoint: ep.url,
+        modelChoice: modelChoice ?? undefined,
+        reasoningOverride: reasoningOverride.trim() || undefined,
+        permissions: perms,
+        mcpImageCache: mcpImageCacheRef.current,
+        getDraft: () => draftRef.current,
+        setDraft: (next) => {
+          draftRef.current = next;
+          if (mountedRef.current) onDraftChange(next);
+        },
+        getMediaSummary: mediaSummary,
+        addMedia: onAddMedia,
+        importLibraryCharacters: onImportLibraryCharacters,
+        listLibraryCharacters: () => libraryCharacters,
+        listExistingStories: () => existingStories,
+        readExistingStory: readStoryWithLocalPrompt,
+        updateAppSettings: onPatchSettings
+          ? onPatchSettings
+          : async () => ({ ok: false, reason: 'App settings changes are not wired in this view.' }),
+        getMcpServers: () => mcpRef.current,
+        generate: (body, sig, onDelta) => requestGenerate(ep.url, apiKey, body, sig, onDelta),
+        webSearch: (queries, maxResults, sig) => webSearchBatch(queries, maxResults, sig),
+        webBrowse: (urls, opts) => webBrowseBatch(urls, opts),
+        webFetchImages: (urls, sig) => webFetchImagesBatch(urls, sig),
+        generateImage: async (prompt, aspectRatio, sig) => {
+          if (sig.aborted) return { ok: false, message: 'Cancelled.' };
+          const im = imageModel.trim();
+          if (!im) return { ok: false, message: 'Set an image model ID in the Media tab first.' };
+          const size = aspectRatio === '1:1' ? '1024x1024' : '1024x1536';
+          const g = await requestGenerateImage(ep.url, apiKey, im, prompt, size);
+          if (!g.ok) return { ok: false, message: g.message };
+          const bytes = fromBase64(g.data);
+          if (!bytes) return { ok: false, message: 'Could not decode image.' };
+          const sn = sniffImage(bytes);
+          if (!sn.ok) return { ok: false, message: sn.reason };
+          return { ok: true, bytes, type: sn.type };
+        },
+        callMcpBatch: (calls, sig) => callMcpBatch(calls, sig),
+        readMcpResource: (serverId, uri, sig) => readMcpResource(serverId, uri, sig),
+        scaffoldMcpServer: async (spec) => {
+          const approval = await enqueuePrompt(() => new Promise<{ env?: Record<string, string> } | null>((resolve) => {
+            if (!mountedRef.current || abortRef.current?.signal.aborted) return resolve(null);
+            let settled = false;
+            const done = (v: { env?: Record<string, string> } | null) => {
+              if (settled) return;
+              settled = true;
+              abortRef.current?.signal.removeEventListener('abort', onAbort);
+              resolve(v);
+            };
+            const onAbort = () => {
+              if (mountedRef.current) { setScaffoldReq(null); setScaffoldEnvText(''); setScaffoldEnvErr(null); }
+              done(null);
+            };
+            abortRef.current?.signal.addEventListener('abort', onAbort, { once: true });
+            setScaffoldEnvText('');
+            setScaffoldEnvErr(null);
+            setScaffoldReq({ spec, resolve: done });
+          }));
+          if (!approval) return { ok: false, message: 'User declined scaffolding this local MCP server.' };
+          const built = await scaffoldMcpServer({ ...spec, ...(approval.env ? { env: approval.env } : {}) });
+          if (!built.ok) return built;
+          if (mountedRef.current) setMcpServers(built.servers);
+          mcpRef.current = built.servers;
+          return { ok: true, server: built.server };
+        },
+        onBrowserPages: (pages) => {
+          if (!mountedRef.current) return;
+          const firstOk = pages.find((p) => p.ok);
+          if (firstOk) {
+            setActivePage(firstOk);
+            setBrowserQuery(firstOk.url);
+          }
+        },
+        onTrace: (trace) => { if (mountedRef.current) setLiveTraces((cur) => [...cur, trace]); },
+        onRoundStart: () => {
+          if (!mountedRef.current) return;
+          // A new round starts a new paragraph of thinking; earlier rounds stay in the log.
+          if (reasoningLogRef.current && !reasoningLogRef.current.endsWith('\n\n')) reasoningLogRef.current += '\n\n';
+          setLiveText('');
+          setLiveTool('');
+        },
+        onStreamDelta: (d) => {
+          if (!mountedRef.current) return;
+          if (d.reasoning) {
+            reasoningLogRef.current += d.reasoning;
+            setLiveReasoning(reasoningLogRef.current);
+          }
+          if (d.content) setLiveText((cur) => cur + d.content);
+          if (d.tool) setLiveTool(d.tool.name);
+        },
+      }, ac.signal);
 
-    setBusy(false);
-    setLiveText('');
-    setLiveReasoning('');
-    setLiveTool('');
-    setLiveTraces([]);
-    const thoughts = reasoningLogRef.current.trim();
+      if (!mountedRef.current) return;
+      const thoughts = reasoningLogRef.current.trim();
 
-    if (JSON.stringify(snapshotBefore) !== JSON.stringify(draftRef.current)) {
-      setUndoStack((s) => [...s.slice(-9), snapshotBefore]);
-    }
-    setTotalCost((c) => c + res.stats.costUsd);
-    if (res.stats.cacheHitPct !== null) setLastCachePct(res.stats.cacheHitPct);
-    setTotalBatchedOps((n) => n + res.stats.batchedOps);
+      if (JSON.stringify(snapshotBefore) !== JSON.stringify(draftRef.current)) {
+        setUndoStack((s) => [...s.slice(-9), snapshotBefore]);
+      }
+      setTotalCost((c) => c + res.stats.costUsd);
+      if (res.stats.cacheHitPct !== null) setLastCachePct(res.stats.cacheHitPct);
+      setTotalBatchedOps((n) => n + res.stats.batchedOps);
 
-    if (res.ok) {
-      setHistory(res.history);
-      setChat((c) => [...c, {
-        id: `a-${Date.now()}`,
-        role: 'assistant',
-        text: res.reply,
-        reasoning: thoughts || res.reasoning,
-        traces: res.traces,
-        stats: res.stats,
-        at: Date.now(),
-      }]);
-    } else {
-      // Preserve completed tool receipts in conversation history so follow-up retries do not duplicate already-applied edits.
-      if (res.traces.length > 0) setHistory(res.history);
+      if (res.ok) {
+        setHistory(res.history);
+        setChat((c) => [...c, {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          text: res.reply,
+          reasoning: thoughts || res.reasoning,
+          traces: res.traces,
+          stats: res.stats,
+          at: Date.now(),
+        }]);
+      } else {
+        // Preserve completed tool receipts in conversation history so follow-up retries do not duplicate already-applied edits.
+        if (res.traces.length > 0) setHistory(res.history);
+        setChat((c) => [...c, {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          text: '',
+          ...(thoughts ? { reasoning: thoughts } : {}),
+          traces: res.traces,
+          stats: res.stats,
+          error: res.aborted ? 'Stopped.' : res.message,
+          at: Date.now(),
+        }]);
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
       setChat((c) => [...c, {
         id: `a-${Date.now()}`,
         role: 'assistant',
         text: '',
-        ...(thoughts ? { reasoning: thoughts } : {}),
-        traces: res.traces,
-        stats: res.stats,
-        error: res.aborted ? 'Stopped.' : res.message,
+        error: err instanceof Error ? err.message : 'Story Architect turn failed unexpectedly.',
         at: Date.now(),
       }]);
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) {
+        setBusy(false);
+        setLiveText('');
+        setLiveReasoning('');
+        setLiveTool('');
+        setLiveTraces([]);
+      }
     }
   };
 
@@ -442,43 +493,62 @@ export function StoryArchitectPanel({
   const runBrowserInput = async (raw?: string) => {
     const q = (raw ?? browserQuery).trim();
     if (!q) return;
+    browserAbortRef.current?.abort();
+    const ac = new AbortController();
+    browserAbortRef.current = ac;
     setBrowserBusy(true);
     setBrowserError(null);
     setGrabMsg(null);
     const looksLikeUrl = /^https?:\/\//i.test(q) || (/^[a-z0-9.-]+\.[a-z]{2,}(\/|$)/i.test(q) && !q.includes(' '));
-    if (looksLikeUrl) {
-      const target = /^https?:\/\//i.test(q) ? q : `https://${q}`;
-      const res = await webBrowseBatch([target], { renderJs: perms.renderJs, maxChars: 8000 });
-      setBrowserBusy(false);
-      if (!res.ok) { setBrowserError(res.message); return; }
-      const page = res.pages[0];
-      if (!page?.ok) { setBrowserError(page?.error || 'Could not load URL.'); return; }
-      setActivePage(page);
-      setBrowserQuery(page.url);
-    } else {
-      const res = await webSearchBatch([q], 8);
-      setBrowserBusy(false);
-      if (!res.ok) { setBrowserError(res.message); return; }
-      const first = res.results[0];
-      if (!first?.ok) { setBrowserError(first?.error || 'Search failed.'); return; }
-      setSearchHits(first.results ?? []);
-      setActivePage(null);
+    try {
+      if (looksLikeUrl) {
+        const target = /^https?:\/\//i.test(q) ? q : `https://${q}`;
+        const res = await webBrowseBatch([target], { renderJs: perms.renderJs, maxChars: 8000, signal: ac.signal });
+        if (!mountedRef.current || ac.signal.aborted) return;
+        if (!res.ok) { setBrowserError(res.message); return; }
+        const page = res.pages[0];
+        if (!page?.ok) { setBrowserError(page?.error || 'Could not load URL.'); return; }
+        setActivePage(page);
+        setBrowserQuery(page.url);
+      } else {
+        const res = await webSearchBatch([q], 8, ac.signal);
+        if (!mountedRef.current || ac.signal.aborted) return;
+        if (!res.ok) { setBrowserError(res.message); return; }
+        const first = res.results[0];
+        if (!first?.ok) { setBrowserError(first?.error || 'Search failed.'); return; }
+        setSearchHits(first.results ?? []);
+        setActivePage(null);
+      }
+    } catch (err) {
+      if (mountedRef.current && !ac.signal.aborted) setBrowserError(err instanceof Error ? err.message : 'Browser request failed.');
+    } finally {
+      if (mountedRef.current && browserAbortRef.current === ac) setBrowserBusy(false);
     }
   };
 
   const grabWebImage = async (url: string, slot: 'cover' | 'background' | 'foreground', defaultLabel: string) => {
     setGrabbingUrl(url);
     setGrabMsg(null);
-    const res = await webFetchImagesBatch([url]);
-    setGrabbingUrl(null);
-    if (!res.ok) { setGrabMsg(res.message); return; }
-    const img = res.images[0];
-    if (!img?.ok || !img.base64 || !img.type) { setGrabMsg(img?.error || 'Invalid image.'); return; }
-    const bytes = fromBase64(img.base64);
-    if (!bytes) { setGrabMsg('Could not decode downloaded image.'); return; }
-    const label = (defaultLabel || activePage?.title || 'Web Art').slice(0, 60);
-    await onAddMedia([{ slot, label, bytes, type: img.type }]);
-    setGrabMsg(`Added "${label}" as ${slot}.`);
+    setBrowserError(null);
+    const ac = new AbortController();
+    browserAbortRef.current?.abort();
+    browserAbortRef.current = ac;
+    try {
+      const res = await webFetchImagesBatch([url], ac.signal);
+      if (!mountedRef.current || ac.signal.aborted) return;
+      if (!res.ok) { setBrowserError(res.message); return; }
+      const img = res.images[0];
+      if (!img?.ok || !img.base64 || !img.type) { setBrowserError(img?.error || 'Invalid image.'); return; }
+      const bytes = fromBase64(img.base64);
+      if (!bytes) { setBrowserError('Could not decode downloaded image.'); return; }
+      const label = (defaultLabel || activePage?.title || 'Web Art').slice(0, 60);
+      await onAddMedia([{ slot, label, bytes, type: img.type }]);
+      if (mountedRef.current) setGrabMsg(`Added "${label}" as ${slot}.`);
+    } catch (err) {
+      if (mountedRef.current && !ac.signal.aborted) setBrowserError(err instanceof Error ? err.message : 'Could not import image.');
+    } finally {
+      if (mountedRef.current) setGrabbingUrl(null);
+    }
   };
 
   // ---- MCP Hub actions ----
@@ -487,8 +557,17 @@ export function StoryArchitectPanel({
     setMcpError(null);
     try {
       const args = mcpForm.transport === 'stdio' ? JSON.parse(mcpForm.args || '[]') : undefined;
+      if (args !== undefined && (!Array.isArray(args) || !args.every((x) => typeof x === 'string'))) {
+        throw new Error('Arguments must be a JSON array of strings, e.g. ["-y", "@org/pkg"].');
+      }
       const env = mcpForm.transport === 'stdio' && mcpForm.env.trim() ? JSON.parse(mcpForm.env) : undefined;
+      if (env !== undefined && (!env || typeof env !== 'object' || Array.isArray(env))) {
+        throw new Error('Environment variables must be a JSON object.');
+      }
       const headers = mcpForm.transport === 'http' && mcpForm.headers.trim() ? JSON.parse(mcpForm.headers) : undefined;
+      if (headers !== undefined && (!headers || typeof headers !== 'object' || Array.isArray(headers))) {
+        throw new Error('Headers must be a JSON object.');
+      }
       setMcpBusy('save');
       const res = await saveMcpServer({
         ...(mcpForm.id ? { id: mcpForm.id } : {}),
@@ -498,12 +577,14 @@ export function StoryArchitectPanel({
           ? { command: mcpForm.command.trim(), args, cwd: mcpForm.cwd.trim() || undefined, ...(env ? { env } : {}) }
           : { url: mcpForm.url.trim(), ...(mcpForm.bearerToken.trim() ? { bearerToken: mcpForm.bearerToken.trim() } : {}), ...(headers ? { headers } : {}) }),
       });
+      if (!mountedRef.current) return;
       setMcpBusy(null);
       if (!res.ok) { setMcpError(res.message); return; }
       setMcpServers(res.servers);
       setMcpForm(EMPTY_MCP_FORM);
       setMcpFormOpen(false);
     } catch (err) {
+      if (!mountedRef.current) return;
       setMcpBusy(null);
       setMcpError(err instanceof Error ? err.message : 'Check JSON fields (args/env/headers).');
     }
@@ -512,17 +593,36 @@ export function StoryArchitectPanel({
   const toggleMcpConnection = async (srv: ClientMcpServer) => {
     setMcpBusy(srv.id);
     setMcpError(null);
-    const res = srv.status === 'connected' ? await disconnectMcpServer(srv.id) : await connectMcpServer(srv.id);
-    setMcpBusy(null);
-    if (!res.ok) { setMcpError(res.message); const refresh = await listMcpServers(); if (refresh.ok) setMcpServers(refresh.servers); return; }
-    setMcpServers(res.servers);
+    try {
+      const res = srv.status === 'connected' ? await disconnectMcpServer(srv.id) : await connectMcpServer(srv.id);
+      if (!mountedRef.current) return;
+      if (!res.ok) {
+        setMcpError(res.message);
+        const refresh = await listMcpServers();
+        if (mountedRef.current && refresh.ok) setMcpServers(refresh.servers);
+        return;
+      }
+      setMcpServers(res.servers);
+    } catch (err) {
+      if (mountedRef.current) setMcpError(err instanceof Error ? err.message : 'Could not update MCP connection.');
+    } finally {
+      if (mountedRef.current) setMcpBusy(null);
+    }
   };
 
   const removeMcp = async (id: string) => {
     setMcpBusy(id);
-    const res = await deleteMcpServer(id);
-    setMcpBusy(null);
-    if (res.ok) setMcpServers(res.servers);
+    setMcpError(null);
+    try {
+      const res = await deleteMcpServer(id);
+      if (!mountedRef.current) return;
+      if (res.ok) setMcpServers(res.servers);
+      else setMcpError(res.message);
+    } catch (err) {
+      if (mountedRef.current) setMcpError(err instanceof Error ? err.message : 'Could not remove MCP server.');
+    } finally {
+      if (mountedRef.current) setMcpBusy(null);
+    }
   };
 
   const connectedMcpCount = mcpServers.filter((s) => s.status === 'connected').length;
@@ -688,7 +788,7 @@ export function StoryArchitectPanel({
               <span className="hint">{hasKey ? 'Press Enter to send' : 'Add API key in Settings → Connection'}</span>
               <div className="row tight">
                 {busy ? (
-                  <button type="button" className="ghost small-btn danger-text" onClick={() => abortRef.current?.abort()}>Stop</button>
+                  <button type="button" className="ghost small-btn danger-text" onClick={() => { abortRef.current?.abort(); cancelPendingPrompts(); }}>Stop</button>
                 ) : (
                   <button type="submit" className="primary small-btn" disabled={!input.trim()}>Send</button>
                 )}
@@ -722,14 +822,14 @@ export function StoryArchitectPanel({
         {/* RIGHT: Live Draft + Internal Browser + MCP Hub */}
         <section className="arch-side-col" aria-label="Architect workspace panel">
           <div className="arch-col-head">
-            <div className="arch-subtabs" role="tablist">
-              <button type="button" role="tab" aria-selected={sideTab === 'draft'} className={sideTab === 'draft' ? 'on' : ''} onClick={() => setSideTab('draft')}>
+            <div className="arch-subtabs" role="tablist" aria-label="Architect side views">
+              <button type="button" role="tab" aria-selected={sideTab === 'draft'} tabIndex={sideTab === 'draft' ? 0 : -1} className={sideTab === 'draft' ? 'on' : ''} onClick={() => setSideTab('draft')} onKeyDown={(e) => handleTablistKeyDown(e, ['draft', 'browser', 'mcp'] as const, sideTab, setSideTab)}>
                 Live Draft
               </button>
-              <button type="button" role="tab" aria-selected={sideTab === 'browser'} className={sideTab === 'browser' ? 'on' : ''} onClick={() => setSideTab('browser')}>
+              <button type="button" role="tab" aria-selected={sideTab === 'browser'} tabIndex={sideTab === 'browser' ? 0 : -1} className={sideTab === 'browser' ? 'on' : ''} onClick={() => setSideTab('browser')} onKeyDown={(e) => handleTablistKeyDown(e, ['draft', 'browser', 'mcp'] as const, sideTab, setSideTab)}>
                 Browser{activePage?.images?.length ? ` (${activePage.images.length} img)` : ''}
               </button>
-              <button type="button" role="tab" aria-selected={sideTab === 'mcp'} className={sideTab === 'mcp' ? 'on' : ''} onClick={() => setSideTab('mcp')}>
+              <button type="button" role="tab" aria-selected={sideTab === 'mcp'} tabIndex={sideTab === 'mcp' ? 0 : -1} className={sideTab === 'mcp' ? 'on' : ''} onClick={() => setSideTab('mcp')} onKeyDown={(e) => handleTablistKeyDown(e, ['draft', 'browser', 'mcp'] as const, sideTab, setSideTab)}>
                 MCP Hub ({connectedMcpCount}/{mcpServers.length})
               </button>
             </div>
@@ -934,18 +1034,22 @@ export function StoryArchitectPanel({
                     setMcpError(null);
                     try {
                       const schema = builder.inputSchema.trim() ? JSON.parse(builder.inputSchema) : { type: 'object', properties: {} };
+                      if (!schema || typeof schema !== 'object' || Array.isArray(schema)) throw new Error('Input JSON Schema must be a JSON object.');
                       const env = builder.env.trim() ? JSON.parse(builder.env) : undefined;
+                      if (env !== undefined && (!env || typeof env !== 'object' || Array.isArray(env))) throw new Error('Environment variables must be a JSON object.');
                       setMcpBusy('scaffold');
                       const res = await scaffoldMcpServer({
                         name: builder.name.trim(),
                         tools: [{ name: builder.toolName.trim(), description: builder.toolDesc.trim(), inputSchema: schema, handlerCode: builder.handlerCode }],
                         ...(env ? { env } : {}),
                       });
+                      if (!mountedRef.current) return;
                       setMcpBusy(null);
                       if (!res.ok) { setMcpError(res.message); return; }
                       setMcpServers(res.servers);
                       setBuilderOpen(false);
                     } catch (err) {
+                      if (!mountedRef.current) return;
                       setMcpBusy(null);
                       setMcpError(err instanceof Error ? err.message : 'Check JSON fields.');
                     }
@@ -1036,11 +1140,17 @@ export function StoryArchitectPanel({
                       <button type="button" className="ghost small-btn" disabled={mcpBusy === srv.id} onClick={async () => {
                         setMcpBusy(srv.id);
                         setMcpError(null);
-                        const nextEnabled = !srv.enabled;
-                        const res = await saveMcpServer({ id: srv.id, name: srv.name, transport: srv.transport, enabled: nextEnabled, ...(srv.transport === 'stdio' ? { command: srv.command, args: srv.args, cwd: srv.cwd } : { url: srv.url }) });
-                        setMcpBusy(null);
-                        if (!res.ok) setMcpError(res.message);
-                        else setMcpServers(res.servers);
+                        try {
+                          const nextEnabled = !srv.enabled;
+                          const res = await saveMcpServer({ id: srv.id, name: srv.name, transport: srv.transport, enabled: nextEnabled, ...(srv.transport === 'stdio' ? { command: srv.command, args: srv.args, cwd: srv.cwd } : { url: srv.url }) });
+                          if (!mountedRef.current) return;
+                          if (!res.ok) setMcpError(res.message);
+                          else setMcpServers(res.servers);
+                        } catch (err) {
+                          if (mountedRef.current) setMcpError(err instanceof Error ? err.message : 'Could not update MCP server.');
+                        } finally {
+                          if (mountedRef.current) setMcpBusy(null);
+                        }
                       }}>
                         {srv.enabled ? 'Disable' : 'Enable'}
                       </button>
@@ -1103,6 +1213,8 @@ export function StoryArchitectPanel({
             }
             const r = scaffoldReq;
             setScaffoldReq(null);
+            setScaffoldEnvText('');
+            setScaffoldEnvErr(null);
             r.resolve({ ...(env ? { env } : {}) });
           }}>
             <h3 style={{ margin: 0 }}>Approve new local MCP server: “{scaffoldReq.spec.name}”?</h3>
@@ -1121,7 +1233,7 @@ export function StoryArchitectPanel({
             </Field>
             {scaffoldEnvErr && <p className="arch-msg-err" role="alert">{scaffoldEnvErr}</p>}
             <div className="row between">
-              <button type="button" className="ghost" onClick={() => { const r = scaffoldReq; setScaffoldReq(null); r.resolve(null); }}>Deny</button>
+              <button type="button" className="ghost" onClick={() => { const r = scaffoldReq; setScaffoldReq(null); setScaffoldEnvText(''); setScaffoldEnvErr(null); r.resolve(null); }}>Deny</button>
               <button type="submit" className="primary">Approve, Build &amp; Connect MCP</button>
             </div>
           </form>
@@ -1133,9 +1245,10 @@ export function StoryArchitectPanel({
           <form className="arch-unlock-card" onSubmit={(e) => {
             e.preventDefault();
             const r = unlockReq;
+            const pw = unlockPw;
             setUnlockReq(null);
-            r.resolve(unlockPw);
             setUnlockPw('');
+            r.resolve(pw);
           }}>
             <h3 style={{ margin: 0 }}>Unlock “{unlockReq.title}” for Story Architect?</h3>
             <p className="hint" style={{ margin: 0 }}>

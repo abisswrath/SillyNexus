@@ -57,10 +57,19 @@ export function ConnectWizard({ settings, setSettings, setApiKey, onSavedKey, on
   const [canConfigServerPass, setCanConfigServerPass] = useState(false);
   const [status, setStatus] = useState<{ busy: boolean; text: string; warn?: boolean }>({ busy: false, text: '' });
   const abort = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const ep = validateEndpoint(baseUrl);
   useEffect(() => {
-    void fetchHealth().then((h) => { if (h.reachable && h.remote) setCanConfigServerPass(true); });
-    return () => abort.current?.abort();
+    mountedRef.current = true;
+    void fetchHealth().then((h) => {
+      if (mountedRef.current && h.reachable && h.remote) setCanConfigServerPass(true);
+    }, () => {});
+    return () => {
+      mountedRef.current = false;
+      abort.current?.abort();
+      setKey('');
+      setServerPass('');
+    };
   }, []);
 
   const resetEndpoint = (url: string) => {
@@ -76,57 +85,80 @@ export function ConnectWizard({ settings, setSettings, setApiKey, onSavedKey, on
   };
 
   const load = async () => {
-    if (!ep.ok) return;
+    if (!ep.ok || status.busy) return;
     abort.current?.abort();
     const ac = new AbortController();
     abort.current = ac;
     setStatus({ busy: true, text: 'Asking the provider for its models…' });
-    const r = await requestModels(ep.url, key.trim(), ac.signal);
-    if (ac.signal.aborted) return;
-    if (!r.ok) return setStatus({ busy: false, text: `${r.message} You can still type a model ID below.`, warn: true });
-    const ids = r.catalog.models.map((m) => m.id).sort((a, b) => a.localeCompare(b));
-    setCatalog(r.catalog);
-    setBrowsing(ids.length > 0);
-    setStatus({ busy: false, text: ids.length ? `Connected: ${ids.length} models available.` : 'Connected, but the provider listed no models. Type a model ID below.' });
+    try {
+      const r = await requestModels(ep.url, key.trim(), ac.signal);
+      if (!mountedRef.current || ac.signal.aborted) return;
+      if (!r.ok) return setStatus({ busy: false, text: `${r.message} You can still type a model ID below.`, warn: true });
+      const ids = r.catalog.models.map((m) => m.id).sort((a, b) => a.localeCompare(b));
+      setCatalog(r.catalog);
+      setBrowsing(ids.length > 0);
+      setStatus({ busy: false, text: ids.length ? `Connected: ${ids.length} models available.` : 'Connected, but the provider listed no models. Type a model ID below.' });
+    } catch {
+      if (!mountedRef.current || ac.signal.aborted) return;
+      setStatus({ busy: false, text: 'Could not reach the provider. You can still type a model ID below.', warn: true });
+    }
   };
 
+  const serverPassTrimmed = serverPass.trim();
+  const serverPassInvalid = serverPassEnabled && (
+    /[\r\n]/.test(serverPass)
+    || serverPassTrimmed.length < 12
+    || serverPassTrimmed.length > 1024
+  );
+
   const finish = async () => {
-    if (!ep.ok || !choice || !model.trim()) return;
-    if (serverPassEnabled && serverPass.trim().length < 12) {
-      return setStatus({ busy: false, text: 'Server access passphrase must be at least 12 characters.', warn: true });
+    if (!ep.ok || !choice || !model.trim() || status.busy) return;
+    if (serverPassEnabled) {
+      if (/[\r\n]/.test(serverPass)) return setStatus({ busy: false, text: 'Server access passphrase must be a single line.', warn: true });
+      if (serverPassTrimmed.length < 12) return setStatus({ busy: false, text: 'Server access passphrase must be at least 12 characters.', warn: true });
+      if (serverPassTrimmed.length > 1024) return setStatus({ busy: false, text: 'Server access passphrase can be at most 1024 characters.', warn: true });
     }
     const preset: Settings['preset'] = isOpenRouter(ep.url) ? 'openrouter' : localKeyApplies(ep.url) ? 'nanogpt' : 'custom';
-    if (key.trim() && remember) {
-      setStatus({ busy: true, text: 'Saving the key on this computer…' });
-      const r = await saveServerKey(key.trim(), keyTarget(ep.url), ep.url);
-      if (!r.ok) return setStatus({ busy: false, text: r.message, warn: true });
-      onSavedKey();
-      setApiKey('');
-    } else setApiKey(key.trim());
-    let restartNote = false;
-    if (canConfigServerPass && serverPassEnabled && serverPass.trim()) {
-      setStatus({ busy: true, text: 'Saving server access passphrase…' });
-      const sr = await applyRemote({ passphrase: serverPass.trim(), noAuth: false });
-      if (!sr.ok) return setStatus({ busy: false, text: sr.message, warn: true });
-      if (!sr.restarting) restartNote = true;
+    try {
+      if (key.trim() && remember) {
+        setStatus({ busy: true, text: 'Saving the key on this computer…' });
+        const r = await saveServerKey(key.trim(), keyTarget(ep.url), ep.url);
+        if (!mountedRef.current) return;
+        if (!r.ok) return setStatus({ busy: false, text: r.message, warn: true });
+        onSavedKey();
+        setApiKey('');
+      } else setApiKey(key.trim());
+      let restartNote = false;
+      if (canConfigServerPass && serverPassEnabled && serverPassTrimmed) {
+        setStatus({ busy: true, text: 'Saving server access passphrase…' });
+        const sr = await applyRemote({ passphrase: serverPassTrimmed, noAuth: false });
+        if (!mountedRef.current) return;
+        if (!sr.ok) return setStatus({ busy: false, text: sr.message, warn: true });
+        if (!sr.restarting) restartNote = true;
+      }
+      const nano = preset === 'nanogpt' && model.trim() === DEFAULT_SETTINGS.model;
+      setSettings({
+        ...settings,
+        preset,
+        baseUrl: ep.url,
+        model: model.trim(),
+        // Provider routing and reasoning defaults are NanoGPT-model specific; anything else starts on Auto.
+        provider: route === null ? undefined : route ?? (nano ? DEFAULT_SETTINGS.provider : undefined),
+        reasoning: nano ? DEFAULT_SETTINGS.reasoning : undefined,
+        includeUsage: preset !== 'custom',
+        encryptByDefault,
+      });
+      setKey('');
+      setServerPass('');
+      if (restartNote) {
+        setStatus({ busy: false, text: 'Connection saved! Restart SillyNexus to activate the new server login passphrase.' });
+        return;
+      }
+      onDone();
+    } catch {
+      if (!mountedRef.current) return;
+      setStatus({ busy: false, text: 'Could not save connection settings. Check your server and try again.', warn: true });
     }
-    const nano = preset === 'nanogpt' && model.trim() === DEFAULT_SETTINGS.model;
-    setSettings({
-      ...settings,
-      preset,
-      baseUrl: ep.url,
-      model: model.trim(),
-      // Provider routing and reasoning defaults are NanoGPT-model specific; anything else starts on Auto.
-      provider: route === null ? undefined : route ?? (nano ? DEFAULT_SETTINGS.provider : undefined),
-      reasoning: nano ? DEFAULT_SETTINGS.reasoning : undefined,
-      includeUsage: preset !== 'custom',
-      encryptByDefault,
-    });
-    if (restartNote) {
-      setStatus({ busy: false, text: 'Connection saved! Restart SillyNexus to activate the new server login passphrase.' });
-      return;
-    }
-    onDone();
   };
 
   return (
@@ -188,19 +220,24 @@ export function ConnectWizard({ settings, setSettings, setApiKey, onSavedKey, on
             {canConfigServerPass && (
               <>
                 <label className="switch">
-                  <input type="checkbox" checked={serverPassEnabled} onChange={(e) => setServerPassEnabled(e.target.checked)} />
+                  <input type="checkbox" checked={serverPassEnabled} onChange={(e) => { setServerPassEnabled(e.target.checked); if (!e.target.checked) setServerPass(''); }} />
                   <span>Require a server login password</span>
                 </label>
                 {serverPassEnabled && (
-                  <Field label="Server access passphrase" hint="At least 12 characters. You can change or remove it anytime in Settings → Sync & Devices.">
-                    <input type="password" autoComplete="new-password" spellCheck={false} value={serverPass} onChange={(e) => setServerPass(e.target.value)} />
+                  <Field label="Server access passphrase" hint="At least 12 characters on a single line. You can change or remove it anytime in Settings → Sync & Devices.">
+                    <input type="password" autoComplete="new-password" spellCheck={false} maxLength={1024} value={serverPass} onChange={(e) => setServerPass(e.target.value)} aria-invalid={serverPass !== '' && serverPassInvalid} />
                   </Field>
+                )}
+                {serverPassEnabled && serverPass !== '' && serverPassInvalid && (
+                  <p className="warn" role="alert">
+                    {/[\r\n]/.test(serverPass) ? 'Server access passphrase must be a single line.' : serverPassTrimmed.length > 1024 ? 'Server access passphrase can be at most 1024 characters.' : 'Server access passphrase must be at least 12 characters.'}
+                  </p>
                 )}
               </>
             )}
           </fieldset>
           <div className="row">
-            <button type="button" disabled={!ep.ok || !model.trim() || status.busy || browsing || (serverPassEnabled && serverPass.trim().length < 12)} onClick={() => void finish()}>Use this connection</button>
+            <button type="button" disabled={!ep.ok || !model.trim() || status.busy || browsing || serverPassInvalid} onClick={() => void finish()}>Use this connection</button>
             <button type="button" className="ghost" onClick={onDone}>Set up later</button>
           </div>
         </div>

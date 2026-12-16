@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { AuthoredOpening, CustomMenuTemplate, PresentationSettings, SheetUpdateRecord, Turn } from '../core/types.ts';
 import type { LiveFunctionActivity } from '../core/runTurn.ts';
@@ -92,7 +92,7 @@ function StatsFooter({ t }: { t: Turn }) {
 
 const noop = () => {};
 
-export function TurnView({
+export const TurnView = memo(function TurnView({
   turn: t, openings, index, latest, busy, retryable, actions, authoredInput = false, presentation = DEFAULT_PRESENTATION,
   revealFrom, onRevealDone = noop, onRevealProgress = noop, revealKey, streaming, round, activity, pending = false,
   editable = true, rewindable = true, reducedMotion = false, customMenus,
@@ -283,7 +283,7 @@ export function TurnView({
           {!pending && <OutcomeChips receipts={swipe ? swipe.receipts : t.receipts} />}
           {!pending && (() => {
             const rec = sheetUpdate ?? (swipe ? swipe.sheetUpdate : t.sheetUpdate);
-            const appliedChanges = (rec?.changes ?? []).filter((c) => ['added', 'changed', 'removed', 'created'].includes(c.result) && !c.undone);
+            const appliedChanges = (rec?.changes ?? []).filter((c) => ['added', 'changed', 'removed', 'created', 'moved'].includes(c.result) && !c.undone);
             const pills = appliedChanges.slice(0, 3).map((c) =>
               c.result === 'created' ? `+ ${c.sheetName}`
                 : c.result === 'added' ? `+ ${(c.after ?? '').slice(0, 32)}`
@@ -438,4 +438,4 @@ export function TurnView({
       {menu('reply')}
     </article>
   );
-}
+});

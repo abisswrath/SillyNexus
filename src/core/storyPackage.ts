@@ -2,7 +2,7 @@
 // Nothing is created here; the result is handed to the vault in one operation, or discarded.
 import { browserCodec, optimizeImage, optimizeUploadsEnabled, type ImageCodec } from './imageOptimize.ts';
 import { artworkAspectWarning, type ArtworkRole } from './artwork.ts';
-import { sniffImage, toBase64 } from './media.ts';
+import { MAX_IMAGE_DECODE_BYTES, sniffImageFormat, toBase64 } from './media.ts';
 import type { MediaExport } from './storage.ts';
 import { collectImagePaths, parseStoryImport, type ImagePath } from './storyImport.ts';
 import { CARD_AVATAR, readCardPng } from './characterCard.ts';
@@ -215,10 +215,15 @@ export async function readStoryPackage(file: Blob, opts: PackageOptions = {}): P
       done += 1;
       try {
         const bytes = await zip.read(entry);
-        const kind = sniffImage(bytes);
+        const kind = sniffImageFormat(bytes);
         if (!kind.ok) {
           errors.push(`${at}: "${path}" is not a PNG, JPEG, WebP or GIF image`);
           flag(path, 'not a PNG, JPEG, WebP or GIF image');
+          continue;
+        }
+        if (bytes.length > MAX_IMAGE_DECODE_BYTES) {
+          errors.push(`${at}: "${path}" is ${(bytes.length / 1048576).toFixed(1)} MB; the limit is ${MAX_MEDIA_ITEM_BYTES / 1048576} MB per image`);
+          flag(path, `exceeds the ${MAX_MEDIA_ITEM_BYTES / 1048576} MB image limit`);
           continue;
         }
         const blob = new Blob([bytes as BlobPart], { type: kind.type });
@@ -235,8 +240,8 @@ export async function readStoryPackage(file: Blob, opts: PackageOptions = {}): P
           ({ width, height } = dims);
         }
         if (img.bytes.length > MAX_MEDIA_ITEM_BYTES) {
-          errors.push(`${at}: "${path}" is ${(img.bytes.length / 1048576).toFixed(1)} MB after optimisation; the limit is ${MAX_MEDIA_ITEM_BYTES / 1048576} MB per image`);
-          flag(path, 'too large after optimisation');
+          errors.push(`${at}: "${path}" is ${(img.bytes.length / 1048576).toFixed(1)} MB${optimize ? ' after optimisation' : ''}; the limit is ${MAX_MEDIA_ITEM_BYTES / 1048576} MB per image`);
+          flag(path, optimize ? 'too large after optimisation' : `exceeds the ${MAX_MEDIA_ITEM_BYTES / 1048576} MB image limit`);
           continue;
         }
         const warning = artworkAspectWarning(ref.kind, width, height);
@@ -295,15 +300,18 @@ export const NOT_A_CARD = 'This picture holds no character card. Nothing was imp
 export async function readCardImage(file: Blob, opts: PackageOptions = {}): Promise<PackageResult> {
   const { codec, optimize = optimizeUploadsEnabled() } = opts;
   if (file.size > MAX_MEDIA_ITEM_BYTES * 4) return { ok: false, reason: NOT_A_CARD, errors: ['The picture is too large to be a character card.'] };
-  const json = readCardPng(new Uint8Array(await file.arrayBuffer()));
+  const rawBytes = new Uint8Array(await file.arrayBuffer());
+  const kind = sniffImageFormat(rawBytes);
+  if (!kind.ok) return { ok: false, reason: NOT_A_CARD, errors: [kind.reason] };
+  const json = readCardPng(rawBytes);
   if (!json) return { ok: false, reason: NOT_A_CARD, errors: [] };
-  const img = await optimizeImage(file, { enabled: optimize, codec });
+  const img = await optimizeImage(new Blob([rawBytes as BlobPart], { type: kind.type }), { enabled: optimize, codec });
   if (img.bytes.length > MAX_MEDIA_ITEM_BYTES) {
-    return { ok: false, reason: PACKAGE_PROBLEMS, errors: [`The card picture is ${(img.bytes.length / 1048576).toFixed(1)} MB after optimisation; the limit is ${MAX_MEDIA_ITEM_BYTES / 1048576} MB.`] };
+    return { ok: false, reason: PACKAGE_PROBLEMS, errors: [`The card picture is ${(img.bytes.length / 1048576).toFixed(1)} MB${optimize ? ' after optimisation' : ''}; the limit is ${MAX_MEDIA_ITEM_BYTES / 1048576} MB.`] };
   }
   const id = randomId();
   const parsed = parseStoryImport(json, new Map([[CARD_AVATAR, id]]), opts.endpoint, opts.playStyle);
   if (!parsed.ok) return { ok: false, reason: parsed.reason, errors: parsed.errors };
-  const stats: PackageStats = { images: 1, optimizedImages: img.optimized ? 1 : 0, originalBytes: file.size, storedBytes: img.bytes.length, limitBytes: MAX_MEDIA_TOTAL_BYTES_V2, limitImages: MAX_MEDIA_COUNT_V2 };
+  const stats: PackageStats = { images: 1, optimizedImages: img.optimized ? 1 : 0, originalBytes: rawBytes.length, storedBytes: img.bytes.length, limitBytes: MAX_MEDIA_TOTAL_BYTES_V2, limitImages: MAX_MEDIA_COUNT_V2 };
   return { ok: true, stories: parsed.stories, media: [{ id, type: img.type, data: toBase64(img.bytes) }], warnings: parsed.warnings, stats, links: [] };
 }

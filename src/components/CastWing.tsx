@@ -36,7 +36,8 @@ export function CastWing({ story, update, onRemove, onSheet }: { story: Story; u
 
   useEffect(() => {
     if (master.unlocked) void characterLibrary.ensureUnlocked(false);
-  }, [master.unlocked]);
+    else if (!master.configured) void characterLibrary.enableLocalMode();
+  }, [master.unlocked, master.configured]);
 
   const patch = (id: string, p: Partial<Character>) => update((s) => {
     const oldChar = s.cast.find((c) => c.id === id);
@@ -139,7 +140,9 @@ export function CastWing({ story, update, onRemove, onSheet }: { story: Story; u
     setLibBusy(true);
     setLibNotice(null);
     try {
-      const ok = await characterLibrary.ensureUnlocked(false);
+      const ok = master.unlocked
+        ? await characterLibrary.ensureUnlocked(false)
+        : (!master.configured ? await characterLibrary.enableLocalMode() : false);
       if (!ok) { setLibNotice('Unlock your Master Vault first to save characters.'); return; }
       const readBlob = async (id?: string): Promise<string | undefined> => {
         if (!id) return undefined;
@@ -184,7 +187,7 @@ export function CastWing({ story, update, onRemove, onSheet }: { story: Story; u
       <h2>Cast</h2>
       <p className="hint">Character profiles are part of the story context. Use Gallery for foreground images, or link reusable characters from your Character Library.</p>
       {libNotice && <p className="note" role="status">{libNotice}</p>}
-      {master.unlocked && libSnap.characters.length > 0 && (
+      {libSnap.unlocked && libSnap.characters.length > 0 && (
         <details className="sheet">
           <summary><span>Link from Character Library ({libSnap.characters.length})</span></summary>
           <div className="stack" style={{ paddingTop: 6 }}>
@@ -220,7 +223,29 @@ export function CastWing({ story, update, onRemove, onSheet }: { story: Story; u
           <div className="stack">
             <div className="row tight">
               <label className="check">
-                <input type="checkbox" checked={c.isPlayer} onChange={(e) => update((s) => ({ ...s, cast: s.cast.map((x) => ({ ...x, isPlayer: x.id === c.id ? e.target.checked : e.target.checked ? false : x.isPlayer })) }))} /> Protagonist (you)
+                <input
+                  type="checkbox"
+                  checked={c.isPlayer}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    update((s) => {
+                      const nextCast = s.cast.map((x) => ({ ...x, isPlayer: x.id === c.id ? checked : checked ? false : x.isPlayer }));
+                      const nextSheets = s.sheets
+                        ? {
+                            ...s.sheets,
+                            pendingActions: [],
+                            list: s.sheets.list.map((sh) => {
+                              const matches = sh.castId === c.id || (!sh.castId && fold(sh.name) === fold(c.name));
+                              if (matches) return { ...sh, isProtagonist: checked || undefined, ...(checked ? { status: 'active' as const } : {}) };
+                              if (checked && sh.isProtagonist) return { ...sh, isProtagonist: undefined };
+                              return sh;
+                            }),
+                          }
+                        : s.sheets;
+                      return { ...s, cast: nextCast, ...(nextSheets ? { sheets: nextSheets } : {}) };
+                    });
+                  }}
+                /> Protagonist (you)
               </label>
             </div>
             {sheetsOn && !c.isPlayer && (
@@ -235,8 +260,8 @@ export function CastWing({ story, update, onRemove, onSheet }: { story: Story; u
             <label className="field"><span className="label">Personality</span><textarea rows={2} value={c.personality} onChange={(e) => patch(c.id, { personality: e.target.value })} /></label>
             <label className="field"><span className="label">Notes</span><textarea rows={2} value={c.notes} onChange={(e) => patch(c.id, { notes: e.target.value })} /></label>
             <label className="field"><span className="label">Hue</span><input type="range" min={0} max={359} value={c.hue} onChange={(e) => patch(c.id, { hue: Number(e.target.value) })} /></label>
-            {!c.isPlayer && <CoverEditor c={c} patch={(p) => patch(c.id, p)} />}
-            {master.unlocked && (
+            <CoverEditor c={c} patch={(p) => patch(c.id, p)} />
+            {libSnap.unlocked && (
               <div className="stack tight">
                 {sheet && (
                   <label className="check">

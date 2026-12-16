@@ -1,10 +1,26 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import qrcode from 'qrcode-generator';
 import { applyRemote, fetchHealth, fetchRemoteStatus } from '../api.ts';
 import type { RemoteStatus } from '../api.ts';
 import { Field } from './common.tsx';
 
 const MIN_PASSPHRASE = 12;
+const MAX_PASSPHRASE = 1024;
+
+function sleep(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(id);
+      resolve(false);
+    };
+    const id = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 /** A QR code for an address, drawn as one SVG path so a phone camera can open it. */
 export function QrCode({ text, label }: { text: string; label: string }) {
@@ -27,26 +43,47 @@ export function QrCode({ text, label }: { text: string; label: string }) {
 
 function Address({ url, qrLabel }: { url: string; qrLabel: string }) {
   const [copied, setCopied] = useState(false);
+  const [copyErr, setCopyErr] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  useEffect(() => { setCopied(false); setCopyErr(false); }, [url]);
+  const copy = async () => {
+    setCopyErr(false);
+    if (!navigator.clipboard?.writeText) { setCopyErr(true); return; }
+    try {
+      await navigator.clipboard.writeText(url);
+      if (mountedRef.current) setCopied(true);
+    } catch {
+      if (mountedRef.current) { setCopied(false); setCopyErr(true); }
+    }
+  };
   return (
     <div className="remote-address">
       <QrCode text={url} label={qrLabel} />
       <div className="stack">
         <code className="remote-url">{url}</code>
         <div className="row">
-          <button type="button" className="ghost small-btn" onClick={() => { void navigator.clipboard?.writeText(url).then(() => setCopied(true)); }}>{copied ? 'Copied' : 'Copy address'}</button>
+          <button type="button" className="ghost small-btn" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy address'}</button>
         </div>
+        {copyErr && <p className="hint" role="alert">Could not copy automatically — select the address above.</p>}
       </div>
     </div>
   );
 }
 
 /** Restarts are quick, but a rebuild by the launcher can take a little while. */
-async function waitForRestart(): Promise<boolean> {
-  await new Promise((r) => setTimeout(r, 2500));
+async function waitForRestart(signal: AbortSignal): Promise<boolean> {
+  if (!(await sleep(2500, signal))) return false;
   const until = Date.now() + 5 * 60 * 1000;
   while (Date.now() < until) {
-    if ((await fetchHealth()).reachable) return true;
-    await new Promise((r) => setTimeout(r, 2000));
+    if (signal.aborted) return false;
+    try {
+      if ((await fetchHealth()).reachable) return !signal.aborted;
+    } catch { /* server still restarting */ }
+    if (!(await sleep(2000, signal))) return false;
   }
   return false;
 }
@@ -65,30 +102,52 @@ export function RemoteAccessCard() {
   const [notice, setNotice] = useState<{ text: string; warn?: boolean; link?: string } | null>(null);
   // What is saved (it may differ from what runs until the restart).
   const [saved, setSaved] = useState<{ lan: boolean; ts: boolean; authMode: 'none' | 'passphrase' } | null>(null);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const restartAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current++;
+      restartAbortRef.current?.abort();
+      setPassphrase('');
+    };
+  }, []);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setChecking(true);
-    // Ask only servers that can set up other devices, so others don't log a failed request.
-    if (!(await fetchHealth()).remote) {
+    try {
+      // Ask only servers that can set up other devices, so others don't log a failed request.
+      if (!(await fetchHealth()).remote) {
+        if (!mountedRef.current || seq !== loadSeqRef.current) return;
+        setChecking(false);
+        setError('Remote access setup is not available on this server.');
+        return;
+      }
+      const r = await fetchRemoteStatus();
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setChecking(false);
-      setError('Remote access setup is not available on this server.');
-      return;
+      if (!r.ok) { setError(r.message); return; }
+      setError(null);
+      setStatus(r);
+      setSaved((s) => {
+        // After a save that waits for a manual restart, keep showing the saved choice.
+        const next = r.pendingRestart && s
+          ? s
+          : { lan: r.lan.enabled, ts: r.tailscale.enabled, authMode: (r.passphraseSet ? 'passphrase' : 'none') as 'none' | 'passphrase' };
+        setLan(next.lan);
+        setTs(next.ts);
+        setAuthMode(next.authMode);
+        return next;
+      });
+    } catch {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      setChecking(false);
+      setError('Could not reach the SillyNexus server to read remote access settings.');
     }
-    const r = await fetchRemoteStatus();
-    setChecking(false);
-    if (!r.ok) { setError(r.message); return; }
-    setError(null);
-    setStatus(r);
-    setSaved((s) => {
-      // After a save that waits for a manual restart, keep showing the saved choice.
-      const next = r.pendingRestart && s
-        ? s
-        : { lan: r.lan.enabled, ts: r.tailscale.enabled, authMode: (r.passphraseSet ? 'passphrase' : 'none') as 'none' | 'passphrase' };
-      setLan(next.lan);
-      setTs(next.ts);
-      setAuthMode(next.authMode);
-      return next;
-    });
   }, []);
   useEffect(() => { void load(); }, [load]);
 
@@ -97,34 +156,59 @@ export function RemoteAccessCard() {
 
   const t = status.tailscale;
   const tsReady = t.installed && t.state === 'Running' && !!t.dnsName && t.https;
-  const typingNewPass = authMode === 'passphrase' && passphrase.trim().length > 0;
+  const trimmedPass = passphrase.trim();
+  const passHasNewline = /[\r\n]/.test(passphrase);
+  const typingNewPass = authMode === 'passphrase' && trimmedPass.length > 0;
   const changed = !saved || lan !== saved.lan || ts !== saved.ts || authMode !== saved.authMode || typingNewPass;
-  const needsNewPass = authMode === 'passphrase' && (!status.passphraseSet || typingNewPass);
-  const passOk = authMode === 'none' || !needsNewPass || passphrase.trim().length >= MIN_PASSPHRASE;
+  const needsNewPass = authMode === 'passphrase' && (!status.passphraseSet || passphrase.length > 0);
+  const passError = !needsNewPass
+    ? null
+    : passHasNewline
+      ? 'The access passphrase must be a single line.'
+      : trimmedPass.length > 0 && trimmedPass.length < MIN_PASSPHRASE
+        ? `The access passphrase needs at least ${MIN_PASSPHRASE} characters.`
+        : trimmedPass.length > MAX_PASSPHRASE
+          ? `The access passphrase can be at most ${MAX_PASSPHRASE} characters.`
+          : null;
+  const passOk = authMode === 'none' || !needsNewPass || (!passHasNewline && trimmedPass.length >= MIN_PASSPHRASE && trimmedPass.length <= MAX_PASSPHRASE);
 
   const save = async () => {
+    if (saving || !passOk) return;
     setSaving(true);
     setNotice({ text: ts && !status.tailscale.enabled ? 'Publishing SillyNexus on your tailnet…' : 'Saving…' });
     const clearingPass = authMode === 'none' && status.passphraseSet;
-    const r = await applyRemote({
-      lan,
-      tailscale: ts,
-      noAuth: authMode === 'none',
-      ...(clearingPass ? { clearPassphrase: true } : {}),
-      ...(authMode === 'passphrase' && passphrase.trim() ? { passphrase: passphrase.trim() } : {}),
-    });
-    if (!r.ok) { setSaving(false); setNotice({ text: r.message, warn: true, link: r.enableUrl }); return; }
-    if (!r.restarting) {
-      setSaving(false);
-      setSaved({ lan, ts, authMode });
+    try {
+      const r = await applyRemote({
+        lan,
+        tailscale: ts,
+        noAuth: authMode === 'none',
+        ...(clearingPass ? { clearPassphrase: true } : {}),
+        ...(authMode === 'passphrase' && trimmedPass ? { passphrase: trimmedPass } : {}),
+      });
+      if (!mountedRef.current) return;
+      if (!r.ok) { setSaving(false); setNotice({ text: r.message, warn: true, link: r.enableUrl }); return; }
+      if (!r.restarting) {
+        setSaving(false);
+        setSaved({ lan, ts, authMode });
+        setPassphrase('');
+        setNotice({ text: 'Saved. Close SillyNexus and start it again to apply these settings.' });
+        setStatus((s) => (s ? { ...s, pendingRestart: true, passphraseSet: authMode === 'passphrase', noAuth: authMode === 'none' } : s));
+        return;
+      }
       setPassphrase('');
-      setNotice({ text: 'Saved. Close SillyNexus and start it again to apply these settings.' });
-      setStatus((s) => (s ? { ...s, pendingRestart: true, passphraseSet: authMode === 'passphrase', noAuth: authMode === 'none' } : s));
-      return;
+      setNotice({ text: 'Saved. SillyNexus is restarting… this page reloads by itself.' });
+      restartAbortRef.current?.abort();
+      const ac = new AbortController();
+      restartAbortRef.current = ac;
+      const back = await waitForRestart(ac.signal);
+      if (!mountedRef.current || ac.signal.aborted) return;
+      if (back) window.location.reload();
+      else { setSaving(false); setNotice({ text: 'SillyNexus has not come back yet. Check its window on this computer for errors, then reload this page.', warn: true }); }
+    } catch {
+      if (!mountedRef.current) return;
+      setSaving(false);
+      setNotice({ text: 'Could not save the other-device settings. Check your connection and try again.', warn: true });
     }
-    setNotice({ text: 'Saved. SillyNexus is restarting… this page reloads by itself.' });
-    if (await waitForRestart()) window.location.reload();
-    else { setSaving(false); setNotice({ text: 'SillyNexus has not come back yet. Check its window on this computer for errors, then reload this page.', warn: true }); }
   };
 
   return (
@@ -138,7 +222,7 @@ export function RemoteAccessCard() {
         <legend>Server login password</legend>
         <div className="choice-options">
           <label className={authMode === 'none' ? 'selected' : ''}>
-            <input type="radio" name="server-auth-mode" checked={authMode === 'none'} onChange={() => setAuthMode('none')} />
+            <input type="radio" name="server-auth-mode" checked={authMode === 'none'} onChange={() => { setAuthMode('none'); setPassphrase(''); }} />
             No password (instant open)
           </label>
           <label className={authMode === 'passphrase' ? 'selected' : ''}>
@@ -157,7 +241,7 @@ export function RemoteAccessCard() {
         ) : (
           <Field
             label={status.passphraseSet ? 'Change access passphrase (optional)' : 'Access passphrase'}
-            hint={`At least ${MIN_PASSPHRASE} characters. Every device signs in once and remembers its session for 30 days. Saved in .env.local on this computer.`}
+            hint={`At least ${MIN_PASSPHRASE} characters on a single line. Every device signs in once and remembers its session for 30 days. Saved in .env.local on this computer.`}
           >
             <div className="row">
               <input
@@ -165,6 +249,7 @@ export function RemoteAccessCard() {
                 type={showPass ? 'text' : 'password'}
                 autoComplete="new-password"
                 spellCheck={false}
+                maxLength={MAX_PASSPHRASE}
                 placeholder={status.passphraseSet ? 'Leave blank to keep current passphrase' : ''}
                 value={passphrase}
                 onChange={(e) => setPassphrase(e.target.value)}
@@ -174,6 +259,7 @@ export function RemoteAccessCard() {
             </div>
           </Field>
         )}
+        {passError && <p className="warn" role="alert">{passError}</p>}
       </fieldset>
 
       <fieldset className="stack remote-way">

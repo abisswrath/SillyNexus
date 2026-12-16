@@ -17,6 +17,7 @@ import {
   createVault,
   newMediaId,
   openMediaBlob,
+  openVaultWithKey,
   sealMediaBlob,
   unlockVault,
   updateVault,
@@ -34,6 +35,9 @@ import { optimizeImage, optimizeUploadsEnabled } from './imageOptimize.ts';
 import { newCharacter } from './factory.ts';
 import { newId } from './ids.ts';
 import { openZip } from './zipReader.ts';
+import { pathProblem } from './storyPackage.ts';
+import { MAX_IMPORT_BYTES } from './storage.ts';
+import { MAX_MEDIA_COUNT_V2 } from './vaultEnvelope.ts';
 import { generateStorySecret, masterVault, type MasterVaultController } from './masterVault.ts';
 
 export const CHAR_LIBRARY_ID = 'character-library';
@@ -520,14 +524,19 @@ export function createCharacterLibrary(opts: {
       }
       emit();
       if (remoteEnabled) {
-        // Serialize plain uploads so an older save finishing late can never overwrite a newer revision on the server.
+        // Snapshot image bytes up front so subsequent lock/delete zeroing (`bytes.fill(0)`) cannot corrupt an in-flight upload.
+        const uploadMedia = new Map<string, { type: string; bytes: Uint8Array }>();
+        for (const m of mediaIndex) {
+          const item = plainMedia.get(m.id);
+          if (item) uploadMedia.set(m.id, { type: item.type, bytes: item.bytes.slice() });
+        }
         plainUploadChain = plainUploadChain.then(async () => {
           try {
             const ids = mediaIndex.map((m) => m.id);
             if (ids.length) {
               const missing = await api.missingPlainCharMedia(ids);
               for (const mid of missing) {
-                const m = plainMedia.get(mid);
+                const m = uploadMedia.get(mid);
                 if (m) await api.putPlainCharMedia(mid, m.type, m.bytes);
               }
             }
@@ -546,7 +555,7 @@ export function createCharacterLibrary(opts: {
     const obsoleteIds = [...sessionIndex.keys()].filter((oldId) => !usedIds.has(oldId));
     const ts = Math.max(now(), sessionEnv.story.updatedAt + 1);
     const meta = { id: CHAR_LIBRARY_ID, title: CHAR_LIBRARY_TITLE, createdAt: sessionEnv.story.createdAt, updatedAt: ts };
-    const nextEnv = await updateVault(sessionEnv, sessionKey, meta, JSON.stringify({ version: 1, characters }), nextIndex);
+    const nextEnv = await updateVault(sessionEnv, sessionKey, meta, JSON.stringify({ version: 1, characters }), nextIndex, { verifiedKey: true });
     const serialized = serializeEnvelope(nextEnv);
     // Commit replacement envelope BEFORE garbage-collecting unreferenced encrypted blobs.
     await localStore.putEnvelope(serialized, meta.updatedAt);
@@ -561,27 +570,81 @@ export function createCharacterLibrary(opts: {
       await localStore.deleteBlob(oldId).catch(() => undefined);
     }
     emit();
-    if (remoteEnabled) void pushToServer(nextEnv, serialized);
+    if (remoteEnabled) void scheduleEncryptedPush();
   }
 
-  async function pushToServer(env: VaultEnvelopeV2, serialized: string): Promise<void> {
+  let encryptedPushRunning: Promise<void> | null = null;
+  let encryptedPushPending = false;
+
+  function scheduleEncryptedPush(): Promise<void> {
+    if (encryptedPushRunning) {
+      encryptedPushPending = true;
+      return encryptedPushRunning;
+    }
+    const run = async () => {
+      do {
+        encryptedPushPending = false;
+        await pushToServer();
+      } while (encryptedPushPending && remoteEnabled && sessionKey && sessionEnv);
+    };
+    encryptedPushRunning = run().finally(() => { encryptedPushRunning = null; });
+    return encryptedPushRunning;
+  }
+
+  async function pushToServer(): Promise<void> {
+    if (!sessionKey || !sessionEnv) return;
     try {
-      const ids = env.media;
-      if (ids.length) {
-        const miss = await remote.missingMedia(ids);
-        if (miss.ok) {
-          for (const mid of miss.missing) {
-            const blob = await localStore.getBlob(mid);
-            if (blob) await remote.putMedia(mid, blob);
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const curEnv: VaultEnvelopeV2 | null = sessionEnv;
+        const curKey: CryptoKey | null = sessionKey;
+        if (!curEnv || !curKey) return;
+        const serialized = serializeEnvelope(curEnv);
+        const ids = curEnv.media;
+        if (ids.length) {
+          const miss = await remote.missingMedia(ids);
+          if (miss.ok) {
+            for (const mid of miss.missing) {
+              const blob = await localStore.getBlob(mid);
+              if (blob) await remote.putMedia(mid, blob);
+            }
           }
         }
-      }
-      const res = await remote.putEnvelope(serialized, readBase());
-      if (res.status === 200 && res.json.ok === true) {
-        writeBase(env.story.updatedAt);
-      } else if (res.status === 412 && typeof res.json.updatedAt === 'number') {
-        const retry = await remote.putEnvelope(serialized, res.json.updatedAt);
-        if (retry.status === 200 && retry.json.ok === true) writeBase(env.story.updatedAt);
+        const res = await remote.putEnvelope(serialized, readBase());
+        if (res.status === 200 && res.json.ok === true) {
+          writeBase(curEnv.story.updatedAt);
+          if (sessionEnv && sessionEnv !== curEnv) continue;
+          return;
+        }
+        if (res.status === 412 && typeof res.json.envelope === 'string' && typeof res.json.updatedAt === 'number') {
+          // Merge remote characters by id (keeping newest updatedAt) instead of blindly overwriting another device's edits.
+          const remParsed = parseEnvelope(res.json.envelope);
+          if (!remParsed.ok || remParsed.envelope.version !== 2) return;
+          const remOpened = await openVaultWithKey(remParsed.envelope, curKey, false);
+          const remChars = parseCharacters(remOpened.storyText);
+          await hydrateBlobs(curKey, remOpened.index);
+          const byId = new Map<string, LibraryCharacter>();
+          for (const rc of remChars) byId.set(rc.id, rc);
+          for (const lc of characters) {
+            const existing = byId.get(lc.id);
+            if (!existing || lc.updatedAt >= existing.updatedAt) byId.set(lc.id, lc);
+          }
+          characters = [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+          const mergedIndex: MediaIndex = new Map(remOpened.index);
+          for (const [mid, m] of sessionIndex) mergedIndex.set(mid, m);
+          const used = collectCharMediaIds(characters);
+          for (const mid of [...mergedIndex.keys()]) if (!used.has(mid)) mergedIndex.delete(mid);
+          const ts = Math.max(now(), remParsed.envelope.story.updatedAt + 1);
+          const meta = { id: CHAR_LIBRARY_ID, title: CHAR_LIBRARY_TITLE, createdAt: remParsed.envelope.story.createdAt, updatedAt: ts };
+          const mergedEnv = await updateVault(remParsed.envelope, curKey, meta, JSON.stringify({ version: 1, characters }), mergedIndex, { verifiedKey: true });
+          const mergedSerialized = serializeEnvelope(mergedEnv);
+          await localStore.putEnvelope(mergedSerialized, ts);
+          sessionEnv = mergedEnv;
+          sessionIndex = mergedIndex;
+          writeBase(res.json.updatedAt);
+          emit();
+          continue;
+        }
+        return;
       }
     } catch { /* offline: stays sealed locally */ }
   }
@@ -618,9 +681,11 @@ export function createCharacterLibrary(opts: {
           const raw = await localStore.getBlob(`plain/${item.id}`);
           if (!raw) continue;
           const copy = new Uint8Array(raw);
-          plainMedia.set(item.id, { type: item.type, bytes: copy });
+          const sniff = sniffImage(copy);
+          if (!sniff.ok) continue;
+          plainMedia.set(item.id, { type: sniff.type, bytes: copy });
           if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-            objectUrls.set(item.id, URL.createObjectURL(new Blob([copy as BlobPart], { type: item.type })));
+            objectUrls.set(item.id, URL.createObjectURL(new Blob([copy as BlobPart], { type: sniff.type })));
           }
         }
       } else {
@@ -670,6 +735,7 @@ export function createCharacterLibrary(opts: {
   }
 
   async function ensureUnlockedInner(remoteOn: boolean): Promise<boolean> {
+    const wasRemote = remoteEnabled;
     remoteEnabled = remoteOn;
     const mvSnap = mv.getSnapshot();
     if (!mvSnap.unlocked) {
@@ -680,7 +746,10 @@ export function createCharacterLibrary(opts: {
       lockInner();
       return false;
     }
-    if (sessionKey && sessionEnv) return true;
+    if (sessionKey && sessionEnv) {
+      if (remoteOn && !wasRemote) void scheduleEncryptedPush();
+      return true;
+    }
     localPlainMode = false;
     plainUpdatedAt = null;
     busy = true;
@@ -759,7 +828,7 @@ export function createCharacterLibrary(opts: {
       await migratePlainIntoEncrypted();
       busy = false;
       emit();
-      if (remoteOn && sessionEnv === beforeEnv) void pushToServer(created.envelope, serialized);
+      if (remoteOn && sessionEnv === beforeEnv) void scheduleEncryptedPush();
       return true;
     } catch (e) {
       busy = false;
@@ -795,6 +864,7 @@ export function createCharacterLibrary(opts: {
     const sniff = sniffImage(bytes);
     if (!sniff.ok) return sniff;
     if (localPlainMode && !sessionKey) {
+      if (plainMedia.size >= MAX_MEDIA_COUNT_V2) return { ok: false, reason: 'The Character Library has reached its image count limit.' };
       const taken = new Set(plainMedia.keys());
       const id = newMediaId(taken);
       const copy = new Uint8Array(bytes);
@@ -805,6 +875,7 @@ export function createCharacterLibrary(opts: {
       }
       return { ok: true, id };
     }
+    if (sessionIndex.size >= MAX_MEDIA_COUNT_V2) return { ok: false, reason: 'The Character Library has reached its image count limit.' };
     const id = newMediaId(sessionIndex);
     const sealed = await sealMediaBlob(sessionKey!, CHAR_LIBRARY_ID, { id, type: sniff.type, bytes });
     await localStore.putBlob(id, sealed);
@@ -905,6 +976,7 @@ export function createCharacterLibrary(opts: {
             const stored = await storeBytes(raw.bytes);
             if (stored.ok) fgs.push({ label: fg.label, media: stored.id });
           }
+          const sheetText = story.sheets?.list.find((sh) => sh.castId === c.id || sh.name.trim().toLowerCase() === c.name.trim().toLowerCase())?.text?.trim();
           const ts = now();
           if (existing) {
             const merged: LibraryCharacter = {
@@ -913,6 +985,7 @@ export function createCharacterLibrary(opts: {
               appearance: existing.appearance || c.appearance,
               personality: existing.personality || c.personality,
               notes: existing.notes || c.notes,
+              ...(existing.sheet ? {} : sheetText ? { sheet: sheetText } : {}),
               ...(coverId ? { cover: coverId } : {}),
               foregrounds: fgs,
               updatedAt: ts,
@@ -928,6 +1001,7 @@ export function createCharacterLibrary(opts: {
                 appearance: c.appearance,
                 personality: c.personality,
                 notes: c.notes,
+                ...(sheetText ? { sheet: sheetText } : {}),
                 isPersona: c.isPlayer,
                 hue: c.hue,
                 ...(coverId ? { cover: coverId } : {}),
@@ -966,21 +1040,26 @@ export function createCharacterLibrary(opts: {
           const isZip = head[0] === 0x50 && head[1] === 0x4b;
           let rawChar: unknown;
           const mediaByKey = new Map<string, Uint8Array>();
+          const zipEntryByKey = new Map<string, () => Promise<Uint8Array | null>>();
 
           if (isZip) {
             const zip = await openZip(file);
             const manifest = zip.entries.find((e) => !e.directory && /(?:^|\/)character\.json$/i.test(e.name));
             if (!manifest) return { ok: false as const, message: 'ZIP archive does not contain character.json.' };
+            if (manifest.size > MAX_IMPORT_BYTES) return { ok: false as const, message: 'character.json exceeds the import size limit.' };
             const baseDir = manifest.name.includes('/') ? manifest.name.slice(0, manifest.name.lastIndexOf('/') + 1) : '';
             const jsonText = new TextDecoder('utf-8', { fatal: true }).decode(await zip.read(manifest));
             const doc = JSON.parse(jsonText) as Record<string, unknown>;
             rawChar = isObj(doc.character) ? doc.character : doc;
+            // Index ZIP entries lazily (NFC-normalized & path-validated) instead of eagerly decompressing up to 1 GB into RAM.
             for (const e of zip.entries) {
               if (e.directory || e === manifest) continue;
-              const rel = baseDir && e.name.startsWith(baseDir) ? e.name.slice(baseDir.length) : e.name;
-              mediaByKey.set(rel, await zip.read(e));
+              const rel = (baseDir && e.name.startsWith(baseDir) ? e.name.slice(baseDir.length) : e.name).normalize('NFC');
+              if (pathProblem(rel)) continue;
+              zipEntryByKey.set(rel, async () => (e.size > MAX_MEDIA_BYTES * 4 ? null : zip.read(e)));
             }
           } else {
+            if (file.size > MAX_IMPORT_BYTES) return { ok: false as const, message: 'Character file exceeds the import size limit.' };
             const doc = JSON.parse(await file.text()) as Record<string, unknown>;
             if (doc.format !== CHAR_PACKAGE_FORMAT && !isObj(doc.character)) {
               return { ok: false as const, message: 'Not a SillyNexus character package (.sillynexus-character.json or .zip).' };
@@ -1001,12 +1080,17 @@ export function createCharacterLibrary(opts: {
           const mapped = new Map<string, string>();
           const importRef = async (ref: unknown): Promise<string | undefined> => {
             if (typeof ref !== 'string' || !ref.trim()) return undefined;
-            if (mapped.has(ref)) return mapped.get(ref);
-            const bytes = mediaByKey.get(ref);
+            const normRef = ref.normalize('NFC');
+            if (mapped.has(normRef)) return mapped.get(normRef);
+            let bytes = mediaByKey.get(ref) ?? mediaByKey.get(normRef);
+            if (!bytes) {
+              const loader = zipEntryByKey.get(normRef) ?? zipEntryByKey.get(ref);
+              if (loader) bytes = (await loader()) ?? undefined;
+            }
             if (!bytes) return undefined;
             const stored = await storeBytes(bytes);
             if (!stored.ok) return undefined;
-            mapped.set(ref, stored.id);
+            mapped.set(normRef, stored.id);
             return stored.id;
           };
           const importSlots = async (list: unknown): Promise<CharacterMediaSlot[]> => {
@@ -1033,6 +1117,7 @@ export function createCharacterLibrary(opts: {
             personality: str(rawChar.personality, 2000),
             notes: str(rawChar.notes, 4000),
             description: str(rawChar.description, 8000),
+            ...(typeof rawChar.sheet === 'string' && rawChar.sheet.trim() ? { sheet: rawChar.sheet.trim() } : {}),
             language: str(rawChar.language, 40) || 'English',
             isPersona: rawChar.isPersona === true,
             hue: typeof rawChar.hue === 'number' && Number.isFinite(rawChar.hue) ? ((Math.round(rawChar.hue) % 360) + 360) % 360 : 250,
@@ -1054,8 +1139,29 @@ export function createCharacterLibrary(opts: {
 
     sync() {
       return serialize(async () => {
-        if (!remoteEnabled || !sessionEnv) return;
-        await pushToServer(sessionEnv, serializeEnvelope(sessionEnv));
+        if (!remoteEnabled) return;
+        if (localPlainMode && !sessionKey) {
+          const usedIds = collectCharMediaIds(characters);
+          const mediaIndex = [...usedIds].flatMap((id) => {
+            const m = plainMedia.get(id);
+            return m ? [{ id, type: m.type }] : [];
+          });
+          const snapshotData = { characters: structuredClone(characters), mediaIndex, updatedAt: plainUpdatedAt ?? now() };
+          try {
+            const ids = mediaIndex.map((m) => m.id);
+            if (ids.length) {
+              const missing = await api.missingPlainCharMedia(ids);
+              for (const mid of missing) {
+                const m = plainMedia.get(mid);
+                if (m) await api.putPlainCharMedia(mid, m.type, m.bytes.slice());
+              }
+            }
+            await api.putPlainCharacters(snapshotData);
+          } catch { /* offline */ }
+          return;
+        }
+        if (!sessionEnv) return;
+        await scheduleEncryptedPush();
       });
     },
 

@@ -1,8 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseEnvelope, type VaultEnvelope } from '../src/core/vaultEnvelope.ts';
+import { atomicWriteFile, safeReadText } from './fsStore.ts';
 
 /** Request helpers owned by server/app.ts, passed in so this module reuses its origin and body rules. Session auth runs before this route. */
 export interface RouteKit {
@@ -32,21 +32,12 @@ const serial = <T>(fn: () => Promise<T>): Promise<T> => {
   return next;
 };
 
-async function readText(path: string): Promise<string | null> {
-  try { return await readFile(path, 'utf8'); } catch { return null; }
+async function readText(path: string, maxBytes = MAX_MASTER_ENVELOPE_BYTES): Promise<string | null> {
+  return safeReadText(path, maxBytes);
 }
 
 async function atomicWrite(dir: string, name: string, text: string): Promise<void> {
-  await mkdir(dir, { recursive: true });
-  const path = join(dir, name);
-  const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
-  try {
-    await writeFile(tmp, text, 'utf8');
-    await rename(tmp, path);
-  } catch (e) {
-    await unlink(tmp).catch(() => undefined);
-    throw e;
-  }
+  await atomicWriteFile(join(dir, name), text);
 }
 
 async function tombstone(dir: string): Promise<number | null> {
@@ -85,11 +76,14 @@ export async function protectedPresetRoute(req: IncomingMessage, res: ServerResp
   const method = req.method ?? 'GET';
   if (method === 'GET') {
     if (!kit.readAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
-    const cur = await serial(() => current(dir, id));
-    if (cur) return kit.send(res, 200, { ok: true, envelope: cur.envelope, updatedAt: cur.updatedAt });
-    // "Nothing stored" is a normal answer, not an error: browsers log every 4xx in the console.
-    const deletedAt = await tombstone(dir);
-    return kit.send(res, 200, { ok: true, envelope: null, updatedAt: null, ...(deletedAt !== null ? { deletedAt } : {}) });
+    const result = await serial(async () => {
+      const cur = await current(dir, id);
+      if (cur) return { ok: true, envelope: cur.envelope, updatedAt: cur.updatedAt };
+      // "Nothing stored" is a normal answer, not an error: browsers log every 4xx in the console.
+      const deletedAt = await tombstone(dir);
+      return { ok: true, envelope: null, updatedAt: null, ...(deletedAt !== null ? { deletedAt } : {}) };
+    });
+    return kit.send(res, 200, result);
   }
   if (method !== 'PUT' && method !== 'DELETE') return kit.fail(res, 405, 'bad_request', 'Method not allowed.');
   if (!kit.originAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');

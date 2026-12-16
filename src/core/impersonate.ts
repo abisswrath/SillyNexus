@@ -1,9 +1,11 @@
 import type { Character, ChatBody, ChatMessage, Settings, Story } from './types.ts';
 import type { RunRequest, Transport } from './runTurn.ts';
 import { defaultPlay } from './defaults.ts';
+import { firstMention } from './lore.ts';
 import { cleanLanguage } from './playStyle.ts';
 import { visibleNarration } from './notes.ts';
 import { finalizeChatBody } from './prompts.ts';
+import { sheetMentionKeys } from './sheets.ts';
 import { requestUsd } from './spend.ts';
 
 export const IMPERSONATE_OPTION_COUNT = 3;
@@ -125,7 +127,7 @@ function extractLeadingLabel(body: string): { label?: string; text: string } {
   if (halfBold?.[1] && halfBold[2] && !halfBold[1].includes('"')) return { label: halfBold[1], text: halfBold[2] };
   const bracket = /^\[([^\]\n]{1,32})\]\s*[:\-—–]?\s*([\s\S]+)$/.exec(body);
   if (bracket?.[1] && bracket[2] && !bracket[1].includes('"')) return { label: bracket[1], text: bracket[2] };
-  const colon = /^([A-Za-z][A-Za-z0-9 /&'-]{1,26}):\s+([\s\S]+)$/.exec(body);
+  const colon = /^(\p{L}[\p{L}\p{N} /&'-]{1,26}):\s+([\s\S]+)$/u.exec(body);
   if (colon?.[1] && colon[2] && !colon[1].includes('"') && colon[1].split(/\s+/).length <= 3) {
     return { label: colon[1], text: colon[2] };
   }
@@ -246,7 +248,21 @@ function buildImpersonateSystem(story: Story, instructions: string): string {
   const player = story.cast.find((c) => c.isPlayer);
   if (player) sections.push(`## Protagonist\n${formatProtagonistContext(player)}`);
 
-  const othersPresent = story.cast.filter((c) => !c.isPlayer && c.present);
+  const recent = story.turns.slice(-IMPERSONATE_RECENT_TURNS);
+  const recentVisible = recent
+    .map((t) => `${t.kind === 'action' ? t.input : ''}\n${visibleNarration(t.narration)}`)
+    .join('\n');
+  const nonPlayers = story.cast.filter((c) => !c.isPlayer);
+  const allNames = story.cast.map((c) => c.name);
+  const aliasesByCastId = new Map<string, string[]>();
+  for (const sh of story.sheets?.list ?? []) {
+    if (sh.castId && sh.aliases.length) aliasesByCastId.set(sh.castId, sh.aliases);
+  }
+  const mentioned = nonPlayers.filter((c) => {
+    const keys = sheetMentionKeys({ name: c.name, aliases: aliasesByCastId.get(c.id) ?? [] }, allNames);
+    return keys.length > 0 && firstMention({ keywords: keys }, recentVisible) >= 0;
+  });
+  const othersPresent = mentioned.length ? mentioned : nonPlayers.filter((c) => c.present);
   if (othersPresent.length) {
     const lines = othersPresent.map((c) => {
       const details = [c.role.trim(), c.personality.trim()].filter(Boolean).join(' — ');
@@ -289,9 +305,14 @@ export function buildImpersonateRequest(story: Story, settings: Settings): Imper
 
   const recent = story.turns.slice(-IMPERSONATE_RECENT_TURNS);
   for (const t of recent) {
-    if (t.kind === 'action' && t.input.trim()) appendUser(t.input.trim());
+    if ((t.kind === 'action' || t.kind === 'continue') && t.input.trim()) appendUser(t.input.trim());
     const text = visibleNarration(t.narration).trim();
-    if (text) messages.push({ role: 'assistant', content: text });
+    if (text) {
+      if (messages.at(-1)?.role !== 'user') {
+        appendUser(t.kind === 'opening' ? '[Opening scene]' : '[Continue]');
+      }
+      messages.push({ role: 'assistant', content: text });
+    }
   }
 
   appendUser('Generate 3 distinct <option label="...">...</option> suggestions for what the protagonist says or does next, responding directly to the latest moment above.');
@@ -352,6 +373,6 @@ export async function runImpersonate(
     reasoning: response.reasoning ?? (reasoning || null),
     request: req,
     body: built.body,
-    costUsd: requestUsd(req),
+    costUsd: requestUsd({ response }),
   };
 }

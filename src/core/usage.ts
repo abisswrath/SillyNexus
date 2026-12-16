@@ -33,7 +33,7 @@ export function normalizeUsage(raw: unknown, rawExtras?: Record<string, unknown>
   if (!u && Object.keys(extras).length === 0) return null;
   const details = obj(u?.prompt_tokens_details);
   const read = num(u?.cache_read_input_tokens) ?? num(details?.cached_tokens);
-  const write = num(u?.cache_creation_input_tokens);
+  const write = num(u?.cache_creation_input_tokens) ?? num(details?.cache_write_tokens);
   const reasoning = num(obj(u?.completion_tokens_details)?.reasoning_tokens) ?? num(u?.reasoning_tokens);
   const diagnostics: Record<string, unknown> = {};
   if (u) diagnostics.usage = sanitize(u);

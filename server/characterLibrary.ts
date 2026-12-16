@@ -4,8 +4,7 @@
  * completely isolated from the story library listing.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { randomBytes } from 'node:crypto';
-import { lstat, mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { lstat, readdir, readFile, unlink, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   isMediaBlob,
@@ -19,11 +18,14 @@ import {
   type VaultEnvelopeV2,
 } from '../src/core/vaultEnvelope.ts';
 import { sniffImage } from '../src/core/media.ts';
+import { atomicWriteFile, safeReadBuffer } from './fsStore.ts';
 
 export const CHAR_LIBRARY_ID = 'character-library';
 export const CHAR_LIBRARY_TITLE = 'Character library';
 const MAX_BLOB = MEDIA_BLOB_OVERHEAD + MAX_MEDIA_ITEM_BYTES;
 const ENVELOPE_FILE = 'current.json';
+const MEDIA_BIN_RE = /^([0-9a-f]{32})\.bin$/;
+const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 export interface CharLibraryKit {
   dataDir: string;
@@ -55,16 +57,7 @@ async function readBuffer(req: IncomingMessage, max: number): Promise<Buffer | n
 }
 
 async function atomicWrite(dir: string, name: string, data: string | Buffer): Promise<void> {
-  await mkdir(dir, { recursive: true });
-  const path = join(dir, name);
-  const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
-  try {
-    await writeFile(tmp, data);
-    await rename(tmp, path);
-  } catch (e) {
-    await unlink(tmp).catch(() => undefined);
-    throw e;
-  }
+  await atomicWriteFile(join(dir, name), data);
 }
 
 function validEnvelope(text: string): VaultEnvelopeV2 | null {
@@ -113,9 +106,11 @@ async function charMediaUsage(mdir: string): Promise<{ ids: Map<string, number>;
 async function sweepUnusedCharMedia(mdir: string, keep: Set<string>): Promise<void> {
   const nowMs = Date.now();
   try {
+    const dirSt = await lstat(mdir);
+    if (!dirSt.isDirectory() || dirSt.isSymbolicLink()) return;
     for (const f of await readdir(mdir)) {
-      const mid = f.replace(/\.bin$/, '');
-      if (!MEDIA_ID_RE.test(mid) || keep.has(mid)) continue;
+      const m = MEDIA_BIN_RE.exec(f);
+      if (!m?.[1] || keep.has(m[1])) continue;
       const fp = join(mdir, f);
       const st = await lstat(fp).catch(() => null);
       // Keep recently uploaded blobs for 10 min so another device mid-upload does not lose staged images.
@@ -180,9 +175,9 @@ export async function characterLibraryRoute(req: IncomingMessage, res: ServerRes
         return kit.fail(res, 409, 'stale', 'Newer updatedAt timestamp is required when changing the character library.');
       }
       // Verify referenced blobs exist before committing envelope.
-      let existing = new Set<string>();
-      try { existing = new Set((await readdir(mdir)).map((f) => f.replace(/\.bin$/, ''))); } catch { /* none */ }
-      const missing = parsed.media.filter((id) => !existing.has(id));
+      const usage = await charMediaUsage(mdir);
+      if (usage.bad) return kit.fail(res, 500, 'io', 'Character media directory is unusable.');
+      const missing = parsed.media.filter((id) => !usage.ids.has(id));
       if (missing.length) return kit.fail(res, 409, 'media_missing', 'Upload character images before saving.', { missing });
       await atomicWrite(dir, ENVELOPE_FILE, body.envelope as string);
       await sweepUnusedCharMedia(mdir, new Set(parsed.media));
@@ -205,26 +200,20 @@ export async function characterLibraryRoute(req: IncomingMessage, res: ServerRes
         return kit.fail(res, 400, 'bad_request', 'Invalid JSON.');
       }
       return void await serial(async () => {
-        let existing = new Set<string>();
-        try { existing = new Set((await readdir(mdir)).map((f) => f.replace(/\.bin$/, ''))); } catch { /* none */ }
-        return kit.send(res, 200, { ok: true, missing: ids.filter((id) => !existing.has(id)) });
+        const usage = await charMediaUsage(mdir);
+        if (usage.bad) return kit.fail(res, 500, 'io', 'Character media directory is unusable.');
+        return kit.send(res, 200, { ok: true, missing: ids.filter((id) => !usage.ids.has(id)) });
       });
     }
     if (!MEDIA_ID_RE.test(mid)) return kit.fail(res, 400, 'invalid_id', 'Invalid media id.');
     const file = join(mdir, `${mid}.bin`);
     if (method === 'GET') {
       if (!kit.readAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
-      return void await serial(async () => {
-        try {
-          const st = await lstat(file);
-          if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_BLOB) return kit.fail(res, 404, 'not_found', 'Image not found.');
-          const bytes = await readFile(file);
-          res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': bytes.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-          res.end(bytes);
-        } catch {
-          return kit.fail(res, 404, 'not_found', 'Image not found.');
-        }
-      });
+      const bytes = await safeReadBuffer(file, MAX_BLOB);
+      if (!bytes) return kit.fail(res, 404, 'not_found', 'Image not found.');
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': bytes.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+      res.end(bytes);
+      return;
     }
     if (method !== 'PUT') return kit.fail(res, 405, 'bad_request', 'Use GET or PUT.');
     if (!kit.originAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
@@ -235,9 +224,17 @@ export async function characterLibraryRoute(req: IncomingMessage, res: ServerRes
     return void await serial(async () => {
       const usage = await charMediaUsage(mdir);
       if (usage.bad) return kit.fail(res, 500, 'io', 'Character media directory is unusable.');
-      const prevSize = usage.ids.get(mid) ?? 0;
-      const nextCount = usage.ids.has(mid) ? usage.ids.size : usage.ids.size + 1;
-      const nextTotal = usage.totalBytes - prevSize + bytes.byteLength;
+      if (usage.ids.has(mid)) {
+        const prev = await safeReadBuffer(file, MAX_BLOB);
+        if (prev && (prev.length !== bytes.length || !prev.equals(bytes))) {
+          return kit.fail(res, 409, 'media_conflict', 'This media id already holds different content; media is immutable.');
+        }
+        const now = new Date();
+        await utimes(file, now, now).catch(() => undefined);
+        return kit.send(res, 200, { ok: true });
+      }
+      const nextCount = usage.ids.size + 1;
+      const nextTotal = usage.totalBytes + bytes.byteLength;
       if (nextCount > MAX_MEDIA_COUNT_V2 || nextTotal > MAX_MEDIA_TOTAL_BYTES_V2) {
         return kit.fail(res, 413, 'payload_too_large', 'The Character Library has reached its image storage limit.');
       }
@@ -297,30 +294,35 @@ export async function plainCharacterLibraryRoute(req: IncomingMessage, res: Serv
     if (!Array.isArray(body.characters) || !Array.isArray(body.mediaIndex) || typeof body.updatedAt !== 'number' || !Number.isFinite(body.updatedAt)) {
       return kit.fail(res, 400, 'bad_request', 'Invalid character library payload (characters, mediaIndex array and updatedAt are required).');
     }
+    if (body.mediaIndex.length > MAX_MEDIA_COUNT_V2) {
+      return kit.fail(res, 413, 'payload_too_large', 'Too many character media entries.');
+    }
     const mediaIndex: Array<{ id: string; type: string }> = [];
     for (const x of body.mediaIndex) {
-      if (!x || typeof x !== 'object' || !MEDIA_ID_RE.test(String((x as { id?: unknown }).id ?? '')) || typeof (x as { type?: unknown }).type !== 'string') {
+      const id = String((x as { id?: unknown })?.id ?? '');
+      const type = typeof (x as { type?: unknown })?.type === 'string' ? (x as { type: string }).type : '';
+      if (!x || typeof x !== 'object' || !MEDIA_ID_RE.test(id) || !ALLOWED_IMAGE_TYPES.has(type)) {
         return kit.fail(res, 400, 'bad_request', 'Invalid mediaIndex entry.');
       }
-      mediaIndex.push({ id: String((x as { id: string }).id), type: (x as { type: string }).type });
+      mediaIndex.push({ id, type });
     }
     return void await serial(async () => {
       // Reject stale writes from an older device revision unless forced.
       if (body.force !== true) {
-        try {
-          const curRaw = await readFile(join(dir, PLAIN_CHAR_FILE), 'utf8');
-          const cur = JSON.parse(curRaw) as { updatedAt?: unknown };
-          if (typeof cur.updatedAt === 'number' && cur.updatedAt > (body.updatedAt as number)) {
-            return kit.send(res, 409, { ok: false, error: { code: 'stale', message: 'A newer character library exists on the server.' }, updatedAt: cur.updatedAt });
-          }
-        } catch (e) {
-          if ((e as NodeJS.ErrnoException).code !== 'ENOENT') { /* overwrite unreadable */ }
+        const curBuf = await safeReadBuffer(join(dir, PLAIN_CHAR_FILE), MAX_PLAIN_CHARS_BYTES);
+        if (curBuf) {
+          try {
+            const cur = JSON.parse(curBuf.toString('utf8')) as { updatedAt?: unknown };
+            if (typeof cur.updatedAt === 'number' && cur.updatedAt > (body.updatedAt as number)) {
+              return kit.send(res, 409, { ok: false, error: { code: 'stale', message: 'A newer character library exists on the server.' }, updatedAt: cur.updatedAt });
+            }
+          } catch { /* overwrite unreadable */ }
         }
       }
       // Verify every referenced image already exists on disk before committing metadata.
-      let existing = new Set<string>();
-      try { existing = new Set((await readdir(mdir)).map((f) => f.replace(/\.bin$/, ''))); } catch { /* none */ }
-      const missing = mediaIndex.map((m) => m.id).filter((id) => !existing.has(id));
+      const usage = await charMediaUsage(mdir);
+      if (usage.bad) return kit.fail(res, 500, 'io', 'Character media directory is unusable.');
+      const missing = mediaIndex.map((m) => m.id).filter((id) => !usage.ids.has(id));
       if (missing.length) return kit.fail(res, 409, 'media_missing', 'Upload character images before saving.', { missing });
       const payload = JSON.stringify({ characters: body.characters, mediaIndex, updatedAt: body.updatedAt });
       await atomicWrite(dir, PLAIN_CHAR_FILE, payload);
@@ -344,28 +346,22 @@ export async function plainCharacterLibraryRoute(req: IncomingMessage, res: Serv
         return kit.fail(res, 400, 'bad_request', 'Invalid JSON.');
       }
       return void await serial(async () => {
-        let existing = new Set<string>();
-        try { existing = new Set((await readdir(mdir)).map((f) => f.replace(/\.bin$/, ''))); } catch { /* none */ }
-        return kit.send(res, 200, { ok: true, missing: ids.filter((id) => !existing.has(id)) });
+        const usage = await charMediaUsage(mdir);
+        if (usage.bad) return kit.fail(res, 500, 'io', 'Character media directory is unusable.');
+        return kit.send(res, 200, { ok: true, missing: ids.filter((id) => !usage.ids.has(id)) });
       });
     }
     if (!MEDIA_ID_RE.test(mid)) return kit.fail(res, 400, 'invalid_id', 'Invalid media id.');
     const file = join(mdir, `${mid}.bin`);
     if (method === 'GET') {
       if (!kit.readAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
-      return void await serial(async () => {
-        try {
-          const st = await lstat(file);
-          if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_MEDIA_ITEM_BYTES) return kit.fail(res, 404, 'not_found', 'Image not found.');
-          const bytes = await readFile(file);
-          const sn = sniffImage(new Uint8Array(bytes));
-          if (!sn.ok) return kit.fail(res, 500, 'corrupt', 'Stored image is damaged.');
-          res.writeHead(200, { 'content-type': sn.type, 'content-length': bytes.length, 'cache-control': 'private, max-age=31536000, immutable', 'x-content-type-options': 'nosniff' });
-          res.end(bytes);
-        } catch {
-          return kit.fail(res, 404, 'not_found', 'Image not found.');
-        }
-      });
+      const bytes = await safeReadBuffer(file, MAX_MEDIA_ITEM_BYTES);
+      if (!bytes) return kit.fail(res, 404, 'not_found', 'Image not found.');
+      const sn = sniffImage(new Uint8Array(bytes));
+      if (!sn.ok) return kit.fail(res, 500, 'corrupt', 'Stored image is damaged.');
+      res.writeHead(200, { 'content-type': sn.type, 'content-length': bytes.length, 'cache-control': 'private, max-age=31536000, immutable', 'x-content-type-options': 'nosniff' });
+      res.end(bytes);
+      return;
     }
     if (method !== 'PUT') return kit.fail(res, 405, 'bad_request', 'Use GET or PUT.');
     if (!kit.originAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
@@ -376,9 +372,17 @@ export async function plainCharacterLibraryRoute(req: IncomingMessage, res: Serv
     return void await serial(async () => {
       const usage = await charMediaUsage(mdir);
       if (usage.bad) return kit.fail(res, 500, 'io', 'Character media directory is unusable.');
-      const prevSize = usage.ids.get(mid) ?? 0;
-      const nextCount = usage.ids.has(mid) ? usage.ids.size : usage.ids.size + 1;
-      const nextTotal = usage.totalBytes - prevSize + bytes.byteLength;
+      if (usage.ids.has(mid)) {
+        const prev = await safeReadBuffer(file, MAX_MEDIA_ITEM_BYTES);
+        if (prev && (prev.length !== bytes.length || !prev.equals(bytes))) {
+          return kit.fail(res, 409, 'media_conflict', 'This media id already holds different content; media is immutable.');
+        }
+        const now = new Date();
+        await utimes(file, now, now).catch(() => undefined);
+        return kit.send(res, 200, { ok: true });
+      }
+      const nextCount = usage.ids.size + 1;
+      const nextTotal = usage.totalBytes + bytes.byteLength;
       if (nextCount > MAX_MEDIA_COUNT_V2 || nextTotal > MAX_MEDIA_TOTAL_BYTES_V2) {
         return kit.fail(res, 413, 'payload_too_large', 'The Character Library has reached its image storage limit.');
       }

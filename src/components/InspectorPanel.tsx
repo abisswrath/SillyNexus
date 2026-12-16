@@ -283,6 +283,47 @@ function TelemetrySection({ story, update }: { story: Story; update?: (f: (s: St
   );
 }
 
+const PURPOSE_LABEL: Record<NonNullable<RunRequest['purpose']>, string> = {
+  narration: 'narration',
+  media: 'media selection',
+  sheets: 'sheet update',
+  summary: 'chapter summary',
+  impersonate: 'impersonate',
+};
+
+function ExchangeRounds({ exchange }: { exchange: LastSent }) {
+  return (
+    <>
+      {exchange.requests.map((r, i) => {
+        const kind = PURPOSE_LABEL[r.purpose ?? 'narration'];
+        return r.response.ok ? (
+          <details key={i} className="card round" open={i === exchange.requests.length - 1}>
+            <summary>
+              Round {i + 1} · {kind}
+              {r.response.finishReason ? ` · ${r.response.finishReason}` : ''}
+            </summary>
+            <p className="mono small">POST {r.response.request.url}{r.response.requestId ? ` · request ${r.response.requestId}` : ''}{r.response.model ? ` · ${r.response.model}` : ''}</p>
+            <Messages body={r.body} calls={r.response.toolCalls ?? []} />
+            {r.mechanics && <details><summary>Round mechanics</summary><Sizes data={r.mechanics} /></details>}
+            <ReceiptDetails receipts={r.receipts} label="Local results" />
+            <UsageTable u={normalizeUsage(r.response.usage, r.response.providerExtras)} />
+            <details><summary>Body as sent</summary><pre>{pretty(r.response.request.body)}</pre></details>
+          </details>
+        ) : (
+          <details key={i} className="card round" open>
+            <summary>Request {i + 1} · {kind} · failed</summary>
+            <p className="warn">{r.response.error.message}</p>
+            <p className="hint">Usage is unknown. A failed or stopped request may still be billed.</p>
+            <Messages body={r.body} />
+            {r.mechanics && <details><summary>Attempted round mechanics</summary><Sizes data={r.mechanics} /></details>}
+            <details><summary>Attempted request body</summary><pre>{JSON.stringify(r.body, null, 2)}</pre></details>
+          </details>
+        );
+      })}
+    </>
+  );
+}
+
 export function InspectorPanel({
   story,
   update,
@@ -290,6 +331,7 @@ export function InspectorPanel({
   hasKey,
   draft,
   lastSent,
+  lastBackground,
   prevBody,
   session,
   catalog,
@@ -301,6 +343,7 @@ export function InspectorPanel({
   hasKey: boolean;
   draft: string;
   lastSent: LastSent | null;
+  lastBackground?: LastSent | null;
   prevBody: ChatBody | null;
   session: SessionSpend;
   catalog?: Catalog;
@@ -400,34 +443,17 @@ export function InspectorPanel({
       <section className="stack">
         <h3>Last exchange{lastSent ? ` · ${lastSent.label}` : ''}</h3>
         {lastSent && lastSent.requests.length ? (
-          lastSent.requests.map((r, i) => r.response.ok ? (
-            <details key={i} className="card round" open={i === lastSent.requests.length - 1}>
-              <summary>
-                Round {i + 1}
-                {r.purpose === 'media' ? ' · media selection' : ' · narration'}
-                {r.response.finishReason ? ` · ${r.response.finishReason}` : ''}
-              </summary>
-              <p className="mono small">POST {r.response.request.url}{r.response.requestId ? ` · request ${r.response.requestId}` : ''}{r.response.model ? ` · ${r.response.model}` : ''}</p>
-              <Messages body={r.body} calls={r.response.toolCalls ?? []} />
-              {r.mechanics && <details><summary>Round mechanics</summary><Sizes data={r.mechanics} /></details>}
-              <ReceiptDetails receipts={r.receipts} label="Local results" />
-              {<UsageTable u={normalizeUsage(r.response.usage, r.response.providerExtras)} />}
-              <details><summary>Body as sent</summary><pre>{pretty(r.response.request.body)}</pre></details>
-            </details>
-          ) : (
-            <details key={i} className="card round" open>
-              <summary>Request {i + 1} · {r.purpose === 'media' ? 'media selection' : 'narration'} · failed</summary>
-              <p className="warn">{r.response.error.message}</p>
-              <p className="hint">Usage is unknown. A failed or stopped request may still be billed.</p>
-              <Messages body={r.body} />
-              {r.mechanics && <details><summary>Attempted round mechanics</summary><Sizes data={r.mechanics} /></details>}
-              <details><summary>Attempted request body</summary><pre>{JSON.stringify(r.body, null, 2)}</pre></details>
-            </details>
-          ))
+          <ExchangeRounds exchange={lastSent} />
         ) : (
           <p className="note">Nothing has been sent in this session yet.</p>
         )}
       </section>
+      {lastBackground && lastBackground.requests.length > 0 && (
+        <section className="stack">
+          <h3>Last background exchange · {lastBackground.label}</h3>
+          <ExchangeRounds exchange={lastBackground} />
+        </section>
+      )}
       {saved && (
         <section className="stack">
           <h3>{saved === latest ? 'Last turn' : 'Saved turn'}</h3>

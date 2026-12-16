@@ -40,10 +40,13 @@ export function parseAllowedHosts(raw: string | undefined): string[] {
 }
 
 /** An entry without a port matches the bare host (proxy on 80/443) and host:<listening port>. */
-export function hostMatches(host: string | undefined, localPort: number | undefined, extra: readonly string[]): boolean {
+export function hostMatches(host: string | undefined, localPort: number | undefined, extra: readonly string[], secure = false): boolean {
   if (!host) return false;
   const h = host.toLowerCase();
   if (h === `127.0.0.1:${localPort}` || h === `localhost:${localPort}` || h === `[::1]:${localPort}`) return true;
+  if ((!secure && localPort === 80) || (secure && localPort === 443)) {
+    if (h === '127.0.0.1' || h === 'localhost' || h === '[::1]') return true;
+  }
   for (const e of extra) {
     if (h === e) return true;
     if (!/:\d+$/.test(e) && h === `${e}:${localPort}`) return true;
@@ -61,7 +64,12 @@ export function originMatches(req: IncomingMessage, extra: readonly string[]): b
   const o = req.headers.origin;
   if (!o || !fetchSiteOk(req)) return false;
   const port = req.socket.localPort;
-  if (o === `http://127.0.0.1:${port}` || o === `http://localhost:${port}` || o === `http://[::1]:${port}`) return true;
+  const tls = Boolean((req.socket as { encrypted?: boolean }).encrypted);
+  const scheme = tls ? 'https' : 'http';
+  if (o === `${scheme}://127.0.0.1:${port}` || o === `${scheme}://localhost:${port}` || o === `${scheme}://[::1]:${port}`) return true;
+  if ((!tls && port === 80) || (tls && port === 443)) {
+    if (o === `${scheme}://127.0.0.1` || o === `${scheme}://localhost` || o === `${scheme}://[::1]`) return true;
+  }
   if (!extra.length) return false;
   let u: URL;
   try {

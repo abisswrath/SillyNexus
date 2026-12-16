@@ -19,6 +19,7 @@ import { isReasoningEffort } from './reasoning.ts';
 import { allowedServiceTier, providerIdValid, providerKind } from './providers.ts';
 import { cleanLanguage, parsePlayStyle } from './playStyle.ts';
 import { cleanKeys, MAX_LORE_PER_TURN } from './lore.ts';
+import { collectStoryMediaRefs } from './mediaRefs.ts';
 import { parseTelemetryLog, parseTelemetrySettings } from './telemetryLog.ts';
 import { parseMechanics, remapIds } from './mechanics/parse.ts';
 import { MechanicsHistoryError } from './mechanics/ledger.ts';
@@ -547,8 +548,8 @@ function parseThreads(v: unknown): OpenThread[] | undefined {
   for (const raw of v.slice(0, 500)) {
     const r = rec(raw);
     if (!r || typeof r.text !== 'string' || !r.text.trim()) continue;
-    const openedIn = typeof r.openedInChapter === 'string' ? (refOf(r.openedInChapter, 'ch') ?? r.openedInChapter) : null;
-    const closedIn = typeof r.closedInChapter === 'string' ? (refOf(r.closedInChapter, 'ch') ?? r.closedInChapter) : null;
+    const openedIn = typeof r.openedInChapter === 'string' ? refOf(r.openedInChapter, 'ch') : null;
+    const closedIn = typeof r.closedInChapter === 'string' ? refOf(r.closedInChapter, 'ch') : null;
     out.push({
       id: idOf(r, 'th'),
       num: Math.max(1, Math.floor(nnum(r.num) ?? out.length + 1)),
@@ -571,7 +572,7 @@ function parseCodexSuggestions(v: unknown): CodexSuggestion[] | undefined {
     if (!r || typeof r.title !== 'string' || !r.title.trim() || typeof r.content !== 'string' || !r.content.trim()) continue;
     const cat = CODEX_CATEGORIES.includes(r.category as CodexCategory) && r.category !== 'character'
       ? (r.category as Exclude<CodexCategory, 'character'>) : 'lore';
-    const chapterId = typeof r.chapterId === 'string' ? (refOf(r.chapterId, 'ch') ?? r.chapterId) : '';
+    const chapterId = typeof r.chapterId === 'string' ? (refOf(r.chapterId, 'ch') ?? '') : '';
     out.push({
       id: idOf(r, 'sug'),
       chapterId,
@@ -779,7 +780,7 @@ function parseTextSheetsList(v: unknown): TextSheet[] {
   for (const raw of arr(v, 200)) {
     const r = rec(raw);
     if (!r || typeof r.name !== 'string') continue;
-    const castId = typeof r.castId === 'string' ? (refOf(r.castId, 'c') ?? r.castId) : null;
+    const castId = typeof r.castId === 'string' ? refOf(r.castId, 'c') : null;
     const status = r.status === 'waiting' || r.status === 'archived' ? r.status : 'active';
     const send = r.send === 'always' || r.send === 'never' ? r.send : 'auto';
     const origin = r.origin === 'ai' || r.origin === 'imported' || r.origin === 'converted' ? r.origin : 'user';
@@ -807,8 +808,9 @@ function parseSheetChangeLogs(v: unknown): SheetChangeLog[] {
   for (const raw of arr(v, MAX_HISTORY_ENTRIES)) {
     const r = rec(raw);
     if (!r || typeof r.sheetId !== 'string' || typeof r.result !== 'string' || !validResults.has(r.result)) continue;
-    const sheetId = refOf(r.sheetId, 'sh') ?? r.sheetId;
-    const turnId = typeof r.turnId === 'string' ? (refOf(r.turnId, 't') ?? r.turnId) : undefined;
+    const sheetId = refOf(r.sheetId, 'sh');
+    if (!sheetId) continue;
+    const turnId = typeof r.turnId === 'string' ? (refOf(r.turnId, 't') ?? undefined) : undefined;
     out.push({
       id: idOf(r, 'sc'),
       at: nnum(r.at) ?? Date.now(),
@@ -1352,14 +1354,34 @@ export function serializeSave(stories: Story[], mediaList: MediaExport[] = []): 
   return JSON.stringify(out, null, 2);
 }
 
-/** Parses one story from the synced library. Unlike an import, the story id is kept so the copies stay linked. */
+/** Parses one story from the synced library. Keeps stored internal IDs so deduplication and migration stay exact. */
 export function parseSyncedStory(text: string, id: string): { ok: true; story: Story; media: MediaExport[] } | { ok: false; reason: string } {
-  const r = parseSave(text);
-  if (!r.ok) return r;
-  const story = r.stories[0];
-  if (r.stories.length !== 1 || !story || !/^[\w-]{1,64}$/.test(id)) return { ok: false, reason: 'The synced story is malformed.' };
+  if (!/^[\w-]{1,64}$/.test(id)) return { ok: false, reason: 'The synced story is malformed.' };
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { return { ok: false, reason: 'That file is not valid JSON.' }; }
+  const r = rec(parsed);
+  if (!r || r.format !== SAVE_FORMAT || !Array.isArray(r.stories) || r.stories.length !== 1) {
+    return { ok: false, reason: 'The synced story is malformed.' };
+  }
+  const version = typeof r.version === 'number' ? r.version : 1;
+  const rawStory = r.stories[0];
+  let story: Story | null = null;
+  keepIds = true;
+  try {
+    story = parseStory(rawStory, version);
+  } finally {
+    keepIds = false;
+  }
+  if (!story) return { ok: false, reason: 'The synced story is malformed.' };
   story.id = id;
-  return { ok: true, story, media: r.media };
+  const mediaOut: MediaExport[] = [];
+  for (const x of arr(r.media, 2000)) {
+    const m = rec(x);
+    if (m && typeof m.id === 'string' && MEDIA_RE.test(m.id) && typeof m.type === 'string' && typeof m.data === 'string') {
+      mediaOut.push({ id: m.id, type: m.type.slice(0, 40), data: m.data });
+    }
+  }
+  return { ok: true, story, media: mediaOut };
 }
 
 /** Every media id a story references (portraits, foregrounds, backgrounds, cover). */
@@ -1376,27 +1398,20 @@ export function storyMedia(s: Story): Set<string> {
  * Validated, id-preserving reload for the encrypted vault: every stored id, snapshot, swipe and chapter is kept.
  * Unlike parseStory (an import normalizer) it never regenerates ids. Returns null for malformed or id-less data.
  */
-export function hydrateStory(raw: unknown): Story | null {
+export function hydrateStory(raw: unknown, version = SAVE_VERSION): Story | null {
   const r = rec(raw);
   if (!r || typeof r.id !== 'string' || !STORED_ID_RE.test(r.id) || typeof r.createdAt !== 'number' || typeof r.updatedAt !== 'number') return null;
   keepIds = true;
   try {
-    return parseStory(raw, SAVE_VERSION);
+    return parseStory(raw, version);
   } finally {
     keepIds = false;
   }
 }
 
-const MEDIA_REF_WHOLE = /^[a-f0-9]{16,64}$/;
-/** Every string value anywhere in a story (snapshots, swipes and undo included) that is shaped like a media id. */
+/** Schema-aware collector of every media id referenced by a story (cover, cast, backgrounds, foregrounds, turn/swipe snapshots). */
 export function collectMediaRefs(value: unknown, into: Set<string> = new Set()): Set<string> {
-  const stack: unknown[] = [value];
-  while (stack.length) {
-    const v = stack.pop();
-    if (typeof v === 'string') { if (MEDIA_REF_WHOLE.test(v)) into.add(v); }
-    else if (Array.isArray(v)) for (const x of v) stack.push(x);
-    else if (v && typeof v === 'object') for (const x of Object.values(v as Record<string, unknown>)) stack.push(x);
-  }
+  for (const id of collectStoryMediaRefs(value)) into.add(id);
   return into;
 }
 
@@ -1459,7 +1474,7 @@ export function loadSettings(storage: StorageLike): Settings {
     const preset = r.preset === 'custom' || r.preset === 'openrouter' ? r.preset : 'nanogpt';
     const baseUrl = str(r.baseUrl, 500, DEFAULT_SETTINGS.baseUrl);
     const savedModel = str(r.model, 200);
-    const versioned = typeof r.defaultsVersion === 'number' && r.defaultsVersion >= DEFAULTS_VERSION;
+    const versioned = typeof r.defaultsVersion === 'number' && r.defaultsVersion >= 1;
     const onNano = preset === 'nanogpt' && baseUrl.trim().replace(/\/+$/, '') === DEFAULT_SETTINGS.baseUrl;
     let model = savedModel || (preset === 'nanogpt' ? DEFAULT_SETTINGS.model : '');
     let provider: ProviderChoice | undefined;

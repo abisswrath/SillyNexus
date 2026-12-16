@@ -105,6 +105,12 @@ export function StoriesPanel(p: StoriesProps) {
   const [dragging, setDragging] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const newPanel = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  const [migratingId, setMigratingId] = useState<string | null>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   useEffect(() => {
     setProtectionMode((prev) => {
       if (master.unlocked && prev !== 'master') return 'master';
@@ -136,12 +142,17 @@ export function StoriesPanel(p: StoriesProps) {
 
   const dropFile = async (f: File | undefined) => {
     if (!f) return;
-    const head = new Uint8Array(await f.slice(0, 4).arrayBuffer());
-    const zip = head[0] === 0x50 && head[1] === 0x4b;
-    const json = /\.json$/i.test(f.name) || f.type === 'application/json' || head[0] === 0x7b || head[0] === 0x5b;
-    const png = head[0] === 0x89 && head[1] === 0x50;
-    if (!zip && !json && !png) { setNotes([]); return setMsg('Drop a .zip story package, a .json story file or a character card (.png or .json).'); }
-    await doImport(f);
+    try {
+      const head = new Uint8Array(await f.slice(0, 4).arrayBuffer());
+      if (!mountedRef.current) return;
+      const zip = head[0] === 0x50 && head[1] === 0x4b;
+      const json = /\.json$/i.test(f.name) || f.type === 'application/json' || head[0] === 0x7b || head[0] === 0x5b;
+      const png = head[0] === 0x89 && head[1] === 0x50;
+      if (!zip && !json && !png) { setNotes([]); return setMsg('Drop a .zip story package, a .json story file or a character card (.png or .json).'); }
+      await doImport(f);
+    } catch {
+      if (mountedRef.current) { setNotes([]); setMsg('Could not read the dropped file.'); }
+    }
   };
 
   const doImport = async (f: File | undefined) => {
@@ -158,133 +169,173 @@ export function StoriesPanel(p: StoriesProps) {
         setMsg('Reading the character card…');
         const { readCardImage } = await import('../core/storyPackage.ts');
         const r = await readCardImage(f, { endpoint: p.endpoint, playStyle: p.playStyle });
+        if (!mountedRef.current) return;
         if (!r.ok) { setMsg(r.reason); return setNotes(r.errors); }
         setMsg(null);
         return setDialog({ kind: 'package', prepared: { stories: r.stories, media: r.media, warnings: r.warnings } });
       } catch {
-        return setMsg('The importer could not be loaded. Reload the page and try again.');
+        if (mountedRef.current) setMsg('The importer could not be loaded. Reload the page and try again.');
+        return;
       }
     }
     if (f.size > MAX_BUNDLE_BYTES) return setMsg(`File is larger than ${mb(MAX_BUNDLE_BYTES)} MB.`);
-    // Only protected bundles may exceed the readable-file limit: check the head before reading a large file.
-    if (f.size > MAX_IMPORT_BYTES && !isEnvelopeText(await f.slice(0, 4096).text())) return setMsg(`File is larger than ${mb(MAX_IMPORT_BYTES)} MB.`);
-    const text = await f.text();
-    if (isEnvelopeText(text)) {
-      const r = await c.importEncrypted(text);
-      return setMsg(r.ok ? `Imported “${r.value.title}”. It is still protected by its own password.` : r.message);
-    }
     try {
+      // Only protected bundles may exceed the readable-file limit: check the head before reading a large file.
+      if (f.size > MAX_IMPORT_BYTES && !isEnvelopeText(await f.slice(0, 4096).text())) {
+        if (mountedRef.current) setMsg(`File is larger than ${mb(MAX_IMPORT_BYTES)} MB.`);
+        return;
+      }
+      const text = await f.text();
+      if (!mountedRef.current) return;
+      if (isEnvelopeText(text)) {
+        const r = await c.importEncrypted(text);
+        if (mountedRef.current) setMsg(r.ok ? `Imported “${r.value.title}”. It is still protected by its own password.` : r.message);
+        return;
+      }
       const { parseStoryImport } = await import('../core/storyImport.ts');
+      if (!mountedRef.current) return;
       const r = parseStoryImport(text, undefined, p.endpoint, p.playStyle);
       if (!r.ok) { setMsg(r.reason); return setNotes(r.errors); }
       setMsg(null);
       setDialog({ kind: 'package', prepared: { stories: r.stories, media: r.media, warnings: r.warnings } });
     } catch {
-      setMsg('The importer could not be loaded. Reload the page and try again.');
+      if (mountedRef.current) setMsg('The file could not be imported. Check that it is readable and try again.');
     }
   };
 
   const create = async () => {
+    if (creating) return;
     setCreating(true);
     setCreateError(null);
-    const built = p.buildStory(title.trim() || 'Untitled story', premise, opening, media, style, protagonist.on ? '' : hero);
-    let story = built;
-    if (policy.on) {
-      try {
-        story = attachPolicy(built, await resolvePolicy(policy.password));
-      } catch (x) {
-        setCreating(false);
-        return setCreateError(x instanceof Error ? x.message : 'The app global policy could not be read.');
+    try {
+      const built = p.buildStory(title.trim() || 'Untitled story', premise, opening, media, style, protagonist.on ? '' : hero);
+      let story = built;
+      if (policy.on) {
+        try {
+          story = attachPolicy(built, await resolvePolicy(policy.password));
+        } catch (x) {
+          if (mountedRef.current) setCreateError(x instanceof Error ? x.message : 'The app global policy could not be read.');
+          return;
+        }
       }
-    }
-    if (protagonist.on) {
-      try {
-        story = applyProtagonist(story, await protagonistPreset.read(protagonist.password));
-      } catch (x) {
-        setCreating(false);
-        return setCreateError(x instanceof Error ? x.message : 'The saved protagonist could not be read.');
+      if (protagonist.on) {
+        try {
+          story = applyProtagonist(story, await protagonistPreset.read(protagonist.password));
+        } catch (x) {
+          if (mountedRef.current) setCreateError(x instanceof Error ? x.message : 'The saved protagonist could not be read.');
+          return;
+        }
       }
-    }
-    if (protectionMode === 'local' && p.onCreateLocal) {
-      const errMsg = await p.onCreateLocal(story, []);
-      setCreating(false);
-      if (errMsg) return setCreateError(errMsg);
-      setTitle(''); setPremise(''); setOpening(''); setHero(''); setStyle(p.playStyle ?? DEFAULT_PLAY_STYLE); setSecret({ ...emptySecret }); setPolicy(noPolicy); setProtagonist(noProtagonist); setNewOpen(false);
+      if (protectionMode === 'local' && p.onCreateLocal) {
+        const errMsg = await p.onCreateLocal(story, []);
+        if (errMsg) { if (mountedRef.current) setCreateError(errMsg); return; }
+        if (mountedRef.current) {
+          setTitle(''); setPremise(''); setOpening(''); setHero(''); setStyle(p.playStyle ?? DEFAULT_PLAY_STYLE); setSecret({ ...emptySecret }); setPolicy(noPolicy); setProtagonist(noProtagonist); setNewOpen(false);
+        }
+        p.onOpened();
+        return;
+      }
+      const autoMaster = masterVault.getSnapshot().unlocked && protectionMode === 'master';
+      const password = autoMaster ? generateStorySecret() : secret.password;
+      const r = await c.create({ story, password, recovery: autoMaster ? false : secret.recovery, open: true });
+      let keyringFailed = false;
+      if (r.ok && autoMaster) {
+        try { await masterVault.putStorySecret(r.value.id, password, 'password'); }
+        catch { keyringFailed = true; }
+      }
+      if (!r.ok) { if (mountedRef.current) setCreateError(r.message); return; }
+      if (mountedRef.current) {
+        setTitle(''); setPremise(''); setOpening(''); setHero(''); setStyle(p.playStyle ?? DEFAULT_PLAY_STYLE); setSecret({ ...emptySecret }); setPolicy(noPolicy); setProtagonist(noProtagonist); setNewOpen(false);
+      }
+      // Always invoke host callbacks (recovery key modal / close drawer) even if opening the story already unmounted StoriesPanel.
+      if (keyringFailed) p.showRecoveryKey(password, `Could not register this key in your Master Vault. Save this password to unlock “${story.title}”!`);
+      else if (r.value.recoveryKey) p.showRecoveryKey(r.value.recoveryKey, `It unlocks “${story.title}”.`);
       p.onOpened();
-      return;
+    } catch (e) {
+      if (mountedRef.current) setCreateError(e instanceof Error ? e.message : 'Could not create the story.');
+    } finally {
+      if (mountedRef.current) setCreating(false);
     }
-    const autoMaster = master.unlocked && protectionMode === 'master';
-    const password = autoMaster ? generateStorySecret() : secret.password;
-    const r = await c.create({ story, password, recovery: autoMaster ? false : secret.recovery, open: true });
-    let keyringFailed = false;
-    if (r.ok && autoMaster) {
-      try { await masterVault.putStorySecret(r.value.id, password, 'password'); }
-      catch { keyringFailed = true; }
-    }
-    setCreating(false);
-    if (!r.ok) return setCreateError(r.message);
-    setTitle(''); setPremise(''); setOpening(''); setHero(''); setStyle(p.playStyle ?? DEFAULT_PLAY_STYLE); setSecret({ ...emptySecret }); setPolicy(noPolicy); setProtagonist(noProtagonist); setNewOpen(false);
-    if (keyringFailed) p.showRecoveryKey(password, `Could not register this key in your Master Vault. Save this password to unlock “${story.title}”!`);
-    else if (r.value.recoveryKey) p.showRecoveryKey(r.value.recoveryKey, `It unlocks “${story.title}”.`);
-    p.onOpened();
   };
 
   const encryptLocalStory = async (entry: LocalStoryMeta, password: string | null, recovery: boolean): Promise<string | null> => {
     if (!p.localController) return 'Local storage unavailable.';
-    const read = await p.localController.readForMigration(entry.id);
-    if (!read.ok) return read.message;
-    const autoMaster = password === null && master.unlocked;
-    const pw = autoMaster ? generateStorySecret() : (password ?? '');
-    const created = await c.create({ story: read.value.story, media: read.value.media, password: pw, recovery: autoMaster ? false : recovery, open: false });
-    if (!created.ok) return created.message;
-    if (autoMaster) {
-      try { await masterVault.putStorySecret(created.value.id, pw, 'password'); }
-      catch { return 'Encrypted story created, but its key could not be stored in the Master Vault.'; }
+    const autoMaster = password === null;
+    if (autoMaster && !masterVault.getSnapshot().unlocked) return 'Unlock your Master Vault first.';
+    if (!autoMaster && !password) return 'Choose a password first.';
+    try {
+      const read = await p.localController.readForMigration(entry.id);
+      if (!read.ok) return read.message;
+      const pw = autoMaster ? generateStorySecret() : password;
+      const created = await c.create({ story: read.value.story, media: read.value.media, password: pw, recovery: autoMaster ? false : recovery, open: false });
+      if (!created.ok) return created.message;
+      if (autoMaster) {
+        try {
+          await masterVault.putStorySecret(created.value.id, pw, 'password');
+        } catch {
+          // Roll back the encrypted copy if we couldn't record its random key; otherwise show the key so it isn't lost.
+          const rolledBack = await c.remove(created.value.id).catch(() => ({ ok: false as const }));
+          if (!rolledBack.ok) {
+            p.showRecoveryKey(pw, `Could not store this key in your Master Vault. Save this password to unlock “${entry.title}”!`);
+            return 'Encrypted story created, but its key could not be stored in the Master Vault. Save the shown password; the local copy was kept.';
+          }
+          return 'Could not store the new story key in your Master Vault. Your local story was kept unchanged.';
+        }
+      }
+      const removedLocal = await p.localController.remove(entry.id);
+      if (created.value.recoveryKey) p.showRecoveryKey(created.value.recoveryKey, `It unlocks “${entry.title}”.`);
+      if (!removedLocal.ok) {
+        return `“${entry.title}” was encrypted, but removing the unencrypted local copy failed: ${removedLocal.message}`;
+      }
+      if (mountedRef.current) setMsg(`“${entry.title}” is now encrypted${autoMaster ? ' inside your Master Vault' : ''}.`);
+      return null;
+    } catch (e) {
+      return e instanceof Error ? e.message : 'Could not encrypt the local story.';
     }
-    await p.localController.remove(entry.id);
-    if (created.value.recoveryKey) p.showRecoveryKey(created.value.recoveryKey, `It unlocks “${entry.title}”.`);
-    setMsg(`“${entry.title}” is now encrypted${autoMaster ? ' inside your Master Vault' : ''}.`);
-    return null;
   };
 
   const protectAllLocalIntoMaster = async () => {
-    if (!master.unlocked || !p.localController) return;
+    if (!masterVault.getSnapshot().unlocked || !p.localController) return;
     let moved = 0;
     for (const item of [...localStories]) {
       const errMsg = await encryptLocalStory(item, null, false);
-      if (errMsg) { setMsg(errMsg); return; }
+      if (errMsg) { if (mountedRef.current) setMsg(errMsg); return; }
       moved++;
     }
-    if (moved > 0) setMsg(`Encrypted ${moved} ${moved === 1 ? 'story' : 'stories'} into your Master Vault.`);
+    if (moved > 0 && mountedRef.current) setMsg(`Encrypted ${moved} ${moved === 1 ? 'story' : 'stories'} into your Master Vault.`);
   };
 
   /** Migrates an encrypted vault story (and all its images) to passwordless server-synced storage, then removes the encrypted copy. */
   const decryptVaultStory = async (entry: VaultEntry, secretText?: string, kind: 'password' | 'recovery' = 'password'): Promise<string | null> => {
     if (!p.localController) return 'Passwordless storage is unavailable.';
-    const isCurrentlyOpen = open?.id === entry.id;
-    const saved = !secretText && master.unlocked ? masterVault.getStorySecret(entry.id) : null;
-    const exported = await c.exportForMigration(entry.id, secretText ?? saved?.secret, secretText ? kind : (saved?.kind ?? 'password'));
-    if (!exported.ok) return exported.message;
-    const { story, media: mediaItems } = exported.value;
-    if (isCurrentlyOpen) {
-      const locked = await c.lock();
-      if (!locked.ok) return locked.message;
+    try {
+      const isCurrentlyOpen = open?.id === entry.id;
+      const saved = !secretText && masterVault.getSnapshot().unlocked ? masterVault.getStorySecret(entry.id) : null;
+      const exported = await c.exportForMigration(entry.id, secretText ?? saved?.secret, secretText ? kind : (saved?.kind ?? 'password'));
+      if (!exported.ok) return exported.message;
+      const { story, media: mediaItems } = exported.value;
+      if (isCurrentlyOpen) {
+        const locked = await c.lock();
+        if (!locked.ok) return locked.message;
+      }
+      const created = await p.localController.create(story, mediaItems, false);
+      if (!created.ok) return created.message;
+      const removed = await c.remove(entry.id);
+      if (!removed.ok) {
+        return `“${entry.title}” was copied to passwordless storage, but removing the old encrypted copy failed: ${removed.message}`;
+      }
+      if (masterVault.getSnapshot().unlocked && masterVault.hasStorySecret(entry.id)) {
+        try { await masterVault.removeStorySecret(entry.id); } catch { /* non-fatal */ }
+      }
+      if (mountedRef.current) setMsg(`“${entry.title}” no longer requires a password${p.localSnap?.remote ? ' and is synced to your server' : ''}.`);
+      return null;
+    } catch (e) {
+      return e instanceof Error ? e.message : 'Could not remove the story password.';
     }
-    const created = await p.localController.create(story, mediaItems, false);
-    if (!created.ok) return created.message;
-    const removed = await c.remove(entry.id);
-    if (!removed.ok) {
-      return `“${entry.title}” was copied to passwordless storage, but removing the old encrypted copy failed: ${removed.message}`;
-    }
-    if (master.unlocked && masterVault.hasStorySecret(entry.id)) {
-      try { await masterVault.removeStorySecret(entry.id); } catch { /* non-fatal */ }
-    }
-    setMsg(`“${entry.title}” no longer requires a password${p.localSnap?.remote ? ' and is synced to your server' : ''}.`);
-    return null;
   };
 
   const decryptAllMasterStories = async (): Promise<string | null> => {
-    if (!master.unlocked || !p.localController) return 'Unlock your Master Vault first.';
+    if (!masterVault.getSnapshot().unlocked || !p.localController) return 'Unlock your Master Vault first.';
     const linked = snap.library.filter((s) => masterVault.hasStorySecret(s.id));
     if (!linked.length) return 'No linked Master Vault stories to convert.';
     let moved = 0;
@@ -293,22 +344,27 @@ export function StoriesPanel(p: StoriesProps) {
       if (errMsg) return `Converted ${moved} of ${linked.length} stories before an error on “${entry.title}”: ${errMsg}`;
       moved++;
     }
-    setMsg(`Converted ${moved} encrypted ${moved === 1 ? 'story' : 'stories'} to passwordless storage.`);
+    if (mountedRef.current) setMsg(`Converted ${moved} encrypted ${moved === 1 ? 'story' : 'stories'} to passwordless storage.`);
     return null;
   };
 
   const duplicateOpenEncrypted = async () => {
     if (!open) return;
-    if (master.unlocked) {
-      const pw = generateStorySecret();
-      const r = await c.duplicate(open.epoch, `${open.story.title} (copy)`, pw, false);
-      if (!r.ok) { setMsg(r.message); return; }
+    if (masterVault.getSnapshot().unlocked) {
       try {
-        await masterVault.putStorySecret(r.value.id, pw, 'password');
-        setMsg(`Duplicated “${open.story.title}” and protected the copy inside your Master Vault.`);
-      } catch {
-        p.showRecoveryKey(pw, `Could not save the copy's key to your Master Vault. Save this password to unlock “${open.story.title} (copy)”!`);
-        setMsg(`Duplicated “${open.story.title}”, but the Master Vault keyring could not save its key — copy the shown password immediately.`);
+        const pw = generateStorySecret();
+        const r = await c.duplicate(open.epoch, `${open.story.title} (copy)`, pw, false);
+        if (!mountedRef.current) return;
+        if (!r.ok) { setMsg(r.message); return; }
+        try {
+          await masterVault.putStorySecret(r.value.id, pw, 'password');
+          if (mountedRef.current) setMsg(`Duplicated “${open.story.title}” and protected the copy inside your Master Vault.`);
+        } catch {
+          p.showRecoveryKey(pw, `Could not save the copy's key to your Master Vault. Save this password to unlock “${open.story.title} (copy)”!`);
+          if (mountedRef.current) setMsg(`Duplicated “${open.story.title}”, but the Master Vault keyring could not save its key — copy the shown password immediately.`);
+        }
+      } catch (e) {
+        if (mountedRef.current) setMsg(e instanceof Error ? e.message : 'Could not duplicate the story.');
       }
       return;
     }
@@ -324,16 +380,28 @@ export function StoriesPanel(p: StoriesProps) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   const exportOne = async (id: string) => {
-    const r = await c.exportEncrypted(id);
-    if (r.ok) { download(r.value.name, r.value.blob); setMsg('Exported an encrypted file. It needs the story password to open.'); }
-    else setMsg(r.message);
+    try {
+      const r = await c.exportEncrypted(id);
+      if (!mountedRef.current) return;
+      if (r.ok) { download(r.value.name, r.value.blob); setMsg('Exported an encrypted file. It needs the story password to open.'); }
+      else setMsg(r.message);
+    } catch (e) {
+      if (mountedRef.current) setMsg(e instanceof Error ? e.message : 'Could not export the story.');
+    }
   };
   const review = async (conflict: ConflictCopy) => {
     setDialog({ kind: 'conflict', conflict, preview: null });
     // an orphan's story key is gone with its story, so there is nothing to preview
     if (conflict.orphan && !conflict.readable) return;
-    const preview = await c.previewConflict(conflict.name);
-    setDialog((d) => (d?.kind === 'conflict' && d.conflict.name === conflict.name ? { ...d, preview } : d));
+    try {
+      const preview = await c.previewConflict(conflict.name);
+      if (mountedRef.current) setDialog((d) => (d?.kind === 'conflict' && d.conflict.name === conflict.name ? { ...d, preview } : d));
+    } catch (e) {
+      if (mountedRef.current) {
+        const message = e instanceof Error ? e.message : 'Could not preview the conflicting copy.';
+        setDialog((d) => (d?.kind === 'conflict' && d.conflict.name === conflict.name ? { ...d, preview: { ok: false, code: 'io', message } } : d));
+      }
+    }
   };
 
   const form = (
@@ -376,17 +444,23 @@ export function StoriesPanel(p: StoriesProps) {
   const recent = snap.library.length >= 2 && !needle ? snap.library.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a)) : undefined;
   const openEntry = (s: VaultEntry) => {
     if (open?.id === s.id) { p.onOpened(); return; }
+    if (openingId) return;
     const saved = master.unlocked ? masterVault.getStorySecret(s.id) : null;
     if (saved) {
       setOpeningId(s.id);
       setMsg(null);
       void c.unlock(s.id, saved.secret, saved.kind).then((r) => {
-        setOpeningId(null);
+        if (mountedRef.current) setOpeningId(null);
         if (r.ok) p.onOpened();
-        else {
+        else if (mountedRef.current) {
           setMsg(`Master Vault key did not unlock “${s.title}” (${r.message}). Enter its password to re-link it.`);
           setDialog({ kind: 'unlock', entry: s });
         }
+      }, (err) => {
+        if (!mountedRef.current) return;
+        setOpeningId(null);
+        setMsg(err instanceof Error ? err.message : `Could not unlock “${s.title}”.`);
+        setDialog({ kind: 'unlock', entry: s });
       });
       return;
     }
@@ -406,19 +480,6 @@ export function StoriesPanel(p: StoriesProps) {
   const linkedVaultCount = master.unlocked
     ? snap.library.filter((s) => masterVault.hasStorySecret(s.id)).length
     : 0;
-  // Auto-prune ghost story keys (e.g. stories deleted while locked or on another device)
-  // once the library listing is settled, so ghosts never linger in the keyring or server sync.
-  const librarySettled = snap.ready && !snap.busy && (
-    snap.remote === 'off' || (snap.remote === 'on' && snap.sync.state === 'idle' && typeof snap.sync.at === 'number')
-  );
-  useEffect(() => {
-    if (!master.unlocked || !librarySettled) return;
-    const valid = new Set(snap.library.map((s) => s.id));
-    if (snap.open?.id) valid.add(snap.open.id);
-    if (masterVault.getLinkedStoryIds().some((id) => !valid.has(id))) {
-      void masterVault.pruneStorySecrets(valid).catch(() => undefined);
-    }
-  }, [master.unlocked, master.storyCount, librarySettled, snap.library, snap.open?.id]);
 
   return (
     <div className="stack vault-library library-home">
@@ -443,7 +504,7 @@ export function StoriesPanel(p: StoriesProps) {
       <header className="library-head">
         <div className="library-heading">
           <h2 className="library-title">Library</h2>
-          {snap.ready && count > 0 && <p className="library-count" aria-live="polite">{needle ? `${shown.length} of ${count}` : count} {count === 1 ? 'story' : 'stories'}</p>}
+          {snap.ready && count > 0 && <p className="library-count" aria-live="polite">{needle ? `${shown.length + shownLocal.length} of ${count}` : count} {count === 1 ? 'story' : 'stories'}</p>}
         </div>
         <div className="library-bar">
           {formReady && p.onOpenStudio && (
@@ -587,17 +648,29 @@ export function StoriesPanel(p: StoriesProps) {
                       <summary aria-label={`More actions for “${ls.title}”`}>More</summary>
                       <div className="library-secondary">
                         {snap.secure && master.unlocked && (
-                          <button type="button" className="ghost" disabled={disabled} onClick={() => void encryptLocalStory(ls, null, false)}>
-                            Encrypt into Master Vault
+                          <button
+                            type="button"
+                            className="ghost"
+                            disabled={disabled || migratingId !== null}
+                            onClick={() => {
+                              setMigratingId(ls.id);
+                              void encryptLocalStory(ls, null, false).then((err) => {
+                                if (!mountedRef.current) return;
+                                setMigratingId(null);
+                                if (err) setMsg(err);
+                              });
+                            }}
+                          >
+                            {migratingId === ls.id ? 'Encrypting…' : 'Encrypt into Master Vault'}
                           </button>
                         )}
                         {snap.secure && !master.unlocked && (
-                          <button type="button" className="ghost" disabled={disabled} onClick={() => setDialog({ kind: 'encrypt-local', entry: ls })}>
+                          <button type="button" className="ghost" disabled={disabled || migratingId !== null} onClick={() => setDialog({ kind: 'encrypt-local', entry: ls })}>
                             Encrypt with password…
                           </button>
                         )}
-                        <button type="button" className="ghost" disabled={p.busy} onClick={() => void p.localController?.duplicate(ls.id).then((r) => setMsg(r.ok ? `Duplicated “${ls.title}”.` : r.message))}>Duplicate</button>
-                        <button type="button" className="ghost" disabled={p.busy} onClick={() => void p.localController?.exportReadable(ls.id).then((r) => { if (r.ok) download(r.value.name, r.value.blob); else setMsg(r.message); })}>Export JSON</button>
+                        <button type="button" className="ghost" disabled={p.busy} onClick={() => void p.localController?.duplicate(ls.id).then((r) => { if (mountedRef.current) setMsg(r.ok ? `Duplicated “${ls.title}”.` : r.message); }, (err) => { if (mountedRef.current) setMsg(err instanceof Error ? err.message : 'Could not duplicate story.'); })}>Duplicate</button>
+                        <button type="button" className="ghost" disabled={p.busy} onClick={() => void p.localController?.exportReadable(ls.id).then((r) => { if (!mountedRef.current) return; if (r.ok) download(r.value.name, r.value.blob); else setMsg(r.message); }, (err) => { if (mountedRef.current) setMsg(err instanceof Error ? err.message : 'Could not export story.'); })}>Export JSON</button>
                         <button type="button" className="ghost danger" disabled={p.busy} onClick={() => setDialog({ kind: 'delete-local', entry: ls })}>Delete…</button>
                       </div>
                     </details>
@@ -680,6 +753,7 @@ export function StoriesPanel(p: StoriesProps) {
 
       {dialog?.kind === 'unlock' && (
         <UnlockDialog
+          key={`${dialog.entry.id}:${dialog.hint ?? ''}`}
           title={dialog.entry.title}
           intro={dialog.hint ?? (master.configured && !master.unlocked ? 'Enter your Master Vault password to unlock your vault and open this story, or enter this story’s own password.' : undefined)}
           rememberLabel={master.unlocked ? 'Save in Master Vault (encrypted) for 1-click open' : undefined}
@@ -697,20 +771,21 @@ export function StoriesPanel(p: StoriesProps) {
                 const saved = masterVault.getStorySecret(dialog.entry.id);
                 if (saved) {
                   const r = await c.unlock(dialog.entry.id, saved.secret, saved.kind);
+                  if (!mountedRef.current) return null;
                   if (r.ok) { close(); p.onOpened(); return null; }
                   setDialog({ kind: 'unlock', entry: dialog.entry, hint: `Master Vault unlocked, but its saved key did not open “${dialog.entry.title}” (${r.message}). Enter this story’s password to re-link it.` });
                   return null;
                 }
-                setDialog({ kind: 'unlock', entry: dialog.entry, hint: `Master Vault unlocked! “${dialog.entry.title}” isn’t linked yet — enter this story’s own password once to open and link it.` });
+                if (mountedRef.current) setDialog({ kind: 'unlock', entry: dialog.entry, hint: `Master Vault unlocked! “${dialog.entry.title}” isn’t linked yet — enter this story’s own password once to open and link it.` });
                 return null;
               }
             }
             const r = await c.unlock(dialog.entry.id, secretText, kind);
             if (r.ok) {
-              if (master.unlocked && remember) {
+              if (masterVault.getSnapshot().unlocked && remember) {
                 try { await masterVault.putStorySecret(dialog.entry.id, secretText, kind); } catch { /* non-fatal */ }
               }
-              close(); p.onOpened();
+              if (mountedRef.current) { close(); p.onOpened(); }
             }
             return fail(r);
           }}
@@ -827,8 +902,8 @@ export function StoriesPanel(p: StoriesProps) {
             onConfirm={async () => {
               const r = await c.remove(dialog.entry.id);
               if (r.ok) {
-                if (master.unlocked) await masterVault.removeStorySecret(dialog.entry.id).catch(() => undefined);
-                close();
+                if (masterVault.getSnapshot().unlocked) await masterVault.removeStorySecret(dialog.entry.id).catch(() => undefined);
+                if (mountedRef.current) close();
               }
               return fail(r);
             }}

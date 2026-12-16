@@ -1,7 +1,7 @@
 // A minimal self-signed X.509 certificate for HTTPS on the home network, built with node:crypto only.
 // Phones show a one-time warning for it (no public authority signed it); after that the page is a secure
 // context, which story encryption needs. ECDSA P-256 + SHA-256, valid for 397 days.
-import { X509Certificate, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
+import { X509Certificate, createPrivateKey, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 
 const len = (n: number): Buffer => {
@@ -72,13 +72,14 @@ export function createSelfSigned(names: readonly string[], now = new Date()): Se
   return { key: privateKey.export({ type: 'pkcs8', format: 'pem' }) as string, cert, fingerprint: x.fingerprint256, notAfter: x.validTo };
 }
 
-/** The certificate still covers these names and stays valid for at least 30 more days. */
-export function certCovers(certPem: string, names: readonly string[], now = new Date()): boolean {
+/** The certificate still covers these exact SAN names, stays valid for at least 30 more days, and optionally matches `keyPem`. */
+export function certCovers(certPem: string, names: readonly string[], now = new Date(), keyPem?: string): boolean {
   try {
     const x = new X509Certificate(certPem);
     if (new Date(x.validTo).getTime() - now.getTime() < 30 * 24 * 60 * 60 * 1000) return false;
-    const san = x.subjectAltName ?? '';
-    return names.every((n) => san.includes(isIPv4(n) ? `IP Address:${n}` : `DNS:${n}`));
+    if (keyPem !== undefined && !x.checkPrivateKey(createPrivateKey(keyPem))) return false;
+    const tokens = new Set((x.subjectAltName ?? '').split(/,\s*/).map((s) => s.trim()).filter(Boolean));
+    return names.every((n) => tokens.has(isIPv4(n) ? `IP Address:${n}` : `DNS:${n}`));
   } catch {
     return false;
   }

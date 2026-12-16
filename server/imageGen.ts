@@ -112,7 +112,7 @@ export async function imageGenRoute(req: IncomingMessage, res: ServerResponse, k
     if (bytes.length > MAX_MEDIA_BYTES) return kit.fail(res, 502, 'too_large', 'Generated image exceeds 8 MB.');
     const kind = sniffImage(bytes);
     if (!kind.ok) return kit.fail(res, 502, 'bad_upstream_response', kind.reason);
-    return kit.send(res, 200, { ok: true, type: kind.type, data: b64 });
+    return kit.send(res, 200, { ok: true, type: kind.type, data: Buffer.from(bytes).toString('base64') });
   } catch (e) {
     if (ac.signal.aborted) return kit.fail(res, 504, 'upstream_timeout', 'Image generation timed out or was cancelled.');
     return kit.fail(res, 502, 'upstream_unreachable', e instanceof Error ? e.message.slice(0, 200) : 'Could not reach the image provider.');

@@ -58,6 +58,7 @@ interface Line {
 
 const LEAD_TAGS = /^[ \t]*(?:<\/?t>[ \t]*)+/i;
 const QUOTE = /^ {0,3}> ?/;
+const FENCE = /^ {0,3}(`{3,})([^`]*)$/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+|$)/;
 const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const BULLET = /^ {0,3}([-*+•])[ \t]+/;
@@ -115,14 +116,14 @@ function compactRegions(text: string): Array<[number, number]> {
   return out;
 }
 
-type Mark = 'b' | 'i' | 'code' | 'strike' | 'dq' | 'oq' | 'cq' | 'tag';
+type Mark = 'b' | 'i' | 'strike' | 'dq' | 'oq' | 'cq' | 'tag';
 interface Tok {
-  kind: 'text' | Mark;
+  kind: 'text' | 'codeSpan' | Mark;
   at: number;
   len: number;
 }
 
-function tokenize(src: string, from: number, to: number): Tok[] {
+function tokenize(src: string, from: number, to: number, open = false): Tok[] {
   const toks: Tok[] = [];
   let textAt = -1;
   const flush = (end: number) => {
@@ -136,6 +137,24 @@ function tokenize(src: string, from: number, to: number): Tok[] {
   let i = from;
   while (i < to) {
     const c = src[i]!;
+    if (c === '`') {
+      const close = src.indexOf('`', i + 1);
+      if (close >= 0 && close < to) {
+        flush(i);
+        if (close > i + 1) toks.push({ kind: 'codeSpan', at: i + 1, len: close - (i + 1) });
+        i = close + 1;
+        continue;
+      }
+      if (open) {
+        flush(i);
+        if (to > i + 1) toks.push({ kind: 'codeSpan', at: i + 1, len: to - (i + 1) });
+        i = to;
+        continue;
+      }
+      if (textAt < 0) textAt = i;
+      i++;
+      continue;
+    }
     if (c === '\\' && i + 1 < to && ESCAPABLE.includes(src[i + 1]!)) {
       flush(i);
       toks.push({ kind: 'text', at: i + 1, len: 1 });
@@ -149,11 +168,6 @@ function tokenize(src: string, from: number, to: number): Tok[] {
         i += m[0].length;
         continue;
       }
-    }
-    if (c === '`') {
-      mark('code', i, 1);
-      i++;
-      continue;
     }
     if (c === '~' && i + 1 < to && src[i + 1] === '~') {
       mark('strike', i, 2);
@@ -192,15 +206,8 @@ const FLAG_KEYS = ['bold', 'italic', 'code', 'strike', 'dialogue'] as const;
  * while the text is still arriving (`open`) it stays open, so a bold label is bold before its closing marker lands.
  */
 export function inline(src: string, from: number, to: number, open = false): Run[] {
-  const toks = tokenize(src, from, to);
+  const toks = tokenize(src, from, to, open);
   const literal = new Set<number>();
-  const codes = toks.flatMap((t, k) => (t.kind === 'code' ? [k] : []));
-  if (codes.length % 2 === 1 && !open) literal.add(codes[codes.length - 1]!);
-  let inCode = false;
-  toks.forEach((t, k) => {
-    if (t.kind === 'code' && !literal.has(k)) inCode = !inCode;
-    else if (inCode && t.kind !== 'text') literal.add(k);
-  });
   for (const kind of ['b', 'i', 'strike', 'dq'] as const) {
     const idx = toks.flatMap((t, k) => (t.kind === kind && !literal.has(k) ? [k] : []));
     if (idx.length % 2 === 1 && !open) literal.add(idx[idx.length - 1]!);
@@ -224,12 +231,15 @@ export function inline(src: string, from: number, to: number, open = false): Run
   };
   toks.forEach((t, k) => {
     const raw = src.slice(t.at, t.at + t.len);
+    if (t.kind === 'codeSpan') {
+      st.code = true;
+      push(t.at, raw);
+      st.code = false;
+      return;
+    }
     if (t.kind === 'text' || literal.has(k)) return push(t.at, raw);
     switch (t.kind) {
       case 'tag':
-        return;
-      case 'code':
-        st.code = !st.code;
         return;
       case 'b':
         st.bold = !st.bold;
@@ -374,6 +384,33 @@ export function parseNarration(source: string, opts: ParseOptions = {}): Block[]
       i++;
       continue;
     }
+    const fence = FENCE.exec(l.text);
+    if (fence) {
+      const marker = fence[1]!;
+      const label = fence[2]!.trim();
+      const closeRe = new RegExp(`^ {0,3}\`{${marker.length},}[ \\t]*$`);
+      const items: PanelItem[] = [];
+      let j = i + 1;
+      let last = l;
+      while (j < all.length) {
+        const x = all[j]!;
+        last = x;
+        if (closeRe.test(x.text)) {
+          j++;
+          break;
+        }
+        if (blank(x)) {
+          if (items.length && items[items.length - 1]!.kind !== 'gap') items.push({ kind: 'gap', start: x.start });
+        } else {
+          items.push({ kind: 'line', role: 'row', start: x.start, runs: [{ text: x.text, start: x.start, code: true }] });
+        }
+        j++;
+      }
+      while (items.length && items[items.length - 1]!.kind === 'gap') items.pop();
+      blocks.push({ kind: 'panel', start: l.start, compact: compact(l.start, endOf(last)), items, label });
+      i = j;
+      continue;
+    }
     const outsideHeader = !QUOTE.test(l.text)
       && i + 1 < all.length
       && QUOTE.test(stripLead(all[i + 1]!).text)
@@ -392,7 +429,9 @@ export function parseNarration(source: string, opts: ParseOptions = {}): Block[]
         const x = stripLead(all[j]!);
         const q = QUOTE.exec(x.text);
         if (q) {
-          inner.push({ text: x.text.slice(q[0].length), start: x.start + q[0].length });
+          const body = x.text.slice(q[0].length);
+          if (inner.some((ln) => ln.text.trim()) && isKnownBracketHeader(body, opts.customMenus)) break;
+          inner.push({ text: body, start: x.start + q[0].length });
           rawLines.push(x.text);
           last = x;
           j++;
@@ -478,7 +517,7 @@ export function parseNarration(source: string, opts: ParseOptions = {}): Block[]
     let to = endOf(l);
     while (j < all.length) {
       const x = stripLead(all[j]!);
-      if (blank(x) || QUOTE.test(x.text) || RULE.test(x.text) || HEADING.test(x.text) || listItem(x)) break;
+      if (blank(x) || QUOTE.test(x.text) || FENCE.test(x.text) || RULE.test(x.text) || HEADING.test(x.text) || listItem(x)) break;
       to = endOf(all[j]!);
       j++;
     }

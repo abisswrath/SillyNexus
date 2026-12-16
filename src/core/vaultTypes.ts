@@ -192,7 +192,7 @@ export type ImportProgress =
 export interface ImportOutcome {
   id: string;
   images: number;
-  verified: true;
+  verified: boolean;
   upload: 'done' | 'warning' | 'signed-out' | 'local-only';
   /** The server's reason when upload is 'warning'. */
   message?: string;

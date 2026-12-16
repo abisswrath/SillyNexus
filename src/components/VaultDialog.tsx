@@ -27,13 +27,15 @@ export function VaultDialog({ title, onClose, dismissible = true, children, wide
     const key = (e: KeyboardEvent) => {
       // Only the topmost nested dialog handles Escape and Tab trapping.
       if (dialogStack[dialogStack.length - 1] !== token) return;
-      if (e.key === 'Escape') { e.stopImmediatePropagation(); if (canDismiss.current) close.current?.(); }
+      if (e.key === 'Escape') { e.stopImmediatePropagation(); if (canDismiss.current) { e.preventDefault(); close.current?.(); } }
       if (e.key === 'Tab' && ref.current) {
         e.stopImmediatePropagation();
         const nodes = [...ref.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((n) => n.offsetParent !== null);
         const a = nodes[0];
         const z = nodes[nodes.length - 1];
+        const inside = document.activeElement !== null && ref.current.contains(document.activeElement);
         if (!a || !z) { e.preventDefault(); ref.current.focus(); }
+        else if (!inside) { e.preventDefault(); (e.shiftKey ? z : a).focus(); }
         else if (e.shiftKey && (document.activeElement === a || document.activeElement === ref.current)) { e.preventDefault(); z.focus(); }
         else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a.focus(); }
       }
@@ -44,7 +46,7 @@ export function VaultDialog({ title, onClose, dismissible = true, children, wide
       const idx = dialogStack.lastIndexOf(token);
       if (idx >= 0) dialogStack.splice(idx, 1);
       if (dialogStack.length === 0 && app) app.inert = false;
-      prev?.focus?.();
+      if (prev && prev.isConnected) prev.focus();
     };
   }, []);
   return createPortal(
@@ -110,6 +112,29 @@ export function secretValid(v: { password: string; confirm: string }): boolean {
 export function RecoveryKeyDialog({ recoveryKey, label, onDone }: { recoveryKey: string; label: string; onDone: () => void }) {
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const copy = async () => {
+    setCopyError(null);
+    if (!navigator.clipboard?.writeText) {
+      setCopied(false);
+      setCopyError('Clipboard copying is unavailable here. Select the recovery key above or use Download.');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(recoveryKey);
+      if (mountedRef.current) setCopied(true);
+    } catch {
+      if (mountedRef.current) {
+        setCopied(false);
+        setCopyError('Clipboard access was blocked. Select the recovery key above or use Download.');
+      }
+    }
+  };
   const download = () => {
     const url = URL.createObjectURL(new Blob([`SillyNexus recovery key\n${label}\n\n${recoveryKey}\n`], { type: 'text/plain' }));
     const a = document.createElement('a');
@@ -123,9 +148,10 @@ export function RecoveryKeyDialog({ recoveryKey, label, onDone }: { recoveryKey:
       <p className="note">This key is shown only once and is not stored anywhere. {label}</p>
       <code className="recovery-key" data-testid="recovery-key">{recoveryKey}</code>
       <div className="row tight wrap">
-        <button type="button" className="ghost" onClick={() => { void navigator.clipboard?.writeText(recoveryKey).then(() => setCopied(true), () => setCopied(false)); }}>{copied ? 'Copied' : 'Copy'}</button>
+        <button type="button" className="ghost" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy'}</button>
         <button type="button" className="ghost" onClick={download}>Download</button>
       </div>
+      {copyError && <p className="warn-text" role="alert">{copyError}</p>}
       <label className="switch">
         <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} />
         <span>I saved it</span>

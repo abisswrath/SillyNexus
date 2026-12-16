@@ -1,19 +1,26 @@
 import type { MediaExport } from './storage.ts';
 
 export const MAX_MEDIA_BYTES = 8 * 1024 * 1024;
+export const MAX_IMAGE_DECODE_BYTES = 48 * 1024 * 1024;
 export type ImageType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
 
 const starts = (b: Uint8Array, sig: number[], at = 0) => sig.every((v, i) => b[at + i] === v);
 
-/** Identifies an allowed image purely by its leading bytes; never trusts the file name or declared type. */
-export function sniffImage(bytes: Uint8Array): { ok: true; type: ImageType } | { ok: false; reason: string } {
+/** Identifies an allowed image purely by its leading magic bytes (without enforcing the 8 MB storage cap). */
+export function sniffImageFormat(bytes: Uint8Array): { ok: true; type: ImageType } | { ok: false; reason: string } {
   if (bytes.length === 0) return { ok: false, reason: 'The file is empty.' };
-  if (bytes.length > MAX_MEDIA_BYTES) return { ok: false, reason: 'Images must be 8 MB or smaller.' };
   if (starts(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return { ok: true, type: 'image/png' };
   if (starts(bytes, [0xff, 0xd8, 0xff])) return { ok: true, type: 'image/jpeg' };
   if (starts(bytes, [0x52, 0x49, 0x46, 0x46]) && starts(bytes, [0x57, 0x45, 0x42, 0x50], 8)) return { ok: true, type: 'image/webp' };
   if (starts(bytes, [0x47, 0x49, 0x46, 0x38]) && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) return { ok: true, type: 'image/gif' };
   return { ok: false, reason: 'Only PNG, JPEG, WebP and GIF images are supported.' };
+}
+
+/** Identifies an allowed image purely by its leading bytes and enforces the 8 MB storage cap. */
+export function sniffImage(bytes: Uint8Array): { ok: true; type: ImageType } | { ok: false; reason: string } {
+  if (bytes.length === 0) return { ok: false, reason: 'The file is empty.' };
+  if (bytes.length > MAX_MEDIA_BYTES) return { ok: false, reason: 'Images must be 8 MB or smaller.' };
+  return sniffImageFormat(bytes);
 }
 
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
@@ -54,7 +61,12 @@ function db(): Promise<IDBDatabase> {
     dbPromise = new Promise((resolve, reject) => {
       const req = indexedDB.open(DB, 1);
       req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: 'id' });
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const conn = req.result;
+        conn.onclose = () => { dbPromise = null; };
+        conn.onversionchange = () => { conn.close(); dbPromise = null; };
+        resolve(conn);
+      };
       req.onerror = () => {
         dbPromise = null;
         reject(req.error ?? new Error('IndexedDB unavailable'));
@@ -121,20 +133,32 @@ export async function putImage(file: Blob): Promise<{ ok: true; id: string } | {
   }
 }
 
+const inflightUrls = new Map<string, Promise<string | null>>();
+
 /** Object URL for a stored image (cached for the session), or null when missing. */
 export async function mediaUrl(id: string): Promise<string | null> {
   if (sink) return sink.url(id);
   const cached = urls.get(id);
   if (cached) return cached;
-  try {
-    const rec = (await tx('readonly', (s) => s.get(id))) as MediaRecord | undefined;
-    if (!rec) return null;
-    const url = URL.createObjectURL(rec.blob);
-    urls.set(id, url);
-    return url;
-  } catch {
-    return null;
-  }
+  const running = inflightUrls.get(id);
+  if (running) return running;
+  const p = (async () => {
+    try {
+      const rec = (await tx('readonly', (s) => s.get(id))) as MediaRecord | undefined;
+      if (!rec) return null;
+      const existing = urls.get(id);
+      if (existing) return existing;
+      const url = URL.createObjectURL(rec.blob);
+      urls.set(id, url);
+      return url;
+    } catch {
+      return null;
+    } finally {
+      inflightUrls.delete(id);
+    }
+  })();
+  inflightUrls.set(id, p);
+  return p;
 }
 
 export async function listMediaIds(): Promise<string[]> {
@@ -174,15 +198,19 @@ export async function exportMedia(ids: Iterable<string>): Promise<MediaExport[]>
   return out;
 }
 
-/** Restores exported media after re-validating bytes and hash; returns how many were stored. */
+/** Restores exported media directly into the legacy IDB store after re-validating bytes and hash; returns how many were stored. */
 export async function importMedia(list: MediaExport[]): Promise<number> {
   let n = 0;
   for (const m of list) {
     const bytes = fromBase64(m.data);
-    if (!bytes || !sniffImage(bytes).ok) continue;
+    if (!bytes) continue;
+    const kind = sniffImage(bytes);
+    if (!kind.ok) continue;
     if ((await sha256Hex(bytes)) !== m.id) continue;
-    const r = await putImage(new Blob([bytes as BlobPart]));
-    if (r.ok) n++;
+    try {
+      await tx('readwrite', (s) => s.put({ id: m.id, blob: new Blob([bytes as BlobPart], { type: kind.type }), type: kind.type, size: bytes.length } satisfies MediaRecord));
+      n++;
+    } catch { /* keep going */ }
   }
   return n;
 }

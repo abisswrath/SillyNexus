@@ -1,13 +1,31 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { open, readFile, rename, unlink } from 'node:fs/promises';
+import { open, readFile, unlink } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { renameWithRetry } from './fsStore.ts';
 
 const queues = new Map<string, Promise<unknown>>();
 
 /** Resolves the env file path (defaults to `.env.local` in cwd; Docker overrides to `/data/.env.local`). */
 export function resolveEnvFile(env: NodeJS.ProcessEnv = process.env): string {
   return env.SILLYNEXUS_ENV_FILE?.trim() || '.env.local';
+}
+
+function unquoteEnvValue(raw: string): string {
+  if (raw.length >= 2 && raw[0] === '"' && raw[raw.length - 1] === '"') {
+    return raw.slice(1, -1).replace(/\\(["\\])/g, '$1');
+  }
+  if (raw.length >= 2 && raw[0] === "'" && raw[raw.length - 1] === "'") {
+    return raw.slice(1, -1);
+  }
+  return raw;
+}
+
+function formatEnvValue(value: string): string {
+  // Wrap values whose outer quotes would otherwise be stripped on reload.
+  const quotedLike = (value.length >= 2 && ((value[0] === '"' && value[value.length - 1] === '"') || (value[0] === "'" && value[value.length - 1] === "'")));
+  if (quotedLike) return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  return value;
 }
 
 /** Reads a setting from `env` first, then falls back to `file` (e.g. `.env.local`). */
@@ -19,7 +37,7 @@ export function readEnvValue(file: string, name: string, env: NodeJS.ProcessEnv 
   const re = new RegExp(`^\\s*${name}\\s*=\\s*(.*?)\\s*$`);
   for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
     const m = re.exec(line);
-    if (m?.[1]) return m[1].replace(/^(['"])(.*)\1$/, '$2') || undefined;
+    if (m?.[1]) return unquoteEnvValue(m[1]) || undefined;
   }
   return undefined;
 }
@@ -47,7 +65,7 @@ export function writeEnvKeys(file: string, entries: ReadonlyArray<readonly [stri
     while (kept.length && kept[kept.length - 1] === '') kept.pop();
     const added: string[] = [];
     for (const [name, value] of entries) {
-      if (value !== undefined) added.push(`${name}=${value}`);
+      if (value !== undefined) added.push(`${name}=${formatEnvValue(value)}`);
     }
     const out = [...added, ...kept];
     const tmp = `${key}.${randomBytes(6).toString('hex')}.tmp`;
@@ -58,7 +76,7 @@ export function writeEnvKeys(file: string, entries: ReadonlyArray<readonly [stri
       await fh.sync();
       await fh.close();
       fh = null;
-      await rename(tmp, key);
+      await renameWithRetry(tmp, key);
     } catch (e) {
       if (fh) await fh.close().catch(() => undefined);
       await unlink(tmp).catch(() => undefined);

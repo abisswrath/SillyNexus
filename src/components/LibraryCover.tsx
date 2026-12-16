@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { libraryCoverProblem, libraryCoversEnabled, libraryCoversSupported, readLibraryCover, setLibraryCoversEnabled, subscribeLibraryCovers } from '../core/libraryCovers.ts';
 import './LibraryCover.css';
 
@@ -6,12 +6,14 @@ type Preview = { id: string; updatedAt: number; url: string | null; failed?: boo
 
 export function LibraryCover({ id, updatedAt, title, canPreview }: { id: string; updatedAt: number; title: string; canPreview: boolean }) {
   const [preview, setPreview] = useState<Preview | null>(null);
+  const releaseRef = useRef<() => void>(() => {});
   useEffect(() => {
     if (!canPreview) { setPreview(null); return; }
     let active = true;
     let request = 0;
     let url: string | null = null;
     const release = () => { if (url) URL.revokeObjectURL(url); url = null; };
+    releaseRef.current = release;
     const load = async () => {
       const current = ++request;
       if (!libraryCoversEnabled()) { release(); setPreview(null); return; }
@@ -29,12 +31,12 @@ export function LibraryCover({ id, updatedAt, title, canPreview }: { id: string;
       if (changed === null || changed === id) { setPreview(null); void load(); }
     });
     void load();
-    return () => { active = false; unsubscribe(); release(); };
+    return () => { active = false; unsubscribe(); release(); releaseRef.current = () => {}; };
   }, [id, updatedAt, canPreview]);
 
   const current = canPreview && preview?.id === id && preview.updatedAt === updatedAt ? preview : null;
   if (current?.url) return <img className="jacket-art" src={current.url} alt="" decoding="async" loading="lazy"
-    data-testid="library-cover-preview" onError={() => setPreview({ id, updatedAt, url: null, failed: true })} />;
+    data-testid="library-cover-preview" onError={() => { releaseRef.current(); setPreview({ id, updatedAt, url: null, failed: true }); }} />;
   const words = title.trim().split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}]+/u, '')).filter(Boolean);
   const initials = [words[0], words.length > 1 ? words[words.length - 1] : ''].map(w => [...(w || '')][0] || '').join('').toLocaleUpperCase();
   const tone = [...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 0) % 4;
@@ -53,12 +55,17 @@ export function LibraryCoverSetting() {
   const problem = useSyncExternalStore(subscribeLibraryCovers, libraryCoverProblem, () => null);
   const [pending, setPending] = useState<boolean | null>(null);
   const [error, setError] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const help = useId();
   const change = async (enabled: boolean) => {
     setPending(enabled); setError(false);
     try { await setLibraryCoversEnabled(enabled); }
-    catch { setError(true); }
-    finally { setPending(null); }
+    catch { if (mountedRef.current) setError(true); }
+    finally { if (mountedRef.current) setPending(null); }
   };
   return <div className="library-cover-setting" aria-busy={pending !== null}>
     <label className="switch"><input type="checkbox" checked={(pending ?? on) && libraryCoversSupported()} disabled={pending !== null || !libraryCoversSupported()} aria-describedby={help}
