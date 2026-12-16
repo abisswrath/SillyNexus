@@ -745,14 +745,23 @@ export function freezeChapters(
   const arcItems = arcResult ? (Array.isArray(arcResult) ? arcResult : [arcResult]) : [];
   for (const item of arcItems) {
     const ids = new Set(item.chapterIds);
-    const haveAll = item.chapterIds.every((id: string) => story.chapters.some((c) => c.id === id));
-    if (haveAll) {
+    const expectedById = new Map<string, Chapter>(item.arc.chapters.map((c: Chapter) => [c.id, c]));
+    // F12: Verify not only chapter IDs, but exact title, summary, and turn bounds so concurrent edits are never overwritten.
+    const unchanged = item.chapterIds.every((id: string) => {
+      const cur = story.chapters.find((c) => c.id === id);
+      const exp = expectedById.get(id);
+      if (!cur || !exp) return false;
+      return cur.title === exp.title && cur.summary === exp.summary && cur.fromTurn === exp.fromTurn && cur.toTurn === exp.toTurn;
+    });
+    if (unchanged) {
       story = {
         ...story,
         chapters: story.chapters.filter((c) => !ids.has(c.id)),
         arcs: [...(story.arcs ?? []), item.arc].sort((a, b) => a.fromTurn - b.fromTurn),
       };
       arcFrozen = item.arc;
+    } else {
+      return finish(`One or more chapters were edited while creating Part ${item.arc.number}, so the Part was discarded to keep your edits.`);
     }
   }
   return finish();

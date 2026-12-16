@@ -50,9 +50,24 @@ export function firstMention(entry: Pick<CodexEntry, 'keywords'>, text: string):
   return best;
 }
 
+/** Replaces `{{user}}` with the protagonist's name when rendering codex entries for the AI. */
+export function resolveCodexUser(text: string, protagonistName?: string): string {
+  const name = protagonistName?.trim();
+  if (!name || !text.includes('{{user}}')) return text;
+  return text.replace(/\{\{user\}\}/g, name);
+}
+
+/** True when any negative keyword matches the scan text (suppresses false-positive triggers). */
+export function isBlockedByNegativeKeys(entry: Pick<CodexEntry, 'negativeKeywords'>, text: string): boolean {
+  if (!entry.negativeKeywords?.length) return false;
+  return firstMention({ keywords: entry.negativeKeywords }, text) >= 0;
+}
+
 /** The exact text an entry contributes. Stored on the turn, so the history it joins stays byte-identical. */
-export function loreBlock(e: Pick<CodexEntry, 'title' | 'content'>): string {
-  return `### ${e.title}\n${e.content.trim()}`;
+export function loreBlock(e: Pick<CodexEntry, 'title' | 'content'>, protagonistName?: string): string {
+  const title = resolveCodexUser(e.title, protagonistName);
+  const body = resolveCodexUser(e.content.trim(), protagonistName);
+  return `### ${title}\n${body}`;
 }
 
 /** How a turn's lore is written in its user message, ahead of the player's text. */
@@ -60,19 +75,59 @@ export function renderLore(blocks: readonly string[] | undefined): string {
   return blocks?.length ? `[Codex reference]\n${blocks.join('\n\n')}` : '';
 }
 
+export interface TriggeredLoreResult {
+  blocks: string[];
+  ids: string[];
+}
+
 /**
  * Entries to attach to the next message: unpinned entries with keys mentioned in `scan`, whose current text is not
- * already in the history being sent. An entry whose turn leaves the context (history limit, chapter) or whose text
- * changed is sent again on its next mention; until then it stays in the cached prefix and is never repeated.
+ * already in the history being sent. Honors negative keywords, one-shot `readOnce` consumption, and `unlockable`/`hiddenFromPlayer` entries.
  */
-export function triggeredLore(codex: readonly CodexEntry[], history: readonly Turn[], scan: string): string[] {
-  if (!scan.trim()) return [];
+export function triggeredLoreEntries(
+  codex: readonly CodexEntry[],
+  history: readonly Turn[],
+  scan: string,
+  protagonistName?: string,
+): TriggeredLoreResult {
+  if (!scan.trim()) return { blocks: [], ids: [] };
   const inContext = new Set(history.flatMap((t) => t.lore ?? []));
-  return codex
-    .filter((e) => !e.pinned && e.revealed && e.keywords?.length && e.content.trim())
-    .map((e) => ({ block: loreBlock(e), at: firstMention(e, scan) }))
+  const hits = codex
+    .filter((e) => {
+      if (e.pinned || !e.keywords?.length || !e.content.trim()) return false;
+      if (e.readOnce && e.consumed) return false;
+      const eligible = e.revealed || e.unlockable === true || e.hiddenFromPlayer === true;
+      if (!eligible) return false;
+      if (isBlockedByNegativeKeys(e, scan)) return false;
+      return true;
+    })
+    .map((e) => ({ id: e.id, block: loreBlock(e, protagonistName), at: firstMention(e, scan) }))
     .filter((x) => x.at >= 0 && !inContext.has(x.block))
     .sort((a, b) => a.at - b.at)
-    .slice(0, MAX_LORE_PER_TURN)
-    .map((x) => x.block);
+    .slice(0, MAX_LORE_PER_TURN);
+  return { blocks: hits.map((x) => x.block), ids: hits.map((x) => x.id) };
+}
+
+export function triggeredLore(codex: readonly CodexEntry[], history: readonly Turn[], scan: string, protagonistName?: string): string[] {
+  return triggeredLoreEntries(codex, history, scan, protagonistName).blocks;
+}
+
+/** Applies post-turn state transitions for triggered codex entries (reveals unlockables, consumes one-shots). */
+export function applyCodexTriggers(codex: readonly CodexEntry[], triggeredIds: readonly string[]): CodexEntry[] {
+  if (!triggeredIds.length) return codex as CodexEntry[];
+  const set = new Set(triggeredIds);
+  let changed = false;
+  const next = codex.map((e) => {
+    if (!set.has(e.id)) return e;
+    const needsReveal = e.unlockable && !e.revealed;
+    const needsConsume = e.readOnce && !e.consumed;
+    if (!needsReveal && !needsConsume) return e;
+    changed = true;
+    return {
+      ...e,
+      ...(needsReveal ? { revealed: true } : {}),
+      ...(needsConsume ? { consumed: true } : {}),
+    };
+  });
+  return changed ? next : (codex as CodexEntry[]);
 }

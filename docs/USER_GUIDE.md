@@ -85,13 +85,14 @@ What the narrator does with your text depends on **Who writes your character** i
 | --- | --- |
 | **Character** | Opens the collapsible **Protagonist Side Panel** (or **Sheets** when no protagonist sheet exists) to inspect vitals, spend points, equip/unequip gear, mark items to sell or drop items. |
 | **⚒** | Story shortcuts: **Sheets**, OOC, gallery, memory and request inspector. |
-| **Continue** | A new turn where the narrator decides what your character does next. Your draft is not sent. |
-| **Impersonate** | Opens a compact menu and generates 3 suggested protagonist actions/lines from the last 3 turns and protagonist profile. Pick one to drop it into the input box so you can edit it before sending, click **New ideas** to re-roll, or close the menu to keep your draft untouched. |
+| **Continue** | A new turn where the narrator advances the story without sending your draft. Choose in **Chat settings → Continue behavior** whether the narrator briefly acts for your protagonist or advances **World & NPCs only**. |
+| **Impersonate** | Opens a compact menu and generates 3 suggested protagonist actions/lines from the last 3 turns and protagonist profile (can be toggled per story under **Packs**). Pick one to drop it into the input box so you can edit it before sending, click **New ideas** to re-roll, or close the menu to keep your draft untouched. |
 | **Retry** / **Retry+** | With the box empty, **Retry** writes the last reply again. Type what to change ("shorter", "she lies instead") and it becomes **Retry+**: the narrator gets your last message, the reply on screen and your text, and rewrites the same scene with that change. Your text stays in the box if the request fails or you stop it. |
 | **OOC** | Sends your draft as an out-of-character note: `[OOC: …]`. Use it for questions or instructions to the narrator. |
 | **Erase** | Deletes the latest message. Your input and the reply are two messages: the first click removes the reply, the next one your input. |
-| **/** | Quick commands: **Gallery**, **Chapters and memory**, **Inspect request**, **Send OOC direction**. |
+| **/** | Quick commands: **Scene direction…** (set a temporary 1-turn or scene-long direction note without breaking prompt caching), **Gallery**, **Chapters and memory**, **Inspect request**, **Send OOC direction**. |
 | **⤢** | Expands the input box for long text. |
+| **👁** *(bottom-right)* | **Hold to view scene:** press and hold (mouse, touch or Space/Enter) to smoothly hide the header, text, panels and composer so the full background and character art shine clearly; release to return immediately. |
 | **■** | Stops a reply in progress. A stopped request may still be billed. |
 
 ### Message actions
@@ -100,8 +101,10 @@ Your message and the narrator's reply are two messages. Click or tap either one 
 
 - **Extend** adds more prose to the latest reply.
 - **Retry** and **Retry from here** write a new reply. **Retry with guidance…** rewrites the same scene with the changes you ask for. Earlier alternatives are kept; switch with **Next alternative** or by swiping on a phone.
+- **Branch story from here** forks a standalone copy of the story up through that turn (preserving exact world state and resetting spend) with **zero extra inference calls**.
 - **Edit** changes the text of that message only. To get a new reply for an edited input, edit it and then use **Retry**.
 - **Delete message** removes that message only: the reply, or your input. **Delete from here** removes it and everything after it.
+- **Usage details** (inside the expandable metrics row under a turn) opens a structured breakdown modal with per-request tabs (*Narration*, *Media Picker*, *Sheet AI*) showing prompt, output, reasoning, cached tokens (%) and reported USD cost.
 
 **Story settings → History** also has **Undo last turn** and **Edit last input**.
 
@@ -119,7 +122,13 @@ Open **Settings** inside a story. The tabs:
 - **Sheets & dice:** see [Sheets and dice](#sheets-and-dice).
 - **Memory:** chapters and summaries for long stories. See [Long stories](#long-stories).
 - **Protagonist & cast:** characters with name, role, appearance, personality and notes. Mark your character as **Protagonist (you)**. Characters marked present are in the scene.
-- **Codex & lore:** world facts, places, rules and secrets. **Pinned** entries are always sent to the narrator. An unpinned entry with **keywords** is sent once, with the message (yours or the latest reply) that mentions one of them, and stays in the story history until that part leaves the context. Other unpinned entries are reference for you. Secret entries are never sent by keywords.
+- **Codex & lore:** world facts, quests, achievements, living records and secrets with a built-in **"What can the Codex be used for?"** guide, category tabs, discovery counter, per-entry token counts and **Author edit / Player view** toggle.
+  - **Pinned / LIVE** entries always travel in context. Unpinned entries with **trigger words** inject once when mentioned and can define **negative keywords** to block false positives.
+  - Supports **Read once** (one-shot events), **Unlockable (`???`)** discoveries, **Hidden (AI only)** GM notes, **Spoiler** tap-to-reveal shields, **locked-row teaser hints** (never sent to the AI), and `{{user}}` protagonist resolution.
+
+### Packs (Expansion Packs)
+
+Turn capabilities on or off per story without cluttering stories that do not need them: **Memory & Chapters**, **Codex & Lorebook**, **Character Sheets & Inventory**, **Game-Style Menus**, **Visual Scene & Media Picker**, **Director's Private Notes**, **Local Rules & Custom Functions**, and **Protagonist Coach (Impersonate)**. Pick one of 4 one-click presets (*Pure Story*, *Visual Novel*, *RPG / Isekai*, *Romance & Social*) or toggle any individual pack. Turning a pack off drops its prompt tokens and extra calls to **0** while keeping all saved data intact.
 
 ### Visuals
 
@@ -139,7 +148,7 @@ Add the story **cover**, **character covers** (portraits), **backgrounds** and *
 
 ### UI / UX
 
-Reading speed and gradual reveal, auto-scroll, Send on Enter, font size, background visibility, motion. These are saved on this device only.
+Stage layout (*Classic reader* / *Theater VN*), **Clear stage while generating**, **Narration backdrop tint** (sheer dark veil opacity behind text), **Reading colors** presets (*Classic Lilac*, *Ember*, *Moonlight*, *Monochrome*) + custom colors with live preview, reading speed and gradual reveal, auto-scroll, Send on Enter, font size, background visibility, and motion. These are saved on this device only.
 
 ### History
 

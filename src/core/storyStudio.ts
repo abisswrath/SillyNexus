@@ -9,13 +9,15 @@ import type {
   SceneTime,
   Settings,
   Story,
+  StoryPacks,
 } from './types.ts';
-import { CODEX_CATEGORIES } from './types.ts';
+import { CODEX_CATEGORIES, EXPANSION_PACK_IDS } from './types.ts';
 import { DEFAULT_PROMPTS, defaultMemory, defaultPlay } from './defaults.ts';
 import { defaultRpg, MAX_CAST, newCharacter, uniqueSlug } from './factory.ts';
 import { newId } from './ids.ts';
 import { DEFAULT_PLAY_STYLE } from './playStyle.ts';
 import { defaultStorySheets, migrateLegacyMechanics } from './sheets.ts';
+import { toggleStoryPack } from './packs.ts';
 import { providerParameter } from './providers.ts';
 
 export type StudioMechanicsPack = 'none' | 'sheets_only' | 'rpg_affinity' | 'investigation';
@@ -75,6 +77,8 @@ export interface StudioDraft {
   mechanicsPack: StudioMechanicsPack;
   sheetsEnabled?: boolean;
   menusEnabled?: boolean;
+  /** Optional per-story Expansion Pack toggles chosen during creation. */
+  packs?: StoryPacks;
   /** Optional legacy custom mechanics object (automatically converted to text sheets when creating). */
   customMechanics?: Mechanics;
   cast: StudioCharacterDraft[];
@@ -525,6 +529,14 @@ export function buildStoryFromStudio(
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
     baseStory.sheets = st;
+  }
+
+  if (draft.packs) {
+    for (const id of EXPANSION_PACK_IDS) {
+      if (typeof draft.packs[id] === 'boolean') {
+        baseStory = toggleStoryPack(baseStory, id, draft.packs[id]!, opts.endpoint);
+      }
+    }
   }
 
   return baseStory;

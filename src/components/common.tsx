@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import type { ReactNode } from 'react';
 import { mediaSinkEpoch, mediaUrl, subscribeMediaSink } from '../core/media.ts';
 import { putUploadedImage } from '../core/imageOptimize.ts';
@@ -83,18 +83,26 @@ export function handleTablistKeyDown<T extends string>(
 }
 
 /**
- * A side panel (full-screen sheet on phones). Closing unmounts it at once: panels such as the gallery rely on
- * that to discard work still in flight, so there is deliberately no delayed exit animation.
+ * Shared modal focus containment: moves focus into `ref`, traps Tab/Shift+Tab inside
+ * visible focusable controls, closes on Escape, and restores focus to the trigger on unmount.
  */
-export function Drawer({ title, onClose, children, wide, catalogue }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; catalogue?: boolean }) {
-  const ref = useRef<HTMLDivElement>(null);
+export function useFocusTrap(
+  ref: RefObject<HTMLElement | null>,
+  active: boolean,
+  onClose: () => void,
+): void {
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
+    if (!active) return;
     const prev = document.activeElement as HTMLElement | null;
     ref.current?.focus();
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close.current();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close.current();
+        return;
+      }
       if (e.key === 'Tab' && ref.current) {
         const nodes = [...ref.current.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, a[href], [tabindex="0"]')]
           .filter((node) => node.offsetParent !== null);
@@ -112,7 +120,16 @@ export function Drawer({ title, onClose, children, wide, catalogue }: { title: s
       document.removeEventListener('keydown', key);
       prev?.focus?.();
     };
-  }, []);
+  }, [ref, active]);
+}
+
+/**
+ * A side panel (full-screen sheet on phones). Closing unmounts it at once: panels such as the gallery rely on
+ * that to discard work still in flight, so there is deliberately no delayed exit animation.
+ */
+export function Drawer({ title, onClose, children, wide, catalogue }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; catalogue?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useFocusTrap(ref, true, onClose);
   useEffect(() => {
     if (ref.current && (!document.activeElement || !ref.current.contains(document.activeElement))) {
       ref.current.focus();

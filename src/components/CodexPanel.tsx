@@ -3,16 +3,31 @@ import type { CodexCategory, CodexEntry, CodexSuggestion, Story } from '../core/
 import { CODEX_CATEGORIES } from '../core/types.ts';
 import { newId } from '../core/ids.ts';
 import { uniqueSlug } from '../core/factory.ts';
-import { Field } from './common.tsx';
-import { cleanKeys, MAX_KEYS } from '../core/lore.ts';
+import { Field, handleTablistKeyDown } from './common.tsx';
+import { cleanKeys, MAX_KEYS, resolveCodexUser } from '../core/lore.ts';
+import { estimateTokens } from '../core/prompts.ts';
+import './CodexPanel.css';
 
 type Update = (f: (s: Story) => Story) => void;
+type CategoryFilter = 'all' | CodexCategory;
+
+const ORDERED_CATEGORIES: readonly CodexCategory[] = [
+  'quest', 'achievement', 'record', 'lore', 'character', 'location', 'faction', 'item', 'event', 'rule', 'creature', 'ability',
+];
+
+function entryTokens(e: Pick<CodexEntry, 'title' | 'content'>): number {
+  return estimateTokens(`### ${e.title}\n${e.content.trim()}`);
+}
 
 export function CodexPanel({ story, update }: { story: Story; update: Update }) {
   const [q, setQ] = useState('');
   const [open, setOpen] = useState<string | null>(null);
+  const [catFilter, setCatFilter] = useState<CategoryFilter>('all');
+  const [viewMode, setViewMode] = useState<'author' | 'player'>('author');
+  const [revealedSpoilers, setRevealedSpoilers] = useState<Record<string, boolean>>({});
   const set = (id: string, p: Partial<CodexEntry>) => update((s) => ({ ...s, codex: s.codex.map((e) => (e.id === id ? { ...e, ...p } : e)) }));
   const suggestions = story.codexSuggestions ?? [];
+  const protagName = story.cast.find((c) => c.isPlayer)?.name?.trim() || undefined;
 
   const acceptSuggestion = (sug: CodexSuggestion, openEditor: boolean) => {
     const id = newId('x');
@@ -34,7 +49,10 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
       }],
       codexSuggestions: (s.codexSuggestions ?? []).filter((x) => x.id !== sug.id),
     }));
-    if (openEditor) setOpen(id);
+    if (openEditor) {
+      setViewMode('author');
+      setOpen(id);
+    }
   };
 
   const ignoreSuggestion = (sug: CodexSuggestion) => {
@@ -45,11 +63,71 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
     }));
   };
 
+  const totalEntries = story.codex.length;
+  const discoveredCount = story.codex.filter((e) => !(e.unlockable && !e.revealed)).length;
+  const alwaysInContextTokens = story.codex
+    .filter((e) => e.pinned)
+    .reduce((sum, e) => sum + entryTokens(e), 0);
+
+  const presentCategories = ORDERED_CATEGORIES.filter((cat) => story.codex.some((e) => e.category === cat));
+  const tabIds: CategoryFilter[] = ['all', ...presentCategories];
+
   const needle = q.trim().toLowerCase();
-  const shown = story.codex.filter((e) => !needle || `${e.title} ${e.slug} ${e.description} ${e.content}`.toLowerCase().includes(needle));
-  const groups = CODEX_CATEGORIES.map((cat) => ({ cat, items: shown.filter((e) => e.category === cat) })).filter((g) => g.items.length);
+  const shown = story.codex.filter((e) => {
+    if (catFilter !== 'all' && e.category !== catFilter) return false;
+    if (!needle) return true;
+    const isLockedInPlayer = viewMode === 'player' && ((e.unlockable && !e.revealed) || e.hiddenFromPlayer);
+    const searchable = isLockedInPlayer
+      ? `${e.hiddenFromPlayer ? e.title : '???'} ${e.lockedHint ?? ''}`
+      : `${e.title} ${e.slug} ${e.description} ${e.content} ${(e.keywords ?? []).join(' ')}`;
+    return searchable.toLowerCase().includes(needle);
+  });
+
+  const groups = ORDERED_CATEGORIES
+    .map((cat) => ({ cat, items: shown.filter((e) => e.category === cat) }))
+    .filter((g) => g.items.length);
+
   return (
-    <div className="stack">
+    <div className="stack codex-v2">
+      <div className="codex-header-bar">
+        <div className="codex-stats">
+          <span className="codex-stat-pill">{discoveredCount}/{totalEntries} discovered</span>
+          <span className="codex-stat-pill live" title="Estimated tokens always sent in the system prompt from pinned / LIVE entries">
+            In context: ~{alwaysInContextTokens.toLocaleString()} tok
+          </span>
+        </div>
+        <div className="codex-mode-toggle" role="group" aria-label="Codex view mode">
+          <button type="button" aria-pressed={viewMode === 'author'} onClick={() => setViewMode('author')}>Author edit</button>
+          <button type="button" aria-pressed={viewMode === 'player'} onClick={() => setViewMode('player')}>Player view</button>
+        </div>
+      </div>
+
+      <details className="codex-guide">
+        <summary>What can the Codex be used for?</summary>
+        <div className="codex-guide-body">
+          <ul>
+            <li><strong>World lore:</strong> history, locations, factions, character secrets and magic rules. Unpinned entries with keywords cost <strong>0 tokens</strong> until mentioned in the story.</li>
+            <li><strong>Living records:</strong> turn on <strong>Pinned / LIVE</strong> for quest logs, relationship ledgers, faction reputation and journals that should always stay in context.</li>
+            <li><strong><code>{'{{user}}'}</code> support:</strong> write <code>{'{{user}}'}</code> anywhere in title or content and it resolves to the protagonist&apos;s name automatically.</li>
+            <li><strong>Negative keywords:</strong> exclude false matches (e.g. keyword <em>bank</em> with negative keyword <em>river, shore</em>).</li>
+            <li><strong>Locked-row hints:</strong> <em>Unlockable</em> and <em>Hidden</em> entries can show a one-line riddle or rumor to players without revealing the secret (never sent to the AI).</li>
+          </ul>
+          <table className="codex-flag-table">
+            <tbody>
+              <tr><td>Pinned / LIVE</td><td>Always travels in context so key rules or living ledgers are never forgotten. Tokens count on every message — keep concise.</td></tr>
+              <tr><td>Auto-expand</td><td>Marks letters, prophecies, clues or trackers intended to surface as a dramatic reveal when triggered.</td></tr>
+              <tr><td>Read once</td><td>One-shot events: triggers the first time a keyword hits in this story, then marks itself consumed and never fires again.</td></tr>
+              <tr><td>Unlockable</td><td>Appears as <code>???</code> in Player view until a trigger word discovers it during play (or you unlock it manually).</td></tr>
+              <tr><td>Hidden (AI only)</td><td>Secret twists, scripted rules and GM notes: players see only the title and optional teaser hint, never the content.</td></tr>
+              <tr><td>Spoiler</td><td>Keeps content behind a tap-to-reveal shield inside Player view.</td></tr>
+            </tbody>
+          </table>
+          <div className="codex-tip-box">
+            Tip: write the note like a trigger (&ldquo;Triggers when the party reaches the northern ruins&rdquo;) and list concise keywords so heavy lore stays at 0 tokens until it matters.
+          </div>
+        </div>
+      </details>
+
       {suggestions.length > 0 && (
         <section className="card stack" aria-label="Codex suggestions">
           <h3>Suggested from chapters ({suggestions.length})</h3>
@@ -70,21 +148,42 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
           ))}
         </section>
       )}
-      <p className="note">
-        Entries are reference text you write and edit. Pinned entries are sent to the narrator in full with every request. An unpinned entry with trigger words is sent once, with the message that mentions one of them (yours or the latest reply), and stays in the story history from then on; it is sent again only after that part of the story leaves the context. Other entries stay here for you.
-      </p>
+
+      {presentCategories.length > 1 && (
+        <div className="codex-cat-tabs" role="tablist" aria-label="Filter codex by category">
+          {tabIds.map((cat) => {
+            const count = cat === 'all' ? totalEntries : story.codex.filter((e) => e.category === cat).length;
+            return (
+              <button
+                key={cat}
+                type="button"
+                role="tab"
+                aria-selected={catFilter === cat}
+                tabIndex={catFilter === cat ? 0 : -1}
+                onClick={() => setCatFilter(cat)}
+                onKeyDown={(e) => handleTablistKeyDown(e, tabIds, catFilter, setCatFilter)}
+              >
+                {cat === 'all' ? `All (${count})` : `${cat} (${count})`}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       <div className="row tight">
-        <input type="search" aria-label="Search the codex" placeholder="Search titles and text" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input type="search" aria-label="Search the codex" placeholder="Search titles, keywords and text" value={q} onChange={(e) => setQ(e.target.value)} />
         <button
           type="button"
           className="ghost small-btn"
           disabled={story.codex.length >= 300}
           onClick={() => {
             const id = newId('x');
+            const category: CodexCategory = catFilter === 'all' ? 'lore' : catFilter;
             update((s) => ({
               ...s,
-              codex: [...s.codex, { id, slug: uniqueSlug(s.codex, 'New entry'), title: 'New entry', description: '', content: '', category: 'lore', writable: true, origin: 'author', pinned: false, revealed: true }],
+              codex: [...s.codex, { id, slug: uniqueSlug(s.codex, 'New entry'), title: 'New entry', description: '', content: '', category, writable: true, origin: 'author', pinned: false, revealed: true }],
             }));
+            setViewMode('author');
             setOpen(id);
             setQ('');
           }}
@@ -92,39 +191,177 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
           New entry
         </button>
       </div>
+
       {groups.length === 0 && <p className="hint">{story.codex.length ? 'No entries match.' : 'The codex is empty.'}</p>}
       {groups.map((g) => (
         <section key={g.cat} className="stack codex-group">
           <h3 className="cat-head">{g.cat} <span className="count">{g.items.length}</span></h3>
-          {g.items.map((e) => (
-            <details key={e.id} className="codex-entry" open={open === e.id} onToggle={(ev) => (ev.currentTarget.open ? setOpen(e.id) : open === e.id && setOpen(null))}>
-              <summary>
-                <span className="codex-title">{e.title || 'Untitled'}</span>
-                {e.pinned ? <span className="tag">pinned</span> : e.keywords?.length ? <span className="tag">keywords</span> : null}
-                <span className="desc">{e.description}</span>
-              </summary>
-              <div className="stack">
-                <div className="row">
-                  <Field label="Title"><input value={e.title} maxLength={160} onChange={(ev) => set(e.id, { title: ev.target.value })} /></Field>
-                  <Field label="Category">
-                    <select value={e.category} onChange={(ev) => set(e.id, { category: ev.target.value as CodexCategory })}>
-                      {CODEX_CATEGORIES.map((c) => <option key={c}>{c}</option>)}
-                    </select>
-                  </Field>
-                </div>
-                <Field label="Slug" hint="A short unique id for this entry.">
-                  <input className="mono" value={e.slug} maxLength={60} onChange={(ev) => set(e.id, { slug: ev.target.value.toLowerCase().replace(/[^\w-]/g, '-') })} />
-                </Field>
-                <Field label="Note" hint="A short label for this list. It is not sent to the narrator."><input value={e.description} maxLength={240} onChange={(ev) => set(e.id, { description: ev.target.value })} /></Field>
-                <Field label="Content"><textarea rows={6} value={e.content} onChange={(ev) => set(e.id, { content: ev.target.value })} /></Field>
-                {!e.pinned && <KeysField keys={e.keywords ?? []} onChange={(keywords) => set(e.id, { keywords })} />}
-                <div className="row tight wrap">
-                  <label className="check"><input type="checkbox" checked={e.pinned} onChange={(ev) => set(e.id, { pinned: ev.target.checked })} /> Pinned (sent in full)</label>
-                </div>
-                <button type="button" className="ghost danger small-btn" onClick={() => update((s) => ({ ...s, codex: s.codex.filter((x) => x.id !== e.id) }))}>Delete entry</button>
-              </div>
-            </details>
-          ))}
+          {g.items.map((e) => {
+            const tokens = entryTokens(e);
+            const isLocked = e.unlockable === true && !e.revealed;
+            const isPlayerView = viewMode === 'player';
+            const displayTitle = isPlayerView && isLocked ? '???' : resolveCodexUser(e.title || 'Untitled', protagName);
+            const isLive = e.pinned && e.writable;
+            const spoilerOpen = !!revealedSpoilers[e.id];
+
+            return (
+              <details key={e.id} className="codex-entry" open={open === e.id} onToggle={(ev) => (ev.currentTarget.open ? setOpen(e.id) : open === e.id && setOpen(null))}>
+                <summary>
+                  <div className="codex-entry-head">
+                    <span className="codex-title">{isLocked && isPlayerView ? '🔒 ???' : displayTitle}</span>
+                    <span className="codex-badges">
+                      <span className="codex-badge tok">{tokens} tok</span>
+                      {isLive ? <span className="codex-badge live">LIVE</span> : e.pinned ? <span className="codex-badge">pinned</span> : e.keywords?.length ? <span className="codex-badge">keywords</span> : null}
+                      {e.readOnce && <span className="codex-badge">{e.consumed ? 'used' : 'once'}</span>}
+                      {isLocked && <span className="codex-badge hidden-flag">locked</span>}
+                      {e.hiddenFromPlayer && <span className="codex-badge hidden-flag">hidden</span>}
+                      {e.spoiler && <span className="codex-badge spoiler-flag">spoiler</span>}
+                    </span>
+                  </div>
+                  <span className="desc">
+                    {isPlayerView && (isLocked || e.hiddenFromPlayer)
+                      ? (e.lockedHint || (isLocked ? 'Undiscovered entry.' : 'AI-only note.'))
+                      : e.description}
+                  </span>
+                </summary>
+
+                {isPlayerView ? (
+                  <div className="codex-player-body">
+                    {isLocked ? (
+                      <div className="stack tight">
+                        <p className="hint">{e.lockedHint || 'This entry unlocks automatically when discovered in the story.'}</p>
+                        <div>
+                          <button type="button" className="ghost small-btn" onClick={() => set(e.id, { revealed: true })}>Reveal manually</button>
+                        </div>
+                      </div>
+                    ) : e.hiddenFromPlayer ? (
+                      <p className="hint">{e.lockedHint || 'Hidden AI-only entry. Switch to Author edit to inspect or modify.'}</p>
+                    ) : e.spoiler && !spoilerOpen ? (
+                      <div className="codex-spoiler-box">
+                        <span>This entry is marked as a spoiler.</span>
+                        <button type="button" className="ghost small-btn" onClick={() => setRevealedSpoilers((cur) => ({ ...cur, [e.id]: true }))}>Reveal spoiler</button>
+                      </div>
+                    ) : (
+                      <p className="codex-player-text">{resolveCodexUser(e.content || '(Empty entry)', protagName)}</p>
+                    )}
+                    <div className="row tight">
+                      <button type="button" className="ghost small-btn" onClick={() => setViewMode('author')}>Edit entry</button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="stack">
+                    <div className="row">
+                      <Field label="Title"><input value={e.title} maxLength={160} onChange={(ev) => set(e.id, { title: ev.target.value })} /></Field>
+                      <Field label="Category">
+                        <select value={e.category} onChange={(ev) => set(e.id, { category: ev.target.value as CodexCategory })}>
+                          {CODEX_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                        </select>
+                      </Field>
+                    </div>
+                    <Field label="Slug" hint="Short unique id for this entry.">
+                      <input className="mono" value={e.slug} maxLength={60} onChange={(ev) => set(e.id, { slug: ev.target.value.toLowerCase().replace(/[^\w-]/g, '-') })} />
+                    </Field>
+                    <Field label="Trigger note / description" hint="Reminds you when this entry matters. Not sent to the narrator.">
+                      <input value={e.description} maxLength={240} placeholder="e.g. Read when tracking factions or approaching the northern ruins" onChange={(ev) => set(e.id, { description: ev.target.value })} />
+                    </Field>
+                    <Field label={`Content (~${tokens} tokens)`} hint="Supports {{user}} placeholder for the protagonist's name.">
+                      <textarea rows={6} value={e.content} onChange={(ev) => set(e.id, { content: ev.target.value })} />
+                    </Field>
+                    <div className="row tight">
+                      <button
+                        type="button"
+                        className="ghost small-btn"
+                        onClick={() => set(e.id, { content: `${e.content}${e.content && !e.content.endsWith(' ') ? ' ' : ''}{{user}}` })}
+                      >
+                        + {'{{user}}'}
+                      </button>
+                    </div>
+                    {!e.pinned && (
+                      <>
+                        <KeysField
+                          label="Trigger words"
+                          hint={`Comma-separated, up to ${MAX_KEYS}. Whole words, accent-insensitive.`}
+                          placeholder="e.g. Marrow Quay, Lantern Guild, lighthouse"
+                          keys={e.keywords ?? []}
+                          onChange={(keywords) => set(e.id, { keywords })}
+                        />
+                        <KeysField
+                          label="Negative keywords (optional)"
+                          hint="If any of these appears in the same scan, the entry is suppressed."
+                          placeholder="e.g. river bank, bench, toy"
+                          keys={e.negativeKeywords ?? []}
+                          onChange={(negativeKeywords) => set(e.id, { negativeKeywords })}
+                        />
+                      </>
+                    )}
+                    <div className="codex-flags-grid">
+                      <div className="codex-flag-check">
+                        <label><input type="checkbox" checked={e.pinned} onChange={(ev) => set(e.id, { pinned: ev.target.checked })} /> Pinned / In context</label>
+                        <span>Always sent in full on every turn.</span>
+                      </div>
+                      <div className="codex-flag-check">
+                        <label><input type="checkbox" checked={e.writable} onChange={(ev) => set(e.id, { writable: ev.target.checked })} /> LIVE / Living record</label>
+                        <span>Marks entry as a living tracker or ledger.</span>
+                      </div>
+                      <div className="codex-flag-check">
+                        <label><input type="checkbox" checked={e.autoExpand === true} onChange={(ev) => set(e.id, { autoExpand: ev.target.checked })} /> Auto-expand on trigger</label>
+                        <span>Flags dramatic reveals (letters, clues).</span>
+                      </div>
+                      <div className="codex-flag-check">
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={e.readOnce === true}
+                            onChange={(ev) => set(e.id, { readOnce: ev.target.checked, ...(ev.target.checked ? {} : { consumed: false }) })}
+                          />{' '}
+                          Read once (one-shot)
+                        </label>
+                        <span>{e.consumed ? 'Already consumed in this story.' : 'Triggers only once per story.'}</span>
+                      </div>
+                      <div className="codex-flag-check">
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={e.unlockable === true}
+                            onChange={(ev) => set(e.id, { unlockable: ev.target.checked, revealed: ev.target.checked ? false : true })}
+                          />{' '}
+                          Unlockable (???)
+                        </label>
+                        <span>Hidden as ??? until discovered.</span>
+                      </div>
+                      <div className="codex-flag-check">
+                        <label><input type="checkbox" checked={e.hiddenFromPlayer === true} onChange={(ev) => set(e.id, { hiddenFromPlayer: ev.target.checked })} /> Hidden (AI only)</label>
+                        <span>GM secrets &amp; twists hidden in Player view.</span>
+                      </div>
+                      <div className="codex-flag-check">
+                        <label><input type="checkbox" checked={e.spoiler === true} onChange={(ev) => set(e.id, { spoiler: ev.target.checked })} /> Spoiler warning</label>
+                        <span>Tap-to-reveal shield in Player view.</span>
+                      </div>
+                    </div>
+                    {(e.unlockable || e.hiddenFromPlayer) && (
+                      <Field label="Locked-row teaser hint (optional)" hint="One-line riddle or rumor visible to players before discovery. Never sent to the AI.">
+                        <input
+                          maxLength={240}
+                          placeholder="e.g. Rumors speak of a sealed vault beneath the lantern house…"
+                          value={e.lockedHint ?? ''}
+                          onChange={(ev) => set(e.id, { lockedHint: ev.target.value })}
+                        />
+                      </Field>
+                    )}
+                    <div className="row tight wrap">
+                      {e.readOnce && e.consumed && (
+                        <button type="button" className="ghost small-btn" onClick={() => set(e.id, { consumed: false })}>Reset one-shot</button>
+                      )}
+                      {e.unlockable && !e.revealed && (
+                        <button type="button" className="ghost small-btn" onClick={() => set(e.id, { revealed: true })}>Mark discovered</button>
+                      )}
+                      <button type="button" className="ghost danger small-btn" onClick={() => update((s) => ({ ...s, codex: s.codex.filter((x) => x.id !== e.id) }))}>Delete entry</button>
+                    </div>
+                  </div>
+                )}
+              </details>
+            );
+          })}
         </section>
       ))}
     </div>
@@ -132,7 +369,19 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
 }
 
 /** Comma-separated trigger words. The typed text stays as is while editing; the cleaned list is saved. */
-function KeysField({ keys, onChange }: { keys: string[]; onChange: (keys: string[]) => void }) {
+function KeysField({
+  label,
+  hint,
+  placeholder,
+  keys,
+  onChange,
+}: {
+  label: string;
+  hint: string;
+  placeholder: string;
+  keys: string[];
+  onChange: (keys: string[]) => void;
+}) {
   const joined = keys.join(', ');
   const [draft, setDraft] = useState(joined);
   const focused = useRef(false);
@@ -140,10 +389,10 @@ function KeysField({ keys, onChange }: { keys: string[]; onChange: (keys: string
     if (!focused.current) setDraft(joined);
   }, [joined]);
   return (
-    <Field label="Trigger words" hint={`Comma-separated, up to ${MAX_KEYS}. Whole words, any capitalisation. Without any, the entry is only sent when pinned.`}>
+    <Field label={label} hint={hint}>
       <input
         value={draft}
-        placeholder="e.g. Marrow Quay, the Lantern Guild"
+        placeholder={placeholder}
         onFocus={() => { focused.current = true; }}
         onChange={(ev) => { setDraft(ev.target.value); onChange(cleanKeys(ev.target.value)); }}
         onBlur={() => { focused.current = false; setDraft(cleanKeys(draft).join(', ')); }}

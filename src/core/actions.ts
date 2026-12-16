@@ -4,6 +4,7 @@ import { joinReasoning, pruneSnapshots, restoreSnapshot, runLoop, sumUsage, swip
 import { buildRequest, firstDiff, guidedRetry, liveFrom, prefixHash } from './prompts.ts';
 import { narratorNotes, visibleNarration, withNotes } from './notes.ts';
 import { clone, takeSnapshot } from './factory.ts';
+import { newId } from './ids.ts';
 import { statsFromRounds, turnStats as computeTurnStats } from './stats.ts';
 import { mechanicsOn, setStatus } from './mechanics/index.ts';
 
@@ -59,6 +60,10 @@ function mirror(turn: Turn, s: Swipe): void {
   else delete turn.receipts;
   if (s.sheetUpdate) turn.sheetUpdate = s.sheetUpdate;
   else delete turn.sheetUpdate;
+  if (s.lore !== undefined) {
+    if (s.lore.length) turn.lore = s.lore;
+    else delete turn.lore;
+  }
 }
 
 /** Keeps every authored alternative and at most MAX_SWIPES generated ones, dropping the oldest generated first. */
@@ -157,6 +162,7 @@ export async function retryLast(story: Story, settings: Settings, transport: Tra
     guidance: g,
     after: takeSnapshot(work),
     media: r.media,
+    lore: built.lore ?? [],
   });
   evictSwipes(swipes);
   const turn: Turn = {
@@ -197,11 +203,12 @@ export function selectSwipe(story: Story, turnIndex: number, swipeIndex: number)
     const present = chosen.openingId ? next.openings?.find((o) => o.id === chosen.openingId)?.present : undefined;
     if (present) for (const c of next.cast) c.present = present.includes(c.id);
   }
-  // 7.7: Restore this alternative's saved sheets directly without spending another Sheet AI call.
+  // 7.7 & F08: Restore this alternative's saved sheets only when its Sheet AI update actually succeeded.
   if (next.sheets) {
-    if (chosen.sheetUpdate?.sheets) {
+    const okSheetStatus = chosen.sheetUpdate?.status === 'updated' || chosen.sheetUpdate?.status === 'no_changes';
+    if (okSheetStatus && chosen.sheetUpdate?.sheets) {
       next.sheets = { ...next.sheets, list: clone(chosen.sheetUpdate.sheets), readToTurn: Math.max(next.sheets.readToTurn, turnIndex + 1) };
-    } else if (chosen.sheetUpdate && (chosen.sheetUpdate.status === 'updated' || chosen.sheetUpdate.status === 'no_changes')) {
+    } else if (okSheetStatus) {
       next.sheets = { ...next.sheets, readToTurn: Math.max(next.sheets.readToTurn, turnIndex + 1) };
     } else {
       next.sheets = {
@@ -245,8 +252,48 @@ export async function continueLast(story: Story, settings: Settings, transport: 
   if (active) {
     turn.swipes![si] = swipeOf(turn, active.guidance, takeSnapshot(work), active.createdAt, active);
   }
+  // F07: Extending an already-read turn rewinds readToTurn so Sheet AI processes the newly added prose.
+  if (work.sheets && work.sheets.readToTurn > index) {
+    work.sheets = { ...work.sheets, readToTurn: index };
+  }
   work.updatedAt = Date.now();
   return { ok: true, story: work, turn, requests: r.requests, lastBody: r.lastBody, extensionText };
+}
+
+/**
+ * Zero-inference branch copy: forks a story up through `turnIndex` (inclusive), restoring the exact
+ * world state captured right after that turn and resetting the spend ledger so parent spend is never double-counted.
+ */
+export function forkStoryAtTurn(story: Story, turnIndex: number, branchTitle?: string): Story | null {
+  if (!Number.isInteger(turnIndex) || turnIndex < 0 || turnIndex >= story.turns.length) return null;
+  const isLast = turnIndex === story.turns.length - 1;
+  const afterSnap = isLast ? null : story.turns[turnIndex + 1]?.snapshot ?? null;
+  if (!isLast && !afterSnap) return null;
+
+  const now = Date.now();
+  const next = clone(story);
+  next.id = newId('s');
+  next.title = (branchTitle?.trim() || `${story.title || 'Story'} (Branch · turn ${turnIndex + 1})`).slice(0, 200);
+  next.turns = next.turns.slice(0, turnIndex + 1);
+  if (afterSnap) {
+    restoreSnapshot(next, afterSnap);
+  }
+  // Keep only chapters/arcs fully covered within the forked range.
+  next.chapters = next.chapters.filter((c) => c.toTurn <= turnIndex + 1);
+  if (next.arcs) next.arcs = next.arcs.filter((a) => a.toTurn <= turnIndex + 1);
+  if (next.deletedRanges) next.deletedRanges = next.deletedRanges.filter((r) => r.toTurn <= turnIndex + 1);
+  if (next.sheets) {
+    next.sheets = {
+      ...next.sheets,
+      readToTurn: Math.min(next.sheets.readToTurn, next.turns.length),
+      pendingActions: [],
+    };
+  }
+  delete next.spend;
+  delete next.telemetryLog;
+  next.createdAt = now;
+  next.updatedAt = now;
+  return next;
 }
 
 export type MessagePart = 'input' | 'reply';

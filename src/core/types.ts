@@ -375,7 +375,7 @@ export interface RpgSchema {
 }
 
 export const CODEX_CATEGORIES = [
-  'lore', 'character', 'location', 'faction', 'item', 'event', 'rule', 'record', 'quest', 'creature', 'ability',
+  'lore', 'character', 'location', 'faction', 'item', 'event', 'rule', 'record', 'quest', 'achievement', 'creature', 'ability',
 ] as const;
 export type CodexCategory = (typeof CODEX_CATEGORIES)[number];
 export interface CodexEntry {
@@ -394,6 +394,22 @@ export interface CodexEntry {
    * the latest reply) and stays in that turn's history; it is sent again only after that turn leaves the context.
    */
   keywords?: string[];
+  /** Negative trigger words: if any matches the scan text, the entry is blocked from triggering. */
+  negativeKeywords?: string[];
+  /** When triggered, surface as an expanded reveal card for dramatic letters, clues or trackers. */
+  autoExpand?: boolean;
+  /** One-shot entry: triggers only the first time in a story, then marks itself consumed. */
+  readOnce?: boolean;
+  /** True once a `readOnce` entry has been triggered in this story. */
+  consumed?: boolean;
+  /** Locked as "???" in the player codex browser until discovered/triggered. */
+  unlockable?: boolean;
+  /** AI-only entry: players see only the title (and optional teaser hint) in Browse mode, never the content. */
+  hiddenFromPlayer?: boolean;
+  /** Content sits behind a tap-to-reveal spoiler warning in the player codex browser. */
+  spoiler?: boolean;
+  /** Optional one-line riddle/rumor shown on locked or hidden rows; never sent to the AI. */
+  lockedHint?: string;
 }
 
 export interface Chapter {
@@ -506,6 +522,8 @@ export interface SheetUpdateRecord {
   changes: SheetChangeLog[];
   rejected: Array<{ line: string; why: string }>;
   proposed?: TextSheet[];
+  /** Baseline sheets before this review proposal was generated, for 3-way reconciliation on Apply (F03). */
+  baseSheets?: TextSheet[];
   sheets?: TextSheet[];
   error?: string;
   rawResponse?: string;
@@ -682,6 +700,8 @@ export interface PlaySettings {
   maxTokens: string;
   perspective: 'first' | 'second' | 'third';
   protagonistControl: 'directed' | 'free' | 'player' | 'own';
+  /** Independent Continue behavior: 'protagonist' (default, legacy behavior) or 'world' (only NPCs/world act on Continue). */
+  continueControl?: 'protagonist' | 'world';
   /** Narration tense; absent means present (stories saved before play styles). */
   tense?: 'present' | 'past';
   responseLength: ResponseLength;
@@ -737,7 +757,40 @@ export interface PresentationSettings {
   showCost?: boolean;
   /** Show prompt context tokens & cache hit % in the reader header (default true; independent from showCost). */
   showContextMeter?: boolean;
+  /** Optional reading palette preset and custom narration/dialogue/thought colors (stored per device). */
+  readingColors?: ReadingColors;
+  /** Scroll previous messages above the fold while a new reply generates so scene changes stand out clearly (scrolling up still shows history). */
+  clearStageOnGenerate?: boolean;
+  /** Opacity (0-100) of the sheer backdrop behind narration on both desktop and mobile so scene artwork stays clearly visible (default 52). */
+  narrationBackdrop?: number;
 }
+
+export type ReadingThemePreset = 'classic' | 'ember' | 'moonlight' | 'monochrome';
+
+export interface ReadingColors {
+  preset: ReadingThemePreset;
+  narration?: string;
+  dialogue?: string;
+  thoughts?: string;
+  bold?: string;
+  backdropTint?: string;
+}
+
+export const EXPANSION_PACK_IDS = [
+  'memory',
+  'codex',
+  'sheets',
+  'menus',
+  'theatre',
+  'notes',
+  'functions',
+  'impersonate',
+] as const;
+
+export type ExpansionPackId = (typeof EXPANSION_PACK_IDS)[number];
+
+/** Per-story toggles for optional Expansion Packs. Absent keys fall back to the legacy feature state. */
+export type StoryPacks = Partial<Record<ExpansionPackId, boolean>>;
 
 export interface Usage {
   promptTokens: number | null;
@@ -919,6 +972,8 @@ export interface Swipe {
   openingId?: string;
   /** Sheet AI result belonging to this alternative (FIC-36, ACT-31). */
   sheetUpdate?: SheetUpdateRecord;
+  /** Keyword-lore blocks sent with this specific alternative (F08). */
+  lore?: string[];
 }
 
 export interface Snapshot {
@@ -1069,6 +1124,13 @@ export interface AppGlobalPolicy {
   updatedAt: number;
 }
 
+/** Temporary per-scene direction note injected in the volatile tail (never alters cached system prefix). */
+export interface SceneDirection {
+  text: string;
+  /** 'next_turn' auto-clears after one completed reply; 'scene' persists until manually cleared. */
+  scope: 'next_turn' | 'scene';
+}
+
 export interface Story {
   id: string;
   title: string;
@@ -1104,6 +1166,10 @@ export interface Story {
   codexBase?: CodexBaseEntry[];
   /** Free-text character sheets tracked by the optional Sheet AI (Entrega 2 & 3). */
   sheets?: StorySheets;
+  /** Per-story Expansion Pack toggles (memory, codex, sheets, menus, theatre, notes, functions, impersonate). */
+  packs?: StoryPacks;
+  /** Optional temporary scene direction injected into the volatile tail of the newest user message. */
+  sceneDirection?: SceneDirection;
   /** Higher-level 5-chapter Arcs (Parts) keeping original chapters inside (RES-8..13). */
   arcs?: StoryArc[];
   /** Middle turn ranges whose chapter summary was deleted and now go verbatim in memory (RES-31..32). */

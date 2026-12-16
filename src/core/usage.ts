@@ -32,8 +32,17 @@ export function normalizeUsage(raw: unknown, rawExtras?: Record<string, unknown>
   const u = obj(raw);
   if (!u && Object.keys(extras).length === 0) return null;
   const details = obj(u?.prompt_tokens_details);
-  const read = num(u?.cache_read_input_tokens) ?? num(details?.cached_tokens);
-  const write = num(u?.cache_creation_input_tokens) ?? num(details?.cache_write_tokens);
+  const nanogptPricing = obj(extras.x_nanogpt_pricing);
+  // Recognize OpenAI, Anthropic, DeepSeek (`prompt_cache_hit_tokens`), and NanoGPT pricing cache aliases without double-summing (F17).
+  const read =
+    num(u?.cache_read_input_tokens) ??
+    num(details?.cached_tokens) ??
+    num(u?.prompt_cache_hit_tokens) ??
+    num(nanogptPricing?.cacheReadInputTokens);
+  const write =
+    num(u?.cache_creation_input_tokens) ??
+    num(details?.cache_write_tokens) ??
+    num(nanogptPricing?.cacheCreationInputTokens);
   const reasoning = num(obj(u?.completion_tokens_details)?.reasoning_tokens) ?? num(u?.reasoning_tokens);
   const diagnostics: Record<string, unknown> = {};
   if (u) diagnostics.usage = sanitize(u);

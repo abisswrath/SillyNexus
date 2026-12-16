@@ -6,6 +6,7 @@ import { newId } from './ids.ts';
 import { statsFromRounds } from './stats.ts';
 import { DEFAULT_PROMPTS } from './defaults.ts';
 import { visibleNarration } from './notes.ts';
+import { applyCodexTriggers } from './lore.ts';
 import { wakeWaitingSheets } from './sheets.ts';
 import { applyMediaResponse, buildMediaRequest, mediaFailureMessage } from './mediaPicker.ts';
 import { providerParameter } from './providers.ts';
@@ -302,6 +303,7 @@ export function swipeOf(turn: Turn, guidance: string, after: Snapshot | null, cr
     rounds: turn.rounds, usage: turn.usage, model: turn.model, createdAt, guidance, after, media: turn.media,
     ...(turn.receipts ? { receipts: turn.receipts } : {}),
     ...(turn.sheetUpdate ? { sheetUpdate: turn.sheetUpdate } : {}),
+    ...(turn.lore ? { lore: turn.lore } : {}),
   };
 }
 
@@ -358,6 +360,13 @@ export async function runTurn(story: Story, settings: Settings, input: string | 
     ...(opts.panelActions?.length ? { panelActions: clone(opts.panelActions) } : {}),
     ...(preReplySheets ? { preReplySheets } : {}),
   };
+  if (built.triggeredCodexIds?.length) {
+    work.codex = applyCodexTriggers(work.codex, built.triggeredCodexIds);
+  }
+  // Auto-clear one-turn temporary scene direction once the turn completes.
+  if (work.sceneDirection?.scope === 'next_turn') {
+    delete work.sceneDirection;
+  }
   work.turns.push(turn);
   pruneSnapshots(work.turns, SNAPSHOT_KEEP, !!work.sheets);
   work.updatedAt = Date.now();

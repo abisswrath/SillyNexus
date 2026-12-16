@@ -2,6 +2,14 @@ import { authoredOpening, clone, takeSnapshot } from './factory.ts';
 import { wakeWaitingSheets } from './sheets.ts';
 import type { AuthoredOpening, Story, Swipe, Turn } from './types.ts';
 
+/** Expands `{{user}}` in authored opening prose using the protagonist's name (or "you" when unnamed) (F20). */
+export function resolveOpeningUser(text: string, story: Story): string {
+  if (!text.includes('{{user}}')) return text;
+  const protag = story.cast.find((c) => c.isPlayer)?.name?.trim();
+  const replacement = protag || (story.play?.perspective === 'third' ? 'the protagonist' : 'you');
+  return text.replace(/\{\{user\}\}/g, replacement);
+}
+
 export function hasOpeningChoice(story: Story): story is Story & { openings: AuthoredOpening[] } {
   return story.turns.length === 0 && (story.openings?.length ?? 0) > 0;
 }
@@ -16,6 +24,7 @@ export function openingTurn(story: Story, openingId: string, at = Date.now()): {
   const snapshot = takeSnapshot(story);
   const allNames = [...new Set([...story.cast.map((c) => c.name), ...(story.sheets?.list.map((s) => s.name) ?? [])])];
   const swipes = story.openings.map((o) => {
+    const resolvedNarration = resolveOpeningUser(o.narration, story);
     const after = clone(snapshot);
     if (o.scene) after.scene = clone(o.scene);
     const present = o.present ? new Set(o.present) : null;
@@ -24,13 +33,13 @@ export function openingTurn(story: Story, openingId: string, at = Date.now()): {
     }
     if (after.sheets) {
       // FIC-16 & IMP-5: characters marked present or named in the opening wake immediately.
-      const woken = wakeWaitingSheets(after.sheets, allNames, o.narration).sheets.map((s) =>
+      const woken = wakeWaitingSheets(after.sheets, allNames, resolvedNarration).sheets.map((s) =>
         s.status === 'waiting' && present && s.castId && present.has(s.castId) ? { ...s, status: 'active' as const } : s,
       );
       after.sheets = woken;
     }
     return {
-      narration: o.narration, source: 'author', openingId: o.id, createdAt: at,
+      narration: resolvedNarration, source: 'author', openingId: o.id, createdAt: at,
       reasoning: null, toolEvents: [], exchange: [], rounds: [], usage: null, model: null, guidance: '', after,
     } satisfies Swipe;
   });

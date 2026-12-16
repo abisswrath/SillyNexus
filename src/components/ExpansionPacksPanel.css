@@ -1,0 +1,225 @@
+.packs-panel {
+  gap: 12px;
+}
+
+.packs-guide {
+  border-radius: 10px;
+  border: 1px solid var(--line, var(--ink4));
+  background: color-mix(in srgb, var(--surface-card, var(--ink3)) 72%, transparent);
+  font-size: 0.82rem;
+}
+
+.packs-guide > summary {
+  cursor: pointer;
+  padding: 9px 12px;
+  font-weight: 600;
+  color: var(--amber2);
+}
+
+.packs-guide-body {
+  padding: 0 14px 12px;
+  color: var(--dim);
+}
+
+.packs-guide-body ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.packs-guide-body strong {
+  color: var(--paper);
+}
+
+.packs-summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--surface-card, var(--ink3));
+  border: 1px solid var(--line, var(--ink4));
+}
+
+.packs-summary-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.packs-pill {
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--ink2);
+  border: 1px solid var(--line, var(--ink4));
+  color: var(--dim);
+}
+
+.packs-pill.accent {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--amber2);
+}
+
+.packs-presets {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.packs-presets-label {
+  font-size: 0.76rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--dim);
+}
+
+.packs-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.packs-preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--ink3);
+  color: var(--paper);
+  border: 1px solid var(--line, var(--ink4));
+  font-weight: 500;
+  transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+
+.packs-preset-btn strong {
+  font-size: 0.86rem;
+  color: var(--amber2);
+}
+
+.packs-preset-btn span {
+  font-size: 0.74rem;
+  color: var(--dim);
+  line-height: 1.3;
+}
+
+.packs-preset-btn:hover {
+  border-color: var(--accent);
+  background: var(--surface-field, var(--ink3));
+}
+
+.packs-preset-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.packs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pack-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: var(--ink3);
+  border: 1px solid var(--line, var(--ink4));
+  transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+
+.pack-card.is-on {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line, var(--ink4)));
+  background: color-mix(in srgb, var(--accent-soft) 32%, var(--ink3));
+}
+
+.pack-card-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pack-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pack-name {
+  font-weight: 600;
+  font-size: 0.92rem;
+  color: var(--paper);
+}
+
+.pack-cat {
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--ink2);
+  color: var(--dim);
+  border: 1px solid var(--line, var(--ink4));
+}
+
+.pack-desc {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--dim);
+  line-height: 1.4;
+}
+
+.pack-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 3px;
+}
+
+.pack-badge {
+  font-size: 0.72rem;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--ink2);
+  color: var(--amber2);
+  border: 1px solid var(--line, var(--ink4));
+}
+
+.pack-badge.warn {
+  color: var(--dialogue);
+}
+
+.pack-badge.muted {
+  color: var(--dim);
+}
+
+.pack-toggle {
+  flex: none;
+  padding-top: 2px;
+}
+
+@media (max-width: 640px) {
+  .pack-card {
+    padding: 12px;
+  }
+  .pack-toggle input[type="checkbox"] {
+    min-width: 44px;
+    min-height: 26px;
+  }
+}

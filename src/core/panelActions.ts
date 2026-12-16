@@ -60,6 +60,8 @@ export function replayPanelActions(baseText: string, actions: readonly PanelActi
     return Number(m?.[m.length - 1] ?? 0);
   };
 
+  const isLineLocked = (line: string) => /^\s*!/.test(line);
+
   for (const act of actions) {
     if (act.type === 'point') {
       const attr = lineOf('Attributes', act.name);
@@ -67,6 +69,10 @@ export function replayPanelActions(baseText: string, actions: readonly PanelActi
       const pIdx = attrs ? attrs.lines.findIndex((l) => UNSPENT_POINTS_RE.test(labelOf(l))) : -1;
       if (!attr || !attrs || pIdx < 0) {
         droppedNotices.push(`${act.name} is no longer available, so that change was removed.`);
+        continue;
+      }
+      if (attrs.locked || isLineLocked(attr[0].lines[attr[1]]!)) {
+        droppedNotices.push(`${act.name} is locked and cannot be changed.`);
         continue;
       }
       const left = numOf(attrs.lines[pIdx]!);
@@ -99,9 +105,16 @@ export function replayPanelActions(baseText: string, actions: readonly PanelActi
 
     if (act.type === 'unequip') {
       const eq = secOf(sections, 'Equipment');
-      const i = eq ? eq.lines.findIndex((l) => fold(itemDisplayName(bare(l).replace(/^[^:]+:\s+/, ''))) === fold(act.item)) : -1;
-      if (!eq || i < 0) {
-        droppedNotices.push(`${act.item} is no longer equipped, so that change was removed.`);
+      if (!eq || eq.locked) {
+        droppedNotices.push(eq?.locked ? `Equipment is locked, so ${act.item} cannot be unequipped.` : `${act.item} is no longer equipped, so that change was removed.`);
+        continue;
+      }
+      // Prefer an unlocked duplicate when two equipped items share the same name (F05).
+      const matchFn = (l: string) => fold(itemDisplayName(bare(l).replace(/^[^:]+:\s+/, ''))) === fold(act.item);
+      let i = eq.lines.findIndex((l) => !isLineLocked(l) && matchFn(l));
+      if (i < 0) {
+        const lockedIdx = eq.lines.findIndex(matchFn);
+        droppedNotices.push(lockedIdx >= 0 ? `${act.item} is locked and cannot be unequipped.` : `${act.item} is no longer equipped, so that change was removed.`);
         continue;
       }
       const full = bare(eq.lines[i]!).replace(/^[^:]+:\s+/, '');
@@ -118,8 +131,8 @@ export function replayPanelActions(baseText: string, actions: readonly PanelActi
 
     if (act.type === 'sell') {
       const invHit = lineOf('Inventory', act.item);
-      if (!invHit) {
-        droppedNotices.push(`${act.item} is no longer in the inventory, so that change was removed.`);
+      if (!invHit || invHit[0].locked || isLineLocked(invHit[0].lines[invHit[1]]!)) {
+        droppedNotices.push(invHit ? `${act.item} is locked and cannot be marked to sell.` : `${act.item} is no longer in the inventory, so that change was removed.`);
         continue;
       }
       const curLine = invHit[0].lines[invHit[1]]!;
@@ -131,17 +144,24 @@ export function replayPanelActions(baseText: string, actions: readonly PanelActi
     }
 
     if (act.type === 'drop') {
-      const invHit = lineOf('Inventory', act.item);
-      if (!invHit) {
-        droppedNotices.push(`${act.item} is no longer in the inventory, so that change was removed.`);
+      const inv = secOf(sections, 'Inventory');
+      if (!inv || inv.locked) {
+        droppedNotices.push(inv?.locked ? `Inventory is locked, so ${act.item} cannot be dropped.` : `${act.item} is no longer in the inventory, so that change was removed.`);
         continue;
       }
-      const curLine = invHit[0].lines[invHit[1]]!;
+      const matchInv = (l: string) => fold(itemDisplayName(l)) === fold(act.item);
+      const idx = inv.lines.findIndex((l) => !isLineLocked(l) && matchInv(l));
+      if (idx < 0) {
+        const lockedIdx = inv.lines.findIndex(matchInv);
+        droppedNotices.push(lockedIdx >= 0 ? `${act.item} is locked and cannot be dropped.` : `${act.item} is no longer in the inventory, so that change was removed.`);
+        continue;
+      }
+      const curLine = inv.lines[idx]!;
       const q = qtyOf(curLine);
       if (q !== null && q > 1) {
-        invHit[0].lines[invHit[1]] = replaceQty(curLine, q - 1);
+        inv.lines[idx] = replaceQty(curLine, q - 1);
       } else {
-        invHit[0].lines.splice(invHit[1], 1);
+        inv.lines.splice(idx, 1);
       }
       validActions.push(act);
     }
@@ -159,17 +179,20 @@ export interface NetPanelDiff {
   drop: string[];
 }
 
+const DIFF_PRIMARY_NUM_RE = /^(!?\s*[^\d:(]{1,60}?\s*:?\s+)(-?\d+)/u;
+
 /** Computes net changes between `baseText` and `playedText` (PAN-8). Doing and undoing leaves nothing. */
 export function computeNetPanelDiff(baseText: string, playedText: string): NetPanelDiff {
   const x = parseSheet(baseText);
   const y = parseSheet(playedText);
   const out: NetPanelDiff = { points: [], equip: [], unequip: [], sell: [], keep: [], drop: [] };
 
+  // Reuse the same primary-number extraction as replayPanelActions so "Strength 12 (+1 melee)" diffs 12, not +1 (F04).
   const attrVal = (secs: SheetSection[], nameFold: string): number | null => {
     const l = secOf(secs, 'Attributes')?.lines.find((m) => labelOf(m) === nameFold);
     if (!l) return null;
-    const m = /(-?\d+)(?!.*\d)/.exec(l);
-    return m ? Number(m[1]) : null;
+    const m = DIFF_PRIMARY_NUM_RE.exec(l) ?? /(-?\d+)(?!.*\d)/.exec(l);
+    return m ? Number(m[m.length - 1]) : null;
   };
   for (const l of secOf(y, 'Attributes')?.lines ?? []) {
     const n = labelOf(l);
@@ -188,21 +211,35 @@ export function computeNetPanelDiff(baseText: string, playedText: string): NetPa
     });
   const was = worn(x);
   const now = worn(y);
+
+  // Match worn slots/occurrences by multiset so two identical items (e.g. two rings) keep distinct identity (F05).
+  const wasRemaining = [...was];
+  const addedWorn: typeof now = [];
   for (const e of now) {
-    if (!was.some((w) => fold(w.item) === fold(e.item))) {
-      const replaced = was.find((w) => w.slot && fold(w.slot) === fold(e.slot));
-      out.equip.push({
-        slot: e.slot,
-        item: e.item,
-        instead: replaced && !now.some((n) => fold(n.item) === fold(replaced.item)) ? replaced.item : '',
-      });
+    const exactIdx = wasRemaining.findIndex((w) => fold(w.slot) === fold(e.slot) && fold(w.item) === fold(e.item));
+    if (exactIdx >= 0) {
+      wasRemaining.splice(exactIdx, 1);
+    } else {
+      addedWorn.push(e);
     }
   }
-  for (const w of was) {
-    if (!now.some((n) => fold(n.item) === fold(w.item)) && !out.equip.some((e) => fold(e.instead) === fold(w.item))) {
-      out.unequip.push(w.item);
+  const removedWorn = wasRemaining;
+
+  const replacedRemovedIndices = new Set<number>();
+  for (const e of addedWorn) {
+    const repIdx = e.slot
+      ? removedWorn.findIndex((w, idx) => !replacedRemovedIndices.has(idx) && fold(w.slot) === fold(e.slot))
+      : -1;
+    let instead = '';
+    if (repIdx >= 0) {
+      replacedRemovedIndices.add(repIdx);
+      instead = removedWorn[repIdx]!.item;
     }
+    out.equip.push({ slot: e.slot, item: e.item, instead });
   }
+  removedWorn.forEach((w, idx) => {
+    if (!replacedRemovedIndices.has(idx)) out.unequip.push(w.item);
+  });
 
   const invNames = (secs: SheetSection[]) => (secOf(secs, 'Inventory')?.lines ?? []).map(itemDisplayName);
   const invMarked = (secs: SheetSection[]) => (secOf(secs, 'Inventory')?.lines ?? []).filter((l) => SELL_TAG_RE.test(l)).map(itemDisplayName);
@@ -213,7 +250,7 @@ export function computeNetPanelDiff(baseText: string, playedText: string): NetPa
   out.sell = markedAfter.filter((n) => !markedBefore.some((b) => fold(b) === fold(n)));
   out.keep = markedBefore.filter((n) => !markedAfter.some((a) => fold(a) === fold(n)) && afterNames.some((a) => fold(a) === fold(n)));
 
-  // Dropped: items present in base inventory (counting quantities) that disappeared without being equipped
+  // Dropped: items present in base inventory (counting exact quantities) that disappeared without being equipped (F05).
   const countBag = (secs: SheetSection[]) => {
     const map = new Map<string, { name: string; qty: number }>();
     for (const l of secOf(secs, 'Inventory')?.lines ?? []) {
@@ -234,7 +271,8 @@ export function computeNetPanelDiff(baseText: string, playedText: string): NetPa
   for (const [k, b] of beforeBag) {
     const aQty = afterBag.get(k)?.qty ?? 0;
     const expectedDelta = equippedNowCount.get(k) ?? 0;
-    if (b.qty - expectedDelta > aQty) out.drop.push(b.name);
+    const droppedQty = b.qty - expectedDelta - aQty;
+    if (droppedQty > 0) out.drop.push(droppedQty > 1 ? `${b.name} x${droppedQty}` : b.name);
   }
 
   return out;

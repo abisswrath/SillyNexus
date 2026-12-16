@@ -1,7 +1,7 @@
 import type { ChatBody, ChatMessage, Character, PlaySettings, CodexBaseEntry, CodexEntry, ProfileBase, ResponseLength, Settings, Story, Turn } from './types.ts';
 import { PARAGRAPH_BUDGET, POLICY_MAX_CHARS, paragraphBounds, paragraphRange, defaultPlay } from './defaults.ts';
 import { parseNarration } from './markdown.ts';
-import { latestNotes, notesOn, visibleNarration } from './notes.ts';
+import { latestNotes, notesOn, visibleNarration, visibleProseOnly } from './notes.ts';
 import { renderMenuTemplates } from './menus.ts';
 import { reasoningParameters } from './reasoning.ts';
 import { providerParameter } from './providers.ts';
@@ -9,7 +9,8 @@ import { selectSceneSheets, type SceneSheetsSelection } from './sheets.ts';
 import { buildMemoryText, hasMemoryContent, memoryEndTurn } from './chapters.ts';
 import { cleanLanguage } from './playStyle.ts';
 import { isOpenRouter } from './endpoint.ts';
-import { renderLore, triggeredLore } from './lore.ts';
+import { renderLore, resolveCodexUser, triggeredLoreEntries } from './lore.ts';
+import { isPackEnabled } from './packs.ts';
 
 export function render(template: string, vars: Record<string, string>): string {
   return template.replace(/\{\{(\w+)\}\}/g, (m, k: string) => (Object.hasOwn(vars, k) ? (vars[k] as string) : m));
@@ -47,13 +48,17 @@ export function profilesOf(cast: readonly Character[]): ProfileBase[] {
   return cast.map((c) => ({ id: c.id, name: c.name, role: c.role, appearance: c.appearance, personality: c.personality, notes: c.notes, isPlayer: c.isPlayer }));
 }
 
-function pinnedBlock(e: CodexEntry): string {
-  return `### ${e.title}\n${e.content.trim()}`;
+function protagonistNameOf(story: Story): string | undefined {
+  return story.cast.find((c) => c.isPlayer)?.name?.trim() || undefined;
+}
+
+function pinnedBlock(e: CodexEntry, protagonistName?: string): string {
+  return `### ${resolveCodexUser(e.title, protagonistName)}\n${resolveCodexUser(e.content.trim(), protagonistName)}`;
 }
 
 /** How each entry renders in the system message: only pinned entries ride in full; there is no index. */
-export function codexOf(codex: readonly CodexEntry[]): CodexBaseEntry[] {
-  return codex.map((e) => ({ id: e.id, slug: e.slug, title: e.title, line: null, pinned: e.pinned ? pinnedBlock(e) : null }));
+export function codexOf(codex: readonly CodexEntry[], protagonistName?: string): CodexBaseEntry[] {
+  return codex.map((e) => ({ id: e.id, slug: e.slug, title: e.title, line: null, pinned: e.pinned ? pinnedBlock(e, protagonistName) : null }));
 }
 
 /** The oldest codex an undo, retry, rewind or swipe can still return to. */
@@ -63,17 +68,18 @@ export function stableCodex(story: Story): CodexEntry[] {
 
 /** The codex rendered in the cached system message: the stored base, or (before the first generated turn) the stable codex. */
 export function codexBaseOf(story: Story): CodexBaseEntry[] {
-  return story.codexBase ?? codexOf(stableCodex(story));
+  return story.codexBase ?? codexOf(stableCodex(story), protagonistNameOf(story));
 }
 
 /** Pinned-entry differences from the base, for the current state. */
 export function codexChanges(story: Story): string {
   const base = codexBaseOf(story);
   const byId = new Map(base.map((b) => [b.id, b]));
+  const protag = protagonistNameOf(story);
   const pinned: string[] = [];
   for (const e of story.codex) {
     const b = byId.get(e.id);
-    const pin = e.pinned ? pinnedBlock(e) : null;
+    const pin = e.pinned ? pinnedBlock(e, protag) : null;
     if (pin !== null && pin !== (b?.pinned ?? null)) pinned.push(pin);
   }
   const current = new Map(story.codex.map((e) => [e.id, e]));
@@ -106,6 +112,7 @@ function isEmptyState(s: string): boolean {
  * the codex changes after the block. Nothing is sent when there is nothing to report.
  */
 export function buildStateBlock(story: Story): string {
+  if (!isPackEnabled(story, 'codex')) return '';
   const codex = codexChanges(story);
   if (!codex) return '';
   const template = story.prompts.state;
@@ -132,7 +139,9 @@ export function narrativePreferences(story: Story): string {
     second: `Narrate in second person, ${tense} tense, addressing the protagonist as "you".`,
     third: `Narrate in third person, ${tense} tense. Refer to the protagonist by name, or by the pronouns the story establishes; never as "you".`,
   };
-  const continueOverride = ' On an explicit Continue turn, you temporarily play the protagonist freely for that turn only—narrating their actions, thoughts, full spoken dialogue in double quotes and ordinary choices true to their personality and established voice, pausing only at an important decision for the user.';
+  const continueOverride = p.continueControl === 'world'
+    ? ' On an explicit Continue turn, advance ONLY the world and other characters—never write actions, dialogue, thoughts or decisions for the protagonist.'
+    : ' On an explicit Continue turn, you temporarily play the protagonist freely for that turn only—narrating their actions, thoughts, full spoken dialogue in double quotes and ordinary choices true to their personality and established voice, pausing only at an important decision for the user.';
   const controls = {
     directed: `Protagonist control: the user decides, you write. The user's message says what the protagonist does, says or means to do. Narrate those actions in full on the page and render their speech as direct spoken dialogue in double quotes—never summarize, paraphrase away or skip past what the user directed to jump straight to other characters reacting. Keep their lines and intent with the connective detail and passing feelings it naturally implies, then show how the world and the other characters respond. Add no major choice, commitment or line of consequence the user did not give. Writing the protagonist's directed actions and dialogue is your job here, so rules about never writing the user's character do not apply to them.${continueOverride}`,
     free: "Protagonist control: you also play the protagonist. Put the user's directions and lines on the page in full—rendering their speech as direct spoken dialogue in double quotes rather than summarizing—and actively play the protagonist through the scene in keeping with who they are: actions, reactions, full spoken dialogue, thoughts and everyday choices. Important decisions stay with the user: accepting or refusing a commitment, choosing a side, trusting, fighting or falling for someone, and anything hard to undo. When the scene reaches one, bring it to that point and stop without choosing. End on another character or the world rather than on the protagonist's own reaction, so the user can step in.",
@@ -182,11 +191,13 @@ export function buildSystem(story: Story): string {
   );
   if (story.cast.length) parts.push(render(story.prompts.characters, { profiles: describeCast(story) }).trim());
   // An entry that is unpinned or deleted leaves the request at once; its stored base text is not resent.
-  const stillPinned = new Set(story.codex.filter((e) => e.pinned).map((e) => e.id));
-  const pinnedBase = codexBaseOf(story).flatMap((b) => (b.pinned !== null && stillPinned.has(b.id) ? [b.pinned] : [])).join('\n\n');
-  if (pinnedBase) parts.push(tidy(render(story.prompts.codex, { pinned: pinnedBase })));
+  if (isPackEnabled(story, 'codex')) {
+    const stillPinned = new Set(story.codex.filter((e) => e.pinned).map((e) => e.id));
+    const pinnedBase = codexBaseOf(story).flatMap((b) => (b.pinned !== null && stillPinned.has(b.id) ? [b.pinned] : [])).join('\n\n');
+    if (pinnedBase) parts.push(tidy(render(story.prompts.codex, { pinned: pinnedBase })));
+  }
   parts.push(sheetsSection(story));
-  if (hasMemoryContent(story)) {
+  if (isPackEnabled(story, 'memory') && hasMemoryContent(story)) {
     const chapters = buildMemoryText(story);
     if (chapters) parts.push(render(story.prompts.memory, { chapters }).trim());
   }
@@ -211,7 +222,7 @@ export function historyTurns(story: Story, limit: number): Turn[] {
 }
 
 /** lore: keyword-lore blocks attached to the newest message; sceneSheets: inspector diagnostics for sheets sent. */
-export type BuildResult = { ok: true; body: ChatBody; sceneSheets?: SceneSheetsSelection; lore?: string[] } | { ok: false; reason: string };
+export type BuildResult = { ok: true; body: ChatBody; sceneSheets?: SceneSheetsSelection; lore?: string[]; triggeredCodexIds?: string[] } | { ok: false; reason: string };
 
 export function sheetsBlock(story: Story, sceneSheets?: SceneSheetsSelection): string {
   if (!story.sheets?.settings.enabled || !sceneSheets?.text) return '';
@@ -244,8 +255,14 @@ function notesTail(story: Story): string {
   return notesOn(story) ? render(story.prompts.notesTurn, { notes: latestNotes(story) || '(none yet)' }).trim() : '';
 }
 
+function sceneDirectionTail(story: Story): string {
+  const dir = story.sceneDirection?.text?.trim();
+  if (!dir) return '';
+  return `[Temporary scene direction: ${dir}]`;
+}
+
 export function closingParts(story: Story, sceneSheets?: SceneSheetsSelection): string[] {
-  return [buildStateBlock(story), sheetsBlock(story, sceneSheets), outputReminder(story), notesTail(story)].filter(Boolean);
+  return [buildStateBlock(story), sheetsBlock(story, sceneSheets), sceneDirectionTail(story), outputReminder(story), notesTail(story)].filter(Boolean);
 }
 
 /**
@@ -270,8 +287,9 @@ export function buildHistoryPrefix(story: Story, settings: Settings): {
       ? t.input
       : (t.kind === 'action' && t.input === '' && t.panelNote ? '' : userText(story, t.kind === 'opening' ? null : t.input));
     appendUser([renderLore(t.lore), text, t.panelNote ?? ''].filter(Boolean).join('\n\n'));
-    // Notes stay out of the history: old plans would pile up, and dropping them later would break the cached prefix.
-    if (t.narration) messages.push({ role: 'assistant', content: visibleNarration(t.narration) });
+    // Notes stay out of the history: old plans would pile up, and a notes-only reply must never leak private notes as prose (F21).
+    const cleanProse = t.narration ? visibleProseOnly(t.narration) : '';
+    if (cleanProse) messages.push({ role: 'assistant', content: cleanProse });
   }
   return { messages, history, appendUser };
 }
@@ -357,11 +375,20 @@ export function buildRequest(
   const newest = options.advance ?? (options.continue ? story.prompts.continue : (input === '' && options.panelNote ? '' : userText(story, input)));
   // Extend adds to the latest reply instead of starting a turn, so it brings no lore of its own.
   const scan = options.continue ? '' : [pendingText, visibleNarration(story.turns.at(-1)?.narration ?? '')].join('\n');
-  const lore = triggeredLore(story.codex, history, scan);
+  const triggered = isPackEnabled(story, 'codex')
+    ? triggeredLoreEntries(story.codex, history, scan, protagonistNameOf(story))
+    : { blocks: [], ids: [] };
+  const lore = triggered.blocks;
   appendUser([renderLore(lore), newest, options.panelNote ?? '', ...closingParts(story, sceneSheets)].filter(Boolean).join('\n\n'));
   const done = finalizeChatBody(story, settings, messages);
   if (!done.ok) return done;
-  return { ok: true, body: done.body, ...(story.sheets?.settings.enabled ? { sceneSheets } : {}), ...(lore.length ? { lore } : {}) };
+  return {
+    ok: true,
+    body: done.body,
+    ...(story.sheets?.settings.enabled ? { sceneSheets } : {}),
+    ...(lore.length ? { lore } : {}),
+    ...(triggered.ids.length ? { triggeredCodexIds: triggered.ids } : {}),
+  };
 }
 
 /**

@@ -267,7 +267,7 @@ function CharacterEditor({
                 <p className="hint">Turn on if this card can be linked as the protagonist you play as in storylines.</p>
               </div>
               <label className="switch">
-                <input type="checkbox" checked={char.isPersona} onChange={(e) => setChar({ ...char, isPersona: e.target.checked })} />
+                <input type="checkbox" aria-label="Player Persona" checked={char.isPersona} onChange={(e) => setChar({ ...char, isPersona: e.target.checked })} />
               </label>
             </div>
             <div className="studio-grid-2">

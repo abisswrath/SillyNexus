@@ -1,6 +1,6 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
-import type { Character, ChatBody, GenerateResponse, MemorySettings, PlayStyle, Settings, SheetChangeLog, Story, TextSheet, Turn } from './core/types.ts';
+import type { Character, ChatBody, GenerateResponse, MemorySettings, PlayStyle, Settings, SheetChangeLog, SheetUpdateRecord, Story, TextSheet, Turn } from './core/types.ts';
 import type { Catalog, ModelDescriptor } from './core/models.ts';
 import type { ProviderChoice } from './core/types.ts';
 import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, defaultPlay } from './core/defaults.ts';
@@ -12,6 +12,7 @@ import { defaultStorySheets, mergeManualEdits, undoSheetChange } from './core/sh
 import { executeSheetUpdate, planPendingSheets, shouldAutoRunSheetAi } from './core/sheetAi.ts';
 import { buildPanelPromptNote, computeNetPanelDiff, getProtagonistSheet, hasNetPanelDiff, replayPanelActions } from './core/panelActions.ts';
 import { CharacterPanel } from './components/CharacterPanel.tsx';
+import { readingColorVars } from './core/readingTheme.ts';
 import type { RewriteDraft } from './components/MemoryPanel.tsx';
 import { isLocalModelEndpoint, isOpenRouter, localKeyApplies, validateEndpoint } from './core/endpoint.ts';
 import { newId } from './core/ids.ts';
@@ -53,7 +54,7 @@ import type { TurnActions } from './components/TurnView.tsx';
 import { HeaderMeter, BalancePill } from './components/HeaderMeter.tsx';
 import { useBalance, useOpenRouterBalance } from './components/useBalance.ts';
 import { Toasts, useToasts } from './components/Toasts.tsx';
-import { canRetryFrom, continuedText, continueLast, deleteFrom, deleteMessage, editTurn, retryFrom, selectSwipe, swipeUnavailableReason } from './core/actions.ts';
+import { canRetryFrom, continuedText, continueLast, deleteFrom, deleteMessage, editTurn, forkStoryAtTurn, retryFrom, selectSwipe, swipeUnavailableReason } from './core/actions.ts';
 import { CastWing } from './components/CastWing.tsx';
 import type { SheetDestination } from './components/SheetsPanel.tsx';
 import { Composer, type ComposerHandle, type ImpersonateMenuState } from './components/Composer.tsx';
@@ -319,6 +320,7 @@ export default function App() {
   };
   const [session, setSession] = useState<SessionSpend>(emptySession);
   const [sceneMode, setSceneMode] = useState(false);
+  const [peekingScene, setPeekingScene] = useState(false);
   // Hiding the narration (display: none) resets its scroll position; keep it across scene mode.
   const sceneScroll = useRef<number | null>(null);
   const sceneBtnRef = useRef<HTMLButtonElement>(null);
@@ -335,6 +337,7 @@ export default function App() {
   const sheetAbortRef = useRef<AbortController | null>(null);
   const sheetPromiseRef = useRef<Promise<void> | null>(null);
   const sheetSkipWaitRef = useRef<(() => void) | null>(null);
+  const waitingForSheetRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [impersonate, setImpersonate] = useState<ImpersonateMenuState>(CLOSED_IMPERSONATE);
   const [error, setError] = useState<string | null>(null);
@@ -346,7 +349,7 @@ export default function App() {
   const [catalog, setCatalog] = useState<{ endpoint: string; value: Catalog } | null>(null);
   const [modelTarget, setModelTarget] = useState<'narration' | 'media' | 'summary' | 'sheets'>('narration');
   const [packaging, setPackaging] = useState<{ storyId: string; index: number; total: number; block: Block } | null>(null);
-  const [pkg, setPkg] = useState<{ storyId: string; error: string | null; paused: boolean } | null>(null);
+  const [pkg, setPkg] = useState<{ storyId: string; error: string | null; paused: boolean; manual?: boolean } | null>(null);
   const packagingRef = useRef<AbortController | null>(null);
   const [modelsReturnPanel, setModelsReturnPanel] = useState<Panel | null>(null);
   const [systemReduced, setSystemReduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -445,8 +448,27 @@ export default function App() {
     setOptimizeUploads(presentation.optimizeImages);
   }, [presentation.optimizeImages]);
   useEffect(() => {
-    if (!open) setSceneMode(false);
+    if (!open) { setSceneMode(false); setPeekingScene(false); }
   }, [open]);
+  useEffect(() => {
+    if (!peekingScene) return;
+    const stop = () => setPeekingScene(false);
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+    window.addEventListener('blur', stop);
+    return () => {
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+      window.removeEventListener('blur', stop);
+    };
+  }, [peekingScene]);
+  useEffect(() => {
+    if (!busy || !presentation.clearStageOnGenerate) return;
+    requestAnimationFrame(() => {
+      const el = scrollerRef.current;
+      if (el) el.scrollTo({ top: el.scrollHeight, behavior: reduced ? 'instant' : 'smooth' });
+    });
+  }, [busy, presentation.clearStageOnGenerate, reduced]);
   useLayoutEffect(() => {
     const el = scrollerRef.current;
     if (sceneMode || !el || sceneScroll.current === null) return;
@@ -610,12 +632,15 @@ export default function App() {
         sheetAbortRef.current = null;
         setSheetUpdating(null);
       }
-      // Wait for any in-flight narration turn to finish committing before mutating the story (prevents revRef conflict).
-      while (busyRef.current && stillOpen(at)) await new Promise((r) => setTimeout(r, 150));
-      if (outcome.request.response || outcome.inFlight) {
-        setSession((s) => sessionAdd(s, [outcome.request], outcome.inFlight));
+      // F02: Wait for an active narration turn to commit, but NEVER stall when run() is explicitly waiting on us!
+      while (busyRef.current && !waitingForSheetRef.current && stillOpen(at)) await new Promise((r) => setTimeout(r, 40));
+      // F13: Count every dispatched Sheet AI request exactly once (never 2x on cancel, never 0x on timeout).
+      const reqList = outcome.request.response ? [outcome.request] : [];
+      const unknownFlight = !outcome.request.response && Boolean(outcome.inFlight);
+      if (reqList.length || unknownFlight) {
+        setSession((s) => sessionAdd(s, reqList, unknownFlight));
         if (stillOpen(at)) {
-          updateStory((s) => applySpend(s, [outcome.request], outcome.inFlight, 'sheets'));
+          updateStory((s) => applySpend(s, reqList, unknownFlight, 'sheets'));
         }
       }
       if (outcome.aborted || ac.signal.aborted) return;
@@ -658,12 +683,16 @@ export default function App() {
       }
 
       // Keep the full sheet snapshot only on an active swipe entry (for swipe switching); never duplicate it on turn.sheetUpdate.
-      const swipeRecord = { ...rec, sheets: finalList };
-      const lightRecord = { ...rec };
+      // F03: Store baseSheets on review proposals for 3-way reconciliation on Apply, and NEVER log unapproved review changes to history.
+      const baseMeta = rec.status === 'review' ? { baseSheets: startedSheets } : {};
+      const swipeRecord = { ...rec, ...baseMeta, sheets: finalList };
+      const lightRecord = { ...rec, ...baseMeta };
       delete lightRecord.sheets;
       updateStory((s) => {
         const baseSt = s.sheets ?? defaultStorySheets(true);
-        const appliedLog = rec.changes.filter((c) => ['added', 'changed', 'removed', 'created', 'moved'].includes(c.result));
+        const appliedLog = rec.status === 'updated'
+          ? rec.changes.filter((c) => ['added', 'changed', 'removed', 'created', 'moved'].includes(c.result))
+          : [];
         const nextTurns = s.turns.map((t) => {
           if (t.id !== targetTurn.id) return t;
           const swipes = t.swipes?.map((sw, idx) => (idx === targetSwipe ? { ...sw, sheetUpdate: swipeRecord } : sw));
@@ -736,13 +765,17 @@ export default function App() {
       const rec = turn?.swipes?.[swIdx]?.sheetUpdate ?? turn?.sheetUpdate;
       const proposed = rec?.proposed ?? rec?.sheets;
       if (!rec || rec.status !== 'review' || !proposed) return s;
-      const nextRec = { ...rec, status: 'updated' as const, sheets: proposed };
-      const lightRec = { ...rec, status: 'updated' as const };
+      // F03: Reconcile 3-way against any manual edits made while the review banner was open.
+      const reconciled = rec.baseSheets ? mergeManualEdits(rec.baseSheets, st.list, proposed) : proposed;
+      const nextRec: SheetUpdateRecord = { ...rec, status: 'updated', sheets: reconciled };
+      delete nextRec.baseSheets;
+      delete nextRec.proposed;
+      const lightRec: SheetUpdateRecord = { ...nextRec };
       delete lightRec.sheets;
       const appliedLog = rec.changes.filter((c) => ['added', 'changed', 'removed', 'created', 'moved'].includes(c.result));
       return {
         ...s,
-        sheets: { ...st, list: proposed, readToTurn: Math.max(st.readToTurn, turnIdx + 1), history: [...st.history, ...appliedLog] },
+        sheets: { ...st, list: reconciled, readToTurn: Math.max(st.readToTurn, turnIdx + 1), history: [...st.history, ...appliedLog] },
         turns: s.turns.map((t) => {
           if (t.id !== turnId) return t;
           const swipes = t.swipes?.map((sw, idx) => (idx === swIdx ? { ...sw, sheetUpdate: nextRec } : sw));
@@ -1024,19 +1057,22 @@ export default function App() {
     let prePanelSheets: TextSheet[] | undefined;
     const kind = advance ? 'continue' : input === null ? 'opening' : 'action';
     try {
-      // ACT-3: If the background Sheet AI is finishing a turn, wait up to 8s (or until "Send now") before building the prompt.
+      // ACT-3 & F02: Wait up to 8s (or until "Send now") while allowing Sheet AI to commit immediately without deadlock.
       if (sheetPromiseRef.current) {
+        waitingForSheetRef.current = true;
         setWaitingForSheetUpdate(true);
         await new Promise<void>((resolve) => {
           const timer = window.setTimeout(resolve, 8000);
           sheetSkipWaitRef.current = () => { window.clearTimeout(timer); resolve(); };
           void sheetPromiseRef.current?.finally(() => { window.clearTimeout(timer); resolve(); });
         });
+        waitingForSheetRef.current = false;
         sheetSkipWaitRef.current = null;
         setWaitingForSheetUpdate(false);
         const refreshed = openNow();
         if (!refreshed || refreshed.epoch !== at) return;
         base = refreshed.story;
+        rev = revRef.current;
       }
 
       rev = revRef.current;
@@ -1090,6 +1126,7 @@ export default function App() {
       discardPreview();
       return;
     } finally {
+      waitingForSheetRef.current = false;
       busyRef.current = false;
       abortRef.current = null;
       sheetSkipWaitRef.current = null;
@@ -1259,6 +1296,26 @@ export default function App() {
         guarded('Delete message', () => deleteMessage(story, i), 'Reply deleted.', true);
       }
     },
+    branch: () => {
+      const branched = forkStoryAtTurn(story, i);
+      if (!branched) { toast.push('That turn no longer has a retained snapshot to branch from.', 'error'); return; }
+      void (async () => {
+        const media: VaultMediaItem[] = [];
+        for (const id of collectMediaRefs(branched)) {
+          const url = store().mediaUrl(id);
+          if (!url) continue;
+          try {
+            const res = await fetch(url);
+            if (!res.ok) continue;
+            const blob = await res.blob();
+            media.push({ id, type: blob.type || 'image/webp', bytes: new Uint8Array(await blob.arrayBuffer()) });
+          } catch { /* ignore unreadable media */ }
+        }
+        const err = await createStoryWithProtection(branched, media, { mode: 'local' });
+        if (err) toast.push(`Could not create branch — ${err}`, 'error');
+        else toast.push(`Branch created at turn ${i + 1} (0 extra inference calls).`, 'ok');
+      })();
+    },
   });
   const actionsForRef = useRef(actionsFor);
   actionsForRef.current = actionsFor;
@@ -1273,6 +1330,7 @@ export default function App() {
         edit: (patch) => actionsForRef.current(i).edit(patch),
         deleteFrom: (part) => actionsForRef.current(i).deleteFrom(part),
         deleteMessage: (part) => actionsForRef.current(i).deleteMessage(part),
+        branch: () => actionsForRef.current(i).branch?.(),
       };
       stableActionsCache.current.set(i, cached);
     }
@@ -1307,7 +1365,7 @@ export default function App() {
     const ep = validateEndpoint(settings.baseUrl);
     const at = epoch;
     const fail = (message: string) => {
-      setPkg({ storyId: base.id, error: message, paused: auto });
+      setPkg({ storyId: base.id, error: message, paused: auto, manual: !auto });
       toast.push(message, 'error');
     };
     if (!ep.ok) return fail(ep.reason);
@@ -1337,7 +1395,9 @@ export default function App() {
       setPackaging(null);
     }
     const cur = openNow();
-    let message = res.error ?? null;
+    let message = res.error ?? (res.arcError
+      ? `${res.done.length ? `${res.done.length} chapter${res.done.length === 1 ? '' : 's'} saved; ` : ''}could not create Part — ${res.arcError}`
+      : null);
     if (cur && cur.epoch === at && cur.story.id === base.id) {
       const frozen = freezeChapters(cur.story, res.done, res.arcs ?? res.arc);
       const next = applySpend({ ...frozen.story, updatedAt: Date.now() }, res.requests, false, 'summary');
@@ -1357,7 +1417,7 @@ export default function App() {
           ? `${last.title} packaged · turns ${last.fromTurn + 1}–${last.toTurn}${known ? ` · ${fmtUsd(spent)}` : ''}${suffix}`
           : `${frozen.frozen.length} chapters packaged · turns ${frozen.frozen[0]!.fromTurn + 1}–${last.toTurn}${known ? ` · ${fmtUsd(spent)}` : ''}${suffix}`, 'ok');
       }
-      setPkg(message ? { storyId: base.id, error: message, paused: auto } : null);
+      setPkg(message ? { storyId: base.id, error: message, paused: auto, manual: !auto } : null);
     } else {
       setSession((s) => sessionAdd(s, res.requests));
       if (mine) setPkg(null);
@@ -2061,9 +2121,8 @@ export default function App() {
   }
 
   const onLocalEndpoint = isLocalModelEndpoint(settings.baseUrl);
-  const hasReportedCost = ledgerTotal(story.spend).usd > 0 || session.usd > 0 || balance.enabled || orBalance.enabled
-    || story.turns.some((t) => t.rounds.some((r) => typeof r.usage?.costUsd === 'number'));
-  const showHeaderCost = presentation.showCost !== false && (!onLocalEndpoint || hasReportedCost);
+  // F25: Base header dollar display on the active connection rather than historical spend.
+  const showHeaderCost = presentation.showCost !== false && !onLocalEndpoint;
   const showHeaderContext = presentation.showContextMeter !== false;
 
   const hasSceneArt = Boolean(
@@ -2073,13 +2132,25 @@ export default function App() {
     || (story.scene.foreground && story.scene.foreground !== 'none'),
   );
   const fixedCharPanel = sheetsOn && !!protagHit && charPanelOpen && viewportW >= 1200 && !theaterMode;
+  const clearStageActive = presentation.clearStageOnGenerate === true && busy;
+  const awaitingStageProse = clearStageActive && (!activePreview || !activePreview.turn.narration.trim());
+  const narrationBackdrop = presentation.narrationBackdrop ?? 52;
 
   return (
     <div
       className="app reader"
       data-layout={presentation.layout ?? 'reader'}
       data-focus-header={presentation.focusHeader ? 'on' : undefined}
-      style={{ '--reading-font': `${presentation.fontSize}px`, '--compact-scale': presentation.compactTextScale / 100, '--scene-opacity': presentation.backgroundOpacity / 100, '--text-backdrop': presentation.phoneTextBackdrop / 100 } as CSSProperties}
+      data-peeking={peekingScene ? 'on' : undefined}
+      data-clearing-stage={awaitingStageProse ? 'on' : undefined}
+      style={{
+        '--reading-font': `${presentation.fontSize}px`,
+        '--compact-scale': presentation.compactTextScale / 100,
+        '--scene-opacity': presentation.backgroundOpacity / 100,
+        '--text-backdrop': presentation.phoneTextBackdrop / 100,
+        '--read-backdrop': narrationBackdrop / 100,
+        ...readingColorVars(presentation.readingColors),
+      } as CSSProperties}
     >
       <a className="skip" href="#draft">Skip to the director input</a>
       <header className="bar reader-bar">
@@ -2220,7 +2291,7 @@ export default function App() {
                   {packaging?.storyId === story.id
                     ? `Packaging chapter ${packaging.index + 1} of ${packaging.total}…`
                     : pkg?.storyId === story.id && pkg.error
-                      ? 'Automatic summary failed — open Memory to retry'
+                      ? `${pkg.manual ? 'Manual' : 'Automatic'} summary failed — open Memory to retry`
                       : pendingBlocks.length > 1
                         ? `${pendingBlocks.length} chapters are ready to package — open Memory`
                         : `${(story.arcs?.length ?? 0) > 0 ? `${story.arcs!.length} part${story.arcs!.length === 1 ? '' : 's'} · ` : ''}${story.chapters.length} chapter${story.chapters.length === 1 ? '' : 's'} summarized · turns 1–${memoryEndTurn(story)} travel as summaries`}
@@ -2269,12 +2340,34 @@ export default function App() {
               );
             })}
             {busy && (
-              <p className="waiting" role="status">
-                <span className="quill" aria-hidden="true" /> {status}
-              </p>
+              <div className={clearStageActive ? 'stage-anchor' : undefined}>
+                <p className="waiting" role="status">
+                  <span className="quill" aria-hidden="true" /> {status}
+                </p>
+              </div>
             )}
             </div>
           </div>
+          {!sceneMode && (
+            <button
+              type="button"
+              className={`peek-scene-btn${peekingScene ? ' active' : ''}`}
+              aria-label="Hold to view scene"
+              aria-pressed={peekingScene}
+              title="Hold to hide text and view the scene"
+              onPointerDown={(e) => {
+                try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+                setPeekingScene(true);
+              }}
+              onPointerUp={() => setPeekingScene(false)}
+              onPointerCancel={() => setPeekingScene(false)}
+              onBlur={() => setPeekingScene(false)}
+              onKeyDown={(e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); setPeekingScene(true); } }}
+              onKeyUp={(e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); setPeekingScene(false); } }}
+            >
+              <Icon kind="scene" size={18} />
+            </button>
+          )}
           <Composer
             ref={composerRef}
             story={story}
@@ -2304,6 +2397,7 @@ export default function App() {
             onOpenGallery={() => { setGalleryFocus(undefined); setPanel('gallery'); }}
             onOpenMemory={() => setPanel('memory')}
             onOpenInspector={() => setPanel('inspector')}
+            onSetSceneDirection={(dir) => updateStory((s) => ({ ...s, sceneDirection: dir ?? undefined }))}
           />
         </section>
       </main>

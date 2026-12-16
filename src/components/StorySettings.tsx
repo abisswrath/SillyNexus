@@ -21,11 +21,14 @@ import { MenusSettingsSection } from './MenusPanel.tsx';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
 import { presetOf, styleOf } from '../core/playStyle.ts';
 import { levelToSlider, sliderToLevel, TELEMETRY_META, telemetryOf } from '../core/telemetryLog.ts';
+import { ExpansionPacksPanel } from './ExpansionPacksPanel.tsx';
+import { estimateStoryPackImpacts } from '../core/packs.ts';
+import { READING_PRESET_LIST, resolveReadingPalette } from '../core/readingTheme.ts';
 
-type Tab = 'overview' | 'visuals' | 'gallery' | 'interface' | 'history' | 'connection';
+type Tab = 'overview' | 'packs' | 'visuals' | 'gallery' | 'interface' | 'history' | 'connection';
 type Section = 'prompts' | 'memory' | 'cast' | 'codex';
 const TABS: Array<[Tab, string]> = [
-  ['overview', 'Overview'], ['visuals', 'Visuals'], ['gallery', 'Gallery'],
+  ['overview', 'Overview'], ['packs', 'Packs'], ['visuals', 'Visuals'], ['gallery', 'Gallery'],
   ['interface', 'UI / UX'], ['history', 'History'], ['connection', 'Connection'],
 ];
 
@@ -355,7 +358,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
   catalog?: Catalog;
   onBrowseModels: (target: 'narration' | 'media' | 'sheets') => void;
 }) {
-  const initialTab = (v?: string): Tab => (v === 'gallery' ? 'gallery' : v === 'visuals' ? 'visuals' : v === 'settings' ? 'connection' : 'overview');
+  const initialTab = (v?: string): Tab => (v === 'gallery' ? 'gallery' : v === 'visuals' ? 'visuals' : v === 'packs' ? 'packs' : v === 'settings' ? 'connection' : 'overview');
   const [tab, setTab] = useState<Tab>(() => initialTab(initial));
   useEffect(() => {
     if (initial) setTab(initialTab(initial));
@@ -369,6 +372,12 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
   const setView = (patch: Partial<PresentationSettings>) => setSettings({ ...settings, presentation: { ...view, ...patch } });
   const request = buildRequest(story, settings, '');
   const context = request.ok ? estimateTokens(JSON.stringify(request.body)) : null;
+  const packSummary = estimateStoryPackImpacts(story);
+  const readingPalette = resolveReadingPalette(view.readingColors);
+  const setReadingColors = (patch: Partial<NonNullable<PresentationSettings['readingColors']>>) => {
+    const base = view.readingColors ?? { preset: 'classic' as const };
+    setView({ readingColors: { ...base, ...patch } });
+  };
   const accordion = (id: Section, title: string, detail?: string) => (
     <details className="settings-section" open={initial === id || undefined}>
       <summary><span>{title}</span>{detail && <span className="section-detail">{detail}</span>}</summary>
@@ -411,6 +420,9 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
             <button type="button" className="context-preview ghost" onClick={onInspect}>
               <span>Next context <strong>{context === null ? 'unavailable' : `~${context.toLocaleString()} tokens`}</strong></span><span>Inspect request ›</span>
             </button>
+            <button type="button" className="context-preview ghost" onClick={() => setTab('packs')}>
+              <span>Expansion Packs <strong>{packSummary.activeCount} active (~{packSummary.totalTokens.toLocaleString()} tok)</strong></span><span>Toggle packs ›</span>
+            </button>
             <p className="hint">Context is a characters-based estimate, not the provider's token count. Exact usage appears with each reply.</p>
             <details className="settings-section">
               <summary><span>Play style</span><span className="section-detail">{presetOf(styleOf(play))?.label ?? 'Custom'}</span></summary>
@@ -424,6 +436,13 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
             <details className="settings-section">
               <summary>Chat settings</summary>
               <div className="settings-section-body stack">
+                <Choice
+                  label="Continue behavior"
+                  value={play.continueControl ?? 'protagonist'}
+                  options={[['protagonist', 'Play protagonist briefly'], ['world', 'World & NPCs only']]}
+                  onChange={(continueControl) => setPlay({ continueControl })}
+                />
+                <p className="hint">Choose whether pressing Continue lets the narrator temporarily act for your protagonist or advances only the world and other characters.</p>
                 <Toggle label="Stream responses" checked={play.streaming !== false} onChange={(streaming) => setPlay({ streaming })} hint="Read while the provider generates. If an endpoint rejects streaming, turn this off; failed requests are never silently retried." />
                 <Toggle label="Narrator's notes" checked={play.notes === true} onChange={(notes) => setPlay({ notes })} hint="After each reply the narrator leaves itself a short private plan (about 100 words more per reply) and gets the newest one back. The reader hides it; edit a reply to read or change it." />
                 <ReasoningControls modelId={play.model || settings.model} endpoint={settings.baseUrl} model={catalog?.models.find((m) => m.id === (play.model || settings.model))} preference={play.reasoning} inherits={inheritsModel ? { preference: settings.reasoning } : undefined} onChange={(reasoning) => setPlay({ reasoning })} loadModels={loadModels} />
@@ -497,6 +516,9 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
             {accordion('cast', 'Protagonist & cast', `${story.cast.length} characters`)}
             {accordion('codex', 'Codex & lore', `${story.codex.length} entries`)}
           </div>
+        )}
+        {tab === 'packs' && (
+          <ExpansionPacksPanel mode="story" story={story} endpoint={settings.baseUrl} onUpdate={update} />
         )}
         {tab === 'visuals' && (
           <div className="stack visuals-settings">
@@ -577,14 +599,75 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
             <Toggle label="Show context & cache in header" checked={view.showContextMeter !== false} onChange={(showContextMeter) => setView({ showContextMeter })} hint="Display prompt token count and cache hit % in the top bar (independent from cost)." />
             <Toggle label="Focus mode header" checked={view.focusHeader === true} onChange={(focusHeader) => setView({ focusHeader })} hint="Collapse secondary telemetry cells into a single clean pill. Click it anytime to open the full Inspector." />
             <Toggle label="Show protagonist HUD" checked={view.showHud !== false} onChange={(showHud) => setView({ showHud })} hint="Displays a compact HP/gauge & status strip above the composer when Sheets are enabled." />
+            <Toggle label="Clear stage while generating" checked={view.clearStageOnGenerate === true} onChange={(clearStageOnGenerate) => setView({ clearStageOnGenerate })} hint="Scrolls earlier turns above the viewport while a new reply starts so you can enjoy scene & artwork changes clearly. Scroll up anytime to read previous messages." />
             <Toggle label="Reveal new replies gradually" checked={view.reveal} onChange={(reveal) => setView({ reveal })} hint="Animate received words at your reading speed. This works with live streaming and buffered replies, without extra model calls. Skip to show all text received so far." />
             <Field label={`Reading speed · ${view.wordsPerMinute} words/minute`}><input type="range" min={100} max={3000} step={100} value={view.wordsPerMinute} onChange={(e) => setView({ wordsPerMinute: clampNum(e.target.value, 100, 3000, DEFAULT_PRESENTATION.wordsPerMinute) })} /></Field>
             <Toggle label="Auto-scroll while reading" checked={view.autoScroll} onChange={(autoScroll) => setView({ autoScroll })} hint="Scrolling upward pauses auto-scroll so you can read earlier text." />
             <Toggle label="Send on Enter" checked={view.sendOnEnter} onChange={(sendOnEnter) => setView({ sendOnEnter })} hint="Shift+Enter always inserts a line break. Ctrl+Enter also sends." />
             <Toggle label="Expand returned reasoning" checked={view.expandReasoning} onChange={(expandReasoning) => setView({ expandReasoning })} />
             <Field label={`Narration font size · ${view.fontSize}px`}><input type="range" min={14} max={28} step={1} value={view.fontSize} onChange={(e) => setView({ fontSize: clampNum(e.target.value, 14, 28, DEFAULT_PRESENTATION.fontSize) })} /></Field>
+            <div className="reading-colors-card stack" data-testid="reading-colors-card">
+              <div className="row tight" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong>Reading colors</strong>
+                {view.readingColors && (
+                  <button type="button" className="ghost small-btn" onClick={() => setView({ readingColors: undefined })}>Reset colors</button>
+                )}
+              </div>
+              <p className="hint">Recolor narration, dialogue, thoughts and background tint on this device.</p>
+              <div
+                className="reading-preview-box"
+                style={{
+                  background: readingPalette.backdropTint,
+                  color: readingPalette.narration,
+                  fontSize: `${Math.min(20, Math.max(14, view.fontSize))}px`,
+                }}
+              >
+                <p>Rain drummed against the shutters as she stepped inside.</p>
+                <p>
+                  <span style={{ color: readingPalette.dialogue }}>&ldquo;You came back,&rdquo;</span> he said.{' '}
+                  <em style={{ color: readingPalette.thoughts }}>He had not expected it.</em>
+                </p>
+                <p>The lantern guttered, and <strong style={{ color: readingPalette.bold }}>something moved</strong> in the dark.</p>
+              </div>
+              <div className="reading-preset-row" role="group" aria-label="Reading color presets">
+                {READING_PRESET_LIST.map((preset) => (
+                  <button
+                    key={preset.preset}
+                    type="button"
+                    className={`ghost small-btn${readingPalette.preset === preset.preset ? ' active-preset' : ''}`}
+                    aria-pressed={readingPalette.preset === preset.preset}
+                    onClick={() => setView({ readingColors: preset.preset === 'classic' ? undefined : { preset: preset.preset } })}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+              <div className="reading-color-grid">
+                <label className="reading-color-row">
+                  <span>Narration</span>
+                  <input type="color" value={readingPalette.narration} onChange={(e) => setReadingColors({ narration: e.target.value })} />
+                </label>
+                <label className="reading-color-row">
+                  <span>Dialogue</span>
+                  <input type="color" value={readingPalette.dialogue} onChange={(e) => setReadingColors({ dialogue: e.target.value })} />
+                </label>
+                <label className="reading-color-row">
+                  <span>Thoughts (italic)</span>
+                  <input type="color" value={readingPalette.thoughts} onChange={(e) => setReadingColors({ thoughts: e.target.value })} />
+                </label>
+                <label className="reading-color-row">
+                  <span>Bold accent</span>
+                  <input type="color" value={readingPalette.bold} onChange={(e) => setReadingColors({ bold: e.target.value })} />
+                </label>
+                <label className="reading-color-row">
+                  <span>Background tint</span>
+                  <input type="color" value={readingPalette.backdropTint} onChange={(e) => setReadingColors({ backdropTint: e.target.value })} />
+                </label>
+              </div>
+            </div>
             <Field label={`Compact replies (<t>) · ${view.compactTextScale}%`} hint="Replies, or parts of them, that begin with <t> use this size of the narration font, until </t> or the end of the reply. System menus written in > lines show as one panel."><input type="range" min={60} max={100} step={5} value={view.compactTextScale} onChange={(e) => setView({ compactTextScale: clampNum(e.target.value, 60, 100, DEFAULT_PRESENTATION.compactTextScale) })} /></Field>
-            <Field label={`Background visibility · ${view.backgroundOpacity}%`}><input type="range" min={0} max={100} step={5} value={view.backgroundOpacity} onChange={(e) => setView({ backgroundOpacity: clampNum(e.target.value, 0, 100, DEFAULT_PRESENTATION.backgroundOpacity) })} /></Field>
+            <Field label={`Background visibility · ${view.backgroundOpacity}%`} hint="Brightness of the scene layer behind the narration. Hold the eye button at bottom-right anytime to hide UI and view the full artwork."><input type="range" min={0} max={100} step={5} value={view.backgroundOpacity} onChange={(e) => setView({ backgroundOpacity: clampNum(e.target.value, 0, 100, DEFAULT_PRESENTATION.backgroundOpacity) })} /></Field>
+            <Field label={`Narration backdrop tint · ${view.narrationBackdrop ?? 52}%`} hint="Sheer dark veil behind the narration text (lower = more transparent so the background shines cleanly through)."><input type="range" min={0} max={100} step={4} value={view.narrationBackdrop ?? 52} onChange={(e) => setView({ narrationBackdrop: clampNum(e.target.value, 0, 100, 52) })} /></Field>
             <Field label={`Text backdrop on phones · ${view.phoneTextBackdrop}%`}><input type="range" min={0} max={100} step={5} value={view.phoneTextBackdrop} onChange={(e) => setView({ phoneTextBackdrop: clampNum(e.target.value, 0, 100, DEFAULT_PRESENTATION.phoneTextBackdrop) })} /></Field>
             <Toggle label="Optimise uploaded images" checked={view.optimizeImages} onChange={(optimizeImages) => setView({ optimizeImages })} hint="Shrinks very large uploads (longest side 1600 px) and re-encodes as WebP only when it saves space; transparency is kept. Saved on this device." />
             <Choice label="Motion" value={settings.motion} options={[['system', 'System'], ['reduced', 'Reduced'], ['full', 'Full']]} onChange={(motion) => setSettings({ ...settings, motion })} />
