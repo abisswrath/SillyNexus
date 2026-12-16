@@ -505,6 +505,7 @@ export async function executeSheetUpdate(
     };
     if (timedOut) {
       return {
+        inFlight: !res.accounting,
         record: { status: 'failed', changes: [], rejected: [], error: `The sheet model did not answer in ${Math.round(timeoutMs / 1000)} seconds.` },
         request: req,
         body: built.body,

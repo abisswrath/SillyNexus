@@ -6,11 +6,12 @@ import { TurnOutcomes } from './MechanicalOutcomes.tsx';
 import { OutcomeChips } from './ProtagonistHud.tsx';
 import { Narration } from './Narration.tsx';
 import type { MessagePart } from '../core/actions.ts';
-import { narratorNotes, visibleNarration } from '../core/notes.ts';
+import { isNotesOnlyReply, narratorNotes, visibleNarration } from '../core/notes.ts';
 import { DEFAULT_PRESENTATION } from '../core/defaults.ts';
 import { estimateTokens } from '../core/prompts.ts';
 import { fmtPct, fmtTokens, hasModelRequests, statsOf } from './stats.ts';
 import { allVersionsTotal, fmtTotal, fmtUsd, usdOf } from '../core/spend.ts';
+import { UsageDetailsModal } from './UsageDetailsModal.tsx';
 
 export interface TurnActions {
   /** Resolves to false when nothing was replaced (failed, stopped or cancelled), so the guidance can be given back. */
@@ -21,6 +22,8 @@ export interface TurnActions {
   deleteFrom: (part: MessagePart) => void;
   /** Without a part, the last message of the turn: its reply, or the input once it has none. */
   deleteMessage: (part?: MessagePart) => void;
+  /** Zero-inference fork: creates an independent branch copy up through this turn. */
+  branch?: () => void;
 }
 
 interface Props {
@@ -128,6 +131,7 @@ export const TurnView = memo(function TurnView({
   const [guiding, setGuiding] = useState(false);
   const [guidance, setGuidance] = useState('');
   const [menuOpen, setMenuOpen] = useState<MessagePart | null>(null);
+  const [usageModalOpen, setUsageModalOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -197,6 +201,7 @@ export const TurnView = memo(function TurnView({
       item('Edit', () => startEdit(part), { disabled: busy || !editable }),
       item(latest ? 'Retry' : 'Retry from here', () => void actions.retry(''), { disabled: !canRegen }),
       ...(part === 'reply' ? [item('Retry with guidance…', () => setGuiding(true), { disabled: !canRegen })] : []),
+      ...(actions.branch ? [item('Branch story from here', () => actions.branch?.(), { disabled: busy || !rewindable })] : []),
       item('Delete message', () => actions.deleteMessage(part), { disabled: busy || !editable, danger: true }),
       item('Delete from here', () => actions.deleteFrom(part), { disabled: busy || !rewindable, danger: true }),
     ];
@@ -302,7 +307,9 @@ export const TurnView = memo(function TurnView({
           <TurnOutcomes activity={pending ? activity : undefined}
             receipts={pending ? undefined : swipe ? swipe.receipts : t.receipts} rolls={pending ? undefined : t.playerRolls} />
           {t.narration || pending
-            ? <Narration key={revealKey ?? 'saved'} text={visibleNarration(t.narration, streaming)} from={revealFrom} speed={presentation.wordsPerMinute} onDone={onRevealDone} onProgress={onRevealProgress} streaming={streaming} customMenus={customMenus} />
+            ? (!pending && isNotesOnlyReply(t.narration)
+                ? <p className="warn" role="status">The model returned only private narrator notes and no visible narration. Use Retry to generate a scene without revealing private notes.</p>
+                : <Narration key={revealKey ?? 'saved'} text={visibleNarration(t.narration, streaming)} from={revealFrom} speed={presentation.wordsPerMinute} onDone={onRevealDone} onProgress={onRevealProgress} streaming={streaming} customMenus={customMenus} />)
             : <p className="hint reply-deleted">Reply deleted. Your message was kept: Retry writes a new reply for it.</p>}
           {!pending && <OutcomeChips receipts={swipe ? swipe.receipts : t.receipts} />}
           {!pending && (() => {
@@ -325,10 +332,10 @@ export const TurnView = memo(function TurnView({
             if (rec?.status === 'review') {
               return (
                 <div className="card stack tight" style={{ marginTop: 8 }} role="alert">
-                  <strong>Sheet changes need your review</strong>
-                  <p className="hint">More than half of a sheet would be removed. Inspect the proposed changes before applying.</p>
-                  <div className="stack tight">
-                    {rec.changes.slice(0, 12).map((c) => (
+                  <strong>Sheet changes need your review ({rec.changes.length})</strong>
+                  <p className="hint">More than half of a sheet would be removed. Inspect all proposed changes before applying — manual edits to untouched fields are preserved.</p>
+                  <div className="stack tight" style={{ maxHeight: 220, overflowY: 'auto' }}>
+                    {rec.changes.map((c) => (
                       <div key={c.id} className="hint">{c.sheetName}: {c.result} {c.before ?? ''} {c.after ? `→ ${c.after}` : ''}</div>
                     ))}
                   </div>
@@ -427,7 +434,10 @@ export const TurnView = memo(function TurnView({
           {!generated && <footer className="turn-stats"><span className="stat">{authorLabel}</span></footer>}
           {hasModelRequests(t) && <details className="turn-metrics">
             <summary><span>{fmtTokens(stats.contextTokens)} ctx</span><span>{fmtPct(stats.cacheRatio)} cache</span><span>{stats.costUsd === null ? 'cost unknown' : fmtUsd(stats.costUsd)}</span></summary>
-            <StatsFooter t={t} />
+            <div className="row tight" style={{ alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
+              <StatsFooter t={t} />
+              <button type="button" className="ghost small-btn" onClick={() => setUsageModalOpen(true)}>Usage details</button>
+            </div>
             {t.media && <p className={t.media.status === 'error' ? 'warn' : 'hint'}>Visual picker: {t.media.message}</p>}
             {t.rounds.map((r, i) => <p key={i} className="hint">{r.purpose === 'media' ? 'Media' : 'Narration'} · {r.model || t.model || 'unknown model'} · {fmtTokens(r.usage?.promptTokens ?? null)} in / {fmtTokens(r.usage?.completionTokens ?? null)} out{typeof r.usage?.reasoningTokens === 'number' ? ` (${fmtTokens(r.usage.reasoningTokens)} reasoning)` : ''} · {fmtUsd(usdOf(r.usage))}</p>)}
           </details>}
@@ -460,6 +470,13 @@ export const TurnView = memo(function TurnView({
         </div>
       )}
       {menu('reply')}
+      {usageModalOpen && (
+        <UsageDetailsModal
+          turn={t}
+          sheetUpdate={sheetUpdate}
+          onClose={() => setUsageModalOpen(false)}
+        />
+      )}
     </article>
   );
 });

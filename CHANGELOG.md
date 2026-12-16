@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.13.0 — Per-story Expansion Packs, Codex v2 overhaul, sheer immersive reader & audit integrity hardening
+
+- **Per-story Expansion Packs (`Packs` tab & Storyline Creator presets).**
+  - Modular per-story toggles for 8 capabilities: **Memory & Chapters**, **Codex & Lorebook**, **Character Sheets & Inventory**, **Game-Style Menus**, **Visual Scene & Media Picker**, **Director's Private Notes**, **Local Rules & Custom Functions**, and **Protagonist Coach (Impersonate)** — plus 4 one-click presets (*Pure Story*, *Visual Novel*, *RPG / Isekai*, *Romance & Social*).
+  - Live per-pack token and extra-call summary plus a collapsible **"How Expansion Packs work"** guide. Disabling a pack adds **0 prompt tokens and 0 extra calls** while keeping all saved story data safely preserved for re-enabling anytime.
+- **Codex v2 overhaul.**
+  - Added **negative keywords** (suppress false-positive triggers), **one-shot (`Read once`)** events that consume themselves after firing, **Unlockable (`???`)** discovery entries, **Hidden (AI only)** GM notes, **Spoiler** tap-to-reveal shields, **Auto-expand** reveal flags, **locked-row teaser hints** (never sent to the AI), `{{user}}` resolution to the protagonist's name, and the `achievement` category.
+  - Added category filter tabs (`All`, `quest`, `achievement`, `record`, …), discovery counter (`X/Y discovered`), per-entry and in-context token counters, **Author edit / Player view** toggle, and a built-in **"What can the Codex be used for?"** reference guide.
+- **Sheer immersive reader, Hold-to-Peek scene, transparent Reasoning & Reading Colors.**
+  - Upgraded the narration backdrop to a sheer translucent veil (`Narration backdrop tint`, default `52%`) with crisp text shadow so background & character artwork stay clearly visible behind prose on both desktop and mobile.
+  - Added a bottom-right **Hold-to-Peek Scene** button (`👁`) that smoothly hides header, narration, panels and composer while pressed, plus an optional **Clear stage while generating** toggle in **UI / UX** (scrolls prior turns above the fold during generation while keeping full history accessible by scrolling up).
+  - Redesigned **Reasoning** disclosures with a transparent airy header, refined translucent compact button/bar proportions, added **Reading Colors** presets (*Classic Lilac*, *Ember*, *Moonlight*, *Monochrome*) + 5 color pickers with live preview in **UI / UX**, and added a structured **Usage Details** modal with per-request tabs (*Narration*, *Media Picker*, *Sheet AI*) under each turn.
+- **Zero-inference roleplay controls.**
+  - Added independent **Continue behavior** (*Play protagonist briefly* vs *World & NPCs only*), **Temporary scene direction** (`Composer → / → Scene direction…`, volatile tail with *Next reply only* auto-clear or *Until cleared* scope), and **Branch story from here** (`Turn menu → Branch story from here`) to fork any story at a retained snapshot with zero inference cost.
+- **Audit integrity, accessibility & accounting hardening (F01–F25).**
+  - **F01:** Durable `pending` revision tracking and strict revision-matched ACK in `localStories.ts` so failed uploads (`503`) followed by newer remote edits or deletions never overwrite or delete unconfirmed local edits.
+  - **F02 & F03:** Broke the 8-second deadlock between fast sends and finishing Sheet AI commits (`waitingForSheetRef`), reconciled Sheet AI review proposals 3-way with `mergeManualEdits` so manual edits survive Apply, stopped premature history logging before approval, and displayed the full review diff list.
+  - **F04, F05, F07, F08, F09, F12:** Unified primary-number stat diffing (`Strength 12 (+1 melee)`), respected locked (`!`) duplicate slots and multi-unit dropped quantities, rewound `readToTurn` on `Extend`, preserved per-swipe `lore` and guarded failed `sheetUpdate` cursor advances on swipe switches, retained the newest 200 history logs and protected the protagonist during cast caps, and checked full chapter content/bounds before committing a Part.
+  - **F13, F15, F17, F20, F21, F22, F25:** Counted cancelled/timed-out Sheet AI calls exactly once, shared `useFocusTrap` across `Drawer`, mobile `CharacterPanel` (`tabIndex={-1}`), and `UsageDetailsModal` plus accessible `Player Persona` checkbox naming, added `prompt_cache_hit_tokens` and `x_nanogpt_pricing.cacheReadInputTokens` cache aliases without double summing, expanded `{{user}}` in authored openings, prevented notes-only replies from leaking into subsequent history, surfaced partial Part errors & manual vs automatic labels cleanly, and based local-model header dollar hiding on the active connection.
+
 ## 0.12.1 — Reasoning token counter & parenthetical stat support
 
 - **Show token count instead of word count on the Reasoning disclosure.** Both the narrator turn **Reasoning** tab (`TurnView`) and **Story Architect** thinking/reasoning disclosures now display exact provider-reported `reasoning_tokens` (e.g. `· 312 tokens`), falling back to a live estimate (`· ~180 tokens`) while streaming or when a provider does not report reasoning token usage separately.

@@ -30,6 +30,7 @@ import { StoryArchitectPanel } from './StoryArchitectPanel.tsx';
 import { noPolicy, policyChoiceReady, PolicyOption, type PolicyChoice } from './AppPolicyPanel.tsx';
 import { attachPolicy, resolvePolicy } from '../core/appPolicy.ts';
 import type { ArchitectMediaAddItem, ArchitectSettingsPatch, ArchitectStoryCatalogItem } from '../core/storyArchitect.ts';
+import { ExpansionPacksPanel } from './ExpansionPacksPanel.tsx';
 import './StorylineCreator.css';
 
 type CreatorTab = 'architect' | 'story' | 'media' | 'casts' | 'advanced' | 'save';
@@ -1041,32 +1042,34 @@ export function StorylineCreator({
         </div>
       )}
 
-      {/* TAB 4: ADVANCED (Sheets, Menus & Keyword Lorebook) */}
+      {/* TAB 4: ADVANCED (Expansion Packs & Keyword Lorebook) */}
       {tab === 'advanced' && (
         <div className="stack sc-tab-panel is-active">
           <div className="iz-card stack">
-            <h3>Character Sheets &amp; Game-Style Menus</h3>
-            <p className="hint">
-              Sheets live as simple plain text updated by a cheap background model — never extra narrator tool calls or dice prompts. Menus render automatically when the narrator uses game-style cards.
-            </p>
-            <label className="switch">
-              <span>Character sheets (off by default for pure roleplay)</span>
-              <input
-                type="checkbox"
-                role="switch"
-                checked={draft.sheetsEnabled !== false && (draft.sheetsEnabled === true || draft.mechanicsPack !== 'none' || draft.cast.some((c) => !!c.sheet?.trim()))}
-                onChange={(e) => setDraft({ ...draft, sheetsEnabled: e.target.checked, mechanicsPack: e.target.checked ? 'sheets_only' : 'none', customMechanics: undefined })}
-              />
-            </label>
-            <label className="switch">
-              <span>Game-style menus (RPG cards, status, quests, messages)</span>
-              <input
-                type="checkbox"
-                role="switch"
-                checked={draft.menusEnabled !== false}
-                onChange={(e) => setDraft({ ...draft, menusEnabled: e.target.checked })}
-              />
-            </label>
+            <ExpansionPacksPanel
+              mode="draft"
+              packs={{
+                memory: draft.packs?.memory ?? true,
+                codex: draft.packs?.codex ?? true,
+                sheets: draft.packs?.sheets ?? (draft.sheetsEnabled !== false && (draft.sheetsEnabled === true || draft.mechanicsPack !== 'none' || draft.cast.some((c) => !!c.sheet?.trim()))),
+                menus: draft.packs?.menus ?? (draft.menusEnabled !== false),
+                theatre: draft.packs?.theatre ?? mediaPickerOn,
+                notes: draft.packs?.notes ?? true,
+                functions: draft.packs?.functions ?? false,
+                impersonate: draft.packs?.impersonate ?? true,
+              }}
+              onChange={(next) => {
+                setMediaPickerOn(next.theatre);
+                setDraft({
+                  ...draft,
+                  packs: next,
+                  sheetsEnabled: next.sheets,
+                  menusEnabled: next.menus,
+                  mechanicsPack: next.sheets ? 'sheets_only' : 'none',
+                  customMechanics: undefined,
+                });
+              }}
+            />
           </div>
 
           <div className="iz-card">

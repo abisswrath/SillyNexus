@@ -27,11 +27,62 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.13.0',
+    headline: 'Per-story Expansion Packs, Codex v2 overhaul, sheer immersive reader & audit integrity hardening',
+    summary:
+      'Introduces modular per-story Expansion Packs with one-click presets, a major Codex v2 overhaul (negative keywords, one-shot events, unlockables, hidden GM notes, spoilers and Player view), a sheer immersive reader with Hold-to-Peek Scene, Clear-stage-on-generate, transparent Reasoning, Reading Colors and Usage Details modal, plus comprehensive P0/P1 sync, sheet, swipe, cache and accessibility fixes.',
+    status: 'current',
+    highlights: [
+      '8 per-story Expansion Packs with live token/call estimates, 4 one-click presets and zero data loss when disabled',
+      'Codex v2: negative keywords, Read once, Unlockable (???), Hidden (AI only), Spoiler shield, {{user}}, category tabs, Player view & built-in guide',
+      'Sheer translucent narration backdrop, Hold-to-Peek Scene button, Clear stage while generating, transparent Reasoning tabs, Reading Colors presets & Usage Details modal',
+      'Zero-inference RP controls: World-only Continue, Temporary scene direction and Branch story from here',
+      'Audit hardening (F01–F25): durable local sync pending revisions, 8s Sheet AI deadlock fix, 3-way review merge, focus trap on mobile CharacterPanel & cache read aliases',
+    ],
+    items: [
+      {
+        category: 'feature',
+        title: 'Per-story Expansion Packs & one-click story presets',
+        detail:
+          'Toggle Memory, Codex, Character Sheets, Game Menus, Visual Scene/Media Picker, Director Notes, Local Functions and Impersonate independently per story in Story Settings → Packs and Storyline Creator → Advanced. Disabled packs cost 0 prompt tokens and 0 extra calls while preserving saved data.',
+        tags: ['Expansion Packs', 'Story Settings', 'Creator'],
+      },
+      {
+        category: 'feature',
+        title: 'Codex v2 with advanced triggers, visibility flags & Player view',
+        detail:
+          'Added negative keywords, one-shot Read once entries, Unlockable (???) discoveries, Hidden AI-only GM notes, Spoiler shields, locked-row teaser hints, {{user}} resolution, achievement category, category filter tabs, per-entry token badges, Player/Author view toggle and a built-in guide.',
+        tags: ['Codex', 'Lorebook'],
+      },
+      {
+        category: 'feature',
+        title: 'Sheer immersive reader, Hold-to-Peek Scene, Clear Stage, Reading Colors & Usage Details',
+        detail:
+          'Made the narration veil sheer and customizable (Narration backdrop tint), added a bottom-right Hold-to-Peek Scene button to hide UI while pressed, added Clear stage while generating, made Reasoning tabs transparent, added Reading Colors presets with live preview in UI / UX, and added a multi-call Usage Details modal on turns.',
+        tags: ['UI / UX', 'Reader', 'Theater'],
+      },
+      {
+        category: 'feature',
+        title: 'Independent Continue behavior, Temporary Scene Direction & zero-inference Branching',
+        detail:
+          'Added World & NPCs only Continue mode, volatile Temporary Scene Direction (Next reply only or Until cleared) from the composer quick menu, and Branch story from here in turn actions at zero inference cost.',
+        tags: ['Roleplay', 'Composer', 'Branching'],
+      },
+      {
+        category: 'fix',
+        title: 'P0/P1 integrity, Sheet AI, swipe, cache & accessibility hardening (F01–F25)',
+        detail:
+          'Added durable pending sync tracking against 503 + remote overwrite/tombstone loss (F01), removed the 8s Sheet AI send deadlock (F02), reconciled review proposals 3-way without premature history logs (F03), fixed parenthetical stat diffs and locked duplicate inventory actions (F04–F05), fixed Extend/Swipe Sheet AI & lore tracking (F07–F08), retained newest history logs & protagonist (F09), validated chapter content on Part freeze (F12), fixed Sheet AI accounting & DeepSeek/NanoGPT cache aliases (F13/F17/F25), added shared modal focus trapping on mobile CharacterPanel (F15), and fixed {{user}} openings, notes-only history leaks and partial Part errors (F20–F22).',
+        tags: ['Integrity', 'Sync', 'Sheets', 'Accessibility'],
+      },
+    ],
+  },
+  {
     version: '0.12.1',
     headline: 'Reasoning token counter & parenthetical stat support',
     summary:
       'Displays token count instead of word count in the Reasoning disclosure across narrator turns and Story Architect, and ensures space-separated attributes with parenthetical modifiers (like "Strength 12 (+1 melee)") render with working +/- steppers in the Character Panel.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Reasoning tab now shows exact provider-reported reasoning tokens (or ~estimate while streaming) instead of word count',
       'Story Architect thinking/reasoning disclosures also track and display token counts',

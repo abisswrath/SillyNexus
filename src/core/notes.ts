@@ -29,6 +29,21 @@ export function visibleNarration(text: string, partial = false): string {
   return out.trim() || !text.trim() ? out : text.replace(TAG, '').trim();
 }
 
+/** True when a reply contains private `<notes>`/`<hidden>` blocks and zero visible narration prose outside them (F21). */
+export function isNotesOnlyReply(text: string): boolean {
+  if (!text.trim() || !text.includes('<')) return false;
+  const stripped = text.replace(BLOCK, '').replace(OPENED, '').replace(TAG, '').trim();
+  return stripped.length === 0 && narratorNotes(text).length > 0;
+}
+
+/**
+ * Visible prose strictly excluding private `<notes>`/`<hidden>` blocks, returning '' for notes-only replies
+ * so private narrator secrets are never leaked into future conversation history (F21).
+ */
+export function visibleProseOnly(text: string): string {
+  return isNotesOnlyReply(text) ? '' : visibleNarration(text);
+}
+
 /** The notes left in a reply, or ''. */
 export function narratorNotes(text: string): string {
   if (!text.includes('<')) return '';

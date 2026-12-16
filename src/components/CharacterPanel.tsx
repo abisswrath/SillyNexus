@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useRef, useState, type CSSProperties } from 'react';
 import type { PanelAction, Story, TextSheet } from '../core/types.ts';
 import { barColor, fold, iconForLabel, parseLine, pctOf } from '../core/lines.ts';
 import { isSheetMentioned, labelOf, parseSheet, qtyOf, WARN_SHEET_CHARS } from '../core/sheets.ts';
@@ -17,7 +17,7 @@ import {
 import { visibleNarration } from '../core/notes.ts';
 import { estimateTokens } from '../core/prompts.ts';
 import { newId } from '../core/ids.ts';
-import { Thumb } from './common.tsx';
+import { Thumb, useFocusTrap } from './common.tsx';
 import { GameIcon } from './MenuIcons.tsx';
 import './ProtagonistPanel.css';
 
@@ -98,20 +98,7 @@ export function CharacterPanel({
   const [rawDraft, setRawDraft] = useState('');
   const [liveStatus, setLiveStatus] = useState('');
   const panelRef = useRef<HTMLElement>(null);
-
-  useEffect(() => {
-    if (variant !== 'overlay') return;
-    const prev = document.activeElement as HTMLElement | null;
-    panelRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.preventDefault(); onClose(); }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      prev?.focus?.();
-    };
-  }, [variant, onClose]);
+  useFocusTrap(panelRef, variant === 'overlay', onClose);
 
   const st = story.sheets;
   const heroHit = getProtagonistSheet(story);
@@ -705,7 +692,7 @@ export function CharacterPanel({
   }
   return (
     <div className="cp-scrim" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <aside ref={panelRef} className="cp-shell cp-drawer" role="dialog" aria-modal="true" aria-label="Protagonist">
+      <aside ref={panelRef} tabIndex={-1} className="cp-shell cp-drawer" role="dialog" aria-modal="true" aria-label="Protagonist">
         {content}
       </aside>
     </div>

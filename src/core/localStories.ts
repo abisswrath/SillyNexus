@@ -29,24 +29,29 @@ const PLAIN_SYNC_META_KEY = 'sillynexus.plainSyncMeta.v1';
 interface PlainSyncMeta {
   base: Record<string, number>;
   conflicted: Record<string, number>;
+  /** Local story revisions written to device storage that have not yet been acknowledged by the server (F01). */
+  pending: Record<string, number>;
 }
 
 function loadPlainSyncMeta(): PlainSyncMeta {
   try {
     const raw = globalThis.localStorage?.getItem(PLAIN_SYNC_META_KEY);
-    if (!raw) return { base: {}, conflicted: {} };
+    if (!raw) return { base: {}, conflicted: {}, pending: {} };
     const p = JSON.parse(raw) as Partial<PlainSyncMeta> | null;
     const nums = (o: unknown): Record<string, number> =>
       o && typeof o === 'object' && !Array.isArray(o)
         ? Object.fromEntries(Object.entries(o as Record<string, unknown>).filter(([, v]) => typeof v === 'number' && Number.isFinite(v))) as Record<string, number>
         : {};
-    return { base: nums(p?.base), conflicted: nums(p?.conflicted) };
-  } catch { return { base: {}, conflicted: {} }; }
+    return { base: nums(p?.base), conflicted: nums(p?.conflicted), pending: nums(p?.pending) };
+  } catch { return { base: {}, conflicted: {}, pending: {} }; }
 }
 function savePlainSyncMeta(meta: PlainSyncMeta): void {
   try {
-    if (!Object.keys(meta.base).length && !Object.keys(meta.conflicted).length) globalThis.localStorage?.removeItem(PLAIN_SYNC_META_KEY);
-    else globalThis.localStorage?.setItem(PLAIN_SYNC_META_KEY, JSON.stringify(meta));
+    if (!Object.keys(meta.base).length && !Object.keys(meta.conflicted).length && !Object.keys(meta.pending).length) {
+      globalThis.localStorage?.removeItem(PLAIN_SYNC_META_KEY);
+    } else {
+      globalThis.localStorage?.setItem(PLAIN_SYNC_META_KEY, JSON.stringify(meta));
+    }
   } catch { /* ignore */ }
 }
 
@@ -362,12 +367,31 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
     syncMeta = { ...syncMeta, conflicted: rest };
     persistMeta();
   };
+  const hasPending = (id: string) => Object.hasOwn(syncMeta.pending, id);
+  const setPending = (id: string, rev: number) => {
+    syncMeta = { ...syncMeta, pending: { ...syncMeta.pending, [id]: rev } };
+    persistMeta();
+  };
+  /** Only clears pending if the server ACK matches the exact local revision still awaiting delivery. */
+  const clearPendingIfMatches = (id: string, ackedRev: number) => {
+    if (syncMeta.pending[id] !== ackedRev) return;
+    const { [id]: _removed, ...rest } = syncMeta.pending;
+    syncMeta = { ...syncMeta, pending: rest };
+    persistMeta();
+  };
+  const clearPendingForce = (id: string) => {
+    if (!Object.hasOwn(syncMeta.pending, id)) return;
+    const { [id]: _removed, ...rest } = syncMeta.pending;
+    syncMeta = { ...syncMeta, pending: rest };
+    persistMeta();
+  };
   const forgetMeta = (id: string) => {
     syncedIds.delete(id);
     conflictedIds.delete(id);
     const { [id]: _b, ...base } = syncMeta.base;
     const { [id]: _c, ...conflicted } = syncMeta.conflicted;
-    syncMeta = { base, conflicted };
+    const { [id]: _p, ...pending } = syncMeta.pending;
+    syncMeta = { base, conflicted, pending };
     persistMeta();
   };
 
@@ -422,6 +446,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       if (r.ok) {
         if ((deleteGen.get(story.id) ?? 0) === startDelGen) {
           setBase(story.id, r.updatedAt);
+          clearPendingIfMatches(story.id, story.updatedAt);
           clearConflicted(story.id);
         }
         return { ok: true };
@@ -460,6 +485,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
     if (snap.open?.id === id && (dirty || saving || conflictedIds.has(id) || editGen !== startEditGen)) return null;
     await backend.putStory(hydrated);
     setBase(id, hydrated.updatedAt);
+    clearPendingForce(id);
     clearConflicted(id);
     if (snap.open?.id === id) {
       for (const b of pulledBlobs) {
@@ -505,7 +531,8 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
         syncedIds.add(rm.id);
         const lm = localMap.get(rm.id);
         if (!lm || rm.updatedAt > lm.updatedAt) {
-          if (conflictedIds.has(rm.id) || (snap.open?.id === rm.id && (dirty || saving))) {
+          if (conflictedIds.has(rm.id) || hasPending(rm.id) || (snap.open?.id === rm.id && (dirty || saving))) {
+            if (lm && hasPending(rm.id)) setConflicted(rm.id, lm.updatedAt);
             if (snap.open?.id === rm.id) patchOpen((x) => ({ ...x, newer: true }));
             continue;
           }
@@ -526,8 +553,9 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
         if (!rm) {
           const delAt = deletedMap.get(lm.id);
           if (delAt !== undefined && delAt >= lm.updatedAt) {
-            // Respect server tombstone unless the open story has unsaved or conflicted local edits.
-            if (conflictedIds.has(lm.id) || (snap.open?.id === lm.id && dirty)) {
+            // Respect server tombstone unless local has unacknowledged or conflicted edits (F01).
+            if (conflictedIds.has(lm.id) || hasPending(lm.id) || (snap.open?.id === lm.id && dirty)) {
+              setConflicted(lm.id, lm.updatedAt);
               if (snap.open?.id === lm.id) patchOpen((x) => ({ ...x, newer: true }));
               continue;
             }
@@ -542,7 +570,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
           }
           const st = await backend.getStory(lm.id);
           if (st && remoteOn && clearGen === myClearGen) await pushOne(st);
-        } else if (lm.updatedAt > rm.updatedAt) {
+        } else if (lm.updatedAt > rm.updatedAt || (hasPending(lm.id) && !conflictedIds.has(lm.id))) {
           const st = await backend.getStory(lm.id);
           if (st && remoteOn && clearGen === myClearGen) {
             const pushed = await pushOne(st);
@@ -626,6 +654,8 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
         if ((deleteGen.get(toSave.id) ?? 0) !== startDelGen) return;
         // Persist locally to IndexedDB first without blocking on slow network uploads.
         await backend.putStory(toSave);
+        // Record durable delivery obligation before clearing dirty so a failed upload (e.g. 503) never loses local edits (F01).
+        if (remoteOn) setPending(toSave.id, toSave.updatedAt);
         if (epoch !== at || !snap.open) return;
         patchOpen((x) => ({ ...x, save: dirty ? { state: 'unsaved' } : { state: 'saved', savedAt: Date.now() } }));
         await refreshList();
@@ -692,6 +722,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
         for (const m of cleanMedia) await backend.putMedia(clean.id, m.id, m.type, m.bytes);
         await backend.putStory(clean);
         if (remoteOn) {
+          setPending(clean.id, clean.updatedAt);
           const pushed = await pushOne(clean, cleanMedia, true);
           if (!pushed.ok && pushed.status === 409) {
             setConflicted(clean.id, clean.updatedAt);
@@ -751,7 +782,8 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       const id = o.id;
       if (timer) { clearTimeout(timer); timer = null; }
       if (saving) await saving;
-      conflictedIds.delete(id);
+      clearConflicted(id);
+      clearPendingForce(id);
       dirty = false;
       let story: Story | null = null;
       if (remoteOn) story = await pullStoryFromServer(id, clearGen);
@@ -924,7 +956,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       if (syncing) await syncing.catch(() => undefined);
       epoch++;
       dirty = false;
-      syncMeta = { base: {}, conflicted: {} };
+      syncMeta = { base: {}, conflicted: {}, pending: {} };
       savePlainSyncMeta(syncMeta);
       syncedIds.clear();
       conflictedIds.clear();

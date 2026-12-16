@@ -1,0 +1,118 @@
+.usage-modal-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(5, 8, 18, 0.72);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  animation: fade-in var(--dur-fast) var(--ease-out);
+}
+
+.usage-modal {
+  width: min(460px, 100%);
+  max-height: 86vh;
+  overflow-y: auto;
+  background: var(--surface-card, var(--ink2));
+  border: 1px solid var(--line-strong, var(--ink4));
+  border-radius: 14px;
+  padding: 16px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.usage-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.usage-modal-head h3 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.usage-modal-close {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 4px 8px;
+}
+
+.usage-modal-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.usage-modal-tabs button {
+  padding: 5px 11px;
+  font-size: 0.8rem;
+  border-radius: 8px;
+  background: var(--ink3);
+  color: var(--dim);
+  border: 1px solid var(--line, var(--ink4));
+  font-weight: 500;
+}
+
+.usage-modal-tabs button[aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--amber2);
+  border-color: var(--accent);
+}
+
+.usage-detail-table {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid var(--line, var(--ink4));
+  border-radius: 10px;
+  overflow: hidden;
+  font-size: 0.85rem;
+}
+
+.usage-detail-table th {
+  background: var(--ink3);
+  color: var(--amber2);
+  text-align: left;
+  padding: 8px 12px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--line, var(--ink4));
+}
+
+.usage-detail-table td {
+  padding: 7px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line, var(--ink4)) 60%, transparent);
+  color: var(--paper);
+}
+
+.usage-detail-table td:first-child {
+  color: var(--dim);
+}
+
+.usage-detail-table tr:last-child td {
+  border-bottom: none;
+}
+
+.usage-detail-table .usage-total-row td {
+  font-weight: 700;
+  background: color-mix(in srgb, var(--ink3) 55%, transparent);
+}
+
+.usage-cache-hit {
+  color: var(--ok) !important;
+  font-weight: 600;
+}
+
+.usage-modal-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.8rem;
+  color: var(--dim);
+  padding-top: 6px;
+  border-top: 1px solid var(--line, var(--ink4));
+}

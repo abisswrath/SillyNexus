@@ -21,6 +21,8 @@ import { cleanLanguage, parsePlayStyle } from './playStyle.ts';
 import { cleanKeys, MAX_LORE_PER_TURN } from './lore.ts';
 import { collectStoryMediaRefs } from './mediaRefs.ts';
 import { parseTelemetryLog, parseTelemetrySettings } from './telemetryLog.ts';
+import { parseStoryPacks } from './packs.ts';
+import { parseReadingColors } from './readingTheme.ts';
 import { parseMechanics, remapIds } from './mechanics/parse.ts';
 import { MechanicsHistoryError } from './mechanics/ledger.ts';
 import { parseReceipts, parseRolls, remapReceipt, remapRoll } from './mechanics/records.ts';
@@ -63,6 +65,10 @@ function fnum(v: unknown, fallback = 0): number {
 }
 function arr(v: unknown, max: number): unknown[] {
   return Array.isArray(v) ? v.slice(0, max) : [];
+}
+/** Keeps the newest `max` entries for rotating append-only logs (F09). */
+function arrTail(v: unknown, max: number): unknown[] {
+  return Array.isArray(v) ? (v.length > max ? v.slice(-max) : v.slice()) : [];
 }
 function optText(v: unknown, max: number): string | null {
   return typeof v === 'string' && v.trim() ? v.slice(0, max) : null;
@@ -208,7 +214,14 @@ interface LegacyCast {
 
 function parseCast(v: unknown, legacy?: LegacyCast[]): Character[] {
   const out: Character[] = [];
-  for (const raw of arr(v, MAX_CAST)) {
+  // F09: If a cast array exceeds MAX_CAST, never silently drop the protagonist (`isPlayer: true`).
+  const rawList = Array.isArray(v) ? v : [];
+  let selected: unknown[] = rawList.slice(0, MAX_CAST);
+  if (rawList.length > MAX_CAST && !selected.some((item) => rec(item)?.isPlayer === true)) {
+    const heroIdx = rawList.findIndex((item) => rec(item)?.isPlayer === true);
+    if (heroIdx >= MAX_CAST) selected = [...rawList.slice(0, MAX_CAST - 1), rawList[heroIdx]!];
+  }
+  for (const raw of selected) {
     const r = rec(raw);
     if (!r) continue;
     const hue = typeof r.hue === 'number' && Number.isFinite(r.hue) ? ((r.hue % 360) + 360) % 360 : 30;
@@ -346,6 +359,8 @@ function parseCodex(v: unknown): CodexEntry[] {
     for (let i = 2; slugs.has(slug); i++) slug = `${slugify(r.title).slice(0, 55)}-${i}`;
     slugs.add(slug);
     const keywords = cleanKeys(r.keywords ?? r.keys);
+    const negativeKeywords = cleanKeys(r.negativeKeywords);
+    const lockedHint = str(r.lockedHint, 240);
     out.push({
       id: idOf(r, 'x'),
       slug,
@@ -358,6 +373,14 @@ function parseCodex(v: unknown): CodexEntry[] {
       pinned: r.pinned === true,
       revealed: r.revealed !== false,
       ...(keywords.length ? { keywords } : {}),
+      ...(negativeKeywords.length ? { negativeKeywords } : {}),
+      ...(r.autoExpand === true ? { autoExpand: true } : {}),
+      ...(r.readOnce === true ? { readOnce: true } : {}),
+      ...(r.consumed === true ? { consumed: true } : {}),
+      ...(r.unlockable === true ? { unlockable: true } : {}),
+      ...(r.hiddenFromPlayer === true ? { hiddenFromPlayer: true } : {}),
+      ...(r.spoiler === true ? { spoiler: true } : {}),
+      ...(lockedHint ? { lockedHint } : {}),
     });
   }
   return out;
@@ -805,7 +828,7 @@ function parseTextSheetsList(v: unknown): TextSheet[] {
 function parseSheetChangeLogs(v: unknown): SheetChangeLog[] {
   const out: SheetChangeLog[] = [];
   const validResults = new Set(['added', 'changed', 'removed', 'created', 'moved', 'locked', 'unchanged', 'not applied', 'nothing to remove']);
-  for (const raw of arr(v, MAX_HISTORY_ENTRIES)) {
+  for (const raw of arrTail(v, MAX_HISTORY_ENTRIES)) {
     const r = rec(raw);
     if (!r || typeof r.sheetId !== 'string' || typeof r.result !== 'string' || !validResults.has(r.result)) continue;
     const sheetId = refOf(r.sheetId, 'sh');
@@ -944,11 +967,13 @@ function parseSwipes(v: unknown, keepAfter: boolean, customTools?: ReadonlySet<s
     const openingId = r.source === 'author' ? refOf(r.openingId, 'op') : null;
     const receipts = parseReceipts(r.receipts, MAX_IMPORT_BYTES, customTools);
     const sheetUpdate = parseSheetUpdateRecord(r.sheetUpdate);
+    const lore = parseLore(r.lore);
     out.push({
       ...(r.source === 'author' ? { source: 'author' as const } : {}),
       ...(openingId ? { openingId } : {}),
       ...(receipts ? { receipts } : {}),
       ...(sheetUpdate ? { sheetUpdate } : {}),
+      ...(lore ? { lore } : {}),
       narration: txt(r.narration),
       reasoning: optTxt(r.reasoning),
       toolEvents: parseToolEvents(r.toolEvents),
@@ -1096,6 +1121,7 @@ export function parsePlay(v: unknown): PlaySettings {
     maxTokens: str(r.maxTokens, 10),
     perspective: r.perspective === 'first' || r.perspective === 'third' ? r.perspective : 'second',
     protagonistControl: r.protagonistControl === 'free' || r.protagonistControl === 'player' || r.protagonistControl === 'own' ? r.protagonistControl : 'directed',
+    ...(r.continueControl === 'world' || r.continueControl === 'protagonist' ? { continueControl: r.continueControl } : {}),
     ...(r.tense === 'past' || r.tense === 'present' ? { tense: r.tense } : {}),
     responseLength: parseResponseLength(r.responseLength) ?? 'medium',
     ...(cleanLanguage(r.language) ? { language: cleanLanguage(r.language) } : {}),
@@ -1135,6 +1161,11 @@ export function parsePresentation(v: unknown): PresentationSettings {
     ...(typeof r.showHud === 'boolean' ? { showHud: r.showHud } : {}),
     ...(typeof r.showCost === 'boolean' ? { showCost: r.showCost } : {}),
     ...(typeof r.showContextMeter === 'boolean' ? { showContextMeter: r.showContextMeter } : {}),
+    ...(parseReadingColors(r.readingColors) ? { readingColors: parseReadingColors(r.readingColors) } : {}),
+    ...(typeof r.clearStageOnGenerate === 'boolean' ? { clearStageOnGenerate: r.clearStageOnGenerate } : {}),
+    ...(typeof r.narrationBackdrop === 'number' && Number.isFinite(r.narrationBackdrop)
+      ? { narrationBackdrop: Math.max(0, Math.min(100, Math.round(r.narrationBackdrop))) }
+      : {}),
   };
 }
 
@@ -1190,6 +1221,11 @@ function readStory(raw: unknown, version: number): Story | null {
   const codexSuggestions = parseCodexSuggestions(r.codexSuggestions);
   const ignoredSuggestions = Array.isArray(r.ignoredSuggestions) && r.ignoredSuggestions.length ? strs(r.ignoredSuggestions, 200, 160) : undefined;
   const sheets = parseStorySheets(r.sheets, turns.length);
+  const packs = parseStoryPacks(r.packs);
+  const rawDir = rec(r.sceneDirection);
+  const sceneDirection = rawDir && typeof rawDir.text === 'string' && rawDir.text.trim()
+    ? { text: rawDir.text.trim().slice(0, 1000), scope: (rawDir.scope === 'next_turn' ? 'next_turn' : 'scene') as 'next_turn' | 'scene' }
+    : undefined;
   // Only the app's own saved stories may carry a policy: an imported file could otherwise bring hidden instructions.
   const policy = keepIds ? parsePolicy(r.app_global_policy) : undefined;
   const telemetry = parseTelemetrySettings(r.telemetry);
@@ -1225,6 +1261,8 @@ function readStory(raw: unknown, version: number): Story | null {
     ...(keepIds && Array.isArray(r.codexBase) ? { codexBase: parseCodexBase(r.codexBase) } : {}),
     ...(openings ? { openings } : {}),
     ...(sheets ? { sheets } : {}),
+    ...(packs ? { packs } : {}),
+    ...(sceneDirection ? { sceneDirection } : {}),
     ...(mechanics ? { mechanics } : {}),
     ...(telemetry ? { telemetry } : {}),
     ...(telemetryLog ? { telemetryLog } : {}),

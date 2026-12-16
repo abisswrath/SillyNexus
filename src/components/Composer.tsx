@@ -1,5 +1,5 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
-import type { PresentationSettings, Story } from '../core/types.ts';
+import type { PresentationSettings, SceneDirection, Story } from '../core/types.ts';
 import type { ImpersonateOption } from '../core/impersonate.ts';
 import { composerPlaceholder, presetOf, styleOf } from '../core/playStyle.ts';
 import { oocInput } from '../core/actions.ts';
@@ -7,6 +7,7 @@ import { liveFrom } from '../core/prompts.ts';
 import { defaultPlay } from '../core/defaults.ts';
 import { fmtUsd } from '../core/spend.ts';
 import { computeNetPanelDiff, formatPanelPills, getProtagonistSheet, hasNetPanelDiff, replayPanelActions } from '../core/panelActions.ts';
+import { isPackEnabled, resolveStoryPacks } from '../core/packs.ts';
 import { ProtagonistHud } from './ProtagonistHud.tsx';
 
 export interface ImpersonateMenuState {
@@ -55,6 +56,7 @@ interface ComposerProps {
   onOpenGallery: () => void;
   onOpenMemory: () => void;
   onOpenInspector: () => void;
+  onSetSceneDirection?: (dir: SceneDirection | null) => void;
 }
 
 /**
@@ -86,10 +88,14 @@ export function Composer({
   onOpenGallery,
   onOpenMemory,
   onOpenInspector,
+  onSetSceneDirection,
 }: ComposerProps) {
   const [draft, setDraft] = useState('');
   const [expandedInput, setExpandedInput] = useState(false);
   const [commandsOpen, setCommandsOpen] = useState(false);
+  const [directionOpen, setDirectionOpen] = useState(false);
+  const [dirText, setDirText] = useState(story.sceneDirection?.text ?? '');
+  const [dirScope, setDirScope] = useState<'next_turn' | 'scene'>(story.sceneDirection?.scope ?? 'next_turn');
   const draftRef = useRef<HTMLTextAreaElement>(null);
   const draftValRef = useRef(draft);
   draftValRef.current = draft;
@@ -158,9 +164,11 @@ export function Composer({
 
   const last = story.turns[story.turns.length - 1];
   const sheetsOn = story.sheets?.settings.enabled === true;
+  const impersonateOn = isPackEnabled(story, 'impersonate');
+  const activePacksCount = Object.values(resolveStoryPacks(story)).filter(Boolean).length;
   const play = story.play ?? defaultPlay(false);
   const styleLabel = presetOf(styleOf(play))?.label ?? 'Custom';
-  const modeMeta = sheetsOn ? `${styleLabel} · Sheets` : `${styleLabel} · Narrator only`;
+  const modeMeta = `${styleLabel} · ${activePacksCount} packs`;
 
   // Pending protagonist panel changes count + send-without-text eligibility (PAN-19, PAN-20)
   const heroHit = sheetsOn ? getProtagonistSheet(story) : null;
@@ -210,6 +218,49 @@ export function Composer({
       {sheetsOn && !characterPanelOpen && presentation.showHud !== false && (
         <ProtagonistHud story={story} onOpen={() => onToggleCharacterPanel()} />
       )}
+      {story.sceneDirection?.text && !directionOpen && (
+        <div className="row tight" role="status" style={{ width: 'min(100%, 960px)', margin: '0 auto', padding: '4px 10px', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem', color: 'var(--amber2)' }}>
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <strong>Scene direction ({story.sceneDirection.scope === 'next_turn' ? 'next reply' : 'until cleared'}):</strong> {story.sceneDirection.text}
+          </span>
+          <span className="row tight" style={{ flex: 'none' }}>
+            <button type="button" className="ghost small-btn" onClick={() => { setDirText(story.sceneDirection?.text ?? ''); setDirScope(story.sceneDirection?.scope ?? 'next_turn'); setDirectionOpen(true); }}>Edit</button>
+            <button type="button" className="ghost small-btn" onClick={() => onSetSceneDirection?.(null)}>Clear</button>
+          </span>
+        </div>
+      )}
+      {directionOpen && (
+        <div className="card stack tight" style={{ width: 'min(100%, 960px)', margin: '6px auto 2px' }}>
+          <div className="row tight" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+            <strong style={{ fontSize: '0.84rem' }}>Temporary scene direction</strong>
+            <button type="button" className="ghost small-btn" onClick={() => setDirectionOpen(false)}>Close</button>
+          </div>
+          <p className="hint">Steers tone, pacing or focus without altering permanent prompts or breaking prompt caching.</p>
+          <input
+            value={dirText}
+            maxLength={400}
+            placeholder="e.g. Keep tension high; Mara hides her suspicion until asked directly."
+            onChange={(e) => setDirText(e.target.value)}
+          />
+          <div className="row tight wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="row tight">
+              <label className="check" style={{ fontSize: '0.78rem' }}><input type="radio" name="dir-scope" checked={dirScope === 'next_turn'} onChange={() => setDirScope('next_turn')} /> Next reply only</label>
+              <label className="check" style={{ fontSize: '0.78rem' }}><input type="radio" name="dir-scope" checked={dirScope === 'scene'} onChange={() => setDirScope('scene')} /> Until cleared</label>
+            </div>
+            <div className="row tight">
+              {story.sceneDirection && <button type="button" className="ghost small-btn" onClick={() => { onSetSceneDirection?.(null); setDirText(''); setDirectionOpen(false); }}>Clear</button>}
+              <button
+                type="button"
+                className="small-btn"
+                disabled={!dirText.trim()}
+                onClick={() => { onSetSceneDirection?.({ text: dirText.trim(), scope: dirScope }); setDirectionOpen(false); }}
+              >
+                Apply direction
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <div className="composer-toolbar" role="toolbar" aria-label="Story shortcuts">
         <button type="button" className="ghost composer-settings" aria-label="Story settings" title="Story settings" disabled={busy} onClick={onOpenMenu}>⚒</button>
         {sheetsOn && (
@@ -218,7 +269,9 @@ export function Composer({
           </button>
         )}
         <button type="button" className="ghost" disabled={busy || blockedTurn || !last} title="Start a new turn and let the narrator choose what your protagonist does next" onClick={onContinue}><span aria-hidden="true">✦</span> Continue</button>
-        <button type="button" className="ghost" disabled={busy || blockedTurn || !last} aria-expanded={impersonate.open} aria-controls="impersonate-menu" title="Suggest 3 editable protagonist actions to pick from before sending" onClick={() => { setCommandsOpen(false); onImpersonate(); }}><span aria-hidden="true">✎</span> Impersonate</button>
+        {impersonateOn && (
+          <button type="button" className="ghost" disabled={busy || blockedTurn || !last} aria-expanded={impersonate.open} aria-controls="impersonate-menu" title="Suggest 3 editable protagonist actions to pick from before sending" onClick={() => { setCommandsOpen(false); onImpersonate(); }}><span aria-hidden="true">✎</span> Impersonate</button>
+        )}
         <button type="button" className="ghost" disabled={busy || !retryableLast} aria-label={guided ? 'Retry + with your text' : 'Retry last reply'} title={guided ? 'Rewrite the same scene with the changes you typed; your last message goes with it' : 'Write the last reply again. Type what to change first to turn this into Retry +'} onClick={() => onRetry(draft.trim())}><span aria-hidden="true">↻</span> {guided ? 'Retry +' : 'Retry'}</button>
         <button type="button" className="ghost" disabled={busy || !draft.trim()} title="Send the current draft as [OOC: your direction]" onClick={sendOoc}>OOC</button>
         <button type="button" className="ghost" disabled={busy || !last || story.turns.length <= liveFrom(story)} title="Delete the latest message: first the reply, then your own" aria-label="Erase last message" onClick={onEraseLast}><span aria-hidden="true">⌫</span> Erase</button>
@@ -230,6 +283,11 @@ export function Composer({
         <div className="composer-meta"><span>{modeMeta}</span><span>Visuals {story.play?.media.enabled ? 'on' : 'off'}</span></div>
       </div>
       {commandsOpen && <div className="command-list" id="command-list">
+        {onSetSceneDirection && (
+          <button type="button" onClick={() => { setDirText(story.sceneDirection?.text ?? ''); setDirScope(story.sceneDirection?.scope ?? 'next_turn'); setDirectionOpen(true); setCommandsOpen(false); }}>
+            Scene direction…
+          </button>
+        )}
         <button type="button" onClick={() => { onOpenGallery(); setCommandsOpen(false); }}>Gallery</button>
         <button type="button" onClick={() => { onOpenMemory(); setCommandsOpen(false); }}>Chapters and memory</button>
         <button type="button" onClick={() => { onOpenInspector(); setCommandsOpen(false); }}>Inspect request</button>
