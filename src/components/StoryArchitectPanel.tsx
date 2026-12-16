@@ -37,6 +37,7 @@ import {
   type ArchitectToolTrace,
 } from '../core/storyArchitect.ts';
 import { validateEndpoint } from '../core/endpoint.ts';
+import { estimateTokens } from '../core/prompts.ts';
 import { fromBase64, sniffImage } from '../core/media.ts';
 import { fmtUsd } from '../core/spend.ts';
 import { Drawer, Field, handleTablistKeyDown } from './common.tsx';
@@ -742,7 +743,7 @@ export function StoryArchitectPanel({
 
             {chat.map((m) => (
               <div key={m.id} className={`arch-msg ${m.role}`}>
-                {m.reasoning && <ReasoningDisclosure text={m.reasoning} />}
+                {m.reasoning && <ReasoningDisclosure text={m.reasoning} tokens={m.stats?.reasoningTokens} />}
                 {m.traces && m.traces.length > 0 && <TraceList traces={m.traces} timed />}
                 {m.text && (m.role === 'assistant'
                   ? <div className="prose arch-md"><Markdown text={m.text} /></div>
@@ -1278,13 +1279,15 @@ export function StoryArchitectPanel({
   );
 }
 
-/** Reasoning above a reply, folded like the narrator's. While the model is still thinking it shows the live word count. */
-function ReasoningDisclosure({ text, live = false }: { text: string; live?: boolean }) {
-  const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+/** Reasoning above a reply, folded like the narrator's. Shows provider-reported reasoning tokens when available, or a live estimate while thinking. */
+function ReasoningDisclosure({ text, live = false, tokens }: { text: string; live?: boolean; tokens?: number }) {
+  const reported = !live && typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0 ? Math.round(tokens) : null;
+  const count = reported ?? estimateTokens(text.trim());
+  const estimated = reported === null;
   return (
     <details className="turn-disclosure reasoning arch-reasoning">
-      <summary>
-        <span aria-hidden="true">✧</span> {live ? 'Thinking' : 'Reasoning'} <span className="muted">· {words.toLocaleString('en-US')} words</span>
+      <summary title={estimated ? 'Estimated reasoning tokens' : 'Reasoning tokens reported by the provider'}>
+        <span aria-hidden="true">✧</span> {live ? 'Thinking' : 'Reasoning'} <span className="muted">· {estimated ? '~' : ''}{count.toLocaleString('en-US')} {count === 1 ? 'token' : 'tokens'}</span>
       </summary>
       <div className="reasoning-body">{text}</div>
     </details>

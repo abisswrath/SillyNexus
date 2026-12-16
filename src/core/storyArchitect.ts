@@ -86,6 +86,7 @@ export interface ArchitectTurnStats {
   cacheReadTokens: number;
   cacheHitPct: number | null;
   completionTokens: number;
+  reasoningTokens?: number;
   costUsd: number;
 }
 
@@ -1420,6 +1421,9 @@ export async function runArchitectTurn(
     stats.promptTokens += u.promptTokens ?? 0;
     stats.cacheReadTokens += u.cacheReadTokens ?? 0;
     stats.completionTokens += u.completionTokens ?? 0;
+    if (typeof u.reasoningTokens === 'number' && Number.isFinite(u.reasoningTokens) && u.reasoningTokens > 0) {
+      stats.reasoningTokens = (stats.reasoningTokens ?? 0) + u.reasoningTokens;
+    }
     stats.costUsd += usdOf(u) ?? 0;
     stats.cacheHitPct = stats.promptTokens > 0 ? Math.round((stats.cacheReadTokens / stats.promptTokens) * 1000) / 10 : null;
   };

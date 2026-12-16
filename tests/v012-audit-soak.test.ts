@@ -3,6 +3,9 @@
  * Covers critical guarantees across Blocks 1–5 + Extra B without requiring live network calls.
  */
 import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { TurnView, reasoningTokenCount, type TurnActions } from '../src/components/TurnView.tsx';
 import { DEFAULT_PLAY_STYLE } from '../src/core/playStyle.ts';
 import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, defaultPlay } from '../src/core/defaults.ts';
 import { authoredOpening, defaultRpg, newCharacter } from '../src/core/factory.ts';
@@ -489,5 +492,49 @@ describe('v0.12.0 Extra C — 25-turn soak, cache invariance & schema contract',
     const parsedBundle = parseBundle(await blobBundle.text());
     expect(parsedBundle.ok).toBe(true);
     if (parsedBundle.ok) expect(parsedBundle.bundle.media.size).toBe(1);
+  });
+
+  it('displays reasoning token count (exact provider-reported or estimated fallback) instead of word count', () => {
+    const noopActions: TurnActions = {
+      retry: async () => false,
+      extend: () => {},
+      swipe: () => {},
+      edit: () => {},
+      deleteFrom: () => {},
+      deleteMessage: () => {},
+    };
+    const base = authoredOpening('The lantern flickers.', Date.now());
+    const text = 'Weighing the dockmaster oath against the storm tide rolling into Marrow Quay.';
+
+    // 1. Exact provider-reported reasoning tokens from usage / stats
+    const reportedTurn = {
+      ...base,
+      source: 'api' as const,
+      reasoning: text,
+      usage: { promptTokens: 1000, completionTokens: 400, totalTokens: 1400, reasoningTokens: 312, cacheReadTokens: 800, cacheWriteTokens: null, cost: null, costUsd: null, diagnostics: {} },
+    };
+    expect(reasoningTokenCount(reportedTurn, text)).toEqual({ count: 312, estimated: false });
+    const htmlExact = renderToStaticMarkup(createElement(TurnView, {
+      turn: reportedTurn, index: 0, latest: true, busy: false, retryable: true, actions: noopActions,
+    }));
+    expect(htmlExact).toContain('312 tokens');
+    expect(htmlExact).not.toContain('~312 tokens');
+    expect(htmlExact).not.toContain('words</span>');
+
+    // 2. Estimated fallback while streaming or when provider reports 0 / null
+    const estimatedTurn = {
+      ...base,
+      source: 'api' as const,
+      reasoning: text,
+      usage: { promptTokens: 1000, completionTokens: 400, totalTokens: 1400, reasoningTokens: 0, cacheReadTokens: 800, cacheWriteTokens: null, cost: null, costUsd: null, diagnostics: {} },
+    };
+    const est = reasoningTokenCount(estimatedTurn, text);
+    expect(est.estimated).toBe(true);
+    expect(est.count).toBeGreaterThan(0);
+    const htmlEst = renderToStaticMarkup(createElement(TurnView, {
+      turn: estimatedTurn, index: 0, latest: true, busy: false, retryable: true, actions: noopActions,
+    }));
+    expect(htmlEst).toContain(`~${est.count} tokens`);
+    expect(htmlEst).not.toContain('words</span>');
   });
 });
