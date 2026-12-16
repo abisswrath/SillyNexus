@@ -22,7 +22,7 @@ const dash = '—';
 const speed = (n: number | null) => n === null ? dash : `${n.toLocaleString('en-US', { maximumFractionDigits: 1 })} tok/s`;
 const latency = (n: number | null) => n === null ? dash : `${(n / 1000).toFixed(2)} s`;
 const uptime = (n?: number | null) => n == null ? dash : `${n.toFixed(2)}%`;
-const tierName = (s: string) => s[0]!.toUpperCase() + s.slice(1);
+const tierName = (s: string) => s ? s[0]!.toUpperCase() + s.slice(1) : '';
 export const NO_ROUTE_LIMITS: StoryLimits = { maxTokens: null, effort: '' };
 const columns = ['Provider', 'Input /M', 'Output /M', 'Cache read /M', 'First token', 'Throughput', 'Uptime'];
 const routeTier = (p: ProviderOption) => p.serviceTier || (/(?:^|-)flex$/i.test(p.id) ? 'flex' : 'standard');
@@ -96,22 +96,27 @@ function ProviderMenu({ label, model, endpoint, choice, inherits, onChange, onDi
   const discoveryCb = useRef(onDiscovery);
   discoveryCb.current = onDiscovery;
   useEffect(() => {
-    if (!open || !supported || !model) return;
+    if (!open || !supported || !model) {
+      setLoading(false);
+      if (!supported || !model) discoveryCb.current?.(null);
+      return;
+    }
+    let cancelled = false;
     let active: AbortController | null = null;
     const read = async () => {
-      if (active || document.hidden) return;
+      if (cancelled || active || document.hidden) return;
       const ac = new AbortController();
       active = ac;
       setLoading(true);
       try {
         const result = await book.current(model, ac.signal);
-        if (ac.signal.aborted) return;
+        if (cancelled || ac.signal.aborted) return;
         if (result.ok) { setData(result.discovery); discoveryCb.current?.(result.discovery); setChecked(Date.now()); setProblem(''); }
         else setProblem(result.message);
       } catch {
-        if (!ac.signal.aborted) setProblem('Could not refresh route data. Check your connection and retry.');
+        if (!cancelled && !ac.signal.aborted) setProblem('Could not refresh route data. Check your connection and retry.');
       } finally {
-        if (!ac.signal.aborted) setLoading(false);
+        if (!cancelled && !ac.signal.aborted) setLoading(false);
         active = null;
       }
     };
@@ -119,7 +124,12 @@ function ProviderMenu({ label, model, endpoint, choice, inherits, onChange, onDi
     const timer = window.setInterval(() => void read(), venice ? 300_000 : 60_000);
     const visible = () => { if (!document.hidden) void read(); };
     document.addEventListener('visibilitychange', visible);
-    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', visible); active?.abort(); };
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', visible);
+      active?.abort();
+    };
   }, [open, supported, model, refresh, venice]);
 
   const choose = (v: ProviderChoice | null | undefined) => { if (!expanded) setOpen(false); onChange(v); };
@@ -132,8 +142,11 @@ function ProviderMenu({ label, model, endpoint, choice, inherits, onChange, onDi
   }
   const routeTiers = [...new Set(data?.providers.map(routeTier) ?? [])];
   const displayedRoutes = (data?.providers ?? []).filter(p => !tierFilter || !routeTiers.includes(tierFilter) || routeTier(p) === tierFilter);
-  const fixedLabel = fixed?.id === null ? `Auto · ${tierName(fixed.serviceTier!)}` : fixed
-    ? `${fixed.name} · fixed${kind === 'nanogpt' ? ', pay-as-you-go' : ''}${fixed.serviceTier ? ` · ${tierName(fixed.serviceTier)}` : ''}` : null;
+  const fixedLabel = fixed?.id === null
+    ? (fixed.serviceTier ? `Auto · ${tierName(fixed.serviceTier)}` : 'Auto')
+    : fixed
+      ? `${fixed.name} · fixed${kind === 'nanogpt' ? ', pay-as-you-go' : ''}${fixed.serviceTier ? ` · ${tierName(fixed.serviceTier)}` : ''}`
+      : null;
   const note = kind === 'openrouter' ? OPENROUTER_FIXED_NOTE : FIXED_PROVIDER_NOTE;
   return <section className="pp" aria-label={`${label} provider`}>
     {!expanded && <button type="button" className="pp-card" aria-expanded={open} disabled={!supported || !model} onClick={() => setOpen(v => !v)}>
@@ -182,7 +195,7 @@ function ProviderMenu({ label, model, endpoint, choice, inherits, onChange, onDi
         {data.providers.length > 0 && <>
           <div className="pp-columns" aria-hidden="true">{columns.map(c => <span key={c}>{c}</span>)}</div>
           <ul className="pp-list" aria-label="Auto upstream providers">{data.providers.map(p =>
-            <RouteRow key={p.id} p={p} model={model} limits={limits} selected={false} readOnly />)}</ul>
+            <RouteRow key={`${p.id}:${p.serviceTier ?? ''}`} p={p} model={model} limits={limits} selected={false} readOnly />)}</ul>
         </>}
       </>}
       {supported && <div className="pp-freshness"><span className="hint">{checked ? `Checked ${new Date(checked).toLocaleTimeString()}. ` : ''}

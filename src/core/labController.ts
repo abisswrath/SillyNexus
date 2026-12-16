@@ -91,7 +91,12 @@ export function createLabController(remote: LabRemote, opts: { saveDelayMs?: num
     patch((x) => ({ ...x, save: { ...x.save, state: 'saving' } }));
     let outcome: VaultResult = ok(undefined);
     saving = (async () => {
-      const r = await remote.putStory(o.id, sent, base);
+      let r: Awaited<ReturnType<LabRemote['putStory']>>;
+      try {
+        r = await remote.putStory(o.id, sent, base);
+      } catch (e) {
+        r = { ok: false, status: 0, message: e instanceof Error && e.message ? e.message : 'Could not save the lab story.' };
+      }
       if (epoch !== at || !snap.open) return;
       if (r.ok) {
         base = r.updatedAt;

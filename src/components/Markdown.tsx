@@ -1,4 +1,4 @@
-import { Fragment, useMemo } from 'react';
+import { Fragment, memo, useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { parseNarration } from '../core/markdown.ts';
 import type { Block, PanelItem, Run } from '../core/markdown.ts';
@@ -113,7 +113,7 @@ function block(b: Block, ctx: Ctx): ReactNode {
  * Static by default; with `words`, every word is a reveal span and `partial` keeps
  * markers in the last line open while the reply is still arriving.
  */
-export function Markdown({ text, words = false, from = Number.POSITIVE_INFINITY, partial = false, customMenus }: { text: string; words?: boolean; from?: number; partial?: boolean; customMenus?: readonly CustomMenuTemplate[] }) {
+export const Markdown = memo(function Markdown({ text, words = false, from = Number.POSITIVE_INFINITY, partial = false, customMenus }: { text: string; words?: boolean; from?: number; partial?: boolean; customMenus?: readonly CustomMenuTemplate[] }) {
   const blocks = useMemo(() => parseNarration(text, { partial, customMenus }), [text, partial, customMenus]);
   const ctx: Ctx = { words, from, partial, customMenus };
   const groups: Array<{ compact: boolean; start: number; blocks: Block[] }> = [];
@@ -129,4 +129,4 @@ export function Markdown({ text, words = false, from = Number.POSITIVE_INFINITY,
         : <Fragment key={`n${g.start}`}>{g.blocks.map((b) => block(b, ctx))}</Fragment>)}
     </>
   );
-}
+});

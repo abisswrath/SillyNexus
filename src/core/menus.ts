@@ -222,7 +222,7 @@ export function parseMenuBlock(text: string, custom?: readonly CustomMenuTemplat
   let named = false;
 
   const firstShape = parseLine(lines[0]!);
-  if (h && !(h.unknown && lines.length > 1 && firstShape.kind === 'item' && firstShape.qty !== null)) {
+  if (h && !(h.unknown && firstShape.kind === 'item' && (firstShape.qty !== null || !!firstShape.note))) {
     template = h.template;
     base = h.base;
     customSpec = h.custom;

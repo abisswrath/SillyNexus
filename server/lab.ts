@@ -1,10 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { randomBytes } from 'node:crypto';
-import { appendFile, lstat, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { appendFile, lstat, mkdir, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { DEFAULT_MAX_STORY_BYTES, STORY_ID } from './library.ts';
+import { atomicWriteFile, redactSecrets, safeReadBuffer as safeReadFileBuf } from './fsStore.ts';
 import { MAX_MEDIA_COUNT_V2, MAX_MEDIA_ITEM_BYTES, MAX_MEDIA_TOTAL_BYTES_V2, MEDIA_ID_RE } from '../src/core/vaultEnvelope.ts';
 import { sniffImage } from '../src/core/media.ts';
 import { fmtUsd } from '../src/core/spend.ts';
@@ -30,6 +31,7 @@ export interface LabKit {
 
 export const LAB_BUDGET_BYTES = 1024 * 1024 * 1024;
 export const MAX_LAB_LOG_BYTES = 64 * 1024 * 1024;
+export const MAX_LAB_CAPTURE_RAW_BYTES = 16 * 1024 * 1024;
 const MAX_LOG_POST = 2 * 1024 * 1024;
 const STORY_FILE = 'story.json';
 const LOG_FILE = 'log.jsonl';
@@ -47,11 +49,7 @@ const storyDir = (dataDir: string, id: string) => join(labRoot(dataDir), id);
 
 /** Reads a regular non-symlink file up to `maxBytes`. Returns null when missing, symlinked or oversized. */
 async function safeReadBuffer(path: string, maxBytes: number): Promise<Buffer | null> {
-  try {
-    const info = await lstat(path);
-    if (!info.isFile() || info.size > maxBytes) return null;
-    return await readFile(path);
-  } catch { return null; }
+  return safeReadFileBuf(path, maxBytes);
 }
 
 async function readText(path: string, maxBytes = MAX_LAB_LOG_BYTES): Promise<string | null> {
@@ -60,16 +58,7 @@ async function readText(path: string, maxBytes = MAX_LAB_LOG_BYTES): Promise<str
 }
 
 async function atomicWrite(dir: string, name: string, data: string | Buffer): Promise<void> {
-  await mkdir(dir, { recursive: true });
-  const path = join(dir, name);
-  const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
-  try {
-    await writeFile(tmp, data);
-    await rename(tmp, path);
-  } catch (e) {
-    await unlink(tmp).catch(() => undefined);
-    throw e;
-  }
+  await atomicWriteFile(join(dir, name), data);
 }
 
 async function dirBytes(dir: string): Promise<number> {
@@ -97,18 +86,34 @@ async function readStoryFile(dataDir: string, id: string): Promise<StoryFile | n
   } catch { return null; }
 }
 
-async function logStats(dir: string): Promise<{ bytes: number; lines: number }> {
-  const t = await readText(join(dir, LOG_FILE));
-  if (t === null) return { bytes: 0, lines: 0 };
-  let lines = 0;
-  for (const c of t) if (c === '\n') lines++;
-  return { bytes: Buffer.byteLength(t, 'utf8'), lines };
+async function logSizeBytes(dir: string): Promise<number> {
+  try {
+    const st = await lstat(join(dir, LOG_FILE));
+    return st.isFile() && !st.isSymbolicLink() ? st.size : 0;
+  } catch { return 0; }
+}
+
+async function countLinesStream(filePath: string): Promise<number> {
+  try {
+    const st = await lstat(filePath);
+    if (!st.isFile() || st.isSymbolicLink() || st.size === 0) return 0;
+  } catch { return 0; }
+  return new Promise<number>((resolve) => {
+    let lines = 0;
+    const s = createReadStream(filePath, { highWaterMark: 64 * 1024 });
+    s.on('data', (chunk: string | Buffer) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+      for (let i = 0; i < buf.length; i++) if (buf[i] === 0x0a) lines++;
+    });
+    s.on('end', () => resolve(lines));
+    s.on('error', () => resolve(0));
+  });
 }
 
 const seqs = new Map<string, number>();
 async function nextSeq(dir: string): Promise<number> {
   let n = seqs.get(dir);
-  if (n === undefined) n = (await logStats(dir)).lines;
+  if (n === undefined) n = await countLinesStream(join(dir, LOG_FILE));
   seqs.set(dir, n + 1);
   return n + 1;
 }
@@ -118,16 +123,16 @@ async function appendEvents(dataDir: string, id: string, source: LabSource, even
   if (!events.length) return true;
   const dir = storyDir(dataDir, id);
   await mkdir(dir, { recursive: true });
-  const current = await logStats(dir);
+  const currentBytes = await logSizeBytes(dir);
   let text = '';
   for (const event of events) text += `${JSON.stringify({ t: Date.now(), seq: await nextSeq(dir), source, event })}\n`;
-  if (current.bytes + Buffer.byteLength(text, 'utf8') > maxBytes) return false;
+  if (currentBytes + Buffer.byteLength(text, 'utf8') > maxBytes) return false;
   await appendFile(join(dir, LOG_FILE), text, 'utf8');
   return true;
 }
 
 async function usedBytes(dir: string): Promise<number> {
-  return (await logStats(dir)).bytes + (await dirBytes(join(dir, 'captures')));
+  return (await logSizeBytes(dir)) + (await dirBytes(join(dir, 'captures')));
 }
 
 export function parseLabTag(v: unknown): LabTag | null {
@@ -170,26 +175,31 @@ export async function writeCapture(dataDir: string, input: CaptureInput, secrets
       await mkdir(capDir, { recursive: true });
       const names = await readdir(capDir);
       const n = names.reduce((m, f) => { const k = /^(\d+)\.json$/.exec(f); return k ? Math.max(m, Number(k[1])) : m; }, 0) + 1;
-      const redact = (s: string) => secrets.filter((k) => k.length >= 4).reduce((acc, k) => acc.split(k).join('[redacted]'), s);
-      const rawText = 'lines' in input.raw ? input.raw.lines.map(([ms, d]) => `${ms}\t${d}`).join('\n') : input.raw.body;
-      const rawGz = await gz(Buffer.from(redact(rawText), 'utf8'));
+      const redact = (s: string) => redactSecrets(s, secrets);
+      const alreadyFull = (await readText(join(dir, FULL_MARK), 128)) !== null;
+      const used = await usedBytes(dir);
+      let rawStored = false;
+      const events: LabEvent[] = [];
+      if (!alreadyFull && used < budget) {
+        const rawText = 'lines' in input.raw ? input.raw.lines.map(([ms, d]) => `${ms}\t${d}`).join('\n') : input.raw.body;
+        const rawGz = await gz(Buffer.from(redact(rawText), 'utf8'));
+        if (used + rawGz.length <= budget) {
+          await atomicWrite(capDir, `${n}.sse.gz`, rawGz);
+          rawStored = true;
+        } else {
+          await writeFile(join(dir, FULL_MARK), String(Date.now()), 'utf8');
+          events.push({ type: 'log-full', message: LAB_FULL_NOTE });
+        }
+      } else if (!alreadyFull) {
+        await writeFile(join(dir, FULL_MARK), String(Date.now()), 'utf8');
+        events.push({ type: 'log-full', message: LAB_FULL_NOTE });
+      }
       const summary = JSON.stringify({
         n, at: input.startedAt, tag: input.tag, request: input.request, status: input.status, requestId: input.requestId, contentType: input.contentType,
         timings: input.timings, outcome: input.outcome, timeline: input.timeline, raw: 'lines' in input.raw ? 'sse' : 'json',
       }, null, 2);
-      const used = await usedBytes(dir);
-      const full = used + rawGz.length > budget;
-      const events: LabEvent[] = [];
-      if (full) {
-        if (!(await readText(join(dir, FULL_MARK)))) {
-          await writeFile(join(dir, FULL_MARK), String(Date.now()), 'utf8');
-          events.push({ type: 'log-full', message: LAB_FULL_NOTE });
-        }
-      } else {
-        await atomicWrite(capDir, `${n}.sse.gz`, rawGz);
-      }
       await atomicWrite(capDir, `${n}.json`, redact(summary));
-      events.push({ type: 'capture', n, status: input.status, requestId: input.requestId, round: input.tag.round ?? null, turnId: input.tag.turnId ?? null, rawStored: !full, totalMs: input.timings.totalMs });
+      events.push({ type: 'capture', n, status: input.status, requestId: input.requestId, round: input.tag.round ?? null, turnId: input.tag.turnId ?? null, rawStored, totalMs: input.timings.totalMs });
       await appendEvents(dataDir, id, 'server', events);
     });
   } catch { /* capturing must never break generation */ }
@@ -236,25 +246,27 @@ export interface LiveCapture {
   status: number | null;
   contentType: string | null;
   lines: Array<[number, string]>;
+  linesBytes: number;
   rawBody: string | null;
   firstReasoning: number | null;
   firstContent: number | null;
   timeline: CaptureInput['timeline'];
   sent: string[];
   sentChars: number;
+  resultFrame: string | null;
 }
 
 /** Records what the server sends to the client (the normalized outcome) without changing it. */
 export function startCapture(res: ServerResponse): LiveCapture {
-  const cap: LiveCapture = { started: Date.now(), ttfb: null, status: null, contentType: null, lines: [], rawBody: null, firstReasoning: null, firstContent: null, timeline: [], sent: [], sentChars: 0 };
+  const cap: LiveCapture = { started: Date.now(), ttfb: null, status: null, contentType: null, lines: [], linesBytes: 0, rawBody: null, firstReasoning: null, firstContent: null, timeline: [], sent: [], sentChars: 0, resultFrame: null };
   const w = res.write.bind(res) as (...a: unknown[]) => boolean;
   const e = res.end.bind(res) as (...a: unknown[]) => ServerResponse;
   const keep = (c: unknown) => {
     const chunk = typeof c === 'string' ? c : c instanceof Uint8Array ? Buffer.from(c).toString('utf8') : '';
     if (!chunk) return;
-    // Always preserve the terminal result frame while keeping intermediate streaming deltas bounded in RAM.
+    // Store terminal result frame separately so prior delta truncation can never split or corrupt JSON.
     if (chunk.includes('"type":"result"')) {
-      cap.sent.push(chunk.slice(0, MAX_LAB_SENT_CHARS));
+      cap.resultFrame = chunk;
       return;
     }
     if (cap.sentChars >= MAX_LAB_SENT_CHARS) return;
@@ -276,7 +288,7 @@ export function noteDelta(cap: LiveCapture, kind: 'reasoning' | 'content', chars
 }
 
 export async function finishCapture(dataDir: string, tag: LabTag, cap: LiveCapture, request: { url: string; body: string }, requestId: string | null, secrets: string[]): Promise<void> {
-  const text = cap.sent.join('');
+  const text = cap.resultFrame ?? cap.sent.join('');
   let outcome: unknown = null;
   const rows = text.split('\n').filter(Boolean);
   try {
@@ -517,9 +529,16 @@ export async function labRoute(req: IncomingMessage, res: ServerResponse, path: 
       const mdir = join(dir, 'media');
       let names: string[] = [];
       try { names = (await readdir(mdir)).filter((n) => MEDIA_ID_RE.test(n)); } catch { /* none */ }
-      if (!names.includes(mid)) {
-        if (names.length >= MAX_MEDIA_COUNT_V2) return kit.fail(res, 413, 'payload_too_large', 'This lab story has too many images.');
-        if (bytes.length + (await dirBytes(mdir)) > MAX_MEDIA_TOTAL_BYTES_V2) return kit.fail(res, 413, 'payload_too_large', 'This lab story has too many image bytes.');
+      const existing = names.includes(mid);
+      let prevSize = 0;
+      if (existing) {
+        const prevSt = await lstat(file).catch(() => null);
+        prevSize = prevSt && prevSt.isFile() ? prevSt.size : 0;
+      } else if (names.length >= MAX_MEDIA_COUNT_V2) {
+        return kit.fail(res, 413, 'payload_too_large', 'This lab story has too many images.');
+      }
+      if ((await dirBytes(mdir)) - prevSize + bytes.length > MAX_MEDIA_TOTAL_BYTES_V2) {
+        return kit.fail(res, 413, 'payload_too_large', 'This lab story has too many image bytes.');
       }
       await atomicWrite(mdir, mid, bytes);
       return kit.send(res, 200, { ok: true });

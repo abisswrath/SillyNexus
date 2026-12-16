@@ -348,6 +348,8 @@ export function formatTokens(v: number | null): string {
   return String(v);
 }
 
+type StampKind = 'ymd' | 'mmdd' | 'none';
+
 interface ParsedModelVersion {
   familyKey: string;
   /** Minor/patch revision within the same major generation (e.g. v3.2 -> [2, 0], v4.1.3 -> [1, 3]). */
@@ -357,7 +359,9 @@ interface ParsedModelVersion {
   isLatest: boolean;
   /** 3 = clean canonical/latest, 2 = dated stable snapshot, 1 = preview/rc, 0 = exp/beta/alpha/legacy. */
   stability: number;
-  /** Numeric date/build stamp for breaking ties between snapshots (YYYYMMDD or MMDD or rev number). */
+  /** Precision of `stamp` so a 2024 YYYY-MM-DD isn't naively compared against a 2025 MMDD. */
+  stampKind: StampKind;
+  /** Numeric date/build stamp for breaking ties between snapshots of the same precision (YYYYMMDD or MMDD or rev number). */
   stamp: number;
 }
 
@@ -380,30 +384,31 @@ function parseModelVersion(m: Pick<ModelDescriptor, 'id' | 'ownedBy'>): ParsedMo
 
   let isLatest = rawTier === ':latest';
   let stability = 3;
+  let stampKind: StampKind = 'none';
   let stamp = 0;
 
   // 1. Extract explicit date snapshots (YYYY-MM-DD / YYYYMMDD / YYYY-MM / MM-DD / MMDD).
   slug = slug.replace(DATE_YMD, (_, y: string, mo: string, d: string) => {
     const val = Number(`${y}${mo}${d}`);
-    if (val > stamp) stamp = val;
+    if (stampKind !== 'ymd' || val > stamp) { stamp = val; stampKind = 'ymd'; }
     if (stability > 2) stability = 2;
     return '';
   });
   slug = slug.replace(DATE_YM, (_, y: string, mo: string) => {
     const val = Number(`${y}${mo}00`);
-    if (val > stamp) stamp = val;
+    if (stampKind !== 'ymd' || val > stamp) { stamp = val; stampKind = 'ymd'; }
     if (stability > 2) stability = 2;
     return '';
   });
   slug = slug.replace(SHORT_DATE_DASH, (_, mo: string, d: string) => {
     const val = Number(`${mo}${d}`);
-    if (val > stamp) stamp = val;
+    if (stampKind !== 'ymd' && (stampKind !== 'mmdd' || val > stamp)) { stamp = val; stampKind = 'mmdd'; }
     if (stability > 2) stability = 2;
     return '';
   });
   slug = slug.replace(SHORT_MMDD, (_, mmdd: string) => {
     const val = Number(mmdd);
-    if (val > stamp) stamp = val;
+    if (stampKind !== 'ymd' && (stampKind !== 'mmdd' || val > stamp)) { stamp = val; stampKind = 'mmdd'; }
     if (stability > 2) stability = 2;
     return '';
   });
@@ -411,7 +416,7 @@ function parseModelVersion(m: Pick<ModelDescriptor, 'id' | 'ownedBy'>): ParsedMo
   // 2. Extract revision suffixes like -001, -002, -rc1.
   slug = slug.replace(REV_NUM, (_, tok: string) => {
     const numPart = Number(tok.replace(/\D/g, '')) || 0;
-    if (stamp === 0 && numPart > 0) stamp = numPart;
+    if (stampKind === 'none' && stamp === 0 && numPart > 0) stamp = numPart;
     if (/^rc/i.test(tok)) stability = Math.min(stability, 1);
     else stability = Math.min(stability, 2);
     return '';
@@ -431,17 +436,16 @@ function parseModelVersion(m: Pick<ModelDescriptor, 'id' | 'ownedBy'>): ParsedMo
   });
 
   // 4. Normalize minor/patch subversion within the same major generation (e.g. v3.2 -> v3 + minor=2, 4.1 -> 4 + minor=1, 3-5 -> 3 + minor=5).
-  // Preserve distinct major generations (v3 vs v4), parameter counts (7b/32b/70b), and distinct variants (flash/pro/mini/coder/r1).
+  // Preserve distinct major generations (v3 vs v4), parameter counts (0.5b/1.5b/6.7b/32b/70b), and distinct variants (flash/pro/mini/coder/r1).
   let minor = 0;
   let patch = 0;
   let familySlug = slug
     .replace(/[-_.]{2,}/g, '-')
     .replace(/^[-_.]+|[-_.]+$/g, '');
 
-  // Match dotted or hyphenated single-digit minor versions like `v3.2`, `4.1`, `4-1`, `3-5`, `2.5`, `3.5.1`
-  // (never parameter sizes like `1.5b` or two-digit dates already stripped above).
-  familySlug = familySlug.replace(/(^|[-_a-z])(\d+)(?:\.(\d+)(?:\.(\d+))?|-(\d)(?=$|[-_](?![0-9]*b\b)))/i, (full, pre: string, maj: string, dotMin?: string, dotPat?: string, dashMin?: string) => {
-    if (/[bmk]$/i.test(full)) return full;
+  // Match dotted or hyphenated minor versions like `v3.2`, `4.1`, `4-1`, `3-5`, `2.5`, `3.5.1`
+  // while never matching parameter sizes like `1.5b`, `0.5b`, `6.7b`, `1.5m`, `128k`.
+  familySlug = familySlug.replace(/(^|[-_a-z])(\d+)(?:\.(\d+)(?:\.(\d+))?(?![0-9]*[bmk]\b)|-(\d)(?=$|[-_](?![0-9]*[bmk]\b)))/i, (_full, pre: string, maj: string, dotMin?: string, dotPat?: string, dashMin?: string) => {
     minor = Number(dotMin ?? dashMin ?? 0) || 0;
     patch = Number(dotPat ?? 0) || 0;
     return `${pre}${maj}`;
@@ -458,21 +462,22 @@ function parseModelVersion(m: Pick<ModelDescriptor, 'id' | 'ownedBy'>): ParsedMo
     patch,
     isLatest,
     stability,
+    stampKind,
     stamp,
   };
 }
 
-function compareVersionFreshness(a: ParsedModelVersion, b: ParsedModelVersion): number {
-  // Higher minor/patch within the same major generation wins (e.g. v3.2 > v3.1 > v3.0, 4.1 > 4.0).
-  if (a.minor !== b.minor) return a.minor - b.minor;
-  if (a.patch !== b.patch) return a.patch - b.patch;
-  // Within the same minor version, explicit `-latest` always wins (e.g. 4.1-flash-latest > 4.1-flash-0324 / 4.1-flash).
-  if (a.isLatest !== b.isLatest) return a.isLatest ? 1 : -1;
-  // Clean canonical alias > dated stable snapshot > preview/rc > exp/beta/alpha.
-  if (a.stability !== b.stability) return a.stability - b.stability;
-  // Newer date/build stamp wins among snapshots.
-  if (a.stamp !== b.stamp) return a.stamp - b.stamp;
-  return 0;
+/** True when sibling `a` strictly supersedes `b` within the same model family. */
+function supersedesVersion(a: ParsedModelVersion, b: ParsedModelVersion): boolean {
+  // Lower-stability entries (preview/rc/exp/beta/alpha) never hide canonical or dated stable entries.
+  if (a.stability < 2 && b.stability >= 2) return false;
+  if (a.minor !== b.minor) return a.minor > b.minor;
+  if (a.patch !== b.patch) return a.patch > b.patch;
+  if (a.isLatest !== b.isLatest) return a.isLatest;
+  if (a.stability !== b.stability) return a.stability > b.stability;
+  // Only compare date stamps that share the same precision (YYYYMMDD vs YYYYMMDD, MMDD vs MMDD).
+  if (a.stampKind !== b.stampKind) return false;
+  return a.stamp > b.stamp;
 }
 
 /**
@@ -485,25 +490,22 @@ export function collapseOlderModelVersions(
 ): { visible: ModelDescriptor[]; hiddenCount: number; hiddenIds: Set<string> } {
   if (models.length <= 1) return { visible: [...models], hiddenCount: 0, hiddenIds: new Set() };
   const parsed = models.map((m) => ({ m, v: parseModelVersion(m) }));
-  const bestByFamily = new Map<string, { m: ModelDescriptor; v: ParsedModelVersion }>();
-
+  const byFamily = new Map<string, Array<{ m: ModelDescriptor; v: ParsedModelVersion }>>();
   for (const item of parsed) {
-    const cur = bestByFamily.get(item.v.familyKey);
-    if (!cur || compareVersionFreshness(item.v, cur.v) > 0) {
-      bestByFamily.set(item.v.familyKey, item);
-    }
+    const group = byFamily.get(item.v.familyKey);
+    if (group) group.push(item);
+    else byFamily.set(item.v.familyKey, [item]);
   }
-
-  const winners = new Set<string>();
-  for (const best of bestByFamily.values()) winners.add(best.m.id);
 
   const visible: ModelDescriptor[] = [];
   const hiddenIds = new Set<string>();
-  for (const { m } of parsed) {
-    if (winners.has(m.id) || keepIds?.has(m.id)) {
-      visible.push(m);
+  for (const item of parsed) {
+    const siblings = byFamily.get(item.v.familyKey)!;
+    const superseded = siblings.some((other) => other.m.id !== item.m.id && supersedesVersion(other.v, item.v));
+    if (!superseded || keepIds?.has(item.m.id)) {
+      visible.push(item.m);
     } else {
-      hiddenIds.add(m.id);
+      hiddenIds.add(item.m.id);
     }
   }
   return { visible, hiddenCount: hiddenIds.size, hiddenIds };

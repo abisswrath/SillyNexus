@@ -18,7 +18,21 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-for /f "tokens=1 delims=v." %%v in ('node -v') do set NODE_MAJOR=%%v
+set "NODE_MAJOR="
+for /f "tokens=1 delims=v." %%v in ('node -v 2^>nul') do set "NODE_MAJOR=%%v"
+if not defined NODE_MAJOR (
+  echo  Could not determine Node.js version. Please install Node.js 24 or newer from https://nodejs.org
+  start "" https://nodejs.org
+  pause
+  exit /b 1
+)
+echo %NODE_MAJOR%| findstr /r "^[0-9][0-9]*$" >nul
+if errorlevel 1 (
+  echo  Could not parse Node.js version. Please install Node.js 24 or newer from https://nodejs.org
+  start "" https://nodejs.org
+  pause
+  exit /b 1
+)
 if %NODE_MAJOR% LSS 24 (
   echo  Node.js 24 or newer is required. Please update it from https://nodejs.org
   start "" https://nodejs.org
@@ -32,11 +46,12 @@ set "SN_OPENED="
 
 :run
 set "SN_BUILD="
+set "SN_UPDATE="
 if exist ".update-pending" (
   echo  Installing the update, this takes a minute...
   call npm.cmd install --no-audit --no-fund
   if errorlevel 1 ( echo  Install failed. & pause & exit /b 1 )
-  del ".update-pending"
+  set "SN_UPDATE=1"
   set "SN_BUILD=1"
 )
 if not exist "node_modules\" (
@@ -52,6 +67,7 @@ if defined SN_BUILD (
   call npx.cmd vite build --logLevel error
   if errorlevel 1 ( echo  Build failed. & pause & exit /b 1 )
 )
+if defined SN_UPDATE if exist ".update-pending" del ".update-pending"
 
 set "SN_BAT=%~f0"
 set "SN_DIR=%~dp0"
@@ -59,10 +75,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "$d=[Environment]::GetFol
 set "SN_PORT=5173"
 if exist ".env.local" (
   for /f "usebackq tokens=1,* delims==" %%a in (".env.local") do (
-    if /i "%%a"=="PORT" for /f "tokens=1 delims= " %%p in ("%%~b") do set "SN_PORT=%%p"
+    for /f "tokens=1" %%k in ("%%a") do (
+      if /i "%%k"=="PORT" for /f "tokens=1" %%p in ("%%~b") do set "SN_PORT=%%p"
+    )
   )
 )
 if defined PORT set "SN_PORT=%PORT%"
+echo !SN_PORT!>nul 2>nul
+powershell -NoProfile -Command "$p=$env:SN_PORT; if($p -match '^[0-9]{1,5}$' -and [int]$p -ge 1 -and [int]$p -le 65535){exit 0}else{exit 1}"
+if errorlevel 1 set "SN_PORT=5173"
 
 echo.
 echo  SillyNexus is starting. Keep this window open while you play.

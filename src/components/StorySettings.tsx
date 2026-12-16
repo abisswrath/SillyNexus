@@ -29,6 +29,30 @@ const TABS: Array<[Tab, string]> = [
   ['interface', 'UI / UX'], ['history', 'History'], ['connection', 'Connection'],
 ];
 
+const clampNum = (raw: string, min: number, max: number, fallback: number): number => {
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+};
+
+const clampTempStr = (raw: string): string => {
+  const t = raw.trim();
+  if (!t) return '';
+  const n = Number(t);
+  return Number.isFinite(n) ? String(Math.min(2, Math.max(0, n))) : '';
+};
+
+const clampMaxTokensStr = (raw: string): string => {
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return '';
+  const n = Number(digits);
+  return Number.isFinite(n) ? String(Math.min(1_000_000, n)) : '';
+};
+
+const parsePosTokens = (raw: string, fallback: number | null): number | null => {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : fallback;
+};
+
 function CharacterSheetsSection({
   story,
   update,
@@ -80,18 +104,19 @@ function CharacterSheetsSection({
   useEffect(() => {
     if (!sectionOpen || !cfg.enabled || catalog) return;
     const ac = new AbortController();
-    void loadModels(ac.signal);
+    void loadModels(ac.signal).catch(() => {});
     return () => ac.abort();
   }, [sectionOpen, cfg.enabled, catalog, loadModels]);
 
   useEffect(() => {
     if (!sectionOpen || !cfg.enabled || !activeModel || !providerSelectionApplies(endpoint)) return;
     if (discovery?.key === discoveryKey) return;
+    let cancelled = false;
     const ac = new AbortController();
     void loadProviders(activeModel, ac.signal).then((r) => {
-      if (!ac.signal.aborted && r.ok) setDiscovery({ key: discoveryKey, data: r.discovery });
-    });
-    return () => ac.abort();
+      if (!cancelled && !ac.signal.aborted && r.ok) setDiscovery({ key: discoveryKey, data: r.discovery });
+    }, () => {});
+    return () => { cancelled = true; ac.abort(); };
   }, [sectionOpen, cfg.enabled, activeModel, endpoint, discovery?.key, discoveryKey, loadProviders]);
 
   const pricing = resolveSheetAiPricing(cfg.provider, activeModel, endpoint, descriptor, liveDiscovery);
@@ -192,7 +217,7 @@ function CharacterSheetsSection({
               onChange={(provider) => setCfg({ provider: provider ?? undefined })}
               onDiscovery={(d) => { if (d) setDiscovery({ key: discoveryKey, data: d }); }}
               load={loadProviders}
-              limits={{ maxTokens: cfg.maxTokens ? Number(cfg.maxTokens) : 4096, effort: cfg.reasoning?.effort ?? '' }}
+              limits={{ maxTokens: parsePosTokens(cfg.maxTokens, 4096), effort: cfg.reasoning?.mode === 'on' ? cfg.reasoning.effort : '' }}
             />
             <ReasoningControls
               modelId={activeModel}
@@ -209,6 +234,7 @@ function CharacterSheetsSection({
                   value={cfg.temperature ?? ''}
                   placeholder="0.2"
                   onChange={(e) => setCfg({ temperature: e.target.value })}
+                  onBlur={() => setCfg({ temperature: clampTempStr(cfg.temperature ?? '') })}
                 />
               </Field>
               <Field label="Output token limit" hint="Default 4096 tokens. Raise if thinking models cut off.">
@@ -216,7 +242,8 @@ function CharacterSheetsSection({
                   inputMode="numeric"
                   value={cfg.maxTokens}
                   placeholder="4096"
-                  onChange={(e) => setCfg({ maxTokens: e.target.value.replace(/\D/g, '') })}
+                  onChange={(e) => setCfg({ maxTokens: clampMaxTokensStr(e.target.value) })}
+                  onBlur={() => { if (cfg.maxTokens === '0') setCfg({ maxTokens: '' }); }}
                 />
               </Field>
             </div>
@@ -328,10 +355,15 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
   catalog?: Catalog;
   onBrowseModels: (target: 'narration' | 'media' | 'sheets') => void;
 }) {
-  const [tab, setTab] = useState<Tab>(initial === 'gallery' ? 'gallery' : initial === 'visuals' ? 'visuals' : initial === 'settings' ? 'connection' : 'overview');
+  const initialTab = (v?: string): Tab => (v === 'gallery' ? 'gallery' : v === 'visuals' ? 'visuals' : v === 'settings' ? 'connection' : 'overview');
+  const [tab, setTab] = useState<Tab>(() => initialTab(initial));
+  useEffect(() => {
+    if (initial) setTab(initialTab(initial));
+  }, [initial]);
   const uid = useId();
   const play = story.play ?? defaultPlay();
   const inheritsModel = !play.model.trim();
+  const effectiveReasoning = play.reasoning ?? (inheritsModel ? settings.reasoning : undefined);
   const view = { ...DEFAULT_PRESENTATION, ...settings.presentation };
   const setPlay = (patch: Partial<PlaySettings>) => update((s) => ({ ...s, play: { ...(s.play ?? defaultPlay()), ...patch } }));
   const setView = (patch: Partial<PresentationSettings>) => setSettings({ ...settings, presentation: { ...view, ...patch } });
@@ -375,7 +407,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
             </button>
             <ProviderPicker label="Narration" model={play.model || settings.model} endpoint={settings.baseUrl} choice={play.provider} descriptor={catalog?.models.find(m => m.id === (play.model || settings.model))} inherits={inheritsModel ? { choice: settings.provider } : undefined}
               onChange={(provider) => setPlay({ provider })} load={loadProviders}
-              limits={{ maxTokens: play.maxTokens ? Number(play.maxTokens) : null, effort: (play.reasoning ?? (inheritsModel ? settings.reasoning : undefined))?.effort ?? '' }} />
+              limits={{ maxTokens: parsePosTokens(play.maxTokens, null), effort: effectiveReasoning?.mode === 'on' ? effectiveReasoning.effort : '' }} />
             <button type="button" className="context-preview ghost" onClick={onInspect}>
               <span>Next context <strong>{context === null ? 'unavailable' : `~${context.toLocaleString()} tokens`}</strong></span><span>Inspect request ›</span>
             </button>
@@ -396,13 +428,14 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
                 <Toggle label="Narrator's notes" checked={play.notes === true} onChange={(notes) => setPlay({ notes })} hint="After each reply the narrator leaves itself a short private plan (about 100 words more per reply) and gets the newest one back. The reader hides it; edit a reply to read or change it." />
                 <ReasoningControls modelId={play.model || settings.model} endpoint={settings.baseUrl} model={catalog?.models.find((m) => m.id === (play.model || settings.model))} preference={play.reasoning} inherits={inheritsModel ? { preference: settings.reasoning } : undefined} onChange={(reasoning) => setPlay({ reasoning })} loadModels={loadModels} />
                 <div className="row">
-                  <Field label="Temperature" hint="Blank inherits the connection default."><input inputMode="decimal" value={play.temperature} placeholder="Provider default" onChange={(e) => setPlay({ temperature: e.target.value })} /></Field>
-                  <Field label="Output token limit" hint="Providers may count reasoning and narration together. Blank inherits the connection limit; if both are blank, the model uses its own limit."><input inputMode="numeric" value={play.maxTokens} placeholder="Use connection default" onChange={(e) => setPlay({ maxTokens: e.target.value.replace(/\D/g, '') })} /></Field>
+                  <Field label="Temperature" hint="Blank inherits the connection default."><input inputMode="decimal" value={play.temperature} placeholder="Provider default" onChange={(e) => setPlay({ temperature: e.target.value })} onBlur={() => setPlay({ temperature: clampTempStr(play.temperature) })} /></Field>
+                  <Field label="Output token limit" hint="Providers may count reasoning and narration together. Blank inherits the connection limit; if both are blank, the model uses its own limit."><input inputMode="numeric" value={play.maxTokens} placeholder="Use connection default" onChange={(e) => setPlay({ maxTokens: clampMaxTokensStr(e.target.value) })} onBlur={() => { if (play.maxTokens === '0') setPlay({ maxTokens: '' }); }} /></Field>
                 </div>
               </div>
             </details>
             <MenusSettingsSection story={story} onChange={(menus) => setPlay({ menus })} />
             <CharacterSheetsSection
+              key={story.id}
               story={story}
               update={update}
               endpoint={settings.baseUrl}
@@ -545,14 +578,14 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
             <Toggle label="Focus mode header" checked={view.focusHeader === true} onChange={(focusHeader) => setView({ focusHeader })} hint="Collapse secondary telemetry cells into a single clean pill. Click it anytime to open the full Inspector." />
             <Toggle label="Show protagonist HUD" checked={view.showHud !== false} onChange={(showHud) => setView({ showHud })} hint="Displays a compact HP/gauge & status strip above the composer when Sheets are enabled." />
             <Toggle label="Reveal new replies gradually" checked={view.reveal} onChange={(reveal) => setView({ reveal })} hint="Animate received words at your reading speed. This works with live streaming and buffered replies, without extra model calls. Skip to show all text received so far." />
-            <Field label={`Reading speed · ${view.wordsPerMinute} words/minute`}><input type="range" min={100} max={3000} step={100} value={view.wordsPerMinute} onChange={(e) => setView({ wordsPerMinute: Number(e.target.value) })} /></Field>
+            <Field label={`Reading speed · ${view.wordsPerMinute} words/minute`}><input type="range" min={100} max={3000} step={100} value={view.wordsPerMinute} onChange={(e) => setView({ wordsPerMinute: clampNum(e.target.value, 100, 3000, DEFAULT_PRESENTATION.wordsPerMinute) })} /></Field>
             <Toggle label="Auto-scroll while reading" checked={view.autoScroll} onChange={(autoScroll) => setView({ autoScroll })} hint="Scrolling upward pauses auto-scroll so you can read earlier text." />
             <Toggle label="Send on Enter" checked={view.sendOnEnter} onChange={(sendOnEnter) => setView({ sendOnEnter })} hint="Shift+Enter always inserts a line break. Ctrl+Enter also sends." />
             <Toggle label="Expand returned reasoning" checked={view.expandReasoning} onChange={(expandReasoning) => setView({ expandReasoning })} />
-            <Field label={`Narration font size · ${view.fontSize}px`}><input type="range" min={14} max={28} step={1} value={view.fontSize} onChange={(e) => setView({ fontSize: Number(e.target.value) })} /></Field>
-            <Field label={`Compact replies (<t>) · ${view.compactTextScale}%`} hint="Replies, or parts of them, that begin with <t> use this size of the narration font, until </t> or the end of the reply. System menus written in > lines show as one panel."><input type="range" min={60} max={100} step={5} value={view.compactTextScale} onChange={(e) => setView({ compactTextScale: Number(e.target.value) })} /></Field>
-            <Field label={`Background visibility · ${view.backgroundOpacity}%`}><input type="range" min={0} max={100} step={5} value={view.backgroundOpacity} onChange={(e) => setView({ backgroundOpacity: Number(e.target.value) })} /></Field>
-            <Field label={`Text backdrop on phones · ${view.phoneTextBackdrop}%`}><input type="range" min={0} max={100} step={5} value={view.phoneTextBackdrop} onChange={(e) => setView({ phoneTextBackdrop: Number(e.target.value) })} /></Field>
+            <Field label={`Narration font size · ${view.fontSize}px`}><input type="range" min={14} max={28} step={1} value={view.fontSize} onChange={(e) => setView({ fontSize: clampNum(e.target.value, 14, 28, DEFAULT_PRESENTATION.fontSize) })} /></Field>
+            <Field label={`Compact replies (<t>) · ${view.compactTextScale}%`} hint="Replies, or parts of them, that begin with <t> use this size of the narration font, until </t> or the end of the reply. System menus written in > lines show as one panel."><input type="range" min={60} max={100} step={5} value={view.compactTextScale} onChange={(e) => setView({ compactTextScale: clampNum(e.target.value, 60, 100, DEFAULT_PRESENTATION.compactTextScale) })} /></Field>
+            <Field label={`Background visibility · ${view.backgroundOpacity}%`}><input type="range" min={0} max={100} step={5} value={view.backgroundOpacity} onChange={(e) => setView({ backgroundOpacity: clampNum(e.target.value, 0, 100, DEFAULT_PRESENTATION.backgroundOpacity) })} /></Field>
+            <Field label={`Text backdrop on phones · ${view.phoneTextBackdrop}%`}><input type="range" min={0} max={100} step={5} value={view.phoneTextBackdrop} onChange={(e) => setView({ phoneTextBackdrop: clampNum(e.target.value, 0, 100, DEFAULT_PRESENTATION.phoneTextBackdrop) })} /></Field>
             <Toggle label="Optimise uploaded images" checked={view.optimizeImages} onChange={(optimizeImages) => setView({ optimizeImages })} hint="Shrinks very large uploads (longest side 1600 px) and re-encodes as WebP only when it saves space; transparency is kept. Saved on this device." />
             <Choice label="Motion" value={settings.motion} options={[['system', 'System'], ['reduced', 'Reduced'], ['full', 'Full']]} onChange={(motion) => setSettings({ ...settings, motion })} />
             <p className="hint">Reduced motion also reveals the full reply immediately. Reading preferences are saved on this device.</p>

@@ -360,7 +360,7 @@ export function providerWarnings(p: ProviderOption, limits: StoryLimits): string
   if (limits.maxTokens !== null && p.maxOutputTokens !== null && limits.maxTokens > p.maxOutputTokens) {
     out.push(`Your output limit (${limits.maxTokens}) exceeds its maximum (${p.maxOutputTokens})`);
   }
-  if (limits.effort && p.reasoningEfforts && !p.reasoningEfforts.includes(limits.effort)) {
+  if (limits.effort && p.reasoningEfforts?.length && !p.reasoningEfforts.includes(limits.effort)) {
     out.push(`Does not list the "${limits.effort}" reasoning effort`);
   }
   return out;

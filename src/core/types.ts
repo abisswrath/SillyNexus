@@ -1014,7 +1014,7 @@ export interface StoryTelemetrySettings {
 
 export interface TelemetryRoundEntry {
   round: number;
-  purpose: 'narration' | 'media' | 'summary' | 'sheets';
+  purpose: 'narration' | 'media' | 'summary' | 'sheets' | 'impersonate';
   model: string;
   provider?: string | null;
   serviceTier?: string | null;
@@ -1236,6 +1236,10 @@ export interface ChatBody {
   tools?: ToolSchema[];
   /** Sent as "auto" with `tools`, except for routes that reject it (see providers.ts tool quirks). Never "none". */
   tool_choice?: 'auto';
+  /** Stable per-story session key for OpenRouter sticky routing / Z.AI KV-cache affinity. */
+  session_id?: string;
+  /** Stable per-story prompt-cache routing key for OpenAI / compatible endpoints. */
+  prompt_cache_key?: string;
 }
 
 export interface GenerateOk {

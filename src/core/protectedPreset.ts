@@ -107,6 +107,7 @@ export function createProtectedPreset<T>(config: PresetConfig<T>) {
     return typeof json.deletedAt === 'number' && Number.isFinite(json.deletedAt) ? { kind: 'none', deletedAt: json.deletedAt } : { kind: 'none' };
   }
   let running: Promise<SyncResult> | null = null;
+  let rerun = false;
   async function run(): Promise<SyncResult> {
     let replaced = false;
     try {
@@ -138,6 +139,26 @@ export function createProtectedPreset<T>(config: PresetConfig<T>) {
       return { ok: false };
     } catch { return { ok: false, offline: true }; } // Offline or unavailable server: keep the sealed local change.
   }
-  const sync = () => running ??= run().finally(() => { running = null; });
+  const sync = (): Promise<SyncResult> => {
+    if (running) {
+      rerun = true;
+      return running;
+    }
+    running = (async (): Promise<SyncResult> => {
+      try {
+        let result: SyncResult = { ok: true };
+        let replaced = false;
+        do {
+          rerun = false;
+          result = await run();
+          if (result.replaced) replaced = true;
+        } while (rerun);
+        return replaced && !result.replaced ? { ...result, replaced: true } : result;
+      } finally {
+        running = null;
+      }
+    })();
+    return running;
+  };
   return { loadLocal, status, subscribe, set, read, edit, remove, sync };
 }

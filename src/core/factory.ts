@@ -64,12 +64,13 @@ export function clone<T>(v: T): T {
 }
 
 export function takeSnapshot(s: Story): Snapshot {
+  const activeLegacyMech = !s.sheets && !!s.mechanics;
   return clone({
     cast: s.cast,
-    ...(s.mechanics ? { codex: s.codex } : {}),
+    ...(activeLegacyMech ? { codex: s.codex } : {}),
     scene: s.scene,
     ...(s.sheets ? { sheets: s.sheets.list } : {}),
-    ...(s.mechanics ? { mechanics: s.mechanics } : {}),
+    ...(activeLegacyMech ? { mechanics: s.mechanics } : {}),
   });
 }
 

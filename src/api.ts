@@ -133,10 +133,19 @@ export function setUnauthorizedHandler(f: (() => void) | null): void {
   onUnauthorized = f;
 }
 
-async function call(path: string, init: RequestInit = {}): Promise<Response> {
-  const res = await fetch(path, { ...init, credentials: 'same-origin', cache: 'no-store', referrerPolicy: 'no-referrer' });
+const DEFAULT_CALL_TIMEOUT_MS = 30_000;
+const MEDIA_CALL_TIMEOUT_MS = 120_000;
+
+async function call(path: string, init: RequestInit = {}, timeoutMs = DEFAULT_CALL_TIMEOUT_MS): Promise<Response> {
+  const signal = init.signal ?? (timeoutMs > 0 && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined);
+  const res = await fetch(path, { ...init, ...(signal ? { signal } : {}), credentials: 'same-origin', cache: 'no-store', referrerPolicy: 'no-referrer' });
   if (res.status === 401 && path !== '/api/login') onUnauthorized?.();
   return res;
+}
+
+/** Same-origin authenticated fetch used by internal sync modules (e.g. Master Vault) so 401s trigger sign-out and timeouts apply. */
+export async function apiFetch(path: string, init: RequestInit = {}, timeoutMs = DEFAULT_CALL_TIMEOUT_MS): Promise<Response> {
+  return call(path, init, timeoutMs);
 }
 
 export interface Health {
@@ -361,7 +370,7 @@ export async function missingMedia(id: string, ids: string[]): Promise<{ ok: tru
 /** Uploads one encrypted image blob. Immutable on the server: the same bytes again are a no-op. */
 export async function putMedia(id: string, mediaId: string, bytes: Uint8Array): Promise<StdResult> {
   try {
-    const res = await call(mediaUrl(id, mediaId), { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array(bytes) });
+    const res = await call(mediaUrl(id, mediaId), { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array(bytes) }, MEDIA_CALL_TIMEOUT_MS);
     return res.ok ? { ok: true } : { ok: false, status: res.status, message: await errorOf(res, 'Could not upload an image.') };
   } catch {
     return unreachable;
@@ -370,7 +379,7 @@ export async function putMedia(id: string, mediaId: string, bytes: Uint8Array): 
 
 export async function getMedia(id: string, mediaId: string): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; status: number; message: string }> {
   try {
-    const res = await call(mediaUrl(id, mediaId));
+    const res = await call(mediaUrl(id, mediaId), {}, MEDIA_CALL_TIMEOUT_MS);
     if (!res.ok) return { ok: false, status: res.status, message: await errorOf(res, 'Could not download an image.') };
     return { ok: true, bytes: new Uint8Array(await res.arrayBuffer()) };
   } catch {
@@ -919,13 +928,18 @@ export async function getPlainStory(id: string): Promise<{ ok: true; story: unkn
   }
 }
 
-export async function putPlainStory(id: string, story: unknown, force = false): Promise<{ ok: true; updatedAt: number } | { ok: false; status: number; message: string }> {
+export async function putPlainStory(
+  id: string,
+  story: unknown,
+  force = false,
+  base?: number | null,
+): Promise<{ ok: true; updatedAt: number } | { ok: false; status: number; message: string }> {
   try {
     const res = await call(`/api/plain-stories/${encodeURIComponent(id)}`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ story, ...(force ? { force: true } : {}) }),
-    });
+      body: JSON.stringify({ story, ...(force ? { force: true } : {}), ...(base !== undefined ? { base } : {}) }),
+    }, MEDIA_CALL_TIMEOUT_MS);
     if (!res.ok) return { ok: false, status: res.status, message: await errorOf(res, 'Could not save story to server.') };
     const j = (await res.json()) as { updatedAt?: number };
     return { ok: true, updatedAt: typeof j.updatedAt === 'number' ? j.updatedAt : Date.now() };

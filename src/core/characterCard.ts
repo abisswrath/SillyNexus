@@ -136,7 +136,7 @@ export function parseCard(data: unknown): CharacterCard | null {
 function macros(text: string, name: string): string {
   return text
     .replace(/\{\{\s*original\s*\}\}/gi, '')
-    .replace(/\{\{\s*char\s*\}\}|<bot>/gi, name)
+    .replace(/\{\{\s*char\s*\}\}|<bot>/gi, () => name)
     .replace(/\{\{\s*user\s*\}\}|<user>/gi, 'you')
     .replace(/\r\n?/g, '\n')
     .trim();
@@ -176,9 +176,10 @@ export function cardToStoryDocument(card: CharacterCard, avatar: boolean): { doc
   }
   const instructions = [m(card.systemPrompt), m(card.postHistory)].filter(Boolean).join('\n\n');
   if (instructions) codex.push({ title: 'Card instructions', content: cut(instructions, 20000), category: 'rule', pinned: true });
-  for (const e of card.book) {
-    codex.push({ title: cut(m(e.title), 200), content: cut(m(e.content), 20000), category: 'lore', pinned: e.constant, ...(e.constant ? {} : { keywords: e.keys }) });
-  }
+  card.book.forEach((e, i) => {
+    const title = m(e.title).trim() || `Entry ${i + 1}`;
+    codex.push({ title: cut(title, 200), content: cut(m(e.content), 20000), category: 'lore', pinned: e.constant, ...(e.constant ? {} : { keywords: e.keys }) });
+  });
   if (codex.length > 500) {
     warnings.push(`${codex.length - 500} lorebook entries beyond the limit of 500 were left out.`);
     codex.length = 500;
@@ -205,7 +206,7 @@ export function cardToStoryDocument(card: CharacterCard, avatar: boolean): { doc
     ...(avatar ? { cover: CARD_AVATAR } : {}),
     ...(codex.length ? { codex } : {}),
   };
-  if (greetings.length === 1) story.opening = greetings[0];
+  if (greetings.length === 1) story.opening = cut(greetings[0]!, 100000);
   else if (greetings.length > 1) story.openings = greetings.map((g, i) => ({ title: i === 0 ? 'First message' : `Alternative greeting ${i}`, narration: cut(g, 100000) }));
   if (premise.length > 20000) warnings.push('The scenario was shortened to 20,000 characters.');
   return { doc: { format: 'sillynexus.story', version: 2, story }, warnings };

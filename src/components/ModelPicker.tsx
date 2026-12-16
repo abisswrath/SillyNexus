@@ -183,17 +183,19 @@ export function ModelPicker({ selected, endpoint, provider, limits = NO_ROUTE_LI
   catalogRef.current = onCatalog;
 
   useEffect(() => {
+    let cancelled = false;
     const ac = new AbortController();
     setState({ phase: 'loading' });
     loadRef.current(ac.signal).then((result) => {
-      if (ac.signal.aborted) return;
+      if (cancelled || ac.signal.aborted) return;
       if (result.ok) catalogRef.current?.(result.catalog);
       setState(result.ok ? { phase: 'ready', catalog: result.catalog } : { phase: 'error', message: result.message });
     }, () => {
-      if (!ac.signal.aborted) setState({ phase: 'error', message: 'Could not load models. Retry or use a custom model ID.' });
+      if (!cancelled && !ac.signal.aborted) setState({ phase: 'error', message: 'Could not load models. Retry or use a custom model ID.' });
     });
-    return () => ac.abort();
+    return () => { cancelled = true; ac.abort(); };
   }, [attempt, endpoint]);
+  useEffect(() => { setRoute(null); }, [endpoint]);
   useEffect(() => { if (route) routeHeading.current?.focus(); }, [route]);
 
   const sort = SORTS[sortIx] ?? SORTS[0]!;
@@ -245,12 +247,14 @@ export function ModelPicker({ selected, endpoint, provider, limits = NO_ROUTE_LI
     setRoute({ id: model.id, model });
   }, []);
   const toggleFavorite = useCallback((id: string) => {
-    const next = new Set(favorites);
-    if (!next.delete(id)) next.add(id);
-    try { localStorage.setItem(FAVORITES_KEY, JSON.stringify([...next].slice(0, 500))); setFavoriteWarning(''); }
-    catch { setFavoriteWarning('Favorites could not be saved on this device. They will last only for this session.'); }
-    setFavorites(next);
-  }, [favorites]);
+    setFavorites((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      try { localStorage.setItem(FAVORITES_KEY, JSON.stringify([...next].slice(0, 500))); setFavoriteWarning(''); }
+      catch { setFavoriteWarning('Favorites could not be saved on this device. They will last only for this session.'); }
+      return next;
+    });
+  }, []);
   const onKey = (event: KeyboardEvent) => {
     const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : event.key === 'PageDown' ? 6 : event.key === 'PageUp' ? -6 : 0;
     if (step) {
@@ -268,11 +272,14 @@ export function ModelPicker({ selected, endpoint, provider, limits = NO_ROUTE_LI
   const reset = () => { setF(EMPTY_FILTERS); setActiveIx(0); setLimit(PAGE); setKeyboardActive(false); };
   const manualId = manual.trim();
   const backToModels = () => {
+    const returnId = route?.id;
     setRoute(null);
     requestAnimationFrame(() => {
-      const buttons = pickerRoot.current?.querySelectorAll<HTMLButtonElement>('[data-model-id] .mp-choose');
-      const button = Array.from(buttons ?? []).find(b => b.closest<HTMLElement>('[data-model-id]')?.dataset.modelId === route?.id);
-      (button ?? pickerRoot.current?.querySelector<HTMLInputElement>('.mp-search') ?? previousFocus.current)?.focus();
+      if (!pickerRoot.current) return;
+      const buttons = pickerRoot.current.querySelectorAll<HTMLButtonElement>('[data-model-id] .mp-choose');
+      const button = returnId ? Array.from(buttons).find(b => b.closest<HTMLElement>('[data-model-id]')?.dataset.modelId === returnId) : undefined;
+      const fallback = previousFocus.current?.isConnected ? previousFocus.current : null;
+      (button ?? pickerRoot.current.querySelector<HTMLInputElement>('.mp-search') ?? fallback)?.focus();
     });
   };
   if (route) return <section className="mp mp-route-view" aria-label="Model provider selection" onKeyDown={e => {

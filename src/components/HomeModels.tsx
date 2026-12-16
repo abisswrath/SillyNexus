@@ -13,13 +13,24 @@ export function HomeModels({ settings, apiKey, apply }: {
   const [source, setSource] = useState('');
   const [pending, setPending] = useState<{ id: string; model?: ModelDescriptor; provider?: ProviderChoice } | null>(null);
   const endpoint = source || settings.baseUrl;
-  const current = endpoint.replace(/\/+$/, '') === settings.baseUrl.replace(/\/+$/, '');
-  const service = sources.find(([u]) => u === endpoint)?.[1] ?? 'current connection';
+  const cleanEndpoint = endpoint.replace(/\/+$/, '');
+  const current = cleanEndpoint === settings.baseUrl.replace(/\/+$/, '');
+  const service = sources.find(([u]) => u === cleanEndpoint)?.[1] ?? 'current connection';
   const save = ({ id, model, provider }: NonNullable<typeof pending>) => {
     const preset = isOpenRouter(endpoint) ? 'openrouter' : localKeyApplies(endpoint) ? 'nanogpt' : 'custom';
-    apply({ ...settings, model: id, provider, baseUrl: endpoint, preset,
+    const cleanProvider = provider && provider.model === id && provider.endpoint === cleanEndpoint ? provider : undefined;
+    const keepReasoning = current && id === settings.model
+      && settings.reasoning?.model === id
+      && settings.reasoning?.endpoint === cleanEndpoint;
+    apply({
+      ...settings,
+      model: id,
+      provider: cleanProvider,
+      baseUrl: cleanEndpoint,
+      preset,
       includeUsage: current ? settings.includeUsage : preset !== 'custom',
-      reasoning: current && id === settings.model ? settings.reasoning : model ? reasoningProfile(model, endpoint) : undefined });
+      reasoning: keepReasoning ? settings.reasoning : model ? reasoningProfile(model, cleanEndpoint) : undefined,
+    });
     setPending(null); setSource('');
   };
   return <main className="home-models-wrap">

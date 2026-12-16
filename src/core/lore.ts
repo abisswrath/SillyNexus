@@ -26,6 +26,11 @@ export function cleanKeys(v: unknown): string[] {
 const WORDY = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{N}_]/u;
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** Strips combining diacritics from Latin letters so e.g. "Jose" matches "José" without distorting non-Latin scripts. */
+function foldLatin(s: string): string {
+  return s.replace(/\p{Script=Latin}\p{Mn}*/gu, (seg) => seg.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+}
+
 function keyPattern(key: string): RegExp {
   const start = WORDY.test(key[0]!) ? '(?<![\\p{L}\\p{N}_])' : '';
   const end = WORDY.test(key.at(-1)!) ? '(?![\\p{L}\\p{N}_])' : '';
@@ -34,9 +39,12 @@ function keyPattern(key: string): RegExp {
 
 /** Position of the first mention of any of the entry's keys in the text, or -1. */
 export function firstMention(entry: Pick<CodexEntry, 'keywords'>, text: string): number {
+  const foldedText = foldLatin(text);
   let best = -1;
-  for (const key of entry.keywords ?? []) {
-    const at = text.search(keyPattern(key));
+  for (const rawKey of entry.keywords ?? []) {
+    const key = foldLatin(rawKey);
+    if (!key) continue;
+    const at = foldedText.search(keyPattern(key));
     if (at >= 0 && (best < 0 || at < best)) best = at;
   }
   return best;

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useState } from 'react';
+import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import { attachPolicy, resolvePolicy } from '../core/appPolicy.ts';
 import type { PlayStyle, Story } from '../core/types.ts';
 import type { MediaExport } from '../core/storage.ts';
@@ -88,7 +88,23 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
   const [customOverrides, setCustomOverrides] = useState<Record<number, ProtagonistProfile>>({});
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const id = useId();
+  const handleClose = () => {
+    if (busy) return;
+    setSecret({ ...emptySecret });
+    setPolicy(noPolicy);
+    setProtagonist(noProtagonist);
+    setUnlockedSaved(null);
+    setFieldSources({});
+    setCustomOverrides({});
+    setTargetCastIds({});
+    onClose();
+  };
 
   useEffect(() => {
     if (!protagonist.on || (unlockedSaved && unlockedSaved.password !== protagonist.password)) {
@@ -131,11 +147,12 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
   };
 
   const unlockForReconcile = async () => {
-    if (!result?.ok || !protagonist.password) return;
+    if (!result?.ok || !protagonist.password || unlockingSaved) return;
     setUnlockingSaved(true);
     setError(null);
     try {
       const profile = await protagonistPreset.read(protagonist.password);
+      if (!mountedRef.current) return;
       const nextSources: Record<number, Record<ProtagonistFieldKey, ProtagonistFieldSource>> = {};
       const nextOverrides: Record<number, ProtagonistProfile> = {};
       for (const { idx, story } of conflictStories) {
@@ -149,9 +166,9 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
       setCustomOverrides(nextOverrides);
       setUnlockedSaved({ password: protagonist.password, profile });
     } catch (x) {
-      setError(x instanceof Error ? x.message : 'The saved protagonist could not be read.');
+      if (mountedRef.current) setError(x instanceof Error ? x.message : 'The saved protagonist could not be read.');
     } finally {
-      setUnlockingSaved(false);
+      if (mountedRef.current) setUnlockingSaved(false);
     }
   };
 
@@ -188,16 +205,17 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
           setRun((s) => endPackage(s, r.ok, r.ok ? undefined : r.reason));
           setResult(r);
         }
-      } catch {
+      } catch (err) {
         if (live) setRun((s) => endPackage(s, false));
-        if (live) setResult({ ok: false, reason: 'This package could not be checked. Nothing was imported.', errors: [] });
+        const detail = err instanceof Error && err.message ? ` ${err.message}` : '';
+        if (live) setResult({ ok: false, reason: `This package could not be checked. Nothing was imported.${detail}`, errors: [] });
       }
     })();
     return () => { live = false; };
   }, [file, endpoint]);
 
   const submit = async () => {
-    if (!result?.ok) return;
+    if (!result?.ok || busy) return;
     setBusy(true);
     setError(null);
     const useLocal = !lab && protectionMode === 'local' && !!importLocal;
@@ -208,8 +226,10 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
     if (policy.on && !lab) {
       try {
         const text = await resolvePolicy(policy.password);
+        if (!mountedRef.current) return;
         stories = stories.map((s) => attachPolicy(s, text));
       } catch (x) {
+        if (!mountedRef.current) return;
         setBusy(false);
         setStage('form');
         return setError(x instanceof Error ? x.message : 'The app global policy could not be read.');
@@ -220,6 +240,7 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
         const profile = unlockedSaved && unlockedSaved.password === protagonist.password
           ? unlockedSaved.profile
           : await protagonistPreset.read(protagonist.password);
+        if (!mountedRef.current) return;
         stories = stories.map((s, idx) => {
           const players = s.cast.filter((c) => c.isPlayer);
           const selectedTargetId = players.length > 1
@@ -239,6 +260,7 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
           return applyProtagonist(s, profile, selectedTargetId ? { mode: 'replace', targetCastId: selectedTargetId } : undefined);
         });
       } catch (x) {
+        if (!mountedRef.current) return;
         setBusy(false);
         setStage('form');
         return setError(x instanceof Error ? x.message : 'The saved protagonist could not be read.');
@@ -252,11 +274,12 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
         ? await importLocal(stories, result.media)
         : await importStories(
             { stories, media: result.media, password, recovery: useAuto ? false : secret.recovery },
-            { onProgress: (e) => setRun((s) => applyImport(s, e)) },
+            { onProgress: (e) => { if (mountedRef.current) setRun((s) => applyImport(s, e)); } },
           );
     } catch (err) {
       r = { ok: false, code: 'io', message: err instanceof Error ? err.message : 'Import failed unexpectedly.' };
     }
+    if (!mountedRef.current) return;
     if (!r.ok) {
       setBusy(false);
       setRun((s) => (s.steps.some((x) => x.status === 'failed') ? s : { ...s, steps: s.steps.map((x) => (x.status === 'running' ? { ...x, status: 'failed' as const } : x)) }));
@@ -287,10 +310,11 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
             const res = await characterLibrary.importCastFromStory(st, resolveMedia);
             countChars += res.imported + res.updated;
           }
-          setImportedCharsCount(countChars);
+          if (mountedRef.current) setImportedCharsCount(countChars);
         }
       } catch { /* non-fatal */ }
     }
+    if (!mountedRef.current) return;
     setBusy(false);
     setProtagonist(noProtagonist); setPolicy(noPolicy); setSecret({ ...emptySecret });
     setUnlockedSaved(null); setFieldSources({}); setCustomOverrides({}); setTargetCastIds({});
@@ -315,9 +339,12 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
     notes: 'Notes',
   };
   return (
-    <VaultDialog title={prepared ? 'Import stories' : 'Import story package'} onClose={locked ? undefined : onClose} dismissible={!locked} wide={!!unlockedSaved && protagMode === 'reconcile'}>
+    <VaultDialog title={prepared ? 'Import stories' : 'Import story package'} onClose={locked ? undefined : handleClose} dismissible={!locked} wide={!!unlockedSaved && protagMode === 'reconcile'}>
       <div className="stack package-import" data-testid="package-import">
         {(!result || stage !== 'form' || !result.ok) && (!prepared || stage !== 'form') && <ImportSteps run={run} label="Import progress" />}
+        {!result && file && file.size > 20 * 1024 * 1024 && (
+          <p className="hint" role="status">Large package ({size(file.size)}): checking and optimizing images may take a moment. Nothing is imported until you confirm.</p>
+        )}
         {result && !result.ok && (
           <div role="alert" data-testid="package-errors">
             <p className="warn">{result.reason}</p>
@@ -330,7 +357,7 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
             <p className="warn" role="alert">{error}</p>
             <div className="row tight wrap vault-actions">
               <button type="button" onClick={() => setStage('form')}>Back</button>
-              <button type="button" className="ghost" onClick={onClose}>Close</button>
+              <button type="button" className="ghost" onClick={handleClose}>Close</button>
             </div>
           </div>
         )}
@@ -537,14 +564,14 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
             {error && <p className="warn" role="alert">{error}</p>}
             <div className="row tight wrap vault-actions">
               <button type="submit" disabled={busy || (!lab && (!protectionReady(importLocal ? protectionMode : (protectionMode === 'local' ? 'password' : protectionMode), masterUnlocked, secret) || (protagonist.on && !protagonist.password) || !policyChoiceReady(policy)))}>{busy ? 'Importing…' : lab ? 'Import into lab' : protectionMode === 'local' && importLocal ? 'Import story' : 'Import and protect'}</button>
-              <button type="button" className="ghost" disabled={busy} onClick={onClose}>Cancel</button>
+              <button type="button" className="ghost" disabled={busy} onClick={handleClose}>Cancel</button>
             </div>
           </form>
         )}
         {result?.ok && stage === 'form' && <LinksList links={links} verified={false} />}
         {(!result || !result.ok) && (
           <div className="row tight wrap vault-actions">
-            <button type="button" className="ghost" onClick={onClose}>{result ? 'Close' : 'Cancel'}</button>
+            <button type="button" className="ghost" onClick={handleClose}>{result ? 'Close' : 'Cancel'}</button>
           </div>
         )}
       </div>

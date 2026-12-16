@@ -32,26 +32,32 @@ export function useBalance(enabled: boolean, apiKey: string): { state: BalanceSt
   const seq = useRef(0);
   const timer: Timer = useRef(null);
   const lastAsk = useRef(0);
+  const mounted = useRef(true);
   const live = useRef({ enabled, apiKey });
   live.current = { enabled, apiKey };
 
   const check = useCallback(async () => {
     cancel(timer);
-    if (!live.current.enabled) return;
+    if (!mounted.current || !live.current.enabled) return;
     const id = ++seq.current;
     lastAsk.current = Date.now();
     setState((s) => ({ ...s, enabled: true, loading: true }));
-    const r = await fetchBalance(live.current.apiKey.trim());
-    if (id !== seq.current || !live.current.enabled) return;
-    if (r.ok) {
-      const data = { usd: r.usd, usdSpendable: r.usdSpendable, usdPending: r.usdPending, nano: r.nano, subscription: r.subscription };
-      setState({ enabled: true, loading: false, data, at: Date.now(), error: null });
-    } else {
-      setState((s) => ({ ...s, enabled: true, loading: false, error: r.message }));
+    try {
+      const r = await fetchBalance(live.current.apiKey.trim());
+      if (!mounted.current || id !== seq.current || !live.current.enabled) return;
+      if (r.ok) {
+        const data = { usd: r.usd, usdSpendable: r.usdSpendable, usdPending: r.usdPending, nano: r.nano, subscription: r.subscription };
+        setState({ enabled: true, loading: false, data, at: Date.now(), error: null });
+      } else {
+        setState((s) => ({ ...s, enabled: true, loading: false, error: r.message }));
+      }
+    } catch {
+      if (!mounted.current || id !== seq.current || !live.current.enabled) return;
+      setState((s) => ({ ...s, enabled: true, loading: false, error: 'Could not read the balance.' }));
     }
   }, []);
   const later = useCallback((ms: number) => {
-    if (!live.current.enabled) return;
+    if (!mounted.current || !live.current.enabled) return;
     cancel(timer);
     timer.current = setTimeout(() => void check(), ms);
   }, [check]);
@@ -67,11 +73,14 @@ export function useBalance(enabled: boolean, apiKey: string): { state: BalanceSt
   }, [enabled, apiKey, later]);
 
   useEffect(() => {
+    mounted.current = true;
     const onReturn = () => {
       if (document.visibilityState === 'visible' && Date.now() - lastAsk.current > ON_RETURN_MS) later(0);
     };
     document.addEventListener('visibilitychange', onReturn);
     return () => {
+      mounted.current = false;
+      seq.current++;
       document.removeEventListener('visibilitychange', onReturn);
       cancel(timer);
     };
@@ -97,12 +106,13 @@ export function useOpenRouterBalance(enabled: boolean, revision: number): { stat
   const blockedUntil = useRef(0);
   const busy = useRef(false);
   const pending = useRef(false);
+  const mounted = useRef(true);
   const live = useRef(enabled);
   live.current = enabled;
 
   const check = useCallback(async () => {
     cancel(timer);
-    if (!live.current) return;
+    if (!mounted.current || !live.current) return;
     if (busy.current) {
       pending.current = true;
       return;
@@ -116,26 +126,34 @@ export function useOpenRouterBalance(enabled: boolean, revision: number): { stat
     busy.current = true;
     lastAsk.current = Date.now();
     setState((s) => ({ ...s, enabled: true, loading: true }));
-    const r = await fetchOpenRouterCredits();
-    if (id !== seq.current) return;
-    busy.current = false;
-    if (!live.current) {
+    try {
+      const r = await fetchOpenRouterCredits();
+      if (!mounted.current || id !== seq.current) return;
+      busy.current = false;
+      if (!live.current) {
+        pending.current = false;
+        return;
+      }
+      if (r.ok) {
+        setState({ enabled: true, loading: false, data: { totalCredits: r.totalCredits, totalUsage: r.totalUsage, remaining: r.remaining }, at: Date.now(), error: null });
+      } else {
+        if (r.retryAfterSeconds) blockedUntil.current = Date.now() + r.retryAfterSeconds * 1000;
+        setState((s) => ({ ...s, enabled: true, loading: false, error: r.message }));
+      }
+      if (pending.current) {
+        pending.current = false;
+        void check();
+      }
+    } catch {
+      if (!mounted.current || id !== seq.current) return;
+      busy.current = false;
       pending.current = false;
-      return;
-    }
-    if (r.ok) {
-      setState({ enabled: true, loading: false, data: { totalCredits: r.totalCredits, totalUsage: r.totalUsage, remaining: r.remaining }, at: Date.now(), error: null });
-    } else {
-      if (r.retryAfterSeconds) blockedUntil.current = Date.now() + r.retryAfterSeconds * 1000;
-      setState((s) => ({ ...s, enabled: true, loading: false, error: r.message }));
-    }
-    if (pending.current) {
-      pending.current = false;
-      void check();
+      if (!live.current) return;
+      setState((s) => ({ ...s, enabled: true, loading: false, error: 'Could not read the OpenRouter balance.' }));
     }
   }, []);
   const later = useCallback((ms: number) => {
-    if (!live.current) return;
+    if (!mounted.current || !live.current) return;
     cancel(timer);
     timer.current = setTimeout(() => void check(), ms);
   }, [check]);
@@ -151,11 +169,16 @@ export function useOpenRouterBalance(enabled: boolean, revision: number): { stat
   }, [enabled, revision, later]);
 
   useEffect(() => {
+    mounted.current = true;
     const onReturn = () => {
       if (document.visibilityState === 'visible' && Date.now() - lastAsk.current > ON_RETURN_MS) later(0);
     };
     document.addEventListener('visibilitychange', onReturn);
     return () => {
+      mounted.current = false;
+      seq.current++;
+      busy.current = false;
+      pending.current = false;
       document.removeEventListener('visibilitychange', onReturn);
       cancel(timer);
     };

@@ -48,6 +48,10 @@ async function readCapped(r: Response): Promise<string | null> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+import { createHash } from 'node:crypto';
+
+const keyHash = (key: string) => createHash('sha256').update(key, 'utf8').digest('hex');
+
 /**
  * Asks OpenRouter for the credits. Requests for the same key share one call, and after a 429 no call is made
  * until the provider's retry time has passed. Error messages are fixed text and never contain the key.
@@ -55,7 +59,10 @@ async function readCapped(r: Response): Promise<string | null> {
 export function createCreditsClient(origin: () => string, timeoutMs = 15_000) {
   const inflight = new Map<string, Promise<CreditsResult>>();
   const blocked = new Map<string, number>();
-  const once = async (key: string): Promise<CreditsResult> => {
+  const pruneBlocked = (now: number) => {
+    for (const [k, exp] of blocked) if (exp <= now) blocked.delete(k);
+  };
+  const once = async (key: string, kh: string): Promise<CreditsResult> => {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), timeoutMs);
     try {
@@ -71,7 +78,9 @@ export function createCreditsClient(origin: () => string, timeoutMs = 15_000) {
       if (r.status === 429) {
         const wait = Math.min(MAX_BACKOFF_S, Math.max(1, Number(r.headers.get('retry-after')) || DEFAULT_BACKOFF_S));
         await r.body?.cancel().catch(() => undefined);
-        blocked.set(key, Date.now() + wait * 1000);
+        const now = Date.now();
+        pruneBlocked(now);
+        blocked.set(kh, now + wait * 1000);
         return fail(429, 'rate_limited', 'OpenRouter is limiting balance checks. Try again shortly.', wait);
       }
       if (!r.ok) { await r.body?.cancel().catch(() => undefined); return fail(502, 'upstream_error', `OpenRouter could not return the balance (HTTP ${r.status}).`); }
@@ -90,13 +99,19 @@ export function createCreditsClient(origin: () => string, timeoutMs = 15_000) {
   };
   return {
     get(key: string): Promise<CreditsResult> {
-      const until = blocked.get(key) ?? 0;
-      if (Date.now() < until) return Promise.resolve(fail(429, 'rate_limited', 'OpenRouter is limiting balance checks. Try again shortly.', Math.ceil((until - Date.now()) / 1000)));
-      const running = inflight.get(key);
+      const kh = keyHash(key);
+      const now = Date.now();
+      const until = blocked.get(kh) ?? 0;
+      if (now < until) return Promise.resolve(fail(429, 'rate_limited', 'OpenRouter is limiting balance checks. Try again shortly.', Math.ceil((until - now) / 1000)));
+      if (until) blocked.delete(kh);
+      const running = inflight.get(kh);
       if (running) return running;
-      const p = once(key).finally(() => inflight.delete(key));
-      inflight.set(key, p);
+      const p = once(key, kh).finally(() => inflight.delete(kh));
+      inflight.set(kh, p);
       return p;
+    },
+    forget(key: string | undefined): void {
+      if (key) blocked.delete(keyHash(key));
     },
   };
 }

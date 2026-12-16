@@ -7,6 +7,7 @@ import { MAX_IMPORT_BYTES, parseSave, parseStory } from './storage.ts';
 import type { MediaExport } from './storage.ts';
 import type { PlayStyle, Story } from './types.ts';
 import { SCENERIES, TIMES } from './scene.ts';
+import { BUILTIN_MENU_MAP, parseMenuHeader, type BuiltinMenuId } from './menus.ts';
 import { CARD_AVATAR, cardToStoryDocument, parseCard } from './characterCard.ts';
 
 export const STORY_FORMAT = 'sillynexus.story';
@@ -105,17 +106,19 @@ interface Semantic {
 }
 
 /** Placeholders each overridable template needs so its content reaches the model. */
-const PROMPT_VARS: Record<string, string[]> = {
+type PromptVarSpec = string | readonly string[];
+const PROMPT_VARS: Record<string, PromptVarSpec[]> = {
   context: ['title', 'premise'],
   characters: ['profiles'],
   control: ['perspective', 'protagonistControl', 'responseLength'],
-  state: ['cast'],
+  state: ['codex'],
   codex: ['pinned'],
   memory: ['chapters'],
-  summary: ['turns', 'fromTurn', 'toTurn', 'maxWords', 'previousChapter'],
-  summaryHigh: ['turns', 'fromTurn', 'toTurn', 'maxWords', 'previousChapter'],
-  summaryDetailed: ['turns', 'fromTurn', 'toTurn', 'maxWords', 'previousChapter'],
-  summaryArc: ['chapters', 'maxWords'],
+  summary: ['turns', 'fromTurn', 'toTurn', 'maxWords', ['earlierMemory', 'previousChapter']],
+  summaryHigh: ['turns', 'fromTurn', 'toTurn', 'maxWords', ['earlierMemory', 'previousChapter']],
+  summaryDetailed: ['turns', 'fromTurn', 'toTurn', 'maxWords', ['earlierMemory', 'previousChapter']],
+  summaryExtras: ['threads', 'maxLore', 'knownLore'],
+  summaryArc: ['chapters', 'fromTurn', 'toTurn', 'maxWords'],
   summaryGuidance: ['guidance'],
   retry: ['guidance'],
   notesTurn: ['notes'],
@@ -126,16 +129,18 @@ const PROMPT_VARS: Record<string, string[]> = {
   sheetUpdate: ['sections', 'name', 'maxNew'],
   sheetUpdateTurn: ['passage'],
 };
-const MEDIA_VARS: Record<string, string[]> = {
+const MEDIA_VARS: Record<string, PromptVarSpec[]> = {
   prompt: ['foregroundOptions', 'backgroundOptions'],
   turnTemplate: ['currentBackground', 'currentForeground', 'narration'],
 };
 
-function checkTemplate(where: string, template: unknown, vars: string[], warnings: string[]): void {
+function checkTemplate(where: string, template: unknown, vars: PromptVarSpec[], warnings: string[]): void {
   if (typeof template !== 'string') return;
   if (template.trim() === '') return void warnings.push(`${where} is empty, so nothing is sent for it; omit it to keep the default.`);
-  const miss = vars.filter((v) => !template.includes(`{{${v}}}`));
-  if (miss.length) warnings.push(`${where} has no ${miss.map((v) => `{{${v}}}`).join(', ')}; that content will not reach the model.`);
+  const miss = vars
+    .filter((v) => (typeof v === 'string' ? !template.includes(`{{${v}}}`) : !v.some((alt) => template.includes(`{{${alt}}}`))))
+    .map((v) => `{{${typeof v === 'string' ? v : v[0]}}}`);
+  if (miss.length) warnings.push(`${where} has no ${miss.join(', ')}; that content will not reach the model.`);
 }
 
 function sameName(list: string[], wanted: string): string | undefined {
@@ -298,16 +303,6 @@ function stripRetired(data: Record<string, unknown>): { warning: string | null; 
     }
     story.scene = scene;
   }
-  if (isRecord(story.tools) && isRecord(story.tools.config)) {
-    const config = { ...story.tools.config };
-    for (const key of ['world', 'relationships']) {
-      if (key in config) {
-        delete config[key];
-        gone.push(`tools.config.${key}`);
-      }
-    }
-    story.tools = { ...story.tools, config };
-  }
   // Placeholders the app no longer fills would otherwise reach the model as literal text.
   if (isRecord(story.prompts)) {
     const prompts = { ...story.prompts };
@@ -422,11 +417,35 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
   const raw: Record<string, unknown> = { ...story };
   const play = isRecord(story.play) ? story.play : {};
   const media = isRecord(play.media) ? play.media : {};
-  if (endpoint && media.model === undefined) raw.play = { ...play, media: { ...media, model: initialPickerModel(endpoint) } };
+  const rawPlay: Record<string, unknown> = { ...play };
+  if (endpoint && media.model === undefined) rawPlay.media = { ...media, model: initialPickerModel(endpoint) };
+  const rawMenus = isRecord(play.menus) ? { ...play.menus } : undefined;
+  if (rawMenus && Array.isArray(rawMenus.custom)) {
+    rawMenus.custom = rawMenus.custom.map((item) => {
+      if (!isRecord(item) || (typeof item.use === 'string' && item.use.trim())) return item;
+      if (typeof item.look !== 'string' || !item.look.trim()) return item;
+      const look = item.look.trim().toLowerCase();
+      const hint = typeof item.hint === 'string' ? item.hint.trim() : '';
+      const base = BUILTIN_MENU_MAP.has(look as BuiltinMenuId)
+        ? look
+        : (parseMenuHeader(`[${look}]`)?.base ?? 'generic');
+      return {
+        name: item.name,
+        use: hint || look,
+        base,
+        icon: typeof item.icon === 'string' ? item.icon : 'scroll',
+        color: typeof item.color === 'string' ? item.color : 'violet',
+      };
+    });
+  }
   // An imported story is a new one: it starts with the narrator's notes and game-style menus, like those created here.
-  raw.play = { notes: true, menus: { enabled: true }, ...(raw.play as Record<string, unknown> | undefined ?? play) };
   // Play-style fields the package leaves out follow the player's own default style.
-  if (style) raw.play = { ...Object.fromEntries(Object.entries(style).filter(([k]) => play[k] === undefined)), ...(raw.play as Record<string, unknown> | undefined ?? play) };
+  raw.play = {
+    ...(style ? Object.fromEntries(Object.entries(style).filter(([k]) => play[k] === undefined)) : {}),
+    notes: true,
+    ...rawPlay,
+    menus: { enabled: true, ...(rawMenus ?? {}) },
+  };
   delete raw.opening;
   const ref = (v: unknown): string => (typeof v === 'string' && v !== '' ? (images?.get(v) ?? '') : '');
   delete raw.coverPrompt;
@@ -454,7 +473,7 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
           castId: id,
           name: String(c.name).trim(),
           isPlayer: c.isPlayer === true,
-          present: c.present !== false,
+          present: c.present === true,
           text: rawSheet.trim(),
         });
       }

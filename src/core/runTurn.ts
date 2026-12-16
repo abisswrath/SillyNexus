@@ -55,14 +55,14 @@ export interface RunOptions {
 export interface RunRequest {
   body: ChatBody;
   response: GenerateResponse;
-  purpose?: 'narration' | 'media';
+  purpose?: 'narration' | 'media' | 'sheets' | 'summary' | 'impersonate';
   mechanics?: RoundMechanics;
   /** New results of this round only. Lab may log them even if a later round fails. */
   receipts?: MechReceipt[];
 }
 
 export type RunResult =
-  | { ok: true; story: Story; turn: Turn; requests: RunRequest[]; lastBody: ChatBody }
+  | { ok: true; story: Story; turn: Turn; requests: RunRequest[]; lastBody: ChatBody; extensionText?: string }
   | { ok: false; aborted: true; requests: RunRequest[]; inFlight: boolean }
   | { ok: false; aborted: false; message: string; detail?: string; requests: RunRequest[] };
 
@@ -104,7 +104,7 @@ function trimSheetUpdatePayload(rec: NonNullable<Turn['sheetUpdate']>): void {
 const MAX_SNAPSHOT_TOTAL_CHARS = 6 * 1024 * 1024;
 const MIN_SNAPSHOT_KEEP = 5;
 
-export function pruneSnapshots(turns: Turn[], keep = SNAPSHOT_KEEP): void {
+export function pruneSnapshots(turns: Turn[], keep = SNAPSHOT_KEEP, hasModernSheets = false): void {
   const lastIdx = turns.length - 1;
   // 1. Non-latest turns never use swipe switching (`swipeUnavailableReason` restricts swiping to the latest turn),
   //    preReplySheets (latest-turn retry/delete only), or full cached sheet lists inside sheetUpdate.
@@ -115,7 +115,7 @@ export function pruneSnapshots(turns: Turn[], keep = SNAPSHOT_KEEP): void {
     if (t.swipes) {
       for (const sw of t.swipes) {
         if (sw.sheetUpdate) trimSheetUpdatePayload(sw.sheetUpdate);
-        const hasLegacyMech = !!sw.receipts?.length || sw.after?.mechanics !== undefined;
+        const hasLegacyMech = !!sw.receipts?.length || (!hasModernSheets && sw.after?.mechanics !== undefined && sw.after?.sheets === undefined);
         if (!hasLegacyMech) sw.after = null;
       }
     }
@@ -123,14 +123,16 @@ export function pruneSnapshots(turns: Turn[], keep = SNAPSHOT_KEEP): void {
   // 2. Drop pre-turn snapshots older than `keep`.
   for (let i = 0; i < turns.length - keep; i++) turns[i]!.snapshot = null;
 
-  // 3. Soft byte budget for remaining pre-turn snapshots: strip redundant codex copies from non-mechanical
+  // 3. Soft byte budget for remaining pre-turn snapshots: strip redundant codex/inert-mechanics copies from modern
   //    snapshots (recovers bloated saves automatically) and keep newest first, always preserving >= MIN_SNAPSHOT_KEEP.
   let usedChars = 0;
   let kept = 0;
   for (let i = lastIdx; i >= 0; i--) {
     const snap = turns[i]!.snapshot;
     if (!snap) continue;
-    if (snap.codex && snap.mechanics === undefined) delete snap.codex;
+    const inertLegacy = hasModernSheets || snap.sheets !== undefined;
+    if (inertLegacy && snap.mechanics !== undefined) delete snap.mechanics;
+    if (snap.codex && (inertLegacy || snap.mechanics === undefined)) delete snap.codex;
     kept++;
     const size = JSON.stringify(snap).length;
     if (kept > MIN_SNAPSHOT_KEEP && usedChars + size > MAX_SNAPSHOT_TOTAL_CHARS) {
@@ -281,13 +283,15 @@ export function restoreSnapshot(story: Story, snapshot: Snapshot): void {
     const { name, role, appearance, personality, notes } = profile;
     return { ...c, name, role, appearance, personality, notes };
   });
-  if (s.codex) story.codex = s.codex;
+  if (s.codex && !story.sheets) story.codex = s.codex;
   story.scene = s.scene;
   if (s.sheets && story.sheets) {
     story.sheets = { ...story.sheets, list: s.sheets };
   }
-  if (s.mechanics) story.mechanics = s.mechanics;
-  else delete story.mechanics;
+  if (!story.sheets) {
+    if (s.mechanics) story.mechanics = s.mechanics;
+    else delete story.mechanics;
+  }
 }
 
 export function swipeOf(turn: Turn, guidance: string, after: Snapshot | null, createdAt = turn.createdAt, kept?: Swipe): Swipe {
@@ -355,7 +359,7 @@ export async function runTurn(story: Story, settings: Settings, input: string | 
     ...(preReplySheets ? { preReplySheets } : {}),
   };
   work.turns.push(turn);
-  pruneSnapshots(work.turns);
+  pruneSnapshots(work.turns, SNAPSHOT_KEEP, !!work.sheets);
   work.updatedAt = Date.now();
   return { ok: true, story: work, turn, requests: r.requests, lastBody: r.lastBody };
 }

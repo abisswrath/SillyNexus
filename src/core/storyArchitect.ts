@@ -20,7 +20,7 @@ import type {
 } from './types.ts';
 import { parseResponseLength } from './defaults.ts';
 import { visibleNarration } from './notes.ts';
-import { CODEX_CATEGORIES } from './types.ts';
+import { CODEX_CATEGORIES, CUSTOM_ACTION_KINDS, CUSTOM_ACTION_WHEN, CUSTOM_COLUMN_TYPES } from './types.ts';
 import type { ClientResult, ClientMcpServer, ScaffoldMcpRequest, WebBrowserPage } from '../api.ts';
 import type { StudioCharacterDraft, StudioDraft, StudioMechanicsPack } from './storyStudio.ts';
 import type { LibraryCharacter } from './characterLibrary.ts';
@@ -150,7 +150,7 @@ export interface ArchitectDeps {
   generate: (body: ChatBody, signal: AbortSignal, onDelta?: (d: GenerationDelta) => void) => Promise<ClientResult>;
   webSearch: (queries: string[], maxResults: number, signal: AbortSignal) => Promise<{ ok: true; results: Array<{ ok: boolean; query: string; engine?: string; results?: Array<{ title: string; url: string; snippet: string }>; error?: string }> } | { ok: false; message: string }>;
   webBrowse: (urls: string[], opts: { renderJs?: boolean; maxChars?: number; signal: AbortSignal }) => Promise<{ ok: true; pages: WebBrowserPage[] } | { ok: false; message: string }>;
-  webFetchImages: (urls: string[], signal: AbortSignal) => Promise<{ ok: true; images: Array<{ ok: boolean; url: string; type?: string; bytes?: number; base64?: string; error?: string }> } | { ok: false; message: string }>;
+  webFetchImages: (urls: string[], signal: AbortSignal) => Promise<{ ok: true; images: Array<{ ok: boolean; url: string; finalUrl?: string; type?: string; bytes?: number; base64?: string; error?: string }> } | { ok: false; message: string }>;
   generateImage?: (prompt: string, aspectRatio: string, signal: AbortSignal) => Promise<{ ok: true; bytes: Uint8Array; type: string } | { ok: false; message: string }>;
   callMcpBatch: (calls: Array<{ serverId: string; tool: string; args?: Record<string, unknown> }>, signal: AbortSignal) => Promise<{ ok: true; results: Array<{ ok: boolean; serverId?: string; tool?: string; text?: string; images?: Array<{ type: string; base64: string }>; isError?: boolean; error?: string }> } | { ok: false; message: string }>;
   readMcpResource: (serverId: string, uri: string, signal: AbortSignal) => Promise<{ ok: true; text?: string; image?: { type: string; base64: string } } | { ok: false; message: string }>;
@@ -324,7 +324,8 @@ export function buildArchitectTools(perms: ArchitectPermissions, mcpServers: rea
                           required: ['name', 'type'],
                           properties: {
                             name: { type: 'string' },
-                            type: { type: 'string', enum: ['text', 'number', 'meter', 'boolean'] },
+                            type: { type: 'string', enum: [...CUSTOM_COLUMN_TYPES] },
+                            min: { type: 'number' },
                             max: { type: 'number' },
                           },
                         },
@@ -339,7 +340,7 @@ export function buildArchitectTools(perms: ArchitectPermissions, mcpServers: rea
                     type: 'object',
                     required: ['name', 'description', 'actions'],
                     properties: {
-                      name: { type: 'string', description: 'Tool name matching ^[a-z][a-z0-9_-]{1,63}$ (never a built-in DM tool name).' },
+                      name: { type: 'string', description: 'Tool name matching ^[a-zA-Z][a-zA-Z0-9_-]{0,63}$ (never a built-in DM tool name).' },
                       description: { type: 'string' },
                       enabled: { type: 'boolean' },
                       parameters: {
@@ -365,22 +366,17 @@ export function buildArchitectTools(perms: ArchitectPermissions, mcpServers: rea
                           properties: {
                             kind: {
                               type: 'string',
-                              enum: [
-                                'table_upsert', 'table_add', 'table_delete',
-                                'text_set', 'text_append',
-                                'sheet_stat_add', 'sheet_stat_set', 'sheet_item_add', 'sheet_item_remove', 'sheet_note_append',
-                                'roll_dice', 'journal_set',
-                              ],
+                              enum: [...CUSTOM_ACTION_KINDS],
                             },
                             storeId: { type: 'string', description: 'Matching customStores[].id or store name.' },
-                            when: { type: 'string', enum: ['roll_pass', 'roll_fail'], description: 'Optional gate after a roll_dice action.' },
+                            when: { type: 'string', enum: [...CUSTOM_ACTION_WHEN], description: 'Optional gate after a roll_dice action.' },
                             sheet: { type: 'string', description: 'Character name or {{param}} template.' },
                             rowKey: { type: 'string', description: 'Table row key or {{param}}.' },
-                            field: { type: 'string', description: 'Column/stat/item name or {{param}}.' },
+                            field: { type: 'string', description: 'Column/stat/item/condition name or {{param}}.' },
                             value: { type: 'string', description: 'Value, delta, appended text, or dice notation (supports {{param}}).' },
                             target: { type: 'string', description: 'Optional DC target for roll_dice.' },
                             note: { type: 'string', description: 'Optional label or note.' },
-                            values: { type: 'object', description: 'Column -> value map for table_upsert.' },
+                            cells: { type: 'object', description: 'Column -> value map for table_upsert / char_table_upsert / table_add / char_table_add.' },
                           },
                         },
                       },
@@ -1219,10 +1215,17 @@ export async function runArchitectTurn(
         const webDownloaded = webItems.length && deps.permissions.allowWeb
           ? await deps.webFetchImages(webItems.map((i) => String(i.url).trim()), signal)
           : null;
-        const webMap = new Map<string, { type: string; base64: string }>();
+        type WebImgEntry = { ok: boolean; url: string; finalUrl?: string; type?: string; bytes?: number; base64?: string; error?: string };
+        const webByItem = new Map<Record<string, unknown>, WebImgEntry>();
+        const webByUrl = new Map<string, WebImgEntry>();
         if (webDownloaded?.ok) {
+          webItems.forEach((wItem, idx) => {
+            const img = webDownloaded.images[idx];
+            if (img) webByItem.set(wItem, img);
+          });
           for (const img of webDownloaded.images) {
-            if (img.ok && img.base64 && img.type) webMap.set(img.url, { type: img.type, base64: img.base64 });
+            if (img.url && !webByUrl.has(img.url)) webByUrl.set(img.url, img);
+            if (img.finalUrl && !webByUrl.has(img.finalUrl)) webByUrl.set(img.finalUrl, img);
           }
         }
         const staged: ArchitectMediaAddItem[] = [];
@@ -1237,9 +1240,11 @@ export async function runArchitectTurn(
           if (source === 'web') {
             if (!deps.permissions.allowWeb) return { label, slot, ok: false, error: 'Web access disabled.' };
             const u = str(item.url, 2000);
-            const hit = webMap.get(u) ?? (webDownloaded?.ok ? webDownloaded.images.find((x) => x.ok && x.base64 && x.type && x.url === u) : undefined);
-            if (!hit?.base64 || !hit.type) {
-              const err = webDownloaded?.ok ? webDownloaded.images.find((x) => x.url === u)?.error : webDownloaded?.message;
+            const hit = webByItem.get(item)
+              ?? webByUrl.get(u)
+              ?? (webDownloaded?.ok ? webDownloaded.images.find((x) => x.url === u || x.finalUrl === u) : undefined);
+            if (!hit || !hit.ok || !hit.base64 || !hit.type) {
+              const err = hit?.error ?? (webDownloaded && !webDownloaded.ok ? webDownloaded.message : undefined);
               return { label, slot, ok: false, error: err ?? 'Could not download or validate image.' };
             }
             const bytes = fromBase64(hit.base64);
@@ -1419,7 +1424,22 @@ export async function runArchitectTurn(
     stats.cacheHitPct = stats.promptTokens > 0 ? Math.round((stats.cacheReadTokens / stats.promptTokens) * 1000) / 10 : null;
   };
 
-  const committedHistory = () => (traces.length > 0 ? messages : priorHistory);
+  // Strip reasoning/reasoning_details after a turn finishes so prior turns' reasoning never bloats future requests or breaks mid-chat model switches.
+  const stripHistoryReasoning = (list: ChatMessage[]): ChatMessage[] =>
+    list.map((m) => {
+      if (m.role !== 'assistant' || (m.reasoning === undefined && m.reasoning_details === undefined)) return m;
+      const { reasoning: _r, reasoning_details: _rd, ...rest } = m;
+      return rest;
+    });
+
+  const committedHistory = (): ChatMessage[] => {
+    if (traces.length === 0) return priorHistory;
+    const out = stripHistoryReasoning(messages);
+    if (out.at(-1)?.role === 'tool') {
+      out.push({ role: 'assistant', content: '[Turn stopped or errored after applying the tool results above.]' });
+    }
+    return out;
+  };
 
   for (let round = 1; round <= maxRounds; round++) {
     if (signal.aborted) {
@@ -1458,7 +1478,7 @@ export async function runArchitectTurn(
       const reply = res.content.trim() || 'Done — I updated the story draft.';
       const allReasoning = joinedReasoning();
       messages.push({ role: 'assistant', content: reply });
-      return { ok: true, reply, ...(allReasoning ? { reasoning: allReasoning } : {}), history: messages, traces, stats };
+      return { ok: true, reply, ...(allReasoning ? { reasoning: allReasoning } : {}), history: stripHistoryReasoning(messages), traces, stats };
     }
 
     // Preserve exact assistant message + reasoning replay fields (critical for DeepSeek/GLM thinking models)
@@ -1500,11 +1520,15 @@ export async function runArchitectTurn(
   }
 
   const allReasoning = joinedReasoning();
+  const finalHistory = stripHistoryReasoning(messages);
+  if (finalHistory.at(-1)?.role === 'tool') {
+    finalHistory.push({ role: 'assistant', content: 'Finished applying changes to your draft.' });
+  }
   return {
     ok: true,
     reply: 'Finished applying changes to your draft.',
     ...(allReasoning ? { reasoning: allReasoning } : {}),
-    history: messages,
+    history: finalHistory,
     traces,
     stats,
   };

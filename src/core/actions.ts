@@ -23,7 +23,7 @@ export function applyPlayerSheetEdit(story: Story, edit: Mechanics | string): St
 export function setCastPresence(story: Story, castId: string, present: boolean): Story | string {
   if (!story.cast.some((c) => c.id === castId)) return 'That cast member is no longer in the story.';
   let mechanics = story.mechanics;
-  if (mechanicsOn(story)) {
+  if (!story.sheets && mechanicsOn(story)) {
     const sheet = story.mechanics.sheets.find((s) => s.castId === castId);
     if (sheet && (sheet.status === 'active') !== present) {
       const edit = setStatus(story.mechanics, sheet.id, present ? 'active' : 'absent');
@@ -100,6 +100,7 @@ export async function retryFrom(story: Story, index: number, settings: Settings,
   const after = story.turns[index + 1]?.snapshot;
   if (!after) return { ok: false, aborted: false, message: 'The state after this turn is no longer retained. Retry a newer turn.', requests: [] };
   restoreSnapshot(base, after);
+  if (base.sheets) base.sheets = { ...base.sheets, readToTurn: Math.min(base.sheets.readToTurn, index) };
   return retryLast(base, settings, transport, guidance, opts);
 }
 
@@ -120,9 +121,13 @@ export async function retryLast(story: Story, settings: Settings, transport: Tra
   const before = clone(story);
   before.turns.pop();
   restoreSnapshot(before, old.snapshot!);
-  // 7.7: Retry starts from pre-reply state (panel actions already applied, never doubled or undone).
-  if (old.preReplySheets && before.sheets) {
-    before.sheets = { ...before.sheets, list: clone(old.preReplySheets), readToTurn: Math.min(before.sheets.readToTurn, index) };
+  // Always rewind readToTurn to `index` so Sheet AI runs on the retried reply (preserving preReplySheets when present).
+  if (before.sheets) {
+    before.sheets = {
+      ...before.sheets,
+      ...(old.preReplySheets ? { list: clone(old.preReplySheets) } : {}),
+      readToTurn: Math.min(before.sheets.readToTurn, index),
+    };
   }
   const built = buildRequest(before, settings, old.kind === 'opening' ? null : old.input, {
     advance: old.kind === 'continue' ? old.input : undefined,
@@ -135,7 +140,11 @@ export async function retryLast(story: Story, settings: Settings, transport: Tra
   if (!r.ok) return r;
   const work = r.work;
   const now = Date.now();
-  const swipes = old.swipes?.length ? clone(old.swipes) : old.narration ? [swipeOf(old, '', takeSnapshot(story))] : [];
+  const firstSwipe = old.narration ? swipeOf(old, '', takeSnapshot(story)) : null;
+  if (firstSwipe?.sheetUpdate && !firstSwipe.sheetUpdate.sheets && story.sheets) {
+    firstSwipe.sheetUpdate = { ...firstSwipe.sheetUpdate, sheets: clone(story.sheets.list) };
+  }
+  const swipes = old.swipes?.length ? clone(old.swipes) : firstSwipe ? [firstSwipe] : [];
   swipes.push({
     narration: r.narration,
     reasoning: r.reasoning,
@@ -162,7 +171,7 @@ export async function retryLast(story: Story, settings: Settings, transport: Tra
   // The retried request may meet different lore (an edited codex); the turn keeps what this version was sent.
   if (built.lore) turn.lore = built.lore; else delete turn.lore;
   work.turns.push(turn);
-  pruneSnapshots(work.turns);
+  pruneSnapshots(work.turns, undefined, !!work.sheets);
   work.updatedAt = now;
   return { ok: true, story: work, turn, requests: r.requests, lastBody: r.lastBody };
 }
@@ -192,8 +201,14 @@ export function selectSwipe(story: Story, turnIndex: number, swipeIndex: number)
   if (next.sheets) {
     if (chosen.sheetUpdate?.sheets) {
       next.sheets = { ...next.sheets, list: clone(chosen.sheetUpdate.sheets), readToTurn: Math.max(next.sheets.readToTurn, turnIndex + 1) };
-    } else if (turn.preReplySheets) {
-      next.sheets = { ...next.sheets, list: clone(turn.preReplySheets), readToTurn: Math.min(next.sheets.readToTurn, turnIndex) };
+    } else if (chosen.sheetUpdate && (chosen.sheetUpdate.status === 'updated' || chosen.sheetUpdate.status === 'no_changes')) {
+      next.sheets = { ...next.sheets, readToTurn: Math.max(next.sheets.readToTurn, turnIndex + 1) };
+    } else {
+      next.sheets = {
+        ...next.sheets,
+        ...(turn.preReplySheets ? { list: clone(turn.preReplySheets) } : {}),
+        readToTurn: Math.min(next.sheets.readToTurn, turnIndex),
+      };
     }
   }
   next.updatedAt = Date.now();
@@ -215,9 +230,10 @@ export async function continueLast(story: Story, settings: Settings, transport: 
   if (!r.ok) return r;
   const work = r.work;
   const turn = work.turns[index]!;
+  const extensionText = visibleNarration(r.narration);
   // Notes always close the reply: the new ones replace those of the part being extended.
   const notes = narratorNotes(r.narration) || narratorNotes(turn.narration);
-  turn.narration = withNotes(continuedText(visibleNarration(turn.narration), visibleNarration(r.narration)), notes);
+  turn.narration = withNotes(continuedText(visibleNarration(turn.narration), extensionText), notes);
   turn.rounds = [...turn.rounds, ...r.rounds];
   turn.usage = sumUsage(turn.rounds.map((x) => x.usage));
   turn.reasoning = joinReasoning(turn.rounds);
@@ -230,7 +246,7 @@ export async function continueLast(story: Story, settings: Settings, transport: 
     turn.swipes![si] = swipeOf(turn, active.guidance, takeSnapshot(work), active.createdAt, active);
   }
   work.updatedAt = Date.now();
-  return { ok: true, story: work, turn, requests: r.requests, lastBody: r.lastBody };
+  return { ok: true, story: work, turn, requests: r.requests, lastBody: r.lastBody, extensionText };
 }
 
 export type MessagePart = 'input' | 'reply';
@@ -286,14 +302,23 @@ export function deleteMessage(story: Story, index: number, part?: MessagePart): 
       else if (turn.snapshot.sheets && next.sheets) next.sheets = { ...next.sheets, list: clone(turn.snapshot.sheets) };
     }
     next.turns.splice(index, 1);
-    if (next.sheets) next.sheets = { ...next.sheets, readToTurn: Math.min(next.sheets.readToTurn, next.turns.length) };
+    if (next.sheets) {
+      const shifted = index < next.sheets.readToTurn ? Math.max(0, next.sheets.readToTurn - 1) : next.sheets.readToTurn;
+      next.sheets = { ...next.sheets, readToTurn: Math.min(shifted, next.turns.length) };
+    }
   } else {
-    // Deleting the reply only: keep player input + panel changes (preReplySheets)
+    // Deleting the reply only: keep player input + panel changes (preReplySheets), and rewind readToTurn.
     if (latest && turn.snapshot) {
       restoreSnapshot(next, turn.snapshot);
-      if (turn.preReplySheets && next.sheets) {
-        next.sheets = { ...next.sheets, list: clone(turn.preReplySheets), readToTurn: Math.min(next.sheets.readToTurn, index) };
+      if (next.sheets) {
+        next.sheets = {
+          ...next.sheets,
+          ...(turn.preReplySheets ? { list: clone(turn.preReplySheets) } : {}),
+          readToTurn: Math.min(next.sheets.readToTurn, index),
+        };
       }
+    } else if (next.sheets && index < next.sheets.readToTurn) {
+      next.sheets = { ...next.sheets, readToTurn: index };
     }
     turn.narration = '';
     turn.reasoning = null;

@@ -105,6 +105,7 @@ async function main(): Promise<void> {
   }
   const tailscaleBin = findTailscale();
   const ENV_NAMES = ['SILLYNEXUS_PASSPHRASE', 'SILLYNEXUS_NO_AUTH', 'SILLYNEXUS_LAN', 'SILLYNEXUS_LAN_PORT', 'SILLYNEXUS_TAILSCALE_HOST', 'SILLYNEXUS_HOST', 'SILLYNEXUS_ALLOWED_HOSTS'];
+  let lanBound = false;
   opts.remote = createRemoteControl({
     appPort: port,
     bindHost: host,
@@ -115,6 +116,7 @@ async function main(): Promise<void> {
     launcher,
     lanCertAddresses: lan?.addresses ?? [],
     lanFingerprint: lan?.fingerprint ?? null,
+    lanActive: () => lanBound,
     tailscale: tailscaleBin ? cliRunner(tailscaleBin) : null,
     persist: (name, value) => writeEnvKey(envFile, name, value),
     persistMany: (entries) => writeEnvKeys(envFile, entries),
@@ -154,17 +156,28 @@ async function main(): Promise<void> {
     const handler = app.listeners('request')[0] as RequestListener;
     secure = createHttpsServer({ key: lan.key, cert: lan.cert }, handler);
     secure.on('error', (e: NodeJS.ErrnoException) => {
+      lanBound = false;
       console.error(e.code === 'EADDRINUSE' ? `Home network port ${lanPort} is already in use. Choose another one in Settings → Other devices.` : String(e));
     });
     secure.listen(lanPort, '0.0.0.0', () => {
+      lanBound = true;
       for (const a of lan!.addresses) console.log(`Home network: https://${a}:${lanPort}`);
     });
   }
+  let stopping = false;
   const stop = (): void => {
+    if (stopping) return;
+    stopping = true;
+    const deadline = setTimeout(() => process.exit(0), 5000);
+    deadline.unref();
     secure?.closeIdleConnections();
     secure?.close();
     app.closeIdleConnections();
-    void (vite?.close() ?? Promise.resolve()).finally(() => app.close(() => process.exit(0)));
+    const closeMcp = (app as unknown as { closeMcp?: () => Promise<void> }).closeMcp;
+    void Promise.allSettled([
+      vite?.close() ?? Promise.resolve(),
+      closeMcp ? closeMcp() : Promise.resolve(),
+    ]).finally(() => app.close(() => { clearTimeout(deadline); process.exit(0); }));
   };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);

@@ -29,6 +29,8 @@ export interface VaultBackend {
   getBlob(storyId: string, mediaId: string): Promise<Uint8Array | null>;
   /** All blobs (or one story's) with their stored sizes. */
   listBlobs(storyId?: string): Promise<BlobInfo[]>;
+  /** Key-only listing of stored media IDs (avoids reading up to 1 GiB of ciphertext into RAM). */
+  listBlobIds?(storyId?: string): Promise<Array<{ storyId: string; mediaId: string }>>;
   deleteBlobs(storyId: string, mediaIds: string[]): Promise<void>;
 }
 export interface BlobInfo { storyId: string; mediaId: string; size: number }
@@ -120,6 +122,19 @@ export function createIdbBackend(): VaultBackend {
         if (cur) { const r = cur.value as BlobRow; out.push({ storyId: r.storyId, mediaId: r.mediaId, size: r.bytes?.length ?? 0 }); cur.continue(); } else done(out);
       };
     }, MEDIA_STORE),
+    listBlobIds: (storyId) => run<Array<{ storyId: string; mediaId: string }>>('readonly', (st, done) => {
+      const out: Array<{ storyId: string; mediaId: string }> = [];
+      const c = storyId === undefined ? st.openKeyCursor() : st.index('storyId').openKeyCursor(IDBKeyRange.only(storyId));
+      c.onsuccess = () => {
+        const cur = c.result;
+        if (cur) {
+          const pk = String(cur.primaryKey);
+          const slash = pk.indexOf('/');
+          if (slash > 0) out.push({ storyId: pk.slice(0, slash), mediaId: pk.slice(slash + 1) });
+          cur.continue();
+        } else done(out);
+      };
+    }, MEDIA_STORE),
     deleteBlobs: (storyId, mediaIds) => run<void>('readwrite', (st, done) => {
       for (const id of mediaIds) { checkBlobKey(storyId, id); st.delete(blobKey(storyId, id)); }
       done(undefined);
@@ -163,6 +178,9 @@ export function createMemoryBackend(): MemoryBackend {
     async listBlobs(storyId) {
       return [...blobs.values()].filter((b) => storyId === undefined || b.storyId === storyId).map((b) => ({ storyId: b.storyId, mediaId: b.mediaId, size: b.bytes.length }));
     },
+    async listBlobIds(storyId) {
+      return [...blobs.values()].filter((b) => storyId === undefined || b.storyId === storyId).map((b) => ({ storyId: b.storyId, mediaId: b.mediaId }));
+    },
     async deleteBlobs(storyId, mediaIds) { for (const id of mediaIds) { checkBlobKey(storyId, id); blobs.delete(blobKey(storyId, id)); } },
     async list() { return [...rows.values()].map((r) => meta(structuredClone(r))); },
     async get(id) { const r = rows.get(id); return r ? structuredClone(r) : null; },
@@ -188,6 +206,7 @@ export interface VaultStore {
   putBlob(storyId: string, mediaId: string, bytes: Uint8Array): Promise<{ ok: true } | { ok: false; reason: StoreFailure; message: string }>;
   getBlob(storyId: string, mediaId: string): Promise<Uint8Array | null>;
   listBlobs(storyId?: string): Promise<BlobInfo[]>;
+  listBlobIds(storyId?: string): Promise<Array<{ storyId: string; mediaId: string }>>;
   deleteBlobs(storyId: string, mediaIds: string[]): Promise<void>;
   /** Serializes work per vault id (Web Locks across tabs when available, otherwise in-process). */
   withLock<T>(id: string, fn: () => Promise<T>): Promise<T>;
@@ -205,6 +224,7 @@ export function createVaultStore(backend: VaultBackend = createIdbBackend()): Va
     },
     getBlob: (storyId, mediaId) => backend.getBlob(storyId, mediaId),
     listBlobs: (storyId) => backend.listBlobs(storyId),
+    listBlobIds: (storyId) => backend.listBlobIds ? backend.listBlobIds(storyId) : backend.listBlobs(storyId).then((all) => all.map(({ storyId: s, mediaId }) => ({ storyId: s, mediaId }))),
     deleteBlobs: (storyId, mediaIds) => backend.deleteBlobs(storyId, mediaIds),
     async put(record, expected) {
       let rec: VaultRecord;

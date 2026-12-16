@@ -18,6 +18,7 @@ import type {
 import { COMPRESSION_LABELS, CUSTOM_WORDS_MAX, CUSTOM_WORDS_MIN, DEFAULT_SUMMARY_MODEL, PROMPT_FOR_LEVEL, RESERVED_TURNS, RESERVED_TURNS_MAX, RESERVED_TURNS_MIN, defaultMemory } from './defaults.ts';
 import { localKeyApplies } from './endpoint.ts';
 import { codexOf, render, stableCodex, summaryTurnsText } from './prompts.ts';
+import { visibleNarration } from './notes.ts';
 import { fold } from './lines.ts';
 import { cleanKeys } from './lore.ts';
 import type { TransportResult } from './runTurn.ts';
@@ -120,7 +121,7 @@ export const maxWordsFor = (m: MemorySettings): number => {
   if (typeof m.customMaxWords === 'number' && Number.isFinite(m.customMaxWords) && m.customMaxWords >= CUSTOM_WORDS_MIN) {
     return Math.min(CUSTOM_WORDS_MAX, Math.round(m.customMaxWords));
   }
-  return Math.round(m.chapterTurns * COMPRESSION_LABELS[m.compression].wordsPerTurn);
+  return Math.round(m.chapterTurns * (COMPRESSION_LABELS[m.compression] ?? COMPRESSION_LABELS.medium).wordsPerTurn);
 };
 export const maxArcWordsFor = (m: MemorySettings, chapterCount = ARC_GROUP): number => Math.round(chapterCount * maxWordsFor(m) * ARC_WORD_RATIO);
 
@@ -180,7 +181,8 @@ export function formatVerbatimRange(story: Story, fromTurn: number, toTurn: numb
     .map((t, i) => {
       const lines = [`[Turn ${fromTurn + i + 1}]`];
       if (t.kind === 'action' && t.input.trim()) lines.push(`Player: ${t.input.trim()}`);
-      if (t.narration.trim()) lines.push(`Narration: ${t.narration.trim()}`);
+      const narr = visibleNarration(t.narration).trim();
+      if (narr) lines.push(`Narration: ${narr}`);
       return lines.join('\n');
     })
     .join('\n\n');
@@ -262,8 +264,8 @@ export interface ParsedSummaryResponse {
 }
 
 export function parseSummaryResponse(raw: string): ParsedSummaryResponse {
-  const cleaned = raw.trim().replace(/^##\s+Summary\s*\r?\n+/i, '');
-  const splitRe = /^##\s+(Title|Threads|Lore)\s*$/gim;
+  const cleaned = raw.trim().replace(/^#{1,4}\s+Summary\s*:?\s*\r?\n+/i, '');
+  const splitRe = /^#{1,4}\s+(Title|Threads|Lore)\s*:?\s*$/gim;
   const matches = [...cleaned.matchAll(splitRe)];
   const summary = (matches.length ? cleaned.slice(0, matches[0]!.index) : cleaned).trim();
 
@@ -292,7 +294,8 @@ export function parseSummaryResponse(raw: string): ParsedSummaryResponse {
           if (t && !addThreads.some((x) => fold(x) === fold(t))) addThreads.push(t);
           continue;
         }
-        const closeM = /^(?:[-−–]\s*T?(\d+)|(?:[-*•]\s*)?(?:done|close|closed|resolved):?\s+T?(\d+)|T(\d+)\s+(?:done|closed|resolved))\b/i.exec(l);
+        // Require explicit T<n> (or explicit close/done/resolved keyword) so `- 2 guards escaped` is never parsed as closing T2.
+        const closeM = /^(?:[-−–]\s*T(\d+)(?!\d)|(?:[-*•]\s*)?(?:done|close|closed|resolved):?\s+T?(\d+)(?!\d)|T(\d+)\s+(?:done|closed|resolved))\b/i.exec(l);
         if (closeM) {
           const num = Number(closeM[1] ?? closeM[2] ?? closeM[3]);
           if (Number.isInteger(num) && num > 0 && !closeThreads.includes(num)) closeThreads.push(num);
@@ -301,7 +304,7 @@ export function parseSummaryResponse(raw: string): ParsedSummaryResponse {
     } else if (heading === 'lore') {
       for (const line of body.split(/\r?\n/)) {
         if (lore.length >= MAX_LORE_SUGGESTIONS) break;
-        const l = line.replace(/^[-*•]\s*/, '').trim();
+        const l = line.replace(/^[-*•]\s*/, '').replace(/^\|+/, '').replace(/\|+$/, '').trim();
         if (!l || !l.includes('|')) continue;
         const parts = l.split('|').map((x) => x.trim());
         if (parts.length < 3) continue;
@@ -387,7 +390,7 @@ export function buildChapterRequest(
   });
 
   if (opts.includeExtras !== false) {
-    const openThreads = (opts.threads ?? story.threads ?? []).filter((t) => t.status === 'open');
+    const openThreads = (opts.threads ?? story.threads ?? []).filter((t) => t.status === 'open').slice(-MAX_OPEN_THREADS_SENT);
     const threadsList = openThreads.length ? openThreads.map((t) => `T${t.num}: ${t.text}`).join('\n') : '(none)';
     const suggestLore = m.suggestCodex !== false;
     let extrasTemplate = story.prompts.summaryExtras;
@@ -482,6 +485,7 @@ export interface RunDeps {
 export interface RunResult {
   done: Packaged[];
   arc?: { arc: StoryArc; chapterIds: string[] };
+  arcs?: Array<{ arc: StoryArc; chapterIds: string[] }>;
   arcError?: string;
   requests: SpendRequest[];
   error?: string;
@@ -518,8 +522,9 @@ async function runSingleSummaryCall(
     if (timedOut) return { ok: false, error: `The summary for ${label} timed out after ${Math.round(timeoutMs / 1000)} seconds. Nothing was frozen for it.`, request };
     return { ok: false, stopped: true, request };
   }
+  const onSentLabel = label.startsWith('Chapter summary') || label.startsWith('Part ') ? label : `Chapter summary · ${label}`;
   const request: SpendRequest = { response: res };
-  deps.onSent?.(label, body, res);
+  deps.onSent?.(onSentLabel, body, res);
   if (!res.ok) return { ok: false, error: `The summary for ${label} failed: ${failure(res)}`, request };
   const text = res.content.trim();
   if (res.finishReason === 'length') {
@@ -537,55 +542,19 @@ export async function packageBlocks(story: Story, blocks: Block[], endpoint: str
   let simulated: Story = {
     ...story,
     chapters: [...story.chapters],
+    arcs: [...(story.arcs ?? [])],
     threads: [...(story.threads ?? [])],
   };
   let nextNum = nextChapterNumber(story);
-
-  for (let i = 0; i < blocks.length; i++) {
-    const block = blocks[i]!;
-    if (signal?.aborted) return { done, requests, stopped: true };
-    const previous = latestChapter(simulated);
-    const snapshot = snapshotBlock(story, block, previous);
-    const earlier = buildMemoryText(simulated, { upToTurn: block.from, includeThreads: false, verbatimTitleOnly: true });
-    const built = buildChapterRequest(simulated, block, earlier, endpoint, deps.includeUsage, deps.fallbackModel, {
-      previousChapter: previous?.summary ?? '',
-      includeExtras: true,
-      threads: simulated.threads,
-    });
-    if (!built.ok) return { done, requests, error: built.reason };
-    deps.onProgress?.(i, blocks.length, block);
-
-    const call = await runSingleSummaryCall(built.body, `Chapter summary · ${blockLabel(block)}`, deps, signal);
-    requests.push(call.request);
-    if (!call.ok) return { done, requests, ...(call.error ? { error: call.error } : {}), ...(call.stopped ? { stopped: true } : {}) };
-
-    const parsed = parseSummaryResponse(call.text);
-    if (!parsed.summary) {
-      return { done, requests, error: `The model returned no summary text for ${blockLabel(block)}, so nothing was frozen for it.` };
-    }
-    const num = nextNum++;
-    const chapter: Chapter = {
-      id: newId('ch'),
-      number: num,
-      title: parsed.title || `Chapter ${num}`,
-      summary: parsed.summary,
-      fromTurn: block.from,
-      toTurn: block.to,
-      frozenAt: Date.now(),
-      level: m.compression,
-      model: call.model,
-      usage: call.usage,
-    };
-    done.push({ snapshot, chapter, extras: parsed });
-    simulated = applyChapterAndExtras(simulated, chapter, parsed);
-  }
-
-  let arcOutcome: RunResult['arc'];
+  const arcsBuilt: Array<{ arc: StoryArc; chapterIds: string[] }> = [];
   let arcError: string | undefined;
-  const joinGroup = findJoinableArcChapters(simulated, { requireTrigger: true });
-  if (joinGroup && !signal?.aborted) {
-    const arcBuilt = buildArcRequest(simulated, joinGroup, endpoint, deps.includeUsage, deps.fallbackModel);
-    if (arcBuilt.ok) {
+
+  const tryCompactArc = async (): Promise<void> => {
+    while (!signal?.aborted) {
+      const joinGroup = findJoinableArcChapters(simulated, { requireTrigger: true });
+      if (!joinGroup) break;
+      const arcBuilt = buildArcRequest(simulated, joinGroup, endpoint, deps.includeUsage, deps.fallbackModel);
+      if (!arcBuilt.ok) break;
       const arcNum = nextArcNumber(simulated);
       const call = await runSingleSummaryCall(arcBuilt.body, `Part ${arcNum} summary`, deps, signal);
       requests.push(call.request);
@@ -602,14 +571,97 @@ export async function packageBlocks(story: Story, blocks: Block[], endpoint: str
           model: call.model,
           usage: call.usage,
         };
-        arcOutcome = { arc, chapterIds: joinGroup.map((c) => c.id) };
-      } else if (call.error) {
-        arcError = call.error;
+        const ids = new Set(joinGroup.map((c) => c.id));
+        arcsBuilt.push({ arc, chapterIds: [...ids] });
+        simulated = {
+          ...simulated,
+          chapters: simulated.chapters.filter((c) => !ids.has(c.id)),
+          arcs: [...(simulated.arcs ?? []), arc].sort((a, b) => a.fromTurn - b.fromTurn),
+        };
+      } else {
+        if (call.error) arcError = call.error;
+        break;
       }
     }
+  };
+
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i]!;
+    if (signal?.aborted) {
+      return {
+        done,
+        ...(arcsBuilt.length ? { arc: arcsBuilt.at(-1), arcs: arcsBuilt } : {}),
+        ...(arcError ? { arcError } : {}),
+        requests,
+        stopped: true,
+      };
+    }
+    const previous = latestChapter(simulated);
+    const snapshot = snapshotBlock(story, block, previous);
+    const earlier = buildMemoryText(simulated, { upToTurn: block.from, includeThreads: false, verbatimTitleOnly: true });
+    const built = buildChapterRequest(simulated, block, earlier, endpoint, deps.includeUsage, deps.fallbackModel, {
+      previousChapter: previous?.summary ?? '',
+      includeExtras: true,
+      threads: simulated.threads,
+    });
+    if (!built.ok) {
+      return {
+        done,
+        ...(arcsBuilt.length ? { arc: arcsBuilt.at(-1), arcs: arcsBuilt } : {}),
+        ...(arcError ? { arcError } : {}),
+        requests,
+        error: built.reason,
+      };
+    }
+    deps.onProgress?.(i, blocks.length, block);
+
+    const call = await runSingleSummaryCall(built.body, blockLabel(block), deps, signal);
+    requests.push(call.request);
+    if (!call.ok) {
+      return {
+        done,
+        ...(arcsBuilt.length ? { arc: arcsBuilt.at(-1), arcs: arcsBuilt } : {}),
+        ...(arcError ? { arcError } : {}),
+        requests,
+        ...(call.error ? { error: call.error } : {}),
+        ...(call.stopped ? { stopped: true } : {}),
+      };
+    }
+
+    const parsed = parseSummaryResponse(call.text);
+    if (!parsed.summary) {
+      return {
+        done,
+        ...(arcsBuilt.length ? { arc: arcsBuilt.at(-1), arcs: arcsBuilt } : {}),
+        ...(arcError ? { arcError } : {}),
+        requests,
+        error: `The model returned no summary text for ${blockLabel(block)}, so nothing was frozen for it.`,
+      };
+    }
+    const num = nextNum++;
+    const chapter: Chapter = {
+      id: newId('ch'),
+      number: num,
+      title: parsed.title || `Chapter ${num}`,
+      summary: parsed.summary,
+      fromTurn: block.from,
+      toTurn: block.to,
+      frozenAt: Date.now(),
+      level: m.compression,
+      model: call.model,
+      usage: call.usage,
+    };
+    done.push({ snapshot, chapter, extras: parsed });
+    simulated = applyChapterAndExtras(simulated, chapter, parsed);
+    await tryCompactArc();
   }
 
-  return { done, ...(arcOutcome ? { arc: arcOutcome } : {}), ...(arcError ? { arcError } : {}), requests };
+  return {
+    done,
+    ...(arcsBuilt.length ? { arc: arcsBuilt.at(-1), arcs: arcsBuilt } : {}),
+    ...(arcError ? { arcError } : {}),
+    requests,
+  };
 }
 
 function applyChapterAndExtras(story: Story, chapter: Chapter, extras: ParsedSummaryResponse): Story {
@@ -666,7 +718,11 @@ export interface FreezeResult {
   discarded?: string;
 }
 
-export function freezeChapters(current: Story, done: Packaged[], arcResult?: { arc: StoryArc; chapterIds: string[] }): FreezeResult {
+export function freezeChapters(
+  current: Story,
+  done: Packaged[],
+  arcResult?: { arc: StoryArc; chapterIds: string[] } | ReadonlyArray<{ arc: StoryArc; chapterIds: string[] }>,
+): FreezeResult {
   let story = current;
   const frozen: Chapter[] = [];
   let arcFrozen: StoryArc | undefined;
@@ -686,16 +742,17 @@ export function freezeChapters(current: Story, done: Packaged[], arcResult?: { a
     story = applyChapterAndExtras(story, p.chapter, p.extras);
     frozen.push(p.chapter);
   }
-  if (arcResult) {
-    const ids = new Set(arcResult.chapterIds);
-    const haveAll = arcResult.chapterIds.every((id) => story.chapters.some((c) => c.id === id));
+  const arcItems = arcResult ? (Array.isArray(arcResult) ? arcResult : [arcResult]) : [];
+  for (const item of arcItems) {
+    const ids = new Set(item.chapterIds);
+    const haveAll = item.chapterIds.every((id: string) => story.chapters.some((c) => c.id === id));
     if (haveAll) {
       story = {
         ...story,
         chapters: story.chapters.filter((c) => !ids.has(c.id)),
-        arcs: [...(story.arcs ?? []), arcResult.arc].sort((a, b) => a.fromTurn - b.fromTurn),
+        arcs: [...(story.arcs ?? []), item.arc].sort((a, b) => a.fromTurn - b.fromTurn),
       };
-      arcFrozen = arcResult.arc;
+      arcFrozen = item.arc;
     }
   }
   return finish();

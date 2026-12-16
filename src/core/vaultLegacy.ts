@@ -3,7 +3,7 @@
  * single-story removal, vault sync metadata (opaque ids and timestamps only) and the default legacy media adapter.
  * Nothing here creates plaintext backups.
  */
-import { LIBRARY_KEY, SAVE_VERSION, hydrateStory, parseStory, type StorageLike } from './storage.ts';
+import { LIBRARY_KEY, hydrateStory, parseStory, type StorageLike } from './storage.ts';
 import type { Story } from './types.ts';
 import type { LegacyMedia } from './vaultTypes.ts';
 import { deleteMedia, exportMedia, listMediaIds } from './media.ts';
@@ -45,7 +45,7 @@ export function readLegacyEntries(storage: StorageLike): { story: Story; raw: st
   const seen = new Set<string>();
   for (const s of src.list.slice(0, MAX_LEGACY)) {
     if (isRec(s) && s.engine === 'demo') continue;
-    const p = (version === SAVE_VERSION ? hydrateStory(s) : null) ?? parseStory(s, version);
+    const p = hydrateStory(s, version) ?? parseStory(s, version);
     if (!p) continue;
     const rawId = isRec(s) ? s.id : undefined;
     const id = typeof rawId === 'string' && ID_RE.test(rawId) && !seen.has(rawId) ? rawId : p.id;

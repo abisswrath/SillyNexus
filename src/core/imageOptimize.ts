@@ -1,4 +1,4 @@
-import { putImage, sniffImage } from './media.ts';
+import { MAX_IMAGE_DECODE_BYTES, putImage, sniffImageFormat } from './media.ts';
 
 export const MAX_IMAGE_SIDE = 1600;
 export const MIN_SAVING = 0.15;
@@ -44,33 +44,36 @@ export const browserCodec: ImageCodec = {
   },
   async encodeWebp(blob, width, height, quality) {
     if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined') return null;
+    let bmp: ImageBitmap | null = null;
     try {
-      const bmp = await createImageBitmap(blob);
+      bmp = await createImageBitmap(blob);
       const canvas = new OffscreenCanvas(width, height);
       const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        bmp.close();
-        return null;
-      }
+      if (!ctx) return null;
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(bmp, 0, 0, width, height);
-      bmp.close();
       const out = await canvas.convertToBlob({ type: 'image/webp', quality });
       if (out.type !== 'image/webp') return null;
       return new Uint8Array(await out.arrayBuffer());
     } catch {
       return null;
+    } finally {
+      bmp?.close();
     }
   },
 };
 
 /** Shrinks an upload before it is stored: long side at most `maxSide` (never upscaled), re-encoded to WebP only
  * when that saves at least `minSaving`. GIFs, small images and every failure return the original bytes untouched.
+ * Sniffs only the format header before downscaling so valid >8 MB PNGs can be optimized below the 8 MB storage cap.
  */
 export async function optimizeImage(blob: Blob, opts: OptimizeOptions = {}): Promise<OptimizedImage> {
   const { enabled = true, maxSide = MAX_IMAGE_SIDE, minSaving = MIN_SAVING, quality = WEBP_QUALITY, codec = browserCodec } = opts;
+  if (blob.size > MAX_IMAGE_DECODE_BYTES) {
+    return { bytes: new Uint8Array(0), type: blob.type, width: 0, height: 0, optimized: false };
+  }
   const original = new Uint8Array(await blob.arrayBuffer());
-  const kind = sniffImage(original);
+  const kind = sniffImageFormat(original);
   const keep = (width = 0, height = 0): OptimizedImage => ({ bytes: original, type: kind.ok ? kind.type : blob.type, width, height, optimized: false });
   if (!enabled || !kind.ok || kind.type === 'image/gif') return keep();
   const dims = await codec.size(blob);

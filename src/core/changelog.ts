@@ -27,11 +27,68 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.12.0',
+    headline: 'Full-codebase audit hardening, prompt-cache diagnostics, streaming bundle export & UI performance',
+    summary:
+      'Addresses findings from a 100% line-by-line audit across persistence, narrative engine, prompt caching, server security, authoring schemas, and UI rendering — plus streaming encrypted bundle exports and a 25-turn soak/contract test suite.',
+    status: 'current',
+    highlights: [
+      'Master Vault conflict-backup recovery UI, key rotation with new recovery key, and removal of unsafe offline keyring auto-pruning',
+      'Separated Last exchange vs Last background exchange in Inspector, narration-only cache ratio, and OpenRouter/OpenAI cache affinity keys',
+      'Unified fail-closed SSRF/DNS-pinning guard (netGuard), Windows atomic writes with retry, and hardened MCP / web-browser egress',
+      'O(1) streaming performance via memoized TurnView/Markdown and idle-free Narration reveal, plus streaming Blob vault bundle exports',
+    ],
+    items: [
+      {
+        category: 'security',
+        title: 'Unified fail-closed SSRF guard, DNS pinning & MCP/browser hardening',
+        detail:
+          'Added server/netGuard.ts with strict IPv4/IPv6 CIDR validation (blocking loopback, ULA, NAT64, 6to4, Teredo without false-blocking public domains like ffmpeg.org), pinned socket DNS lookups, CRLF-safe MCP header filtering, own-port SSRF blocks, and Playwright WebSocket/ServiceWorker/quota caps.',
+        tags: ['Security', 'Server', 'MCP'],
+      },
+      {
+        category: 'fix',
+        title: 'Master Vault conflict recovery, safe keyring lifecycle & 412 Character Library merge',
+        detail:
+          'Removed blind offline keyring auto-pruning in StoriesPanel, added conflict-backup recovery dialogs in MasterVaultPanel, rotated data/recovery keys on Master Vault password change, serialized cross-tab writes, decoupled IndexedDB autosave from background uploads, and added 412 decrypt-and-merge sync to Character Library.',
+        tags: ['Vault', 'Master Vault', 'Sync'],
+      },
+      {
+        category: 'improvement',
+        title: 'Clearer prompt-cache diagnostics & sticky provider cache affinity',
+        detail:
+          'Separated silent background calls (Sheet AI and chapter summaries) into Last background exchange in the Request Inspector with accurate purpose labels, excluded Media Picker rounds from narration cache ratios, and added session_id (OpenRouter) / prompt_cache_key (OpenAI) affinity keys.',
+        tags: ['Prompt Cache', 'Inspector'],
+      },
+      {
+        category: 'fix',
+        title: 'Sheet AI, Protagonist Panel & multi-level chapter precision fixes',
+        detail:
+          'Fixed Inventory stacking so item descriptions containing numbers (like "restores 25 HP") are never mutated, anchored stat point spenders against parenthetical bonuses, enforced locked equipment slots, preserved user sheet deletions/metadata in mergeManualEdits, stripped hidden <notes> from verbatim memory ranges, and compacted 5-chapter Arcs mid-batch.',
+        tags: ['Sheets', 'Memory', 'Engine'],
+      },
+      {
+        category: 'fix',
+        title: 'Authoring schema parity, Story Architect, ZIP64 & Model Browser fixes',
+        detail:
+          'Aligned story.schema.json + storyValidator.generated.js with modern and legacy play.menus and play.sheets.every (2–5), fixed Story Studio sheetsEnabled/language propagation, Story Architect customMechanics schema and tool-history closure, accent-insensitive lorebook matching, fenced code blocks in Markdown, and parameter-size preservation (0.5b/1.5b) in Model Browser grouping.',
+        tags: ['Authoring', 'Story Architect', 'Models'],
+      },
+      {
+        category: 'improvement',
+        title: 'O(1) token streaming performance, streaming bundle exports & soak CI tests',
+        detail:
+          'Memoized TurnView and Markdown with stable action references so historical turns never re-render while streaming, removed idle 60 Hz reveal ticks, added chunked Blob vault exports (serializeBundleBlob), hardened async unmount/abort guards across 23 UI panels, deleted unused DiceRoller.tsx, and added a 25-turn soak + schema-contract test suite.',
+        tags: ['Performance', 'UI / UX', 'Testing'],
+      },
+    ],
+  },
+  {
     version: '0.11.3',
     headline: '36 MB Vault v2 story limit, snapshot bloat elimination & compact save-error banner',
     summary:
       'Raises encrypted Vault v2 story capacity 9× (from 4 MB to 36 MB plaintext / 50 MB envelope), stops large codex and cast entries from multiplying across undo snapshots and retries, and replaces the oversized save-error banner with a compact dismissible bar with direct Retry.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Vault v2 story text limit raised from 4 MB → 36 MB (matching the server\'s 50 MB ceiling)',
       'Snapshots omit unchanged codex entries and prune non-latest swipe/sheet caches (~70–88% smaller saves on large stories)',

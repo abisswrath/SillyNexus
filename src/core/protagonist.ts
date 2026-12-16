@@ -2,7 +2,7 @@ import { MAX_CAST, newCharacter } from './factory.ts';
 import { newId } from './ids.ts';
 import { createProtectedPreset } from './protectedPreset.ts';
 import { defaultStorySheets } from './sheets.ts';
-import type { Character, Snapshot, Story } from './types.ts';
+import type { Character, Snapshot, Story, TextSheet } from './types.ts';
 
 export const PROTAGONIST_LIMITS = { name: 120, role: 200, appearance: 2000, personality: 2000, notes: 4000 } as const;
 export const PROTAGONIST_FIELDS = ['name', 'role', 'appearance', 'personality', 'notes'] as const;
@@ -169,41 +169,73 @@ export function applyProtagonist(story: Story, value: ProtagonistProfile, option
   };
   // Readable saved-game imports may already contain undo/alternative states. Keep their IDs, media,
   // sheet links and presence, including in an opening whose saved presence differs from the current one.
-  const snapshot = (s: Snapshot): Snapshot => ({ ...s, cast: castFor(s.cast) });
   const cast = castFor(story.cast);
-  const attached: Story = { ...story, cast, turns: story.turns.map(t => ({
-    ...t, ...(t.snapshot ? { snapshot: snapshot(t.snapshot) } : {}),
-    ...(t.swipes ? { swipes: t.swipes.map(v => v.after ? { ...v, after: snapshot(v.after) } : v) } : {}),
-  })) };
-
   const playerNow = cast.find((c) => c.isPlayer);
-  const existingSheets = attached.sheets;
-  const existingIdx = existingSheets
-    ? existingSheets.list.findIndex((s) => s.isProtagonist || (playerNow && s.castId === playerNow.id))
-    : -1;
   const oldName = targetPlayer?.name.trim() ?? '';
   const keepAlias = mode === 'reconcile' && options?.keepOldNameAsAlias !== false && !!oldName && oldName.toLowerCase() !== profile.name.toLowerCase();
   const addAlias = (aliases: string[]): string[] => {
     if (!keepAlias) return aliases;
     return aliases.some((a) => a.trim().toLowerCase() === oldName.toLowerCase()) ? aliases : [...aliases, oldName];
   };
+  const findProtagonistSheetIdx = (list: readonly TextSheet[]): number => {
+    if (playerNow) {
+      const byCast = list.findIndex((s) => s.castId === playerNow.id);
+      if (byCast >= 0) return byCast;
+    }
+    return list.findIndex((s) => s.isProtagonist);
+  };
+  const clearNonTargetFlag = (s: TextSheet): TextSheet => {
+    if (!resolveMulti || !s.isProtagonist) return s;
+    const { isProtagonist: _ip, ...rest } = s;
+    return rest;
+  };
+  const reconcileSheetList = (list: readonly TextSheet[], replaceText?: string): TextSheet[] => {
+    const idx = findProtagonistSheetIdx(list);
+    return list.map((s, i) => (i === idx
+      ? {
+          ...s,
+          name: profile.name,
+          aliases: addAlias(s.aliases),
+          ...(replaceText !== undefined ? { text: replaceText } : {}),
+          status: 'active' as const,
+          isProtagonist: true,
+          castId: playerNow?.id ?? s.castId,
+        }
+      : clearNonTargetFlag(s)));
+  };
+
+  const snapshot = (s: Snapshot): Snapshot => ({
+    ...s,
+    cast: castFor(s.cast),
+    ...(s.sheets ? { sheets: reconcileSheetList(s.sheets) } : {}),
+  });
+  const attached: Story = { ...story, cast, turns: story.turns.map(t => ({
+    ...t,
+    ...(t.snapshot ? { snapshot: snapshot(t.snapshot) } : {}),
+    ...(t.preReplySheets ? { preReplySheets: reconcileSheetList(t.preReplySheets) } : {}),
+    ...(t.swipes ? { swipes: t.swipes.map(v => v.after ? { ...v, after: snapshot(v.after) } : v) } : {}),
+  })) };
+
+  const existingSheets = attached.sheets;
+  const existingIdx = existingSheets ? findProtagonistSheetIdx(existingSheets.list) : -1;
   const preferStorySheet = mode === 'reconcile' && existingIdx >= 0 && options?.sheetSource !== 'saved';
 
-  if (preferStorySheet && existingSheets) {
-    // Keep the imported story's starting sheet (stats, inventory, skills) under the reconciled protagonist's name.
-    const nextList = existingSheets.list.map((s, idx) => (idx === existingIdx
-      ? { ...s, name: profile.name, aliases: addAlias(s.aliases), status: 'active' as const, isProtagonist: true, castId: playerNow?.id ?? s.castId }
-      : s));
-    attached.sheets = { ...existingSheets, list: nextList };
+  if (existingSheets && existingIdx >= 0 && (preferStorySheet || !profileSheet)) {
+    // Keep the story's sheet (either by reconcile choice or because the saved protagonist has no sheet),
+    // while reconciling its protagonist name, alias, cast link, and multi-protagonist flags.
+    attached.sheets = { ...existingSheets, list: reconcileSheetList(existingSheets.list) };
   } else if (profileSheet) {
     // IMP-10: Saved protagonist sheet is copied as active.
     const st = attached.sheets ?? defaultStorySheets(false);
     const nextList = existingIdx >= 0
-      ? st.list.map((s, idx) => (idx === existingIdx
-          ? { ...s, name: profile.name, aliases: addAlias(s.aliases), text: profileSheet, status: 'active' as const, isProtagonist: true, castId: playerNow?.id ?? s.castId }
-          : s))
-      : [{ id: newId('sh'), name: profile.name, aliases: addAlias([]), castId: playerNow?.id ?? null, isProtagonist: true, text: profileSheet, status: 'active' as const, send: 'auto' as const, aiUpdates: true, origin: 'imported' as const, updatedAt: Date.now() }, ...st.list];
+      ? reconcileSheetList(st.list, profileSheet)
+      : [
+          { id: newId('sh'), name: profile.name, aliases: addAlias([]), castId: playerNow?.id ?? null, isProtagonist: true, text: profileSheet, status: 'active' as const, send: 'auto' as const, aiUpdates: true, origin: 'imported' as const, updatedAt: Date.now() },
+          ...st.list.map(clearNonTargetFlag),
+        ];
     attached.sheets = { ...st, list: nextList };
+  } else if (existingSheets && resolveMulti) {
+    attached.sheets = { ...existingSheets, list: existingSheets.list.map(clearNonTargetFlag) };
   }
   // A new copy must not send the old protagonist from the source campaign's cached profile list.
   delete attached.profileBase;

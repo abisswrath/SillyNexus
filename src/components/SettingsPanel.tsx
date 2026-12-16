@@ -7,7 +7,7 @@ import { reasoningProfile } from '../core/reasoning.ts';
 import { ReasoningControls } from './ReasoningControls.tsx';
 import type { Catalog, CatalogResult } from '../core/models.ts';
 import type { ProviderResult } from '../core/providers.ts';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { RemoteAccessCard } from './RemoteAccess.tsx';
 import { saveServerKey, saveManagementKey, type ServerKeyProvider } from '../api.ts';
@@ -19,10 +19,37 @@ import { DEFAULT_PLAY_STYLE } from '../core/playStyle.ts';
 import { DEFAULT_PRESENTATION } from '../core/defaults.ts';
 import './SettingsPage.css';
 
+function clampTemperature(raw: string): string {
+  const t = raw.trim();
+  if (!t) return '';
+  const n = Number(t);
+  return Number.isFinite(n) ? String(Math.min(2, Math.max(0, n))) : '';
+}
+
+function clampMaxTokensInput(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return '';
+  const n = Number(digits);
+  return Number.isFinite(n) ? String(Math.min(1_000_000, n)) : '';
+}
+
+function parsePositiveTokens(raw: string): number | null {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : null;
+}
+
 function OpenRouterBalanceCard({ state, saved, setSaved, onRefresh, onKeyChanged }: { state: OpenRouterBalanceState; saved: boolean; setSaved: (v: boolean) => void; onRefresh: () => void; onKeyChanged: () => void }) {
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState('');
+  const [msg, setMsg] = useState<{ text: string; warn?: boolean } | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      setDraft('');
+    };
+  }, []);
   const data = state.data;
   return (
     <section className="card stack" aria-labelledby="or-balance-heading">
@@ -35,16 +62,25 @@ function OpenRouterBalanceCard({ state, saved, setSaved, onRefresh, onKeyChanged
           type="button"
           disabled={busy || draft.trim().length < 8}
           onClick={async () => {
+            if (busy) return;
             setBusy(true);
+            setMsg(null);
             const replaced = saved;
-            const r = await saveManagementKey(draft.trim());
-            setBusy(false);
-            if (r.ok) {
-              setDraft('');
-              setSaved(true);
-              onKeyChanged();
-              setMsg(`${replaced ? 'The previous management key was replaced. ' : ''}Saved on this computer. It is used only to read the account balance.`);
-            } else setMsg(r.message);
+            try {
+              const r = await saveManagementKey(draft.trim());
+              if (!mountedRef.current) return;
+              setBusy(false);
+              if (r.ok) {
+                setDraft('');
+                setSaved(true);
+                onKeyChanged();
+                setMsg({ text: `${replaced ? 'The previous management key was replaced. ' : ''}Saved on this computer. It is used only to read the account balance.` });
+              } else setMsg({ text: r.message, warn: true });
+            } catch {
+              if (!mountedRef.current) return;
+              setBusy(false);
+              setMsg({ text: 'Could not save the management key. Check your server and try again.', warn: true });
+            }
           }}
         >
           {saved ? 'Replace saved management key' : 'Save management key on server'}
@@ -55,15 +91,23 @@ function OpenRouterBalanceCard({ state, saved, setSaved, onRefresh, onKeyChanged
             className="ghost"
             disabled={busy}
             onClick={async () => {
-              if (!window.confirm('Remove the management key saved on the server?')) return;
+              if (busy || !window.confirm('Remove the management key saved on the server?')) return;
               setBusy(true);
-              const r = await saveManagementKey(null);
-              setBusy(false);
-              if (r.ok) {
-                setSaved(false);
-                onKeyChanged();
-                setMsg('The saved management key was removed from the server.');
-              } else setMsg(r.message);
+              setMsg(null);
+              try {
+                const r = await saveManagementKey(null);
+                if (!mountedRef.current) return;
+                setBusy(false);
+                if (r.ok) {
+                  setSaved(false);
+                  onKeyChanged();
+                  setMsg({ text: 'The saved management key was removed from the server.' });
+                } else setMsg({ text: r.message, warn: true });
+              } catch {
+                if (!mountedRef.current) return;
+                setBusy(false);
+                setMsg({ text: 'Could not remove the management key. Check your server and try again.', warn: true });
+              }
             }}
           >
             Remove saved management key
@@ -71,7 +115,7 @@ function OpenRouterBalanceCard({ state, saved, setSaved, onRefresh, onKeyChanged
         )}
       </div>
       <p className="hint">Saving writes it to <code>.env.local</code> (OPENROUTER_MANAGEMENT_KEY) on the computer running SillyNexus. It is never sent back to any browser or to a model. If the server was started with this variable set in its environment, that value wins after a restart.</p>
-      {msg && <p className="muted" role="status">{msg}</p>}
+      {msg && <p className={msg.warn ? 'warn' : 'muted'} role={msg.warn ? 'alert' : 'status'}>{msg.text}</p>}
       {data && (
         <dl className="kv">
           <dt>Remaining</dt><dd>{fmtUsd(data.remaining)} USD</dd>
@@ -189,9 +233,14 @@ const SETTINGS_SECTIONS: ReadonlyArray<{ id: SettingsSection; label: string }> =
 
 export function SettingsPanel({ updatesCard, pageMode = false, initialSection, onOpenChangelog, onBackToLibrary, settings, setSettings, apiKey, setApiKey, serverKey, setServerKey, openRouterKey, setOpenRouterKey, customKeyUrl = null, setCustomKeyUrl = () => {}, balance, onRefreshBalance, openRouterManagementKey, setOpenRouterManagementKey, orBalance, onRefreshOrBalance, onManagementKeyChanged, clearData, sync, onSyncNow, onLogout, loadModels, loadProviders, catalog }: Props) {
   const [keyBusy, setKeyBusy] = useState(false);
-  const [keyMsg, setKeyMsg] = useState('');
+  const [keyMsg, setKeyMsg] = useState<{ text: string; warn?: boolean } | null>(null);
   const [browsing, setBrowsing] = useState(false);
   const [section, setSection] = useState<SettingsSection>(initialSection ?? 'connection');
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   useEffect(() => {
     if (initialSection) setSection(initialSection);
   }, [initialSection]);
@@ -206,8 +255,12 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
   const setTargetSaved = (v: boolean) => (target === 'openrouter' ? setOpenRouterKey(v) : target === 'nanogpt' ? setServerKey(v) : setCustomKeyUrl(v && ep.ok ? ep.url : null));
   const usingSaved = (onOpenRouter && openRouterKey) || (onNanoKeyHost && serverKey) || customHere;
   const change = (p: Partial<Settings>, endpointChanged = false) => {
-    if (endpointChanged) setApiKey('');
+    if (endpointChanged) { setApiKey(''); setKeyMsg(null); }
     setSettings({ ...settings, ...(endpointChanged ? { provider: undefined, reasoning: undefined } : {}), ...p });
+  };
+  const routeLimits = {
+    maxTokens: parsePositiveTokens(settings.maxTokens),
+    effort: settings.reasoning?.mode === 'on' ? settings.reasoning.effort : '',
   };
   if (browsing && loadModels && loadProviders) {
     const picker = (
@@ -261,7 +314,7 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
           <h4>Narration defaults</h4>
           <ProviderPicker label="Default" model={settings.model} endpoint={settings.baseUrl} choice={settings.provider} descriptor={catalog?.models.find(m => m.id === settings.model)}
             onChange={(provider) => change({ provider: provider ?? undefined })} load={loadProviders}
-            limits={{ maxTokens: null, effort: settings.reasoning?.effort ?? '' }} />
+            limits={routeLimits} />
           <ReasoningControls modelId={settings.model} endpoint={settings.baseUrl} model={catalog?.models.find((m) => m.id === settings.model)}
             preference={settings.reasoning} onChange={(reasoning) => change({ reasoning })} loadModels={loadModels} />
           <p className="hint">Used by stories that use this model by default and have not chosen their own.</p>
@@ -273,7 +326,7 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
           {loadProviders && (
             <ProviderPicker label="Default" model={settings.model} endpoint={settings.baseUrl} choice={settings.provider} descriptor={catalog?.models.find(m => m.id === settings.model)}
               onChange={(provider) => change({ provider: provider ?? undefined })} load={loadProviders}
-              limits={{ maxTokens: null, effort: settings.reasoning?.effort ?? '' }} />
+              limits={routeLimits} />
           )}
           <ReasoningControls modelId={settings.model} endpoint={settings.baseUrl} model={catalog?.models.find((m) => m.id === settings.model)}
             preference={settings.reasoning} onChange={(reasoning) => change({ reasoning })} loadModels={loadModels} />
@@ -317,15 +370,24 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
           type="button"
           disabled={keyBusy || apiKey.trim().length < 8 || !ep.ok}
           onClick={async () => {
+            if (keyBusy) return;
             setKeyBusy(true);
+            setKeyMsg(null);
             const replaced = targetSaved;
-            const r = await saveServerKey(apiKey.trim(), target, ep.ok ? ep.url : undefined);
-            setKeyBusy(false);
-            if (r.ok) {
-              setApiKey('');
-              setTargetSaved(true);
-              setKeyMsg(`${replaced ? `The previous ${targetName} key was replaced. ` : ''}Saved on this computer. Every device you sign in from will use it; you never need to type it again.`);
-            } else setKeyMsg(r.message);
+            try {
+              const r = await saveServerKey(apiKey.trim(), target, ep.ok ? ep.url : undefined);
+              if (!mountedRef.current) return;
+              setKeyBusy(false);
+              if (r.ok) {
+                setApiKey('');
+                setTargetSaved(true);
+                setKeyMsg({ text: `${replaced ? `The previous ${targetName} key was replaced. ` : ''}Saved on this computer. Every device you sign in from will use it; you never need to type it again.` });
+              } else setKeyMsg({ text: r.message, warn: true });
+            } catch {
+              if (!mountedRef.current) return;
+              setKeyBusy(false);
+              setKeyMsg({ text: `Could not save the ${targetName} key. Check your server and try again.`, warn: true });
+            }
           }}
         >
           {targetSaved ? `Replace saved ${targetName} key on server` : `Save ${targetName} key on server (permanent)`}
@@ -336,14 +398,22 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
             className="ghost"
             disabled={keyBusy}
             onClick={async () => {
-              if (!window.confirm(`Remove the ${targetName} key saved on the server?`)) return;
+              if (keyBusy || !window.confirm(`Remove the ${targetName} key saved on the server?`)) return;
               setKeyBusy(true);
-              const r = await saveServerKey(null, target);
-              setKeyBusy(false);
-              if (r.ok) {
-                setTargetSaved(false);
-                setKeyMsg(`The saved ${targetName} key was removed from the server.`);
-              } else setKeyMsg(r.message);
+              setKeyMsg(null);
+              try {
+                const r = await saveServerKey(null, target);
+                if (!mountedRef.current) return;
+                setKeyBusy(false);
+                if (r.ok) {
+                  setTargetSaved(false);
+                  setKeyMsg({ text: `The saved ${targetName} key was removed from the server.` });
+                } else setKeyMsg({ text: r.message, warn: true });
+              } catch {
+                if (!mountedRef.current) return;
+                setKeyBusy(false);
+                setKeyMsg({ text: `Could not remove the saved ${targetName} key. Check your server and try again.`, warn: true });
+              }
             }}
           >
             Remove saved {targetName} key
@@ -351,10 +421,24 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
         )}
       </div>
       <p className="hint">Saving writes the key to <code>.env.local</code> ({target === 'openrouter' ? 'OPENROUTER_API_KEY' : target === 'custom' ? 'CUSTOM_BASE_URL & CUSTOM_API_KEY' : 'NANOGPT_API_KEY'}) on the computer running SillyNexus, replacing any key saved there before. It is never sent back to any browser.</p>
-      {keyMsg && <p className="muted" role="status">{keyMsg}</p>}
+      {keyMsg && <p className={keyMsg.warn ? 'warn' : 'muted'} role={keyMsg.warn ? 'alert' : 'status'}>{keyMsg.text}</p>}
       <div className="row">
-        <Field label="Temperature (optional)"><input inputMode="decimal" value={settings.temperature} onChange={(e) => change({ temperature: e.target.value })} /></Field>
-        <Field label="Max output tokens (optional)"><input inputMode="numeric" value={settings.maxTokens} onChange={(e) => change({ maxTokens: e.target.value.replace(/\D/g, '') })} /></Field>
+        <Field label="Temperature (optional)">
+          <input
+            inputMode="decimal"
+            value={settings.temperature}
+            onChange={(e) => change({ temperature: e.target.value })}
+            onBlur={() => change({ temperature: clampTemperature(settings.temperature) })}
+          />
+        </Field>
+        <Field label="Max output tokens (optional)">
+          <input
+            inputMode="numeric"
+            value={settings.maxTokens}
+            onChange={(e) => change({ maxTokens: clampMaxTokensInput(e.target.value) })}
+            onBlur={() => { if (settings.maxTokens === '0') change({ maxTokens: '' }); }}
+          />
+        </Field>
       </div>
       <Field label="History sent per request" hint="Only the last N turns are included. 0 sends the whole story.">
         <input inputMode="numeric" value={settings.historyLimit} onChange={(e) => change({ historyLimit: Math.min(1000, Number(e.target.value.replace(/\D/g, '')) || 0) })} />

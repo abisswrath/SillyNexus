@@ -238,7 +238,27 @@ function assertEnvelopeV2(value: Record<string, unknown>): VaultEnvelopeV2 {
   return { format: VAULT_FORMAT, version: VAULT_VERSION_2, story, wraps, parts: { story: storyPart }, media: [...seen] };
 }
 
-const utf8Length = (s: string) => new TextEncoder().encode(s).length;
+/** Exact UTF-8 byte length without allocating a full Uint8Array copy (avoids 50–100 MB peak spikes on parse/save). */
+function utf8Length(s: string): number {
+  let bytes = 0;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code <= 0x7f) bytes += 1;
+    else if (code <= 0x7ff) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < s.length) {
+      const next = s.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
 
 export function serializeEnvelope(envelope: VaultEnvelope): string {
   const checked = assertEnvelope(envelope);
@@ -251,11 +271,12 @@ export function serializeEnvelope(envelope: VaultEnvelope): string {
 export function parseEnvelope(text: string): ParseResult {
   try {
     if (typeof text !== 'string' || text.length > MAX_ENVELOPE_BYTES) throw new VaultError('too-large', 'Vault file is too large.');
-    if (utf8Length(text) > MAX_ENVELOPE_BYTES) throw new VaultError('too-large', 'Vault file is too large.');
+    const byteLen = utf8Length(text);
+    if (byteLen > MAX_ENVELOPE_BYTES) throw new VaultError('too-large', 'Vault file is too large.');
     let parsed: unknown;
     try { parsed = JSON.parse(text); } catch { throw new VaultError('invalid-envelope', 'Vault file is not valid JSON.'); }
     const envelope = assertEnvelope(parsed);
-    if (envelope.version === VAULT_VERSION_2 && utf8Length(text) > MAX_ENVELOPE_V2_BYTES) throw new VaultError('too-large', 'Vault file is too large.');
+    if (envelope.version === VAULT_VERSION_2 && byteLen > MAX_ENVELOPE_V2_BYTES) throw new VaultError('too-large', 'Vault file is too large.');
     return { ok: true, envelope };
   } catch (e) {
     if (e instanceof VaultError) return { ok: false, code: e.code, message: e.message };
@@ -291,6 +312,27 @@ export function serializeBundle(envelope: VaultEnvelopeV2, blobs: Map<string, Ui
   const text = `{"format":"${BUNDLE_FORMAT}","version":2,"envelope":${JSON.stringify(checked)},"media":{${parts.join(',')}}}`;
   if (text.length > MAX_BUNDLE_BYTES) throw new VaultError('too-large', 'This story is too large to export as one file.');
   return text;
+}
+
+/**
+ * Extra B: Builds a v2 export bundle as chunked Blob parts instead of concatenating a single massive JS string,
+ * avoiding V8 string length limits and >1 GB RAM spikes on large media-heavy stories.
+ */
+export function serializeBundleBlob(envelope: VaultEnvelopeV2, blobs: Map<string, Uint8Array>): Blob {
+  const checked = assertEnvelope(envelope);
+  if (checked.version !== VAULT_VERSION_2) throw new VaultError('invalid-envelope', 'Only version 2 vaults can be bundled.');
+  const parts: BlobPart[] = [
+    `{"format":"${BUNDLE_FORMAT}","version":2,"envelope":${JSON.stringify(checked)},"media":{`,
+  ];
+  let first = true;
+  for (const id of checked.media) {
+    const blob = blobs.get(id);
+    if (!blob || !isMediaBlob(blob)) throw new VaultError('invalid-media', 'An image is missing from this device, so the story cannot be exported yet.');
+    parts.push(`${first ? '' : ','}${JSON.stringify(id)}:"`, b64encode(blob), '"');
+    first = false;
+  }
+  parts.push('}}');
+  return new Blob(parts, { type: 'application/json' });
 }
 
 export type BundleResult = { ok: true; bundle: VaultBundle } | { ok: false; code: VaultErrorCode; message: string };

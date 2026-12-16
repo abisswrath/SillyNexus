@@ -21,6 +21,7 @@ export function Narration({ text, from, speed, onDone, onProgress, streaming = f
   useEffect(() => {
     if (from === undefined) return;
     let cursor = from;
+    let lastShown = from;
     let credits = 0;
     let previous = '';
     let last = performance.now();
@@ -48,7 +49,10 @@ export function Narration({ text, from, speed, onDone, onProgress, streaming = f
         if (count) { cursor = b[lo + count - 1]!; credits -= count; }
         if (!availableCount) credits = 0;
       }
-      setShown(cursor);
+      if (cursor !== lastShown) {
+        lastShown = cursor;
+        setShown(cursor);
+      }
       if (cursor >= current.text.length && !current.streaming) { current.onDone(); return; }
       frame = requestAnimationFrame(tick);
     };

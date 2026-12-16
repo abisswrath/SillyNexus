@@ -1,6 +1,6 @@
-import { lstat, mkdir, readdir, readFile, rename, rmdir, unlink, utimes, writeFile } from 'node:fs/promises';
-import { createHash, randomBytes } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { lstat, readdir, readFile, rmdir, unlink, utimes } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { join, resolve } from 'node:path';
 import {
   MAX_MEDIA_COUNT_V2,
   MAX_MEDIA_ITEM_BYTES,
@@ -13,6 +13,7 @@ import {
   parseEnvelope,
 } from '../src/core/vaultEnvelope.ts';
 import type { VaultEnvelope } from '../src/core/vaultEnvelope.ts';
+import { atomicWriteFile, safeReadText } from './fsStore.ts';
 
 export const STORY_ID = /^[\w-]{1,64}$/;
 export const DEFAULT_MAX_STORY_BYTES = 50 * 1024 * 1024;
@@ -86,6 +87,7 @@ export class LibraryStore {
   readonly maxBytes: number;
   private secrets: string[];
   private index: Map<string, StoryMeta> | null = null;
+  private loadPromise: Promise<Map<string, StoryMeta>> | null = null;
   private readonly locks = new Map<string, Promise<unknown>>();
   private readonly maxMediaBytes: number;
   private readonly mediaGraceMs: number;
@@ -108,51 +110,49 @@ export class LibraryStore {
   }
 
   private async lock<T>(id: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.locks.get(id) ?? Promise.resolve();
+    const key = id.toLowerCase();
+    const prev = this.locks.get(key) ?? Promise.resolve();
     const next = prev.then(fn, fn);
     const tail = next.catch(() => undefined);
-    this.locks.set(id, tail);
+    this.locks.set(key, tail);
     try {
       return await next;
     } finally {
-      if (this.locks.get(id) === tail) this.locks.delete(id);
+      if (this.locks.get(key) === tail) this.locks.delete(key);
     }
   }
 
   private async atomicWrite(path: string, data: string | Uint8Array): Promise<void> {
-    await mkdir(dirname(path), { recursive: true });
-    const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
-    try {
-      if (typeof data === 'string') await writeFile(tmp, data, 'utf8');
-      else await writeFile(tmp, data);
-      await rename(tmp, path);
-    } catch (e) {
-      await unlink(tmp).catch(() => undefined);
-      throw e;
-    }
+    await atomicWriteFile(path, data);
   }
 
-  private async load(): Promise<Map<string, StoryMeta>> {
-    if (this.index) return this.index;
-    const idx = new Map<string, StoryMeta>();
-    let names: string[] = [];
-    try {
-      names = await readdir(this.dir);
-    } catch {
-      names = [];
-    }
-    for (const n of names) {
-      const m = /^([\w-]{1,64})\.json$/.exec(n);
-      if (!m?.[1]) continue;
+  private load(): Promise<Map<string, StoryMeta>> {
+    if (this.index) return Promise.resolve(this.index);
+    if (this.loadPromise) return this.loadPromise;
+    this.loadPromise = (async () => {
+      const idx = new Map<string, StoryMeta>();
+      let names: string[] = [];
       try {
-        const meta = classify(await readFile(join(this.dir, n), 'utf8'), m[1]);
-        if (meta) idx.set(meta.id, meta);
+        names = await readdir(this.dir);
       } catch {
-        /* unreadable files are left untouched and not listed */
+        names = [];
       }
-    }
-    this.index = idx;
-    return idx;
+      for (const n of names) {
+        const m = /^([\w-]{1,64})\.json$/.exec(n);
+        if (!m?.[1]) continue;
+        try {
+          const text = await safeReadText(join(this.dir, n), this.maxBytes);
+          if (text === null) continue;
+          const meta = classify(text, m[1]);
+          if (meta) idx.set(meta.id, meta);
+        } catch {
+          /* unreadable files are left untouched and not listed */
+        }
+      }
+      this.index = idx;
+      return idx;
+    })().finally(() => { this.loadPromise = null; });
+    return this.loadPromise;
   }
 
   async list(): Promise<{ stories: StoryMeta[]; conflicts: string[]; readableConflicts: string[]; deleted: Tombstone[] }> {
@@ -401,7 +401,7 @@ export class LibraryStore {
     const e = parsed.envelope;
     if (e.story.id !== id) return { ok: false, status: 400, code: 'bad_request', message: 'Body must be a vault holding exactly this story.' };
     const publicPart = JSON.stringify({ story: e.story, kdf: e.wraps.map((w) => w.kdf) });
-    if (this.secrets.some((s) => publicPart.includes(s))) return { ok: false, status: 400, code: 'contains_secret', message: 'The story metadata contains the server API key and was not stored.' };
+    if (this.secrets.some((s) => publicPart.includes(s) || publicPart.includes(JSON.stringify(s).slice(1, -1)))) return { ok: false, status: 400, code: 'contains_secret', message: 'The story metadata contains the server API key and was not stored.' };
     return { ok: true, meta: { id, title: e.story.title, updatedAt: e.story.updatedAt, encrypted: true }, envelope: e };
   }
 
@@ -409,11 +409,7 @@ export class LibraryStore {
     if (!validId(id)) return null;
     const idx = await this.load();
     if (!idx.has(id)) return null;
-    try {
-      return await readFile(this.file(id), 'utf8');
-    } catch {
-      return null;
-    }
+    return this.lock(id, () => safeReadText(this.file(id), this.maxBytes));
   }
 
   /** Stores a story. `base` is the server updatedAt the client last saw; a mismatch is a concurrent edit (last writer by updatedAt wins, the loser is kept as a conflict copy). */

@@ -31,8 +31,12 @@ export function bufferedToolCalls(raw: unknown): ToolCall[] {
   return raw.map((entry) => appendCall(entry));
 }
 
+const MAX_STREAM_TOOL_CALLS = 64;
+const MAX_STREAM_TOOL_ARGS_CHARS = 512 * 1024;
+
 export class StreamToolCalls {
   private calls = new Map<number, ToolCall>();
+  private totalArgsChars = 0;
   add(raw: unknown): NonNullable<GenerationDelta['tool']>[] {
     if (!Array.isArray(raw)) throw new CompletionProtocolError('The provider sent an invalid tool_calls list.');
     const starts: NonNullable<GenerationDelta['tool']>[] = [];
@@ -42,8 +46,16 @@ export class StreamToolCalls {
         throw new CompletionProtocolError('The provider sent an invalid function-call index.');
       }
       const previous = this.calls.get(index);
+      if (!previous && this.calls.size >= MAX_STREAM_TOOL_CALLS) {
+        throw new CompletionProtocolError('The provider returned too many function calls in one reply.');
+      }
       const hadName = !!previous?.function.name;
+      const beforeLen = previous?.function.arguments.length ?? 0;
       const call = appendCall(fragment, previous);
+      this.totalArgsChars += call.function.arguments.length - beforeLen;
+      if (this.totalArgsChars > MAX_STREAM_TOOL_ARGS_CHARS) {
+        throw new CompletionProtocolError('The provider function-call arguments exceeded the size limit.');
+      }
       this.calls.set(index, call);
       if (!hadName && /^[a-zA-Z0-9_-]{1,64}$/.test(call.function.name)) starts.push({ index, name: call.function.name });
     }

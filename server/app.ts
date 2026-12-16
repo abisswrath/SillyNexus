@@ -1,8 +1,7 @@
 import { createServer as createHttp } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { existsSync, createReadStream, statSync } from 'node:fs';
-import { lookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
+import type { LookupFunction } from 'node:net';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { isOpenRouter, localKeyApplies, validateEndpoint } from '../src/core/endpoint.ts';
 import {
@@ -25,11 +24,13 @@ import { OPENROUTER_CREDITS_ORIGIN, createCreditsClient } from './openrouterCred
 import { protectedPresetRoute } from './extraPrompt.ts';
 import { characterLibraryRoute, plainCharacterLibraryRoute } from './characterLibrary.ts';
 import { plainLibraryRoute } from './plainLibrary.ts';
-import { finishCapture, labRoute, labStoryExists, noteDelta, parseLabTag, startCapture } from './lab.ts';
+import { finishCapture, labRoute, labStoryExists, MAX_LAB_CAPTURE_RAW_BYTES, noteDelta, parseLabTag, startCapture } from './lab.ts';
 import { telemetryRoute } from './telemetry.ts';
 import { imageGenRoute } from './imageGen.ts';
 import { McpManager, mcpRoute } from './mcp.ts';
-import { isPrivateIp, webBrowserRoute } from './webBrowser.ts';
+import { webBrowserRoute } from './webBrowser.ts';
+import { redactSecrets } from './fsStore.ts';
+import { createPinnedLookup, isPrivateOrSpecialHost, normalizeHost, resolvePublicAddresses } from './netGuard.ts';
 import type { LabTag } from '../src/core/labTypes.ts';
 import { OPENROUTER_TAG, PROVIDER_ID, allowedServiceTier, providerErrorMessage, upstreamErrorCode } from '../src/core/providers.ts';
 import { once } from 'node:events';
@@ -129,6 +130,7 @@ async function balanceRoute(req: IncomingMessage, res: ServerResponse, opts: App
   if (req.method !== 'POST') return fail(res, 405, 'bad_request', 'Use POST.');
   if (!originAllowed(req, opts)) return fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
   const text = await readBody(req, 16 * 1024);
+  if (text === null) return fail(res, 413, 'payload_too_large', 'Request body is too large.');
   let typed = '';
   try {
     const p = text ? (JSON.parse(text) as { apiKey?: unknown }) : {};
@@ -146,8 +148,13 @@ async function balanceRoute(req: IncomingMessage, res: ServerResponse, opts: App
     const timer = setTimeout(() => ac.abort(), 15_000);
     try {
       const r = await fetch(`${origin}${path}`, { ...init, redirect: 'manual', signal: ac.signal });
-      if (!r.ok) return null;
-      const j: unknown = await r.json();
+      if (!r.ok) {
+        await r.body?.cancel().catch(() => undefined);
+        return null;
+      }
+      const raw = await r.text();
+      if (Buffer.byteLength(raw, 'utf8') > 512 * 1024) return null;
+      const j: unknown = JSON.parse(raw);
       return isObj(j) ? j : null;
     } catch {
       return null;
@@ -200,8 +207,9 @@ async function customKeyRoute(req: IncomingMessage, res: ServerResponse, opts: A
   const ct = (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
   if (ct !== 'application/json') return fail(res, 415, 'unsupported_media_type', 'Content-Type must be application/json.');
   const text = await readBody(req, 16 * 1024);
+  if (text === null) return fail(res, 413, 'payload_too_large', 'Request body is too large.');
   let body: { apiKey?: unknown; baseUrl?: unknown } = {};
-  try { body = text === null ? {} : (JSON.parse(text) as typeof body); } catch { body = {}; }
+  try { body = JSON.parse(text) as typeof body; } catch { body = {}; }
   const ep = typeof body.baseUrl === 'string' ? validateEndpoint(body.baseUrl) : { ok: false as const, reason: 'An endpoint URL is required.' };
   if (!ep.ok) return fail(res, 400, 'invalid_endpoint', ep.reason);
   if (localKeyApplies(ep.url, opts.serverKeyHosts, !opts.serverKeyHosts) || isOpenRouter(ep.url, opts.openRouterKeyHosts, !opts.openRouterKeyHosts)) {
@@ -229,9 +237,10 @@ async function remoteRoute(req: IncomingMessage, res: ServerResponse, opts: AppO
   }
   if (req.method !== 'POST') return fail(res, 405, 'bad_request', 'Use GET or POST.');
   if (!originAllowed(req, opts)) return fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+  const text = await readBody(req, 16 * 1024);
+  if (text === null) return fail(res, 413, 'payload_too_large', 'Request body is too large.');
   let body: Record<string, unknown>;
   try {
-    const text = await readBody(req, 16 * 1024);
     const parsed: unknown = text ? JSON.parse(text) : {};
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
     body = parsed as Record<string, unknown>;
@@ -267,7 +276,7 @@ async function updateRoute(req: IncomingMessage, res: ServerResponse, opts: AppO
   return r.ok ? send(res, 200, r) : fail(res, r.code === 'update_unavailable' ? 409 : 500, r.code, r.message);
 }
 
-async function serverKeyRoute(req: IncomingMessage, res: ServerResponse, opts: AppOptions, store: LibraryStore | null): Promise<void> {
+async function serverKeyRoute(req: IncomingMessage, res: ServerResponse, opts: AppOptions, store: LibraryStore | null, credits: ReturnType<typeof createCreditsClient>): Promise<void> {
   const provider = new URL(req.url ?? '/', 'http://x').searchParams.get('provider');
   if (provider === 'custom') return customKeyRoute(req, res, opts, store);
   const management = provider === 'openrouter-management';
@@ -275,8 +284,10 @@ async function serverKeyRoute(req: IncomingMessage, res: ServerResponse, opts: A
   const persist = management ? opts.persistOpenRouterManagementKey : openRouter ? opts.persistOpenRouterKey : opts.persistServerKey;
   const flag = management ? 'openRouterManagementKey' : openRouter ? 'openRouterKey' : 'serverKey';
   const assign = (k: string | undefined) => {
-    if (management) opts.openRouterManagementKey = k;
-    else if (openRouter) opts.openRouterApiKey = k;
+    if (management) {
+      if (opts.openRouterManagementKey && opts.openRouterManagementKey !== k) credits.forget(opts.openRouterManagementKey);
+      opts.openRouterManagementKey = k;
+    } else if (openRouter) opts.openRouterApiKey = k;
     else opts.serverApiKey = k;
   };
   if (!persist) return fail(res, 404, 'bad_request', 'Saving a key is not enabled on this server.');
@@ -292,9 +303,10 @@ async function serverKeyRoute(req: IncomingMessage, res: ServerResponse, opts: A
   const ct = (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
   if (ct !== 'application/json') return fail(res, 415, 'unsupported_media_type', 'Content-Type must be application/json.');
   const text = await readBody(req, 16 * 1024);
+  if (text === null) return fail(res, 413, 'payload_too_large', 'Request body is too large.');
   let key: unknown;
   try {
-    key = text === null ? undefined : (JSON.parse(text) as { apiKey?: unknown }).apiKey;
+    key = (JSON.parse(text) as { apiKey?: unknown }).apiKey;
   } catch {
     key = undefined;
   }
@@ -358,7 +370,8 @@ function fail(res: ServerResponse, status: number, code: string, message: string
 }
 
 function hostAllowed(req: IncomingMessage, opts: AppOptions): boolean {
-  return hostMatches(req.headers.host, req.socket.localPort, opts.allowedHosts ?? []);
+  const secure = Boolean((req.socket as { encrypted?: boolean }).encrypted);
+  return hostMatches(req.headers.host, req.socket.localPort, opts.allowedHosts ?? [], secure);
 }
 
 function originAllowed(req: IncomingMessage, opts: AppOptions): boolean {
@@ -372,12 +385,12 @@ function readAllowed(req: IncomingMessage, opts: AppOptions): boolean {
 }
 
 function scrub(text: string, key: string): string {
-  let t = text;
-  if (key) t = t.split(key).join('[redacted]');
-  return t.slice(0, 500);
+  return redactSecrets(text, [key]).slice(0, 500);
 }
 
 async function readBody(req: IncomingMessage, max = MAX_BODY): Promise<string | null> {
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > max) return null;
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req) {
@@ -388,41 +401,41 @@ async function readBody(req: IncomingMessage, max = MAX_BODY): Promise<string | 
   return Buffer.concat(chunks).toString('utf8');
 }
 
-const ALLOWED_BODY_KEYS = new Set(['model', 'messages', 'temperature', 'max_tokens', 'include_usage', 'stream', 'stream_options', 'reasoning', 'reasoning_effort', 'provider', 'service_tier', 'tools']);
+const ALLOWED_BODY_KEYS = new Set([
+  'model', 'messages', 'temperature', 'max_tokens', 'include_usage', 'stream', 'stream_options',
+  'reasoning', 'reasoning_effort', 'provider', 'service_tier', 'tools', 'session_id', 'prompt_cache_key',
+]);
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const onlyKeys = (r: Record<string, unknown>, keys: string[]) => Object.keys(r).every((k) => keys.includes(k));
 const hasTools = (b: Record<string, unknown>) => Array.isArray(b.tools) && b.tools.length > 0;
 const toolName = /^[A-Za-z0-9_-]{1,64}$/;
+const CACHE_KEY_RE = /^[\x21-\x7e]{1,256}$/;
 
-function isPrivateOrLoopbackHost(hostname: string): boolean {
-  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.onion')) return true;
-  return isPrivateIp(h);
-}
-
-async function remoteEndpointBlocked(req: IncomingMessage, targetUrl: string, opts: AppOptions): Promise<boolean> {
-  if (isDirectLocal(req)) return false;
-  if (customKeyApplies(targetUrl, opts)) return false;
+async function remoteEndpointAccess(req: IncomingMessage, targetUrl: string, opts: AppOptions): Promise<{ blocked: boolean; lookup?: LookupFunction }> {
+  if (isDirectLocal(req)) return { blocked: false };
+  if (customKeyApplies(targetUrl, opts)) return { blocked: false };
   try {
     const u = new URL(targetUrl);
     if (opts.customBaseUrl) {
       const saved = validateEndpoint(opts.customBaseUrl);
-      if (saved.ok && saved.url === targetUrl) return false;
+      if (saved.ok && saved.url === targetUrl) return { blocked: false };
     }
-    const host = u.hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
-    if (isPrivateOrLoopbackHost(host)) return true;
-    if (!isIP(host)) {
-      try {
-        const addrs = await lookup(host, { all: true });
-        if (addrs.some((a) => isPrivateIp(a.address))) return true;
-      } catch {
-        /* unresolvable hostnames fall through to normal upstream_unreachable */
-      }
+    const host = normalizeHost(u.hostname);
+    if (isPrivateOrSpecialHost(host)) return { blocked: true };
+    // Fail closed on DNS lookup failure or private IP resolution, and return a pinned lookup for the TCP socket.
+    try {
+      const addrs = await resolvePublicAddresses(host);
+      return { blocked: false, lookup: createPinnedLookup(addrs) };
+    } catch {
+      return { blocked: true };
     }
-    return false;
   } catch {
-    return true;
+    return { blocked: true };
   }
+}
+
+async function remoteEndpointBlocked(req: IncomingMessage, targetUrl: string, opts: AppOptions): Promise<boolean> {
+  return (await remoteEndpointAccess(req, targetUrl, opts)).blocked;
 }
 
 export const MAX_TOOLS = 32;
@@ -508,6 +521,8 @@ function validateBody(b: unknown, nanoGpt = false, openRouter = false): string |
     if (o.reasoning.enabled !== undefined && typeof o.reasoning.enabled !== 'boolean') return 'invalid reasoning.enabled';
     if (o.reasoning.effort !== undefined && !isReasoningEffort(o.reasoning.effort)) return 'invalid reasoning.effort';
   }
+  if (o.session_id !== undefined && (typeof o.session_id !== 'string' || !CACHE_KEY_RE.test(o.session_id))) return 'invalid session_id';
+  if (o.prompt_cache_key !== undefined && (typeof o.prompt_cache_key !== 'string' || !CACHE_KEY_RE.test(o.prompt_cache_key))) return 'invalid prompt_cache_key';
   return null;
 }
 
@@ -598,7 +613,8 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
   }
   const ep = typeof parsed.baseUrl === 'string' ? validateEndpoint(parsed.baseUrl) : { ok: false as const, reason: 'baseUrl is required.' };
   if (!ep.ok) return fail(res, 400, 'invalid_endpoint', ep.reason);
-  if (await remoteEndpointBlocked(req, ep.url, opts)) {
+  const access = await remoteEndpointAccess(req, ep.url, opts);
+  if (access.blocked) {
     return fail(res, 403, 'forbidden', 'Private or local network endpoints cannot be called from another device unless saved on this computer.');
   }
   const typed = typeof parsed.apiKey === 'string' ? parsed.apiKey : '';
@@ -659,7 +675,9 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
     if (!res.write(JSON.stringify(frame) + '\n')) await once(res, 'drain', { signal: ac.signal });
   };
   try {
-    const up = await (opts.generationTransport ?? upstreamPost)(url, headers, bodyText, ac.signal);
+    const up = opts.generationTransport
+      ? await opts.generationTransport(url, headers, bodyText, ac.signal)
+      : await upstreamPost(url, headers, bodyText, ac.signal, access.lookup);
     arm(opts.generationIdleTimeoutMs, 'idle');
     requestId = up.headers.get('x-request-id');
     if (cap) { cap.ttfb = Date.now() - cap.started; cap.status = up.status; cap.contentType = up.headers.get('content-type'); }
@@ -684,7 +702,15 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
           if (cap) { if (delta.reasoning) noteDelta(cap, 'reasoning', delta.reasoning.length); if (delta.content) noteDelta(cap, 'content', delta.content.length); }
           await writeFrame({ type: 'delta', delta });
         },
-        cap ? (data, ms) => { cap.lines.push([ms, data]); } : undefined,
+        cap ? (data, ms) => {
+          if (cap.linesBytes < MAX_LAB_CAPTURE_RAW_BYTES) {
+            const b = Buffer.byteLength(data, 'utf8') + 16;
+            if (cap.linesBytes + b <= MAX_LAB_CAPTURE_RAW_BYTES) {
+              cap.lines.push([ms, data]);
+              cap.linesBytes += b;
+            }
+          }
+        } : undefined,
         tools ? { tools, onAccounting: async (value) => {
           if (costMarker) value.providerExtras.x_openrouter = costMarker;
           accounting = value;
@@ -849,7 +875,13 @@ function serveStatic(req: IncomingMessage, res: ServerResponse, distDir: string)
     'x-frame-options': 'DENY',
   });
   if (req.method === 'HEAD') return void res.end();
-  createReadStream(file).pipe(res);
+  const stream = createReadStream(file);
+  stream.on('error', () => {
+    if (!res.headersSent) res.writeHead(404, { 'content-type': 'text/plain' }).end('Not found');
+    else res.destroy();
+  });
+  res.on('close', () => { if (!res.writableEnded) stream.destroy(); });
+  stream.pipe(res);
 }
 
 function clientIp(req: IncomingMessage): string {
@@ -862,9 +894,10 @@ async function login(req: IncomingMessage, res: ServerResponse, opts: AppOptions
   const ip = clientIp(req);
   if (limiter.blocked(ip)) return fail(res, 429, 'rate_limited', 'Too many failed attempts. Wait a minute and try again.');
   const text = await readBody(req, 8 * 1024);
+  if (text === null) return fail(res, 413, 'payload_too_large', 'Request body is too large.');
   let given = '';
   try {
-    const p: unknown = text === null ? null : JSON.parse(text);
+    const p: unknown = JSON.parse(text);
     if (isObj(p) && typeof p.passphrase === 'string') given = p.passphrase;
   } catch {
     given = '';
@@ -1024,7 +1057,7 @@ async function conflictRoute(req: IncomingMessage, res: ServerResponse, path: st
   const text = await readBody(req, store.maxBytes);
   if (text === null) return fail(res, 413, 'payload_too_large', 'The story is larger than the server limit.');
   const r = await store.encryptConflict(name, text, match);
-  if (!r.ok) return fail(res, r.status, r.code, r.message);
+  if (!r.ok) return fail(res, r.status, r.code, r.message, r.missing ? { missing: r.missing } : {});
   send(res, 200, { ok: true, revision: r.revision }, { etag: `"${r.revision}"` });
 }
 
@@ -1089,7 +1122,7 @@ export function createApp(opts: AppOptions = {}): Server {
         if (path === '/api/model-providers') return await providersRoute(req, res, opts);
         if (path === '/api/balance') return await balanceRoute(req, res, opts);
         if (path === '/api/openrouter-balance') return await creditsRoute(req, res, opts, credits);
-        if (path === '/api/server-key') return await serverKeyRoute(req, res, opts, store);
+        if (path === '/api/server-key') return await serverKeyRoute(req, res, opts, store, credits);
         if (path === '/api/update') return await updateRoute(req, res, opts);
         if (path === '/api/remote') return await remoteRoute(req, res, opts);
         if (path.startsWith('/api/web/')) {
@@ -1152,6 +1185,7 @@ export function createApp(opts: AppOptions = {}): Server {
       }
     })();
   });
+  (server as unknown as { closeMcp?: () => Promise<void> }).closeMcp = () => mcp.close();
   server.on('close', () => { void mcp.close(); });
   return server;
 }

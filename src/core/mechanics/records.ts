@@ -3,6 +3,7 @@ import type { DiceResult, MechReceipt, SheetChangeSet, SheetFieldChange } from '
 import { isObj, MechanicsError, NUMBER_LIMIT, type Obj } from './common.ts';
 import { parseNotation } from './dice.ts';
 import { MAX_ARGS_BYTES, MAX_RECEIPTS, operationKey, ReceiptLimitError } from './ledger.ts';
+import { CUSTOM_TOOL_NAME_RE } from './custom.ts';
 import { sheetId } from './parse.ts';
 
 const bounded = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
@@ -29,9 +30,8 @@ function roll(v: unknown): DiceResult | null {
 export function parseRolls(v: unknown): DiceResult[] | undefined {
   return Array.isArray(v) ? v.map(roll).filter((r) => r !== null) : undefined;
 }
-const CUSTOM_TOOL_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const targetId = (v: unknown): v is string =>
-  sheetId(v) || (typeof v === 'string' && /^cs_[\w-]{1,40}$/.test(v));
+  sheetId(v) || (typeof v === 'string' && /^cs_[\w-]{1,61}$/.test(v));
 
 function changes(v: unknown): SheetChangeSet | null {
   if (!isObj(v) || !targetId(v.sheetId) || !bounded(v.name, 140) || !Array.isArray(v.changes) || v.changes.length > 64) return null;
@@ -46,7 +46,7 @@ function receipt(v: unknown, auditLimit: number, customTools?: ReadonlySet<strin
   // Raw provider diagnostics, including rejected oversize arguments, are historical evidence, not inputs to execute.
   // Allow built-in MECH_TOOLS and custom functions declared by this story (including disabled ones) so saved custom receipts survive reload while rejecting invented provider tools.
   const knownTool = isObj(v) && typeof v.tool === 'string'
-    && (MECH_TOOLS.some((name) => name === v.tool) || (!!customTools?.has(v.tool) && CUSTOM_TOOL_RE.test(v.tool)));
+    && (MECH_TOOLS.some((name) => name === v.tool) || (!!customTools?.has(v.tool) && CUSTOM_TOOL_NAME_RE.test(v.tool)));
   if (!isObj(v) || !seq(v.id) || !bounded(v.tool, auditLimit) || typeof v.ok !== 'boolean'
     || (!knownTool && (v.ok || (v.code !== 'unknown_function' && v.code !== 'call_limit' && v.code !== 'turn_limit')))
     || (v.callId !== null && !bounded(v.callId, auditLimit))

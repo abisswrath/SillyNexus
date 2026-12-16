@@ -79,13 +79,15 @@ export async function openZip(blob: Blob): Promise<ZipArchive> {
   let count = tv.getUint16(at + 10, true);
   let cdSize = tv.getUint32(at + 12, true);
   let cdOffset = tv.getUint32(at + 16, true);
-  if (disk !== 0 || cdDisk !== 0) throw new ZipError('Multi-volume ZIP archives are not supported.');
-  if (count === 0xffff || cdSize === U32 || cdOffset === U32) {
+  if ((disk !== 0 && disk !== 0xffff) || (cdDisk !== 0 && cdDisk !== 0xffff)) {
+    throw new ZipError('Multi-volume ZIP archives are not supported.');
+  }
+  if (disk === 0xffff || cdDisk === 0xffff || count === 0xffff || cdSize === U32 || cdOffset === U32) {
     const locAt = tailStart + at - 20;
     if (locAt < 0) throw new ZipError('The ZIP64 record is missing.');
     const loc = await slice(blob, locAt, locAt + 20);
     if (view(loc).getUint32(0, true) !== SIG_LOC64) throw new ZipError('The ZIP64 record is missing.');
-    if (view(loc).getUint32(16, true) !== 1) throw new ZipError('Multi-volume ZIP archives are not supported.');
+    if (view(loc).getUint32(4, true) !== 0 || view(loc).getUint32(16, true) !== 1) throw new ZipError('Multi-volume ZIP archives are not supported.');
     const recAt = u64(view(loc), 8);
     const rec = await slice(blob, recAt, recAt + 56);
     const rv = view(rec);
@@ -135,6 +137,7 @@ export async function openZip(blob: Blob): Promise<ZipArchive> {
       while (x + 4 <= xEnd) {
         const id = cv.getUint16(x, true);
         const len = cv.getUint16(x + 2, true);
+        if (x + 4 + len > xEnd) throw new ZipError('The ZIP64 data of an entry is corrupt.');
         if (id === 0x0001) {
           let q = x + 4;
           const need = (usize === U32 ? 8 : 0) + (csize === U32 ? 8 : 0) + (offset === U32 ? 8 : 0);
@@ -166,12 +169,14 @@ export async function openZip(blob: Blob): Promise<ZipArchive> {
   }
   // Guard against overlapping local entries (overlapping ZIP bomb / ambiguous archive).
   const byOffset = [...entries].sort((a, b) => a.offset - b.offset);
-  for (let i = 1; i < byOffset.length; i++) {
-    const prev = byOffset[i - 1]!;
+  const nextOffsetByEntry = new Map<ZipEntry, number>();
+  for (let i = 0; i < byOffset.length; i++) {
     const cur = byOffset[i]!;
-    if (prev.offset + 30 + prev.compressedSize > cur.offset) {
+    const nextOffset = i + 1 < byOffset.length ? byOffset[i + 1]!.offset : cdOffset;
+    if (cur.offset + 30 + cur.compressedSize > nextOffset) {
       throw new ZipError('The archive contains overlapping entries.');
     }
+    nextOffsetByEntry.set(cur, nextOffset);
   }
 
   async function inflate(raw: Blob, limit: number): Promise<Uint8Array> {
@@ -210,8 +215,9 @@ export async function openZip(blob: Blob): Promise<ZipArchive> {
       try { localName = decoder.decode(localNameBytes); } catch { throw new ZipError(`“${label}” has an invalid local file name.`); }
       if (localName !== entry.name) throw new ZipError(`“${label}” is corrupt (local file name disagrees with directory).`);
       const start = entry.offset + 30 + localNameLen + localExtraLen;
+      const nextOffset = nextOffsetByEntry.get(entry) ?? cdOffset;
+      if (start + entry.compressedSize > nextOffset) throw new ZipError(`“${label}” overlaps another entry or is truncated.`);
       const raw = blob.slice(start, start + entry.compressedSize);
-      if (start + entry.compressedSize > cdOffset) throw new ZipError(`“${label}” is truncated.`);
       let bytes: Uint8Array;
       try {
         bytes = entry.method === 0 ? new Uint8Array(await raw.arrayBuffer()) : await inflate(raw, entry.size);

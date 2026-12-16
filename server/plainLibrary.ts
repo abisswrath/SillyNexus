@@ -6,25 +6,20 @@
  * (PC, phone over Wi-Fi LAN or private Tailscale) for stories and all their artwork.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { randomBytes } from 'node:crypto';
-import { lstat, mkdir, readdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { lstat, readdir, readFile, rm, unlink, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
-import { MAX_MEDIA_COUNT_V2, MAX_MEDIA_ITEM_BYTES, MAX_MEDIA_TOTAL_BYTES_V2, MEDIA_ID_RE } from '../src/core/vaultEnvelope.ts';
+import { LEGACY_MEDIA_ID_RE, MAX_MEDIA_COUNT_V2, MAX_MEDIA_ITEM_BYTES, MAX_MEDIA_TOTAL_BYTES_V2 } from '../src/core/vaultEnvelope.ts';
 import { sniffImage } from '../src/core/media.ts';
+import { collectStoryMediaRefs } from '../src/core/mediaRefs.ts';
+import { atomicWriteFile, safeReadBuffer } from './fsStore.ts';
 import { DEFAULT_MAX_STORY_BYTES, MEDIA_GRACE_MS, STORY_ID } from './library.ts';
 
 const metaCache = new Map<string, { mtimeMs: number; size: number; meta: PlainStoryMeta }>();
+const MAX_META_CACHE = 2000;
 
-/** Collects every 32-hex media id referenced by a plain story JSON document for orphan GC. */
+/** Collects every media id referenced by a plain story JSON document (including turn/swipe snapshots) for orphan GC. */
 function referencedPlainMedia(doc: unknown): Set<string> {
-  const refs = new Set<string>();
-  const add = (v: unknown) => { if (typeof v === 'string' && MEDIA_ID_RE.test(v)) refs.add(v); };
-  if (!isObj(doc)) return refs;
-  add(doc.cover);
-  if (Array.isArray(doc.cast)) for (const c of doc.cast) if (isObj(c)) add(c.portrait);
-  if (Array.isArray(doc.backgrounds)) for (const b of doc.backgrounds) if (isObj(b)) add(b.media);
-  if (Array.isArray(doc.foregrounds)) for (const f of doc.foregrounds) if (isObj(f)) add(f.media);
-  return refs;
+  return collectStoryMediaRefs(doc, LEGACY_MEDIA_ID_RE);
 }
 
 async function sweepUnusedPlainMedia(mdir: string, keep: Set<string>): Promise<void> {
@@ -80,7 +75,7 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 const ctOf = (req: IncomingMessage) => (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
 const TOMBSTONE_RE = /^([\w-]{1,64})\.deleted\.json$/;
 const STORY_FILE_RE = /^([\w-]{1,64})\.json$/;
-const MEDIA_FILE_RE = /^([0-9a-f]{32})\.bin$/;
+const MEDIA_FILE_RE = /^([0-9a-f]{16,64})\.bin$/;
 
 const locks = new Map<string, Promise<unknown>>();
 async function serial<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -109,26 +104,11 @@ async function readBuffer(req: IncomingMessage, max: number): Promise<Buffer | n
 }
 
 async function atomicWrite(path: string, data: string | Uint8Array): Promise<void> {
-  await mkdir(join(path, '..'), { recursive: true });
-  const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
-  try {
-    if (typeof data === 'string') await writeFile(tmp, data, 'utf8');
-    else await writeFile(tmp, data);
-    await rename(tmp, path);
-  } catch (e) {
-    await unlink(tmp).catch(() => undefined);
-    throw e;
-  }
+  await atomicWriteFile(path, data);
 }
 
 async function safeReadFile(path: string, maxBytes: number): Promise<Buffer | null> {
-  try {
-    const st = await lstat(path);
-    if (!st.isFile() || st.isSymbolicLink() || st.size > maxBytes) return null;
-    return await readFile(path);
-  } catch {
-    return null;
-  }
+  return safeReadBuffer(path, maxBytes);
 }
 
 function extractMeta(doc: unknown, expectedId: string): PlainStoryMeta | null {
@@ -139,7 +119,7 @@ function extractMeta(doc: unknown, expectedId: string): PlainStoryMeta | null {
   const createdAt = typeof doc.createdAt === 'number' && Number.isFinite(doc.createdAt) && doc.createdAt >= 0 ? doc.createdAt : updatedAt;
   const title = typeof doc.title === 'string' && doc.title.trim() ? doc.title.slice(0, 200) : 'Untitled story';
   const turns = doc.turns.length;
-  const cover = typeof doc.cover === 'string' && MEDIA_ID_RE.test(doc.cover) ? doc.cover : undefined;
+  const cover = typeof doc.cover === 'string' && LEGACY_MEDIA_ID_RE.test(doc.cover) ? doc.cover : undefined;
   return { id: expectedId, title, createdAt, updatedAt, turns, ...(cover ? { cover } : {}) };
 }
 
@@ -176,10 +156,12 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
     try { names = await readdir(dir); } catch { names = []; }
     const stories: PlainStoryMeta[] = [];
     const seen = new Set<string>();
+    const livePaths = new Set<string>();
     for (const name of names) {
       const m = STORY_FILE_RE.exec(name);
       if (!m?.[1]) continue;
       const fp = join(dir, name);
+      livePaths.add(fp);
       const st = await lstat(fp).catch(() => null);
       if (!st || !st.isFile() || st.isSymbolicLink() || st.size > DEFAULT_MAX_STORY_BYTES) continue;
       const cached = metaCache.get(fp);
@@ -193,11 +175,16 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
       try {
         const meta = extractMeta(JSON.parse(raw.toString('utf8')), m[1]);
         if (meta) {
+          if (metaCache.size >= MAX_META_CACHE) metaCache.clear();
           metaCache.set(fp, { mtimeMs: st.mtimeMs, size: st.size, meta });
           stories.push(meta);
           seen.add(meta.id);
         }
       } catch { /* ignore unreadable file */ }
+    }
+    const dirPrefix = dir + (dir.endsWith('\\') || dir.endsWith('/') ? '' : process.platform === 'win32' ? '\\' : '/');
+    for (const key of metaCache.keys()) {
+      if (key.startsWith(dirPrefix) && !livePaths.has(key)) metaCache.delete(key);
     }
     const deleted: PlainTombstone[] = [];
     for (const name of names) {
@@ -243,7 +230,7 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
       if (ctOf(req) !== 'application/json') return kit.fail(res, 415, 'unsupported_media_type', 'Content-Type must be application/json.');
       const raw = await kit.readBody(req, DEFAULT_MAX_STORY_BYTES);
       if (raw === null) return kit.fail(res, 413, 'payload_too_large', 'Story exceeds server size limit.');
-      let body: { story?: unknown; force?: unknown };
+      let body: { story?: unknown; force?: unknown; base?: unknown };
       try {
         const parsed: unknown = JSON.parse(raw);
         if (!isObj(parsed)) throw new Error();
@@ -253,6 +240,8 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
       }
       const meta = extractMeta(body.story, id);
       if (!meta) return kit.fail(res, 400, 'invalid_story', 'Missing or invalid story object.');
+      const base = body.base === undefined ? undefined : (body.base === null ? null : (typeof body.base === 'number' && Number.isFinite(body.base) ? body.base : 'invalid'));
+      if (base === 'invalid') return kit.fail(res, 400, 'bad_request', 'Invalid base revision.');
       const serialized = JSON.stringify(body.story);
       return void await serial(lockKey, async () => {
         if (body.force !== true) {
@@ -266,13 +255,20 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
               }
             } catch { /* ignore corrupt tombstone */ }
           }
-          // Avoid silently clobbering a strictly newer revision unless forced.
+          // Avoid silently clobbering concurrent or newer server revisions unless forced.
           const existingRaw = await safeReadFile(storyFile, DEFAULT_MAX_STORY_BYTES);
           if (existingRaw) {
             try {
               const existingMeta = extractMeta(JSON.parse(existingRaw.toString('utf8')), id);
-              if (existingMeta && existingMeta.updatedAt > meta.updatedAt) {
-                return kit.send(res, 409, { ok: false, error: { code: 'stale', message: 'A newer version of this story is on the server.' }, updatedAt: existingMeta.updatedAt });
+              if (existingMeta) {
+                if (existingMeta.updatedAt > meta.updatedAt) {
+                  return kit.send(res, 409, { ok: false, error: { code: 'stale', message: 'A newer version of this story is on the server.' }, updatedAt: existingMeta.updatedAt });
+                }
+                if (base !== undefined && base !== existingMeta.updatedAt && existingRaw.toString('utf8') !== serialized) {
+                  const conflictFile = `${id}.conflict-${Date.now()}.json`;
+                  await atomicWrite(join(dir, conflictFile), existingRaw).catch(() => undefined);
+                  return kit.send(res, 409, { ok: false, error: { code: 'stale', message: 'The story changed on another device.' }, updatedAt: existingMeta.updatedAt, conflictFile });
+                }
               }
             } catch { /* overwrite corrupt file */ }
           }
@@ -316,7 +312,7 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
       let ids: string[] = [];
       try {
         const j = JSON.parse(text) as { ids?: unknown };
-        if (Array.isArray(j.ids)) ids = j.ids.filter((x): x is string => typeof x === 'string' && MEDIA_ID_RE.test(x)).slice(0, MAX_MEDIA_COUNT_V2);
+        if (Array.isArray(j.ids)) ids = j.ids.filter((x): x is string => typeof x === 'string' && LEGACY_MEDIA_ID_RE.test(x)).slice(0, MAX_MEDIA_COUNT_V2);
       } catch {
         return kit.fail(res, 400, 'bad_request', 'Invalid JSON.');
       }
@@ -327,7 +323,7 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
       });
     }
 
-    if (!MEDIA_ID_RE.test(mid)) return kit.fail(res, 400, 'invalid_id', 'Invalid media id.');
+    if (!LEGACY_MEDIA_ID_RE.test(mid)) return kit.fail(res, 400, 'invalid_id', 'Invalid media id.');
     const mediaPath = join(mdir, `${mid}.bin`);
 
     if (method === 'GET') {
@@ -358,6 +354,15 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
       return void await serial(lockKey, async () => {
         const usage = await mediaUsage(mdir);
         if (usage.bad) return kit.fail(res, 500, 'io', 'Story media directory is unusable.');
+        if (usage.ids.has(mid)) {
+          const prev = await safeReadFile(mediaPath, MAX_MEDIA_ITEM_BYTES);
+          if (prev && (prev.length !== bytes.length || !prev.equals(bytes))) {
+            return kit.fail(res, 409, 'media_conflict', 'This media id already holds different content; media is immutable.');
+          }
+          const now = new Date();
+          await utimes(mediaPath, now, now).catch(() => undefined);
+          return kit.send(res, 200, { ok: true });
+        }
         const prevSize = usage.ids.get(mid) ?? 0;
         const nextCount = usage.ids.has(mid) ? usage.ids.size : usage.ids.size + 1;
         const nextTotal = usage.totalBytes - prevSize + bytes.byteLength;

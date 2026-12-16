@@ -192,6 +192,7 @@ export function buildSheetUpdateRequest(
   for (const c of story.cast) {
     if (profileLines.length >= MAX_PROFILES) break;
     const existing = st.list.find((s) => s.castId === c.id) ?? findSheetByName(st.list, c.name);
+    if (!existing && !st.settings.others && !c.isPlayer) continue;
     const needsProfile = existing
       ? (!existing.firstReadDone && (mentionedSheets.includes(existing) || opts.buildFromStory))
       : (!excludedSet.has(fold(c.name)) && !excludedSet.has(fold(c.id)) && (c.isPlayer || opts.buildFromStory || isSheetMentioned({ name: c.name, aliases: [] }, allNames, passage)));
@@ -404,7 +405,8 @@ export function estimateNextSheetUpdate(
     );
     sheetsIncluded = projectedSheets.length;
     const sheetsChars = projectedSheets.reduce((sum, s) => sum + s.name.length + s.text.length + 6, 0);
-    const worldChars = needHero ? Math.min(MAX_WORLD_CHARS, story.premise.length) : 0;
+    const ruleChars = needHero ? story.codex.filter((e) => e.pinned && e.category === 'rule').reduce((n, e) => n + e.title.length + e.content.length + 6, 0) : 0;
+    const worldChars = needHero ? Math.min(MAX_WORLD_CHARS, story.premise.length + ruleChars) : 0;
     const passageChars = Math.min(MAX_BATCH_CHARS, avgTurnChars * turnsCovered);
     const overheadChars = 140; // section headers (SHEETS, PASSAGE, etc.)
     userTokens = estimateTokens('x'.repeat(sheetsChars + worldChars + passageChars + overheadChars));
@@ -454,6 +456,8 @@ export interface SheetRunOutcome {
   applied?: ApplyUpdateResult;
   request: SpendRequest;
   aborted?: boolean;
+  /** True only when aborted without provider usage accounting (so spend ledger doesn't double-count). */
+  inFlight?: boolean;
   body?: ChatBody;
   response?: GenerateResponse;
 }
@@ -508,6 +512,7 @@ export async function executeSheetUpdate(
     }
     return {
       aborted: true,
+      inFlight: !res.accounting,
       record: { status: 'pending', changes: [], rejected: [] },
       request: req,
       body: built.body,

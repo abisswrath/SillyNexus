@@ -39,19 +39,45 @@ function PresetDialog<T>({ def, mode, close, saved }: { def: PresetDefinition<T>
   const [secret, setSecret] = useState(emptySecret);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      setPassword('');
+      setSecret(emptySecret);
+    };
+  }, []);
+  const handleClose = () => {
+    if (busy) return;
+    setPassword('');
+    setSecret(emptySecret);
+    setError(null);
+    close();
+  };
   const needsSecret = mode === 'setup' || rotate;
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busy) return;
     setBusy(true); setError(null);
     try {
-      if (!unlocked) { setValue(await def.store.read(password)); setUnlocked(true); setBusy(false); return; }
+      if (!unlocked) {
+        const readVal = await def.store.read(password);
+        if (!mountedRef.current) return;
+        setValue(readVal); setUnlocked(true); setBusy(false); return;
+      }
       if (mode === 'setup') await def.store.set(value, secret.password);
       else await def.store.edit(password, value, rotate ? secret.password : undefined);
+      if (!mountedRef.current) return;
+      setPassword('');
+      setSecret(emptySecret);
       saved(); close(); // Unmount the form, including all decrypted fields and passwords.
-    } catch (x) { setError(safe(x)); setBusy(false); }
+    } catch (x) {
+      if (!mountedRef.current) return;
+      setError(safe(x)); setBusy(false);
+    }
   };
-  return <VaultDialog title={`${mode === 'setup' ? 'Set up' : 'Edit'} ${def.title.toLowerCase()}`} onClose={close} dismissible={!busy} wide>
+  return <VaultDialog title={`${mode === 'setup' ? 'Set up' : 'Edit'} ${def.title.toLowerCase()}`} onClose={busy ? undefined : handleClose} dismissible={!busy} wide>
     <form className="stack" onSubmit={submit}>
       {!unlocked ? <PasswordInput label="Password" value={password} onChange={setPassword} autoFocus /> : <>
         <def.Fields value={value} onChange={setValue} />
@@ -65,7 +91,7 @@ function PresetDialog<T>({ def, mode, close, saved }: { def: PresetDefinition<T>
         <button type="submit" disabled={busy || (unlocked ? !def.valid(value) || (needsSecret && !secretValid(secret)) : !password)}>
           {busy ? 'Working…' : !unlocked ? 'Unlock' : mode === 'setup' ? 'Encrypt and save' : 'Save'}
         </button>
-        <button type="button" className="ghost" onClick={close} disabled={busy}>Cancel</button>
+        <button type="button" className="ghost" onClick={handleClose} disabled={busy}>Cancel</button>
       </div>
     </form>
   </VaultDialog>;
@@ -77,7 +103,7 @@ export function ProtectedPresetPanel<T>({ def, secure, remote }: { def: PresetDe
   const [replaced, setReplaced] = useState(false);
   const live = useRef(true);
   const sync = useCallback(() => {
-    if (remote) void def.store.sync().then(r => { if (live.current && r.replaced) setReplaced(true); });
+    if (remote) void def.store.sync().then(r => { if (live.current && r.replaced) setReplaced(true); }, () => {});
   }, [def, remote]);
   useEffect(() => {
     live.current = true;

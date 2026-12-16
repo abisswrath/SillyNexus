@@ -16,7 +16,7 @@ export type LineShape =
   | { kind: 'textChange'; label: string; from: string; to: string }
   | { kind: 'between'; a: string; b: string }
   | { kind: 'item'; tag: string; name: string; qty: number | null; note: string }
-  | { kind: 'gain'; label: string; diff: string; good: boolean; note?: string }
+  | { kind: 'gain'; label: string; diff: string; good: boolean | null; note?: string }
   | { kind: 'key'; label: string; value: string; rawValue?: string }
   | { kind: 'stat'; label: string; value: string }
   | { kind: 'list'; text: string; rawText?: string; bullet?: string }
@@ -133,10 +133,12 @@ function parseData(s: string, rawBody: string, template: string): LineShape | nu
     };
   }
   if ((m = R.textChange.exec(s))) {
-    const arrowOnly = !m[1] && /→|➜/.test(s) && !/\d/.test(s);
+    const lhs = m[2]!.trim();
+    const rhs = m[3]!.trim();
+    const arrowOnly = !m[1] && /→|➜/.test(s) && (template === 'attack' || template === 'defense' || !/\d/.test(rhs));
     return arrowOnly
-      ? { kind: 'between', a: m[2]!.trim(), b: m[3]!.trim() }
-      : { kind: 'textChange', label: (m[1] ?? '').trim(), from: m[2]!.trim(), to: m[3]!.trim() };
+      ? { kind: 'between', a: lhs, b: rhs }
+      : { kind: 'textChange', label: (m[1] ?? '').trim(), from: lhs, to: rhs };
   }
   if ((m = R.ab.exec(s))) return { kind: 'between', a: m[1]!.trim(), b: m[2]!.trim() };
   if ((m = R.itemFirst.exec(s))) return { kind: 'item', tag: '', name: m[2]!.trim(), qty: Number(m[1]), note: (m[3] ?? '').trim() };
@@ -149,7 +151,7 @@ function parseData(s: string, rawBody: string, template: string): LineShape | nu
       kind: 'gain',
       label: m[1]!.trim(),
       diff: signed(d) + (m[2]!.endsWith('%') ? '%' : ''),
-      good: upIsBad(m[1]!) ? d < 0 : d > 0,
+      good: d === 0 ? null : upIsBad(m[1]!) ? d < 0 : d > 0,
       ...(m[3] ? { note: m[3].trim() } : {}),
     };
   }

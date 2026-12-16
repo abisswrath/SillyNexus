@@ -204,6 +204,7 @@ export function appendTelemetryEntry(story: Story, entry: TelemetryEntry): Story
   const next = [...prev, entry].slice(-max);
   let fullKept = 0;
   let totalBytes = 2; // "[]"
+  const sizes = new Array<number>(next.length);
   for (let i = next.length - 1; i >= 0; i--) {
     const cur = next[i]!;
     const comma = i < next.length - 1 ? 1 : 0;
@@ -211,17 +212,22 @@ export function appendTelemetryEntry(story: Story, entry: TelemetryEntry): Story
     if (cur.level === 'full' && (fullKept >= MAX_IN_STORY_FULL_ENTRIES || totalBytes + size > MAX_IN_STORY_TELEMETRY_BYTES)) {
       const slim = stripEntryToMetrics(cur);
       next[i] = slim;
-      totalBytes += utf8Bytes(JSON.stringify(slim)) + comma;
+      const slimSize = utf8Bytes(JSON.stringify(slim)) + comma;
+      sizes[i] = slimSize;
+      totalBytes += slimSize;
     } else {
       if (cur.level === 'full') fullKept++;
+      sizes[i] = size;
       totalBytes += size;
     }
   }
-  // Final hard UTF-8 budget check: evict oldest entries if even metrics-only entries exceed 4 MiB.
-  while (next.length > 1 && utf8Bytes(JSON.stringify(next)) > MAX_IN_STORY_TELEMETRY_BYTES) {
-    next.shift();
+  // O(N) eviction when even metrics-only entries exceed MAX_IN_STORY_TELEMETRY_BYTES.
+  let start = 0;
+  while (next.length - start > 1 && totalBytes > MAX_IN_STORY_TELEMETRY_BYTES) {
+    totalBytes -= sizes[start]!;
+    start++;
   }
-  return { ...story, telemetryLog: next };
+  return { ...story, telemetryLog: start > 0 ? next.slice(start) : next };
 }
 
 export interface TelemetrySummary {
@@ -368,6 +374,21 @@ export function parseTelemetrySettings(raw: unknown): StoryTelemetrySettings | u
   return { level, persistToDisk, maxEntries };
 }
 
+function sanitizeParsedMessages(raw: unknown): ChatMessage[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: ChatMessage[] = [];
+  let chars = 0;
+  const MAX_MSG_CHARS = 300_000;
+  for (const m of raw.slice(0, 200)) {
+    if (!isObj(m) || (m.role !== 'system' && m.role !== 'user' && m.role !== 'assistant' && m.role !== 'tool')) continue;
+    const content = typeof m.content === 'string' ? m.content.slice(0, Math.max(0, MAX_MSG_CHARS - chars)) : '';
+    chars += content.length;
+    out.push({ role: m.role, content } as ChatMessage);
+    if (chars >= MAX_MSG_CHARS) break;
+  }
+  return out;
+}
+
 export function parseTelemetryLog(raw: unknown): TelemetryEntry[] | undefined {
   if (!Array.isArray(raw) || !raw.length) return undefined;
   const out: TelemetryEntry[] = [];
@@ -379,9 +400,11 @@ export function parseTelemetryLog(raw: unknown): TelemetryEntry[] | undefined {
     if (Array.isArray(item.rounds)) {
       for (const r of item.rounds.slice(0, 20)) {
         if (!isObj(r) || typeof r.model !== 'string') continue;
+        const purpose = r.purpose === 'media' || r.purpose === 'summary' || r.purpose === 'sheets' || r.purpose === 'impersonate' ? r.purpose : 'narration';
+        const messages = level === 'full' ? sanitizeParsedMessages(r.messages) : undefined;
         rounds.push({
           round: typeof r.round === 'number' ? r.round : rounds.length + 1,
-          purpose: r.purpose === 'media' || r.purpose === 'summary' ? r.purpose : 'narration',
+          purpose,
           model: r.model.slice(0, 200),
           provider: typeof r.provider === 'string' ? r.provider.slice(0, 120) : null,
           serviceTier: typeof r.serviceTier === 'string' ? r.serviceTier.slice(0, 32) : null,
@@ -397,12 +420,12 @@ export function parseTelemetryLog(raw: unknown): TelemetryEntry[] | undefined {
           cacheHitPct: nnum(r.cacheHitPct),
           costUsd: nnum(r.costUsd),
           ...(Array.isArray(r.toolCalls) ? { toolCalls: r.toolCalls.filter((x): x is { name: string; ok?: boolean } => isObj(x) && typeof x.name === 'string').slice(0, 32) } : {}),
-          ...(Array.isArray(r.messages) ? { messages: r.messages as ChatMessage[] } : {}),
+          ...(messages ? { messages } : {}),
           ...(Array.isArray(r.tools) ? { tools: r.tools.filter((t): t is string => typeof t === 'string').slice(0, 64) } : {}),
           ...(typeof r.toolsChars === 'number' ? { toolsChars: r.toolsChars } : {}),
-          ...(typeof r.reasoning === 'string' || r.reasoning === null ? { reasoning: r.reasoning as string | null } : {}),
-          ...(typeof r.content === 'string' ? { content: r.content } : {}),
-          ...(Array.isArray(r.receipts) ? { receipts: r.receipts as TelemetryRoundEntry['receipts'] } : {}),
+          ...(level === 'full' && (typeof r.reasoning === 'string' || r.reasoning === null) ? { reasoning: typeof r.reasoning === 'string' ? r.reasoning.slice(0, 100_000) : null } : {}),
+          ...(level === 'full' && typeof r.content === 'string' ? { content: r.content.slice(0, 100_000) } : {}),
+          ...(level === 'full' && Array.isArray(r.receipts) ? { receipts: r.receipts.slice(0, 50) as TelemetryRoundEntry['receipts'] } : {}),
         });
       }
     }
@@ -425,9 +448,35 @@ export function parseTelemetryLog(raw: unknown): TelemetryEntry[] | undefined {
       costUsd: nnum(item.costUsd),
       tokensPerSec: nnum(item.tokensPerSec),
       rounds,
-      ...(typeof item.input === 'string' ? { input: item.input } : {}),
-      ...(typeof item.narration === 'string' ? { narration: item.narration } : {}),
+      ...(level === 'full' && typeof item.input === 'string' ? { input: item.input.slice(0, 50_000) } : {}),
+      ...(level === 'full' && typeof item.narration === 'string' ? { narration: item.narration.slice(0, 100_000) } : {}),
     });
   }
-  return out.length ? out : undefined;
+  if (!out.length) return undefined;
+  // Enforce the exact same full-entry count and byte cap on hydrated logs as on live appends.
+  let fullKept = 0;
+  let totalBytes = 2;
+  const sizes = new Array<number>(out.length);
+  for (let i = out.length - 1; i >= 0; i--) {
+    const cur = out[i]!;
+    const comma = i < out.length - 1 ? 1 : 0;
+    const size = utf8Bytes(JSON.stringify(cur)) + comma;
+    if (cur.level === 'full' && (fullKept >= MAX_IN_STORY_FULL_ENTRIES || totalBytes + size > MAX_IN_STORY_TELEMETRY_BYTES)) {
+      const slim = stripEntryToMetrics(cur);
+      out[i] = slim;
+      const slimSize = utf8Bytes(JSON.stringify(slim)) + comma;
+      sizes[i] = slimSize;
+      totalBytes += slimSize;
+    } else {
+      if (cur.level === 'full') fullKept++;
+      sizes[i] = size;
+      totalBytes += size;
+    }
+  }
+  let start = 0;
+  while (out.length - start > 1 && totalBytes > MAX_IN_STORY_TELEMETRY_BYTES) {
+    totalBytes -= sizes[start]!;
+    start++;
+  }
+  return start > 0 ? out.slice(start) : out;
 }
