@@ -85,21 +85,21 @@ To save an API key permanently, copy `.env.example` to `.env.local` and fill in 
 
 ## 3. Connect the app to your AI
 
-The first time you open the app, the library shows **Connect your AI**:
+The first time you open the app, the library shows **Connect your AI**. If this device already has stories, expand that section to see the providers:
 
 1. Pick **NanoGPT**, **OpenRouter**, **A model on this PC** or **Another service**. For the last two, buttons fill in the usual address (Ollama, LM Studio, KoboldCpp, llama.cpp, text-generation-webui; OpenAI, DeepSeek, Mistral, Groq, Together, xAI), or type your own.
 2. Paste your API key, if the provider needs one. Leave **Remember the key on this computer** on to save it in `.env.local` on your PC (the browser never receives it back), or turn it off to keep it only in this tab until you reload.
 3. Click **Test connection & list models**, then choose a model from the list (start typing to filter it) or type any model ID.
 4. Click **Use this connection**.
 
-**Set up later** hides the card. You can change everything at any time in **Settings** (top right of the library):
+**Set up later** hides the card. You can change everything at any time in **Settings → Connection**. Find Settings in the left navigation on desktop or the bottom bar on mobile:
 
 1. **Provider:** **NanoGPT**, **OpenRouter** or **Custom OpenAI-compatible** (any other endpoint, including a local model server). The endpoint URL is filled in for the first two.
 2. **API key:** typed here, the key lives only in this tab. **Save key on server (permanent)** stores it in `.env.local` for the provider or endpoint shown. A key saved for a custom endpoint is sent only to that exact address.
 3. **Model ID:** type an ID or use **Browse models and providers**. Select a text model first; then select **Auto** or a specific provider. Nothing changes until you choose the route. Prices are USD per million tokens. A general chat model that also accepts images or supports batch remains available; dedicated vision, batch and non-chat variants are hidden.
 4. **NanoGPT balance** / **OpenRouter account balance** shows your remaining credit once a key is set.
 
-Every story can override the model in **Story settings → Overview → Connection**. The **AI media picker** (which chooses scene art) has its own, usually cheaper, model in **Story settings → Visuals**.
+Every story can override the narrator model in **Story settings → Overview**. Choose a separate model for scene art selection in **Visuals**, or for sheet updates in **Systems → Character sheets**.
 
 ## 4. Play
 
@@ -121,7 +121,7 @@ Always open the app at the same address. `http://127.0.0.1:5173` and `http://loc
 
 ## Updating
 
-SillyNexus checks this project's GitHub releases and shows **SillyNexus x.y.z is available** in the library when there is a new version. **Settings → Updates** shows your version and has **Check now**.
+SillyNexus checks this project's GitHub releases and shows **SillyNexus x.y.z is available** in the library when there is a new version. **Settings → Updates & Privacy** shows your version and has **Check now**.
 
 **From the app (Windows launcher):** click **Install x.y.z and restart**. The app downloads the release from GitHub, replaces its own files (your `data` folder, `.env.local` and stories are kept), and restarts: the black window installs components and rebuilds, which can take a few minutes, then the page reloads by itself. If it does not come back, look at the black window for an error. Installing from another device needs a passphrase (see [remote access](REMOTE_ACCESS.md)).
 
@@ -139,7 +139,7 @@ docker compose pull && docker compose up -d
 
 If you cloned the repository: `git pull`, then `npm install`, then start as usual. The app tells you about new releases but never overwrites a Git checkout.
 
-To stop the app from contacting GitHub at all, add `SILLYNEXUS_UPDATES=off` to `.env.local`. To keep checking but hide the library notice, turn off **Check automatically** in **Settings → Updates**.
+To stop the app from contacting GitHub at all, add `SILLYNEXUS_UPDATES=off` to `.env.local`. To keep checking but hide the library notice, turn off **Check automatically** in **Settings → Updates & Privacy**.
 
 ## Uninstalling
 

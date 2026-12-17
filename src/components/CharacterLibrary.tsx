@@ -110,7 +110,7 @@ function MediaSlotSection({
             <span><strong>Visual novel ready</strong> <span className="tag">Optional</span></span>
             <span>{slots.length} / {VN_READY_TARGET}</span>
           </div>
-          <div className="iz-vn-bar"><span style={{ width: `${pct}%` }} /></div>
+          <div className="iz-vn-bar"><span style={{ transform: `scaleX(${pct / 100})` }} /></div>
           <span className="hint">
             {slots.length >= VN_READY_TARGET
               ? 'Great variety of expressions & poses ready for Visual Novel mode.'
@@ -524,7 +524,7 @@ export function CharacterLibraryPage({
       <header className="ch-head">
         <div className="ch-head-left">
           <h2>Characters</h2>
-          <p>Reusable characters &amp; player personas with named sprites — link them into any storyline or batch-import from story packages.</p>
+          <p>Build a cast once. Reuse characters, personas and their sprites across stories.</p>
         </div>
         <div className="ch-actions">
           <button type="button" disabled={!snap.unlocked || busy} onClick={() => setEditing(newLibraryCharacter())}>
@@ -591,13 +591,13 @@ export function CharacterLibraryPage({
 
           {snap.busy && <p className="note">{snap.mode === 'encrypted' ? 'Decrypting Character Library…' : 'Loading Character Library…'}</p>}
           {!snap.busy && filtered.length === 0 && (
-            <div className="iz-card" style={{ textAlign: 'center', alignItems: 'center', padding: '36px 20px' }}>
+            <div className="ch-empty">
               <h3>{snap.characters.length ? 'No matching characters' : 'Your Character Library is empty'}</h3>
-              <p className="hint" style={{ maxWidth: '52ch' }}>
-                Create reusable characters with custom-named expression sprites, import a character package, or import a story package to batch-add its cast here automatically.
+              <p className="hint">
+                {snap.characters.length ? 'Try a different name or change the character type.' : 'Create a character from scratch or import a story package to add its cast.'}
               </p>
               {!snap.characters.length && (
-                <button type="button" onClick={() => setEditing(newLibraryCharacter())}>+ Create your first character</button>
+                <button type="button" onClick={() => setEditing(newLibraryCharacter())}>Create your first character</button>
               )}
             </div>
           )}
@@ -610,7 +610,7 @@ export function CharacterLibraryPage({
                     <CharCoverPreview char={c} lib={lib} className="ch-card-cover" />
                     <div className="ch-card-badges">
                       <span className={`ch-badge${c.isPersona ? ' persona' : ''}`}>{c.isPersona ? 'Persona' : 'Character'}</span>
-                      {c.foregrounds.length > 0 && <span className="ch-badge">{c.foregrounds.length} sprites</span>}
+                      {c.foregrounds.length > 0 && <span className="ch-badge">{c.foregrounds.length} {c.foregrounds.length === 1 ? 'sprite' : 'sprites'}</span>}
                     </div>
                   </div>
                   <div className="ch-card-body">

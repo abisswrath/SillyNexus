@@ -24,7 +24,8 @@ const lum = (rgb: number[]) => {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 };
 const ratio = (a: number[], b: number[]) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x) as [number, number]; return (hi + 0.05) / (lo + 0.05); };
-const rgba = (s: string) => (s.match(/[\d.]+/g) ?? []).map(Number);
+const rgba = (s: string) => (s.match(/[\d.]+/g) ?? []).map((value, index) =>
+  Number(value) * (s.startsWith('color(srgb ') && index < 3 ? 255 : 1));
 
 for (const [name, viewport] of [
   ['portrait', { width: 390, height: 844 }],
@@ -44,6 +45,11 @@ for (const [name, viewport] of [
 
       // The scene image and the foreground sit behind the narration, always.
       const n = (await narrative.boundingBox())!;
+      const peek = (await page.getByRole('button', { name: 'Hold to view scene' }).boundingBox())!;
+      const send = (await page.getByRole('button', { name: 'Send message', exact: true }).boundingBox())!;
+      expect(peek.y).toBeGreaterThanOrEqual(n.y + n.height);
+      expect(peek.x + peek.width).toBeLessThanOrEqual(send.x);
+      expect(Math.min(peek.width, peek.height)).toBeGreaterThanOrEqual(44);
       for (const sel of ['.scene-window .bg-layer.on', '.scene-window figure.standin.on']) {
         const b = (await page.locator(sel).first().boundingBox())!;
         const overlap = Math.min(b.x + b.width, n.x + n.width) > Math.max(b.x, n.x) && Math.min(b.y + b.height, n.y + n.height) > Math.max(b.y, n.y);
@@ -105,7 +111,7 @@ for (const [name, viewport] of [
       const slider = page.getByLabel(/^Text backdrop on phones/);
       await slider.fill('0');
       await closeSettings(page);
-      expect(rgba(await column.evaluate((el) => getComputedStyle(el).backgroundColor))[3] ?? 1).toBe(0);
+      await expect.poll(async () => rgba(await column.evaluate((el) => getComputedStyle(el).backgroundColor))[3] ?? 1).toBe(0);
 
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       expect(errors).toEqual([]);
@@ -219,27 +225,52 @@ test('phone: a reply streaming while in scene mode is committed in full', async 
   }
 });
 
-test('phone: reduced motion removes the fade', async ({ browser }) => {
+test('phone: reduced motion removes the fade and reflow follows the last line unless scrolled back', async ({ browser }) => {
   test.setTimeout(150_000);
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, baseURL: APP, reducedMotion: 'reduce' });
   const page = await context.newPage();
   try {
     await stage(page, 'sn020 reduced');
-    const d = await page.locator('.narrative').evaluate((el) => getComputedStyle(el).transitionDuration);
+    const reader = page.locator('.narrative');
+    const d = await reader.evaluate((el) => getComputedStyle(el).transitionDuration);
     expect(d.split(',').every((v) => parseFloat(v) === 0)).toBe(true);
+    const gap = () => reader.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+    await expect.poll(gap).toBeLessThanOrEqual(1);
+    await openSettings(page);
+    await page.getByRole('tab', { name: 'UI / UX' }).click();
+    await page.getByLabel(/^Narration font size/).fill('28');
+    await closeSettings(page);
+    await expect.poll(gap).toBeLessThanOrEqual(1);
+    await page.setViewportSize({ width: 320, height: 520 });
+    await expect.poll(gap).toBeLessThanOrEqual(1);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect.poll(gap).toBeLessThanOrEqual(1);
+    await reader.press('Home');
+    await expect.poll(gap).toBeGreaterThan(500);
+    await page.setViewportSize({ width: 390, height: 640 });
+    await expect(page.locator('.reader')).toHaveCSS('height', '640px');
+    await expect(reader).toHaveJSProperty('scrollTop', 0);
   } finally {
     await context.close();
   }
 });
 
-test('desktop: scene button stays hidden and the reading column is unchanged', async ({ browser }) => {
+test('desktop: narration tint is independent of the phone backdrop', async ({ browser }) => {
   test.setTimeout(150_000);
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, baseURL: APP });
   const page = await context.newPage();
   try {
     await stage(page, 'sn020 desktop');
     await expect(page.locator('.scene-open')).toBeHidden();
-    expect(await page.locator('.reading-column').evaluate((el) => getComputedStyle(el).backgroundColor)).toMatch(/^rgba\(16, 11, 27, 0\.9[23]\d?\)$/);
+    const alpha = async () => rgba(await page.locator('.reading-column').evaluate((el) => getComputedStyle(el).backgroundColor))[3] ?? 1;
+    await expect.poll(alpha).toBeCloseTo(.52, 2);
+    await openSettings(page);
+    await page.getByRole('tab', { name: 'UI / UX' }).click();
+    await page.getByLabel(/^Text backdrop on phones/).fill('0');
+    expect(await alpha()).toBeCloseTo(.52, 2);
+    await page.getByLabel(/^Narration backdrop tint/).fill('20');
+    await closeSettings(page);
+    await expect.poll(alpha).toBeCloseTo(.2, 2);
   } finally {
     await context.close();
   }

@@ -1,21 +1,16 @@
 /* Theater VN mode (keeps the 1 background + 1 foreground model, elevated to full-bleed immersion),
    Focus Mode header, Protagonist HUD, and mechanical outcome chips. */
 
-.reader[data-layout="theater"] .play {
-  --art-share: 46%;
+@media (min-width: 900px) {
+  .reader[data-layout="theater"] .play[data-has-art="on"] {
+    --plate: min(46%, 64dvh, 800px);
+  }
 }
 .reader[data-layout="theater"] .scene-canvas {
   opacity: max(var(--scene-opacity, .7), .88);
 }
 .reader[data-layout="theater"] .scene-fill .bg-layer {
-  transform: scale(1.18);
-  filter: blur(36px) brightness(0.6) saturate(1.25);
-}
-.reader[data-layout="theater"] .scene-canvas .scene-window {
-  right: 20px;
-  border-radius: 16px;
-  border: 1px solid rgb(208 178 248 / .18);
-  box-shadow: 0 26px 70px -18px rgb(0 0 0 / .85), 0 0 40px rgb(196 160 244 / .1);
+  filter: blur(5px) brightness(.58) saturate(1.12);
 }
 .reader[data-layout="theater"] .scene-canvas .scene-caption {
   padding: 6px 28px 8px;
@@ -27,13 +22,12 @@
   display: none;
 }
 .reader[data-layout="theater"] .meter {
-  border-color: rgb(196 160 244 / .2);
+  border-color: var(--line);
   background: rgb(255 255 255 / .04);
 }
 .reader[data-layout="theater"] .reader-bar {
-  background: rgb(18 12 30 / .92);
-  backdrop-filter: blur(12px);
-  border-bottom-color: rgb(196 160 244 / .16);
+  background: #080f1f;
+  border-bottom-color: var(--line);
 }
 .reader[data-layout="theater"] .scene-canvas .stage[data-time="dusk"]::after,
 .reader[data-layout="theater"] .scene-canvas .stage[data-time="night"]::after,
@@ -58,49 +52,10 @@
 .reader[data-layout="theater"] .scene-canvas .stage[data-time="storm"]::after {
   background: radial-gradient(90% 75% at 65% 20%, rgb(156 188 232 / .22), transparent 72%);
 }
-.reader[data-layout="theater"] .standin img {
-  filter: drop-shadow(0 16px 34px rgb(8 4 18 / .85)) drop-shadow(0 0 18px rgb(212 178 255 / .14));
-}
-.reader[data-layout="theater"] .reading-column {
-  background: color-mix(in srgb, var(--read-tint, #0a0c18) calc(var(--read-backdrop, 0.52) * 100%), transparent);
-  backdrop-filter: blur(10px) saturate(1.12);
-  -webkit-backdrop-filter: blur(10px) saturate(1.12);
-  border: 1px solid rgb(208 178 248 / .14);
-  box-shadow: 0 24px 64px -22px rgb(0 0 0 / .72), inset 0 1px 0 rgb(255 255 255 / .05);
-}
+.reader[data-layout="theater"] .standin img { filter: drop-shadow(0 16px 34px rgb(8 4 18 / .85)); }
 @media (min-width: 900px) {
   .reader[data-layout="theater"] .reader-bar .scene-open {
     display: inline-flex;
-  }
-  .reader[data-layout="theater"] .narrative,
-  .reader[data-layout="theater"] .director {
-    transition: opacity 0.25s ease, visibility 0s linear 0s;
-  }
-  .reader[data-layout="theater"] .play[data-scene="on"] .narrative,
-  .reader[data-layout="theater"] .play[data-scene="on"] .director {
-    opacity: 0;
-    visibility: hidden;
-    pointer-events: none;
-    transition: opacity 0.25s ease, visibility 0s linear 0.25s;
-  }
-  .reader[data-layout="theater"] .play[data-scene="on"] .scene-canvas {
-    grid-row: 1 / -1;
-    opacity: 1;
-  }
-  .reader[data-layout="theater"] .play[data-scene="on"] .scene-viewport {
-    width: 100%;
-    justify-self: center;
-  }
-  .reader[data-layout="theater"] .play[data-scene="on"] .scene-window {
-    left: 0;
-    right: 0;
-    margin-inline: auto;
-    box-shadow: 0 0 80px rgb(0 0 0 / .8);
-  }
-  .reader[data-layout="theater"] .play[data-scene="on"] .scene-caption {
-    width: 100%;
-    justify-self: center;
-    justify-content: center;
   }
 }
 
@@ -115,9 +70,8 @@
   background: rgb(255 255 255 / .05);
 }
 .reader[data-focus-header="on"] .reader-bar {
-  background: rgb(20 13 33 / .88);
-  backdrop-filter: blur(12px);
-  border-bottom-color: rgb(196 160 244 / .16);
+  background: var(--ink);
+  border-bottom-color: var(--line);
 }
 .reader .layout-toggle {
   display: inline-flex;
@@ -129,14 +83,10 @@
   font-size: 12px;
   flex: none;
 }
-.reader .layout-toggle[aria-pressed="true"] {
+.reader .reader-bar .layout-toggle[aria-pressed="true"] {
   border-color: var(--amber);
   background: var(--ink3);
   color: var(--amber2);
-}
-@media (max-width: 820px) {
-  .reader .layout-toggle { width: 44px; min-width: 44px; height: 44px; padding: 0; border-radius: 12px; }
-  .reader .layout-toggle .btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 
 /* Compact Protagonist HUD strip above the composer when Sheets are enabled */

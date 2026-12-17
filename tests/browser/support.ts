@@ -93,21 +93,21 @@ export async function signIn(page: Page) {
   await expect(page.getByRole('button', { name: 'Settings', exact: true }).first()).toBeVisible();
 }
 
-export async function connect(page: Page) {
+export async function connect(page: Page, endpoint = `${PROVIDER}/v1`) {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   // Wait for either the Home Settings page or the in-story Settings drawer tab.
   await expect(page.getByRole('tab', { name: 'Connection', exact: true }).or(page.getByLabel(/^Endpoint URL/)).first()).toBeVisible();
   if (await page.getByRole('tab', { name: 'Connection', exact: true }).count()) {
     await page.getByRole('tab', { name: 'Connection', exact: true }).click();
   }
-  await page.getByLabel(/^Endpoint URL/).fill(`${PROVIDER}/v1`);
+  await page.getByLabel(/^Endpoint URL/).fill(endpoint);
   await page.getByLabel(/^API key/).fill('synthetic-browser-key');
   const closeStory = page.getByRole('button', { name: /^Close (Connection|Story settings)$/ });
   if (await closeStory.count()) await closeStory.click();
   else await page.getByRole('button', { name: '‹ Back to Library', exact: true }).click();
 }
 
-/** Opens the library: the welcome screen when no story is open, otherwise the Stories panel. */
+/** The reader returns to the full library. An unlocked story has a Return action on its card. */
 export async function openLibrary(page: Page) {
   if (await page.locator('.reader').count()) await page.getByRole('button', { name: 'Open stories', exact: true }).click();
   await expect(page.getByTestId('story-list')).toBeAttached();
@@ -209,9 +209,10 @@ export async function reloadAndUnlock(page: Page, title: string, secret = PASSWO
   await unlockStory(page, title, secret, kind);
 }
 
-export async function openSettings(page: Page) {
+export async function openSettings(page: Page, section?: 'Writing' | 'Systems') {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Story settings', exact: true })).toBeVisible();
+  if (section) await page.getByRole('tab', { name: section, exact: true }).click();
 }
 export async function closeSettings(page: Page) {
   await page.getByRole('button', { name: 'Close Story settings', exact: true }).click();

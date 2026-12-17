@@ -22,7 +22,7 @@ test('desktop: Master Vault + Story Studio + Character Panel + Theater VN mode +
     await expect(page.getByText('0 stories linked')).toBeVisible();
     await page.screenshot({ path: `${SHOTS}/01-library-master-vault.png`, animations: 'disabled' });
 
-    // 1.5 Verify ordered top-bar Settings & Changelog full pages (zero drawer outside narration!)
+    // 1.5 Workspace navigation opens Settings and Changelog as full pages.
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await expect(page.getByTestId('settings-page')).toBeVisible();
     await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -42,7 +42,7 @@ test('desktop: Master Vault + Story Studio + Character Panel + Theater VN mode +
     await page.getByRole('button', { name: 'Templates / 1-Shot', exact: true }).click();
     await page.getByRole('button', { name: /Chronicles of the Rift/ }).click();
     await page.getByRole('tab', { name: 'Advanced', exact: true }).click();
-    await page.getByRole('switch', { name: /Character sheets/ }).check();
+    await page.getByRole('switch', { name: 'Enable Character Sheets & Inventory', exact: true }).check();
     await page.getByRole('tab', { name: 'Save', exact: true }).click();
     await page.getByRole('button', { name: /Save & Play Storyline/ }).first().click();
 

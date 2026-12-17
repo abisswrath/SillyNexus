@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import {
-  NEW_PASSWORD, PASSWORD, PREMISE, bodyHits, captureAppBodies, decodedImages, expectSaved, lockStory, openGallery, openLibrary, png,
+  NEW_PASSWORD, PASSWORD, PREMISE, bodyHits, captureAppBodies, decodedImages, expectSaved, finishReply, lockStory, openGallery, openLibrary, png, requests,
   reloadAndUnlock, scanBrowser, scanServer, setup, signIn, storyAction, storyCard, syncNow, uniqueMarker, unlockStory, openNewStory, APP, PROVIDER } from './support.ts';
 
 const viewports = [
@@ -140,6 +140,45 @@ for (const [name, viewport] of viewports) {
     }
   });
 }
+
+test('branching a password-protected story keeps both copies protected, including the gallery, without generating again', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const { title } = await setup(page, 'protected branch');
+  await page.getByRole('button', { name: 'Begin the story' }).click();
+  await finishReply(page);
+  await openGallery(page);
+  const gallery = page.locator('section[aria-labelledby="g-bg"]');
+  await gallery.locator('input[type="file"][multiple]').setInputFiles({ name: 'Harbour.png', mimeType: 'image/png', buffer: png(52) });
+  await expect.poll(() => decodedImages(gallery.locator('.bg-tile'))).toBe(1);
+  await page.keyboard.press('Escape');
+  await expectSaved(page);
+  const before = (await requests(page)).length;
+  const fork = async () => {
+    await page.getByRole('article', { name: 'Turn 1', exact: true }).press('Enter');
+    await page.getByRole('button', { name: 'Branch story from here' }).click();
+  };
+  const dialog = page.getByRole('dialog', { name: 'Protect the branch' });
+  await fork();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.locator('.reader-title')).toHaveText(title);
+  await fork();
+  await dialog.getByLabel('Password', { exact: true }).fill(NEW_PASSWORD);
+  await dialog.getByLabel('Confirm password', { exact: true }).fill(NEW_PASSWORD);
+  await dialog.getByRole('button', { name: 'Create protected branch' }).click();
+  const copy = `${title} (Branch · turn 1)`;
+  await expect(page.locator('.reader-title')).toHaveText(copy, { timeout: 20_000 });
+  await lockStory(page, copy);
+  await expect(storyCard(page, title).getByRole('button', { name: 'Unlock' })).toBeVisible();
+  await expect(page.getByTestId('local-story-list').getByText(copy, { exact: true })).toHaveCount(0);
+  await unlockStory(page, copy, NEW_PASSWORD);
+  await openGallery(page);
+  await expect.poll(() => decodedImages(gallery.locator('.bg-tile'))).toBe(1);
+  await page.keyboard.press('Escape');
+  await lockStory(page, copy);
+  await unlockStory(page, title);
+  await expect(page.locator('.turn .prose')).toHaveCount(1);
+  expect(await requests(page)).toHaveLength(before);
+});
 
 test('clear this browser: settings and local copies go, synced stories return locked', async ({ browser }) => {
   test.setTimeout(120_000);

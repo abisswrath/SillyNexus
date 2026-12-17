@@ -12,10 +12,13 @@ async function configure(page: Page) {
   await openSettings(page);
   await page.getByRole('button', { name: /Browse models, prices/ }).click();
   await selectModel(page, 'synthetic-large');
+  await page.getByRole('tab', { name: 'Writing', exact: true }).click();
   await page.locator('summary').filter({ hasText: /^Chat settings$/ }).click();
   await expect(reasoningMode(page).getByRole('option', { name: 'Off', exact: true })).toBeDisabled();
+  await page.getByRole('tab', { name: 'Overview', exact: true }).click();
   await page.getByRole('button', { name: /Browse models, prices/ }).click();
   await selectModel(page, 'synthetic-cheap');
+  await page.getByRole('tab', { name: 'Writing', exact: true }).click();
   await page.locator('summary').filter({ hasText: /^Chat settings$/ }).click();
   await reasoningMode(page).selectOption('on');
   await page.getByLabel(/^Reasoning effort/).selectOption('high');
@@ -142,7 +145,7 @@ for (const [name, viewport] of [
       await expect(page.locator('.turn')).toHaveCount(1);
       await expect(page.locator('#draft')).toHaveValue('Stop this synthetic request');
       await fixture(page, 'release');
-      await openSettings(page);
+      await openSettings(page, 'Writing');
       await page.locator('summary').filter({ hasText: /^Chat settings$/ }).click();
       await expect(reasoningMode(page)).toHaveValue('on');
       await fixture(page, 'restrict-reasoning');
@@ -159,7 +162,7 @@ for (const [name, viewport] of [
       await expect(page.locator('.turn')).toHaveCount(1);
       await expect(page.getByRole('button', { name: /Show (full reply|available text)/ })).toHaveCount(0);
       expect(persisted(await meterTitle(page))).toBe(usage);
-      await openSettings(page);
+      await openSettings(page, 'Writing');
       await page.locator('summary').filter({ hasText: /^Chat settings$/ }).click();
       await expect(page.getByLabel(/^Reasoning effort/)).toHaveValue('low');
       expect(await effortValues(page)).not.toContain('high');

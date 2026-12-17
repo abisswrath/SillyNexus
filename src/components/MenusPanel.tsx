@@ -20,7 +20,11 @@ import { GameIcon } from './MenuIcons.tsx';
 
 const COLOR_IDS = Object.keys(CUSTOM_MENU_COLORS) as MenuColorId[];
 
-export function MenusSettingsSection({ story, onChange }: { story: Story; onChange: (menus: MenuSettings) => void }) {
+export function MenusSettingsSection({ story, onChange, onToggle }: {
+  story: Story;
+  onChange: (menus: MenuSettings) => void;
+  onToggle: (enabled: boolean) => void;
+}) {
   const cfg: MenuSettings = story.play?.menus ?? { enabled: false };
   const [openTemplates, setOpenTemplates] = useState(false);
   const [previewId, setPreviewId] = useState<string | null>(null);
@@ -89,7 +93,7 @@ export function MenusSettingsSection({ story, onChange }: { story: Story; onChan
         <div className="preference">
           <label className="switch">
             <span>Game-style menus</span>
-            <input type="checkbox" role="switch" checked={cfg.enabled} onChange={(e) => patch({ enabled: e.target.checked })} />
+            <input type="checkbox" role="switch" checked={cfg.enabled} onChange={(e) => onToggle(e.target.checked)} />
           </label>
           <p className="hint">
             The narrator can show blows, items, shops, letters and other facts as styled cards. Adds about {estTokens} tokens to the cached instructions.

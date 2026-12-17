@@ -467,7 +467,7 @@ test('desktop: a package import can attach the app global policy', async ({ brow
     await expect(storyCard(page, title)).toHaveCount(1);
     await unlockStory(page, title);
 
-    await openSettings(page);
+    await openSettings(page, 'Writing');
     await expect(page.getByTestId('story-policy')).toContainText('Attached');
     await page.locator('summary').filter({ hasText: 'Custom prompts' }).click();
     const narrator = page.getByRole('textbox', { name: /^Storyteller prompt/ });

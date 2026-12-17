@@ -1,7 +1,7 @@
-import { useEffect, useId, useState } from 'react';
+import { Suspense, useEffect, useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import { formatPerM, type Catalog, type CatalogResult } from '../core/models.ts';
-import type { PlaySettings, PresentationSettings, Settings, Story, TextSheetsSettings } from '../core/types.ts';
+import type { ExpansionPackId, PlaySettings, PresentationSettings, Settings, Story, TextSheetsSettings } from '../core/types.ts';
 import { DEFAULT_MEDIA_MODEL, DEFAULT_PICKER_OUTPUT_LIMIT, DEFAULT_PRESENTATION, PICKER_OUTPUT_LIMITS, defaultPlay, pickerOutputLimit } from '../core/defaults.ts';
 import { isOpenRouter } from '../core/endpoint.ts';
 import { defaultStorySheets } from '../core/sheets.ts';
@@ -10,7 +10,8 @@ import { summaryModelCost } from '../core/chapters.ts';
 import { buildRequest, estimateTokens } from '../core/prompts.ts';
 import { fmtUsd } from '../core/spend.ts';
 import { TIMES } from '../core/scene.ts';
-import { Field, Thumb } from './common.tsx';
+import { Field, handleTablistKeyDown, Thumb } from './common.tsx';
+import { Icon, type IconKind } from './icons.tsx';
 import type { SheetDestination } from './SheetsPanel.tsx';
 import { ReasoningControls } from './ReasoningControls.tsx';
 import { ProviderPicker } from './ProviderPicker.tsx';
@@ -20,17 +21,31 @@ import { StoryPolicySection } from './AppPolicyPanel.tsx';
 import { MenusSettingsSection } from './MenusPanel.tsx';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
 import { presetOf, styleOf } from '../core/playStyle.ts';
-import { levelToSlider, sliderToLevel, TELEMETRY_META, telemetryOf } from '../core/telemetryLog.ts';
 import { ExpansionPacksPanel } from './ExpansionPacksPanel.tsx';
-import { estimateStoryPackImpacts } from '../core/packs.ts';
+import { estimateStoryPackImpacts, toggleStoryPack } from '../core/packs.ts';
 import { READING_PRESET_LIST, resolveReadingPalette } from '../core/readingTheme.ts';
 
-type Tab = 'overview' | 'packs' | 'visuals' | 'gallery' | 'interface' | 'history' | 'connection';
 type Section = 'prompts' | 'memory' | 'cast' | 'codex';
-const TABS: Array<[Tab, string]> = [
-  ['overview', 'Overview'], ['packs', 'Packs'], ['visuals', 'Visuals'], ['gallery', 'Gallery'],
-  ['interface', 'UI / UX'], ['history', 'History'], ['connection', 'Connection'],
-];
+const TABS = [
+  ['overview', 'Overview', 'story'],
+  ['writing', 'Writing', 'writing'],
+  ['systems', 'Systems', 'systems'],
+  ['packs', 'Packs', 'packs'],
+  ['visuals', 'Visuals', 'scene'],
+  ['gallery', 'Gallery', 'gallery'],
+  ['interface', 'UI / UX', 'theater'],
+  ['history', 'History', 'changelog'],
+  ['connection', 'Connection', 'connection'],
+] as const satisfies ReadonlyArray<readonly [string, string, IconKind]>;
+type Tab = typeof TABS[number][0];
+const tabIds = TABS.map(([id]) => id);
+
+function initialTab(panel?: string): Tab {
+  if (panel === 'settings') return 'connection';
+  if (panel === 'prompts') return 'writing';
+  if (panel === 'sheet-settings') return 'systems';
+  return tabIds.find((id) => id === panel) ?? 'overview';
+}
 
 const clampNum = (raw: string, min: number, max: number, fallback: number): number => {
   const n = Number(raw);
@@ -57,6 +72,8 @@ const parsePosTokens = (raw: string, fallback: number | null): number | null => 
 };
 
 function CharacterSheetsSection({
+  initiallyOpen,
+  onToggle,
   story,
   update,
   endpoint,
@@ -68,6 +85,8 @@ function CharacterSheetsSection({
   openSheets,
   onBuildFromStory,
 }: {
+  initiallyOpen: boolean;
+  onToggle: (enabled: boolean) => void;
   story: Story;
   update: (f: (s: Story) => Story) => void;
   endpoint: string;
@@ -83,18 +102,9 @@ function CharacterSheetsSection({
   const [discovery, setDiscovery] = useState<{ key: string; data: ProviderDiscovery } | null>(null);
   const st = story.sheets ?? defaultStorySheets(false, endpoint);
   const cfg = st.settings;
-  const setCfg = (patch: Partial<TextSheetsSettings>) => update((s) => {
+  const setCfg = (patch: Partial<Omit<TextSheetsSettings, 'enabled'>>) => update((s) => {
     const cur = s.sheets ?? defaultStorySheets(false, endpoint);
-    // FIC-33: Enabling for the first time in an already-started story marks prior turns as read.
-    const firstEnable = patch.enabled === true && !s.sheets;
-    return {
-      ...s,
-      sheets: {
-        ...cur,
-        settings: { ...cur.settings, ...patch },
-        ...(firstEnable ? { readToTurn: s.turns.length } : {}),
-      },
-    };
+    return { ...s, sheets: { ...cur, settings: { ...cur.settings, ...patch } } };
   });
 
   const activeModel = sheetAiModel(story, endpoint, fallbackModel);
@@ -130,6 +140,7 @@ function CharacterSheetsSection({
     <details
       className="settings-section"
       data-testid="character-sheets-settings"
+      open={initiallyOpen || undefined}
       onToggle={(e) => setSectionOpen((e.currentTarget as HTMLDetailsElement).open)}
     >
       <summary>
@@ -140,8 +151,8 @@ function CharacterSheetsSection({
         <Toggle
           label="Character sheets"
           checked={cfg.enabled}
-          onChange={(enabled) => setCfg({ enabled })}
-          hint="A second AI reads each reply and keeps everyone's health, skills, items and money up to date."
+          onChange={onToggle}
+          hint="Sheet AI tracks health, skills, items and money. Choose when it reads new replies."
         />
         {cfg.enabled && (
           <>
@@ -338,7 +349,7 @@ function Toggle({ label, checked, onChange, hint }: { label: string; checked: bo
   );
 }
 
-export function StorySettings({ story, update, settings, setSettings, initial, panels, loadModels, onInspect, onUndo, onEditLast, onOpenSheets, onBuildSheetsFromStory, undoable, catalog, onBrowseModels, loadProviders, policy }: {
+export function StorySettings({ story, update, settings, setSettings, initial, wide, panels, loadModels, onInspect, onUndo, onEditLast, onOpenSheets, onBuildSheetsFromStory, undoable, catalog, onBrowseModels, loadProviders, policy }: {
   /** App global policy section; absent where a story cannot carry one (lab). */
   policy?: { unencrypted: boolean; busy: boolean };
   loadProviders: (model: string, signal: AbortSignal) => Promise<ProviderResult>;
@@ -347,6 +358,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
   settings: Settings;
   setSettings: (s: Settings) => void;
   initial?: string;
+  wide: boolean;
   panels: Record<Section | 'gallery' | 'connection' | 'history', ReactNode>;
   loadModels: (signal: AbortSignal) => Promise<CatalogResult>;
   onInspect: () => void;
@@ -358,17 +370,17 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
   catalog?: Catalog;
   onBrowseModels: (target: 'narration' | 'media' | 'sheets') => void;
 }) {
-  const initialTab = (v?: string): Tab => (v === 'gallery' ? 'gallery' : v === 'visuals' ? 'visuals' : v === 'packs' ? 'packs' : v === 'settings' ? 'connection' : 'overview');
   const [tab, setTab] = useState<Tab>(() => initialTab(initial));
-  useEffect(() => {
-    if (initial) setTab(initialTab(initial));
-  }, [initial]);
   const uid = useId();
+  useEffect(() => {
+    document.getElementById(`${uid}-${tab}`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [tab, uid, wide]);
   const play = story.play ?? defaultPlay();
   const inheritsModel = !play.model.trim();
   const effectiveReasoning = play.reasoning ?? (inheritsModel ? settings.reasoning : undefined);
   const view = { ...DEFAULT_PRESENTATION, ...settings.presentation };
   const setPlay = (patch: Partial<PlaySettings>) => update((s) => ({ ...s, play: { ...(s.play ?? defaultPlay()), ...patch } }));
+  const setPack = (id: ExpansionPackId) => (enabled: boolean) => update((s) => toggleStoryPack(s, id, enabled, settings.baseUrl));
   const setView = (patch: Partial<PresentationSettings>) => setSettings({ ...settings, presentation: { ...view, ...patch } });
   const request = buildRequest(story, settings, '');
   const context = request.ok ? estimateTokens(JSON.stringify(request.body)) : null;
@@ -378,35 +390,36 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
     const base = view.readingColors ?? { preset: 'classic' as const };
     setView({ readingColors: { ...base, ...patch } });
   };
+  // Lazy panels must not suspend the tablist: hiding the focused tab sends focus back to the body.
+  const panelContent = (id: keyof typeof panels) => (
+    <Suspense fallback={<p className="note" role="status">Loading…</p>}>{panels[id]}</Suspense>
+  );
   const accordion = (id: Section, title: string, detail?: string) => (
     <details className="settings-section" open={initial === id || undefined}>
       <summary><span>{title}</span>{detail && <span className="section-detail">{detail}</span>}</summary>
-      <div className="settings-section-body">{panels[id]}</div>
+      <div className="settings-section-body">{panelContent(id)}</div>
     </details>
   );
 
   return (
-    <div className="story-settings">
+    <div className={`story-settings${wide ? ' with-rail' : ''}`}>
       <div className={`settings-cover${story.cover ? ' has-cover' : ''}`}>
         {story.cover && <Thumb id={story.cover} alt="" className="settings-cover-image" />}
         <div className="settings-cover-text">
           <h3>{story.title || 'Untitled story'}</h3>
           <p>{story.premise || 'Your story, your direction.'}</p>
-          <span>Narrator · {story.turns.length} turns</span>
+          <span>{story.turns.length} {story.turns.length === 1 ? 'turn' : 'turns'} · {packSummary.activeCount} {packSummary.activeCount === 1 ? 'pack' : 'packs'} active</span>
         </div>
       </div>
-      <div className="settings-tabs" role="tablist" aria-label="Story settings sections" onKeyDown={(e) => {
-        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
-        e.preventDefault();
-        const index = TABS.findIndex(([id]) => id === tab);
-        const next = e.key === 'Home' ? 0 : e.key === 'End' ? TABS.length - 1 : (index + (e.key === 'ArrowRight' ? 1 : -1) + TABS.length) % TABS.length;
-        const id = TABS[next]![0];
-        setTab(id);
-        document.getElementById(`${uid}-${id}`)?.focus();
-      }}>
-        {TABS.map(([id, name]) => <button key={id} id={`${uid}-${id}`} role="tab" type="button" tabIndex={tab === id ? 0 : -1} aria-selected={tab === id} aria-controls={`${uid}-content`} onClick={() => setTab(id)}>{name}</button>)}
+      <div className="settings-tabs" role="tablist" aria-label="Story settings sections" aria-orientation={wide ? 'vertical' : 'horizontal'}
+        onKeyDown={(e) => handleTablistKeyDown(e, tabIds, tab, setTab)}>
+        {TABS.map(([id, name, icon]) => (
+          <button key={id} id={`${uid}-${id}`} role="tab" type="button" tabIndex={tab === id ? 0 : -1} aria-selected={tab === id} aria-controls={`${uid}-content`} onClick={() => setTab(id)}>
+            <Icon kind={icon} size={18} />{name}
+          </button>
+        ))}
       </div>
-      <div className="settings-content" id={`${uid}-content`} role="tabpanel" aria-labelledby={`${uid}-${tab}`}>
+      <div key={tab} className="settings-content" id={`${uid}-content`} role="tabpanel" aria-labelledby={`${uid}-${tab}`}>
         {tab === 'overview' && (
           <div className="stack settings-overview">
             <button type="button" className="model-card" onClick={() => onBrowseModels('narration')}>
@@ -417,13 +430,21 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
             <ProviderPicker label="Narration" model={play.model || settings.model} endpoint={settings.baseUrl} choice={play.provider} descriptor={catalog?.models.find(m => m.id === (play.model || settings.model))} inherits={inheritsModel ? { choice: settings.provider } : undefined}
               onChange={(provider) => setPlay({ provider })} load={loadProviders}
               limits={{ maxTokens: parsePosTokens(play.maxTokens, null), effort: effectiveReasoning?.mode === 'on' ? effectiveReasoning.effort : '' }} />
-            <button type="button" className="context-preview ghost" onClick={onInspect}>
+            <button type="button" className="context-preview ghost" title="Inspect requests, spending and telemetry" onClick={onInspect}>
+              <Icon kind="inspect" />
               <span>Next context <strong>{context === null ? 'unavailable' : `~${context.toLocaleString()} tokens`}</strong></span><span>Inspect request ›</span>
             </button>
-            <button type="button" className="context-preview ghost" onClick={() => setTab('packs')}>
-              <span>Expansion Packs <strong>{packSummary.activeCount} active (~{packSummary.totalTokens.toLocaleString()} tok)</strong></span><span>Toggle packs ›</span>
-            </button>
-            <p className="hint">Context is a characters-based estimate, not the provider's token count. Exact usage appears with each reply.</p>
+            <p className="hint">Estimated from character count. Each reply shows the usage your provider reports.</p>
+            <h3>Story world</h3>
+            {accordion('cast', 'Protagonist & cast', `${story.cast.length} ${story.cast.length === 1 ? 'character' : 'characters'}`)}
+            {accordion('codex', 'Codex & lore', `${story.codex.length} ${story.codex.length === 1 ? 'entry' : 'entries'}`)}
+            {accordion('memory', 'Memory', `${story.chapters.length} chapter${story.chapters.length === 1 ? '' : 's'}`)}
+          </div>
+        )}
+        {tab === 'writing' && (
+          <div className="stack">
+            <h3>Writing &amp; narration</h3>
+            <p className="note">Set the narrator’s voice, what it knows and how it responds. Changes apply to future replies.</p>
             <details className="settings-section">
               <summary><span>Play style</span><span className="section-detail">{presetOf(styleOf(play))?.label ?? 'Custom'}</span></summary>
               <div className="settings-section-body stack">
@@ -431,8 +452,8 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
                 <p className="hint">Applies from the next reply. Earlier replies keep the style they were written in.</p>
               </div>
             </details>
-            {accordion('prompts', 'Custom prompts', 'Storyteller & reminders')}
             {policy && <StoryPolicySection key={story.id} story={story} update={update} {...policy} />}
+            {accordion('prompts', 'Custom prompts', 'Storyteller & reminders')}
             <details className="settings-section">
               <summary>Chat settings</summary>
               <div className="settings-section-body stack">
@@ -444,7 +465,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
                 />
                 <p className="hint">Choose whether pressing Continue lets the narrator temporarily act for your protagonist or advances only the world and other characters.</p>
                 <Toggle label="Stream responses" checked={play.streaming !== false} onChange={(streaming) => setPlay({ streaming })} hint="Read while the provider generates. If an endpoint rejects streaming, turn this off; failed requests are never silently retried." />
-                <Toggle label="Narrator's notes" checked={play.notes === true} onChange={(notes) => setPlay({ notes })} hint="After each reply the narrator leaves itself a short private plan (about 100 words more per reply) and gets the newest one back. The reader hides it; edit a reply to read or change it." />
+                <Toggle label="Narrator's notes" checked={play.notes === true} onChange={setPack('notes')} hint="After each reply the narrator leaves itself a short private plan (about 100 words more per reply) and gets the newest one back. The reader hides it; edit a reply to read or change it." />
                 <ReasoningControls modelId={play.model || settings.model} endpoint={settings.baseUrl} model={catalog?.models.find((m) => m.id === (play.model || settings.model))} preference={play.reasoning} inherits={inheritsModel ? { preference: settings.reasoning } : undefined} onChange={(reasoning) => setPlay({ reasoning })} loadModels={loadModels} />
                 <div className="row">
                   <Field label="Temperature" hint="Blank inherits the connection default."><input inputMode="decimal" value={play.temperature} placeholder="Provider default" onChange={(e) => setPlay({ temperature: e.target.value })} onBlur={() => setPlay({ temperature: clampTempStr(play.temperature) })} /></Field>
@@ -452,9 +473,16 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
                 </div>
               </div>
             </details>
-            <MenusSettingsSection story={story} onChange={(menus) => setPlay({ menus })} />
+          </div>
+        )}
+        {tab === 'systems' && (
+          <div className="stack">
+            <h3>Story systems</h3>
+            <p className="note">Choose what the story tracks and how the narrator shows changes.</p>
             <CharacterSheetsSection
               key={story.id}
+              initiallyOpen={initial === 'sheet-settings'}
+              onToggle={setPack('sheets')}
               story={story}
               update={update}
               endpoint={settings.baseUrl}
@@ -466,55 +494,11 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
               openSheets={onOpenSheets}
               onBuildFromStory={onBuildSheetsFromStory}
             />
-            {(() => {
-              const tel = telemetryOf(story);
-              const meta = TELEMETRY_META[tel.level];
-              const logged = story.telemetryLog?.length ?? 0;
-              const setTel = (patch: Partial<typeof tel>) => update((s) => ({ ...s, telemetry: { ...telemetryOf(s), ...patch } }));
-              return (
-                <details className="settings-section">
-                  <summary>
-                    <span>Telemetry &amp; message logging</span>
-                    <span className="section-detail">{meta.title}{logged > 0 ? ` · ${logged}` : ''}</span>
-                  </summary>
-                  <div className="settings-section-body stack">
-                    <Field label={`Logging level · ${meta.title}`} hint={meta.summary}>
-                      <input
-                        type="range"
-                        min={0}
-                        max={2}
-                        step={1}
-                        aria-label="Telemetry and message logging level"
-                        aria-valuetext={meta.title}
-                        value={levelToSlider(tel.level)}
-                        onChange={(e) => setTel({ level: sliderToLevel(Number(e.target.value)) })}
-                      />
-                    </Field>
-                    <div className="row tight" style={{ justifyContent: 'space-between', fontSize: '0.78rem', opacity: 0.8 }}>
-                      <span>0 · Off</span>
-                      <span>1 · Metrics</span>
-                      <span>2 · Full messages</span>
-                    </div>
-                    {tel.level !== 'off' && (
-                      <Toggle
-                        label="Also save JSONL file on local server (data/telemetry/)"
-                        checked={tel.persistToDisk}
-                        onChange={(persistToDisk) => setTel({ persistToDisk })}
-                        hint="Off by default so encrypted stories never write plaintext logs to server disk. Turn on when running model benchmarks or analyzing logs externally."
-                      />
-                    )}
-                    <div className="row tight wrap">
-                      <button type="button" className="ghost" onClick={onInspect}>
-                        Open Telemetry &amp; Inspector ({logged} logged) ›
-                      </button>
-                    </div>
-                  </div>
-                </details>
-              );
-            })()}
-            {accordion('memory', 'Memory', `${story.chapters.length} chapter${story.chapters.length === 1 ? '' : 's'}`)}
-            {accordion('cast', 'Protagonist & cast', `${story.cast.length} characters`)}
-            {accordion('codex', 'Codex & lore', `${story.codex.length} entries`)}
+            <MenusSettingsSection story={story} onToggle={setPack('menus')} onChange={(menus) => setPlay({ menus })} />
+            <button type="button" className="context-preview ghost" onClick={() => { setTab('packs'); document.getElementById(`${uid}-packs`)?.focus(); }}>
+              <Icon kind="packs" />
+              <span>Expansion Packs <strong>{packSummary.activeCount} active (~{packSummary.totalTokens.toLocaleString()} tokens)</strong></span><span>Toggle packs ›</span>
+            </button>
           </div>
         )}
         {tab === 'packs' && (
@@ -524,7 +508,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
           <div className="stack visuals-settings">
             <h3>One background. One foreground.</h3>
             <p className="note">The background fills a vertical 2:3 scene. Foreground sprites of any shape sit at its bottom centre, without cropping. Simple illustrations fill in when there is no image.</p>
-            <Toggle label="AI media picker" checked={play.media.enabled} onChange={(enabled) => setPlay({ media: { ...play.media, enabled } })} hint="One separate model request after each completed reply, including retries and continuations." />
+            <Toggle label="AI media picker" checked={play.media.enabled} onChange={setPack('theatre')} hint="One separate model request after each completed reply, including retries and continuations." />
             <button type="button" className="model-card" onClick={() => onBrowseModels('media')}>
               <ModelBadge small id={play.media.model || play.model || settings.model} />
               <span><strong>{play.media.model || play.model || settings.model}</strong><span>Choose the media picker model</span></span><span aria-hidden="true">›</span>
@@ -590,12 +574,12 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
             </details>
           </div>
         )}
-        {tab === 'gallery' && panels.gallery}
+        {tab === 'gallery' && panelContent('gallery')}
         {tab === 'interface' && (
           <div className="stack interface-settings">
             <Choice label="Stage layout" value={view.layout ?? 'reader'} options={[['reader', 'Classic reader'], ['theater', 'Theater VN']]} onChange={(layout) => setView({ layout })} />
-            <p className="hint">Theater VN elevates your 1 background + 1 foreground stage with glassmorphic narration, atmospheric lighting and full-screen scene preview on desktop.</p>
-            <Toggle label="Show cost ($) in header" checked={view.showCost !== false} onChange={(showCost) => setView({ showCost })} hint="Display dollar spend and balance in the top bar (automatically hidden when using a free local model; per-message cost stays inside the expandable tab under each reply)." />
+            <p className="hint">Theater gives the artwork more space, moves the character sheet into a drawer and adds View scene on desktop.</p>
+            <Toggle label="Show cost ($) in header" checked={view.showCost !== false} onChange={(showCost) => setView({ showCost })} hint="Show spending and balance for remote providers. Local connections hide these amounts. See reported costs under each reply or in the request inspector." />
             <Toggle label="Show context & cache in header" checked={view.showContextMeter !== false} onChange={(showContextMeter) => setView({ showContextMeter })} hint="Display prompt token count and cache hit % in the top bar (independent from cost)." />
             <Toggle label="Focus mode header" checked={view.focusHeader === true} onChange={(focusHeader) => setView({ focusHeader })} hint="Collapse secondary telemetry cells into a single clean pill. Click it anytime to open the full Inspector." />
             <Toggle label="Show protagonist HUD" checked={view.showHud !== false} onChange={(showHud) => setView({ showHud })} hint="Displays a compact HP/gauge & status strip above the composer when Sheets are enabled." />
@@ -667,8 +651,8 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
             </div>
             <Field label={`Compact replies (<t>) · ${view.compactTextScale}%`} hint="Replies, or parts of them, that begin with <t> use this size of the narration font, until </t> or the end of the reply. System menus written in > lines show as one panel."><input type="range" min={60} max={100} step={5} value={view.compactTextScale} onChange={(e) => setView({ compactTextScale: clampNum(e.target.value, 60, 100, DEFAULT_PRESENTATION.compactTextScale) })} /></Field>
             <Field label={`Background visibility · ${view.backgroundOpacity}%`} hint="Brightness of the scene layer behind the narration. Hold the eye button at bottom-right anytime to hide UI and view the full artwork."><input type="range" min={0} max={100} step={5} value={view.backgroundOpacity} onChange={(e) => setView({ backgroundOpacity: clampNum(e.target.value, 0, 100, DEFAULT_PRESENTATION.backgroundOpacity) })} /></Field>
-            <Field label={`Narration backdrop tint · ${view.narrationBackdrop ?? 52}%`} hint="Sheer dark veil behind the narration text (lower = more transparent so the background shines cleanly through)."><input type="range" min={0} max={100} step={4} value={view.narrationBackdrop ?? 52} onChange={(e) => setView({ narrationBackdrop: clampNum(e.target.value, 0, 100, 52) })} /></Field>
-            <Field label={`Text backdrop on phones · ${view.phoneTextBackdrop}%`}><input type="range" min={0} max={100} step={5} value={view.phoneTextBackdrop} onChange={(e) => setView({ phoneTextBackdrop: clampNum(e.target.value, 0, 100, DEFAULT_PRESENTATION.phoneTextBackdrop) })} /></Field>
+            <Field label={`Narration backdrop tint · ${view.narrationBackdrop ?? 52}%`} hint="Lower this to show more of the background behind the text on desktop."><input type="range" min={0} max={100} step={4} value={view.narrationBackdrop ?? 52} onChange={(e) => setView({ narrationBackdrop: clampNum(e.target.value, 0, 100, 52) })} /></Field>
+            <Field label={`Text backdrop on phones · ${view.phoneTextBackdrop}%`} hint="Applies when the illustration sits behind the text. Increase it for brighter scenes."><input type="range" min={0} max={100} step={5} value={view.phoneTextBackdrop} onChange={(e) => setView({ phoneTextBackdrop: clampNum(e.target.value, 0, 100, DEFAULT_PRESENTATION.phoneTextBackdrop) })} /></Field>
             <Toggle label="Optimise uploaded images" checked={view.optimizeImages} onChange={(optimizeImages) => setView({ optimizeImages })} hint="Shrinks very large uploads (longest side 1600 px) and re-encodes as WebP only when it saves space; transparency is kept. Saved on this device." />
             <Choice label="Motion" value={settings.motion} options={[['system', 'System'], ['reduced', 'Reduced'], ['full', 'Full']]} onChange={(motion) => setSettings({ ...settings, motion })} />
             <p className="hint">Reduced motion also reveals the full reply immediately. Reading preferences are saved on this device.</p>
@@ -677,9 +661,9 @@ export function StorySettings({ story, update, settings, setSettings, initial, p
         )}
         {tab === 'history' && <div className="stack">
           <div className="row"><button type="button" className="ghost" disabled={!undoable} onClick={onUndo}>Undo last turn</button><button type="button" className="ghost" disabled={!undoable || story.turns.at(-1)?.kind !== 'action'} onClick={onEditLast}>Edit last input</button></div>
-          {panels.history}
+          {panelContent('history')}
         </div>}
-        {tab === 'connection' && panels.connection}
+        {tab === 'connection' && panelContent('connection')}
       </div>
     </div>
   );

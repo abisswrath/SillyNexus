@@ -31,6 +31,8 @@ import { noPolicy, policyChoiceReady, PolicyOption, type PolicyChoice } from './
 import { attachPolicy, resolvePolicy } from '../core/appPolicy.ts';
 import type { ArchitectMediaAddItem, ArchitectSettingsPatch, ArchitectStoryCatalogItem } from '../core/storyArchitect.ts';
 import { ExpansionPacksPanel } from './ExpansionPacksPanel.tsx';
+import './CharacterLibrary.css';
+import './StoryStudio.css';
 import './StorylineCreator.css';
 
 type CreatorTab = 'architect' | 'story' | 'media' | 'casts' | 'advanced' | 'save';
@@ -528,8 +530,8 @@ export function StorylineCreator({
           <h2>Create Storyline</h2>
           <p className="hint">
             {protectionMode === 'local'
-              ? `Craft your visual novel or RPG storyline in a spacious workspace — no password required${remoteOn ? ', synced automatically to your server' : ''} (optional encryption available in Save).`
-              : 'Craft your visual novel or RPG storyline in a spacious workspace — every word and sprite is encrypted before saving.'}
+              ? `No password required${remoteOn ? '. Stories sync to your server' : ''}. Choose encryption in Save.`
+              : 'Your story and artwork will be encrypted before saving.'}
           </p>
         </div>
         <div className="sc-head-right">
@@ -603,16 +605,16 @@ export function StorylineCreator({
 
       {/* TAB 1: STORY */}
       {tab === 'story' && (
-        <div className="stack sc-tab-panel is-active">
+        <div className="stack sc-tab-panel sc-manuscript is-active">
           <div className="sc-banner">
             <div className="sc-banner-head">
               <div>
-                <strong>AI Story Architect &amp; 0-Token Blueprints</strong>
-                <p className="hint">Chat with the batch-optimized Story Architect Agent (with MCP Hub &amp; Internal Browser), or load an instant starter template.</p>
+                <strong>Start with a draft</strong>
+                <p className="hint">Choose a free template or work with the AI Architect. You can edit every field below.</p>
               </div>
               <div className="row tight wrap">
-                <button type="button" className="primary small-btn" onClick={() => setTab('architect')}>✦ Open AI Architect Agent</button>
-                <button type="button" className="ghost" onClick={() => setAiOpen((v) => !v)}>
+                <button type="button" className="primary small-btn" onClick={() => setTab('architect')}><Icon kind="studio" size={17} />Open AI Architect Agent</button>
+                <button type="button" className="ghost" aria-expanded={aiOpen} onClick={() => setAiOpen((v) => !v)}>
                   {aiOpen ? 'Hide Templates' : 'Templates / 1-Shot'}
                 </button>
               </div>
@@ -654,6 +656,7 @@ export function StorylineCreator({
           </div>
 
           <div className="iz-card">
+            <h3>Story world</h3>
             <div className="studio-grid-2">
               <Field label="Storyline Title *">
                 <input maxLength={200} placeholder="e.g. City of Fallen Lanterns" value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
@@ -692,6 +695,7 @@ export function StorylineCreator({
               <div className="iz-preview-box">{draft.premise || 'No premise written yet.'}</div>
             ) : (
               <textarea
+                aria-label="Premise and storyline world"
                 rows={7}
                 placeholder="Describe where {{user}} begins, the core conflict, atmosphere, and rules of the world…"
                 value={draft.premise}
@@ -709,7 +713,7 @@ export function StorylineCreator({
                 <p className="hint">Add custom narrator voice, pacing or formatting instructions.</p>
               </div>
               <label className="switch">
-                <input type="checkbox" checked={advancedStoryMode} onChange={(e) => setAdvancedStoryMode(e.target.checked)} />
+                <input type="checkbox" aria-label="Advanced Mode" checked={advancedStoryMode} onChange={(e) => setAdvancedStoryMode(e.target.checked)} />
               </label>
             </div>
             {advancedStoryMode && (
@@ -723,7 +727,7 @@ export function StorylineCreator({
             <div className="iz-row-head">
               <div>
                 <h3>First Messages</h3>
-                <p className="hint">Add one or multiple alternate opening scenes players can pick from when starting.</p>
+                <p className="hint">Write the first scene. Add alternatives to let the player choose an opening.</p>
               </div>
               <div className="sc-opening-pills">
                 {draft.openings.map((_, i) => (
@@ -731,7 +735,8 @@ export function StorylineCreator({
                     key={i}
                     type="button"
                     className="sc-opening-pill"
-                    aria-selected={i === safeOpeningIdx}
+                    aria-label={`Select opening ${i + 1}`}
+                    aria-pressed={i === safeOpeningIdx}
                     onClick={() => setOpeningIdx(i)}
                   >
                     {i + 1}
@@ -781,6 +786,7 @@ export function StorylineCreator({
               <div className="iz-preview-box">{curOpening.narration || 'Empty opening.'}</div>
             ) : (
               <textarea
+                aria-label={`Opening ${safeOpeningIdx + 1} narration`}
                 rows={7}
                 placeholder="Write the opening scene that kicks off the roleplay…"
                 value={curOpening.narration}
@@ -1142,7 +1148,7 @@ export function StorylineCreator({
               <h3>Visual Novel Readiness</h3>
               <strong>{readinessPct}%</strong>
             </div>
-            <div className="iz-vn-bar"><span style={{ width: `${readinessPct}%` }} /></div>
+            <div className="iz-vn-bar"><span style={{ transform: `scaleX(${readinessPct / 100})` }} /></div>
             <ul className="sc-check-list">
               {readinessChecks.map((item) => (
                 <li key={item.label} className={item.done ? 'done' : undefined}>

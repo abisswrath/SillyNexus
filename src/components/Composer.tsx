@@ -9,6 +9,7 @@ import { fmtUsd } from '../core/spend.ts';
 import { computeNetPanelDiff, formatPanelPills, getProtagonistSheet, hasNetPanelDiff, replayPanelActions } from '../core/panelActions.ts';
 import { isPackEnabled, resolveStoryPacks } from '../core/packs.ts';
 import { ProtagonistHud } from './ProtagonistHud.tsx';
+import { Icon } from './icons.tsx';
 
 export interface ImpersonateMenuState {
   open: boolean;
@@ -93,6 +94,8 @@ export function Composer({
   const [draft, setDraft] = useState('');
   const [expandedInput, setExpandedInput] = useState(false);
   const [commandsOpen, setCommandsOpen] = useState(false);
+  const commandsButton = useRef<HTMLButtonElement>(null);
+  const commandList = useRef<HTMLDivElement>(null);
   const [directionOpen, setDirectionOpen] = useState(false);
   const [dirText, setDirText] = useState(story.sceneDirection?.text ?? '');
   const [dirScope, setDirScope] = useState<'next_turn' | 'scene'>(story.sceneDirection?.scope ?? 'next_turn');
@@ -107,6 +110,9 @@ export function Composer({
     resetForStory: () => {
       setDraft('');
       setCommandsOpen(false);
+      setDirectionOpen(false);
+      setDirText('');
+      setDirScope('next_turn');
     },
     focus: () => draftRef.current?.focus(),
   }), []);
@@ -121,11 +127,16 @@ export function Composer({
 
   useEffect(() => {
     if (!commandsOpen) return;
+    commandList.current?.querySelector('button')?.focus({ preventScroll: true });
     const outside = (e: PointerEvent) => {
       const el = e.target as Element | null;
       if (!el?.closest('.command-list, [aria-controls="command-list"]')) setCommandsOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setCommandsOpen(false); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setCommandsOpen(false);
+      commandsButton.current?.focus({ preventScroll: true });
+    };
     document.addEventListener('pointerdown', outside);
     document.addEventListener('keydown', onKey);
     return () => {
@@ -208,7 +219,7 @@ export function Composer({
   return (
     <div className={`director${expandedInput ? ' expanded' : ''}`} inert={sceneMode}>
       {error && <p className="warn" role="alert">{error}</p>}
-      {blockedTurn && <p className="warn" role="alert">The turn template has no {'{{input}}'} placeholder. Fix it in Settings → Overview → Custom prompts.</p>}
+      {blockedTurn && <p className="warn" role="alert">The turn template has no {'{{input}}'} placeholder. Fix it in Settings → Writing → Custom prompts.</p>}
       {waitingForSheetUpdate && (
         <div className="row tight" role="status" style={{ alignItems: 'center', justifyContent: 'space-between', padding: '4px 8px', borderRadius: 8, background: 'var(--ink3)', border: '1px solid var(--line)' }}>
           <span className="hint">Finishing the sheet update…</span>
@@ -219,7 +230,7 @@ export function Composer({
         <ProtagonistHud story={story} onOpen={() => onToggleCharacterPanel()} />
       )}
       {story.sceneDirection?.text && !directionOpen && (
-        <div className="row tight" role="status" style={{ width: 'min(100%, 960px)', margin: '0 auto', padding: '4px 10px', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem', color: 'var(--amber2)' }}>
+        <div className="row tight direction-reminder" role="status">
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             <strong>Scene direction ({story.sceneDirection.scope === 'next_turn' ? 'next reply' : 'until cleared'}):</strong> {story.sceneDirection.text}
           </span>
@@ -230,13 +241,15 @@ export function Composer({
         </div>
       )}
       {directionOpen && (
-        <div className="card stack tight" style={{ width: 'min(100%, 960px)', margin: '6px auto 2px' }}>
+        <div className="card stack tight direction-editor">
           <div className="row tight" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-            <strong style={{ fontSize: '0.84rem' }}>Temporary scene direction</strong>
+            <strong style={{ fontSize: '.94rem' }}>Temporary scene direction</strong>
             <button type="button" className="ghost small-btn" onClick={() => setDirectionOpen(false)}>Close</button>
           </div>
           <p className="hint">Steers tone, pacing or focus without altering permanent prompts or breaking prompt caching.</p>
           <input
+            aria-label="Temporary scene direction"
+            autoFocus
             value={dirText}
             maxLength={400}
             placeholder="e.g. Keep tension high; Mara hides her suspicion until asked directly."
@@ -262,27 +275,25 @@ export function Composer({
         </div>
       )}
       <div className="composer-toolbar" role="toolbar" aria-label="Story shortcuts">
-        <button type="button" className="ghost composer-settings" aria-label="Story settings" title="Story settings" disabled={busy} onClick={onOpenMenu}>⚒</button>
+        <button type="button" className="ghost composer-settings" aria-label="Story settings" title="Story settings" disabled={busy} onClick={onOpenMenu}><Icon kind="settings" size={18} /></button>
         {sheetsOn && (
-          <button type="button" className="ghost" disabled={busy} aria-expanded={characterPanelOpen} onClick={onToggleCharacterPanel}>
-            Character
+          <button type="button" className="ghost" aria-label="Character" title="Character" disabled={busy} aria-expanded={characterPanelOpen} onClick={onToggleCharacterPanel}>
+            <Icon kind="users" size={17} /><span>Character</span>
           </button>
         )}
-        <button type="button" className="ghost" disabled={busy || blockedTurn || !last} title="Start a new turn and let the narrator choose what your protagonist does next" onClick={onContinue}><span aria-hidden="true">✦</span> Continue</button>
+        <button type="button" className="ghost continue-btn" disabled={busy || blockedTurn || !last} title={story.play?.continueControl === 'world' ? 'Advance the world without acting for your protagonist' : 'Let the narrator choose what your protagonist does next'} onClick={onContinue}><Icon kind="next" size={16} />Continue</button>
         {impersonateOn && (
-          <button type="button" className="ghost" disabled={busy || blockedTurn || !last} aria-expanded={impersonate.open} aria-controls="impersonate-menu" title="Suggest 3 editable protagonist actions to pick from before sending" onClick={() => { setCommandsOpen(false); onImpersonate(); }}><span aria-hidden="true">✎</span> Impersonate</button>
+          <button type="button" className="ghost" aria-label="Impersonate" disabled={busy || blockedTurn || !last} aria-expanded={impersonate.open} aria-controls="impersonate-menu" title="Suggest 3 editable protagonist actions to pick from before sending" onClick={() => { setCommandsOpen(false); onImpersonate(); }}><Icon kind="writing" size={16} /><span>Impersonate</span></button>
         )}
-        <button type="button" className="ghost" disabled={busy || !retryableLast} aria-label={guided ? 'Retry + with your text' : 'Retry last reply'} title={guided ? 'Rewrite the same scene with the changes you typed; your last message goes with it' : 'Write the last reply again. Type what to change first to turn this into Retry +'} onClick={() => onRetry(draft.trim())}><span aria-hidden="true">↻</span> {guided ? 'Retry +' : 'Retry'}</button>
+        <button type="button" className="ghost" disabled={busy || !retryableLast} aria-label={guided ? 'Retry + with your text' : 'Retry last reply'} title={guided ? 'Rewrite the same scene with the changes you typed; your last message goes with it' : 'Write the last reply again. Type what to change first to turn this into Retry +'} onClick={() => onRetry(draft.trim())}><Icon kind="retry" size={16} /><span>Retry</span>{guided && ' +'}</button>
         <button type="button" className="ghost" disabled={busy || !draft.trim()} title="Send the current draft as [OOC: your direction]" onClick={sendOoc}>OOC</button>
-        <button type="button" className="ghost" disabled={busy || !last || story.turns.length <= liveFrom(story)} title="Delete the latest message: first the reply, then your own" aria-label="Erase last message" onClick={onEraseLast}><span aria-hidden="true">⌫</span> Erase</button>
-        <span className="toolbar-divider" aria-hidden="true" />
-        <button type="button" className="format-button" aria-label="Insert quoted dialogue" title="Dialogue" disabled={busy} onClick={() => wrapDraft('"')}>❞</button>
-        <button type="button" className="format-button" aria-label="Insert emphasis" title="Emphasis" disabled={busy} onClick={() => wrapDraft('*')}>✳</button>
-        <button type="button" className="format-button" aria-label="Quick commands" aria-expanded={commandsOpen} aria-controls="command-list" title="Commands" disabled={busy} onClick={() => { if (!commandsOpen && impersonate.open && !impersonate.loading) onCloseImpersonate(); setCommandsOpen(!commandsOpen); }}>/</button>
-        <button type="button" className="format-button" aria-label={expandedInput ? 'Collapse input' : 'Expand input'} aria-pressed={expandedInput} title={expandedInput ? 'Collapse input' : 'Expand input'} onClick={() => setExpandedInput(!expandedInput)}>⤢</button>
-        <div className="composer-meta"><span>{modeMeta}</span><span>Visuals {story.play?.media.enabled ? 'on' : 'off'}</span></div>
+        <button type="button" className="ghost" disabled={busy || !last || story.turns.length <= liveFrom(story)} title="Delete the latest message: first the reply, then your own" aria-label="Erase last message" onClick={onEraseLast}><Icon kind="erase" size={16} /><span>Erase</span></button>
       </div>
-      {commandsOpen && <div className="command-list" id="command-list">
+      {commandsOpen && <div className="command-list" id="command-list" ref={commandList}
+        onBlur={(e) => {
+          if (e.relatedTarget && e.relatedTarget !== commandsButton.current && !e.currentTarget.contains(e.relatedTarget)) setCommandsOpen(false);
+        }}
+        onClick={() => commandsButton.current?.focus({ preventScroll: true })}>
         {onSetSceneDirection && (
           <button type="button" onClick={() => { setDirText(story.sceneDirection?.text ?? ''); setDirScope(story.sceneDirection?.scope ?? 'next_turn'); setDirectionOpen(true); setCommandsOpen(false); }}>
             Scene direction…
@@ -297,7 +308,7 @@ export function Composer({
         <section className="impersonate-menu" id="impersonate-menu" aria-label="Impersonate suggestions">
           <div className="impersonate-head">
             <div className="impersonate-title">
-              <span aria-hidden="true">✎</span>
+              <Icon kind="writing" size={16} />
               <strong>Impersonate</strong>
               <span className="impersonate-sub">
                 {impersonate.loading
@@ -376,6 +387,13 @@ export function Composer({
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => { if (!e.nativeEvent.isComposing && e.key === 'Enter' && (e.ctrlKey || e.metaKey || (presentation.sendOnEnter && !e.shiftKey))) { e.preventDefault(); send(); } }}
           />
+          <div className="format-tools" role="group" aria-label="Writing tools">
+            <button type="button" className="format-button" aria-label="Insert quoted dialogue" title="Dialogue" disabled={busy} onClick={() => wrapDraft('"')}><Icon kind="quote" size={17} /></button>
+            <button type="button" className="format-button" aria-label="Insert emphasis" title="Emphasis" disabled={busy} onClick={() => wrapDraft('*')}><Icon kind="emphasis" size={17} /></button>
+            <button ref={commandsButton} type="button" className="format-button" aria-label="Quick commands" aria-expanded={commandsOpen} aria-controls="command-list" title="Commands" disabled={busy} onClick={() => { if (!commandsOpen && impersonate.open && !impersonate.loading) onCloseImpersonate(); setCommandsOpen(!commandsOpen); }}>/</button>
+            <button type="button" className="format-button" aria-label={expandedInput ? 'Collapse input' : 'Expand input'} aria-pressed={expandedInput} title={expandedInput ? 'Collapse input' : 'Expand input'} onClick={() => setExpandedInput(!expandedInput)}><Icon kind={expandedInput ? 'shrink' : 'expand'} size={16} /></button>
+            <div className="composer-meta"><span>{modeMeta}</span><span>Visuals {story.play?.media.enabled ? 'on' : 'off'}</span></div>
+          </div>
           <div className="send-area">
             {pendingCount > 0 && !busy && (
               <button type="button" className="ghost small-btn" onClick={onToggleCharacterPanel} title="Review pending character panel changes">
@@ -384,7 +402,7 @@ export function Composer({
             )}
             {busy
               ? <button type="button" className="danger send-button" onClick={onStop} aria-label="Stop request">■</button>
-              : <button type="button" className="send-button" onClick={send} disabled={!canSend} aria-label="Send message" title="Send (Ctrl+Enter)">➤</button>}
+              : <button type="button" className="send-button" onClick={send} disabled={!canSend} aria-label="Send message" title="Send (Ctrl+Enter)"><Icon kind="send" size={22} /></button>}
             <span className="send-hint">Ctrl + Enter</span>
           </div>
         </div>

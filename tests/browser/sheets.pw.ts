@@ -1,6 +1,6 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import type { Story } from '../../src/core/types.ts';
-import { connect, expectSaved, PROVIDER, signIn } from './support.ts';
+import { closeSettings, connect, expectSaved, finishReply, openSettings, PROVIDER, setup, signIn } from './support.ts';
 
 const labCard = (p: Page, title: string) =>
   p.getByTestId('lab-card').filter({ hasText: title }).getByRole('button', { name: 'Open', exact: true });
@@ -68,6 +68,96 @@ async function openSeededSheetsStory(p: Page, info: TestInfo, tag: string) {
 }
 
 test.use({ reducedMotion: 'reduce' });
+
+test('the full-height character sheet balances the stage and preserves the writing axis', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openSeededSheetsStory(page, info, 'spread');
+  const panel = page.locator('.cp-fixed');
+  const center = async (selector: string) => {
+    const box = (await page.locator(selector).boundingBox())!;
+    return box.x + box.width / 2;
+  };
+  await expect(page.locator('.play')).toHaveAttribute('data-has-art', 'off');
+  expect(await center('.reading-column')).toBeCloseTo(await center('.play'), 0);
+  expect(await center('.composer-line')).toBeCloseTo(await center('.play'), 0);
+  await panel.getByRole('button', { name: 'Gear & Bag' }).click();
+  await expect(panel.getByText('Waterskin')).toBeVisible();
+  await expect(panel.getByRole('region', { name: 'Vitals' })).toHaveCount(0);
+  await panel.getByRole('button', { name: 'All', exact: true }).click();
+  await openSettings(page);
+  await page.getByRole('tab', { name: 'Visuals' }).click();
+  await page.getByLabel('Foreground now').selectOption('@figure');
+  await closeSettings(page);
+  for (const [width, height] of [[1200, 800], [1440, 900], [2515, 1316]] as const) {
+    await page.setViewportSize({ width, height });
+    await expect.poll(() => panel.boundingBox()).toMatchObject({ x: 0, y: 0, height });
+    expect((await panel.boundingBox())!.width).toBeGreaterThanOrEqual(width / 4);
+    for (const selector of ['.reading-column', '.composer-line', '.composer-toolbar']) {
+      expect(await center(selector), selector).toBeCloseTo(width / 2, 0);
+    }
+    const text = (await page.locator('.reading-column').boundingBox())!;
+    const art = (await page.getByTestId('scene-window').boundingBox())!;
+    expect(art.x).toBeGreaterThanOrEqual(text.x + text.width);
+    expect(art.width / art.height).toBeCloseTo(2 / 3, 2);
+  }
+  const peek = page.getByRole('button', { name: 'Hold to view scene' });
+  await peek.focus();
+  await page.keyboard.down('Space');
+  await expect(panel).toBeHidden();
+  expect(await center('.scene-window')).toBeCloseTo(2515 / 2, 0);
+  await page.keyboard.up('Space');
+  await expect(panel).toBeVisible();
+  await panel.getByRole('button', { name: 'Hide character panel' }).click();
+  await expect(panel).toHaveCount(0);
+  expect(await center('.composer-line')).toBeCloseTo(await center('.reading-column'), 0);
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await expect(page.locator('.reader')).toHaveCSS('height', '1024px');
+  await page.getByRole('button', { name: 'Character', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Protagonist' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Character', exact: true })).toBeFocused();
+});
+
+test('Systems and Packs share switches and retain the sheet when toggled off', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openSeededSheetsStory(page, info, 'systems');
+  await openSettings(page);
+  const sheets = page.getByRole('switch', { name: 'Enable Character Sheets & Inventory' });
+  const menus = page.getByRole('switch', { name: 'Enable Game-Style Menus' });
+  await page.getByRole('tab', { name: 'Packs' }).click();
+  await menus.check();
+  await sheets.uncheck();
+  await page.getByRole('tab', { name: 'Systems' }).click();
+  await page.getByTestId('character-sheets-settings').locator('summary').first().click();
+  await page.getByRole('switch', { name: 'Character sheets', exact: true }).check();
+  await page.getByTestId('menus-settings').locator('summary').first().click();
+  await page.getByRole('switch', { name: 'Game-style menus', exact: true }).uncheck();
+  await page.getByRole('tab', { name: 'Packs' }).click();
+  await expect(sheets).toBeChecked();
+  await expect(menus).not.toBeChecked();
+  await closeSettings(page);
+  await expect(page.locator('.cp-fixed')).toContainText('Waterskin');
+});
+
+test('manual sheets offer a request only once there is a reply to read', async ({ page }) => {
+  await setup(page, 'manual sheets');
+  await openSettings(page, 'Systems');
+  const settings = page.getByTestId('character-sheets-settings');
+  await settings.locator('summary').first().click();
+  await settings.getByRole('switch', { name: 'Character sheets', exact: true }).check();
+  await settings.getByRole('radio', { name: 'Only when I ask' }).check();
+  await settings.getByRole('button', { name: /^Open sheets/ }).click();
+  const roster = page.getByRole('dialog', { name: 'Sheets', exact: true });
+  await expect(roster).toContainText('Manual updates are on');
+  await expect(roster.getByRole('button', { name: 'New sheet' })).toBeEnabled();
+  await expect(roster.getByRole('button', { name: /Create now|Build sheets from the story/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Begin the story' }).click();
+  await finishReply(page);
+  await page.getByRole('button', { name: 'Character', exact: true }).click();
+  await expect(roster.getByRole('button', { name: 'Create now' })).toBeEnabled();
+  await expect(roster.getByRole('button', { name: 'Build sheets from the story' })).toBeEnabled();
+});
 
 test('desktop: Protagonist Side Panel spend/undo, unlimited sheet editing (>12k chars), and structured Sheets roster', async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });

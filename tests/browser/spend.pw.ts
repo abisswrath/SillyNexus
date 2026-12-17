@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import { NANOGPT_BASE_URL } from '../../src/core/endpoint.ts';
 import { setup, signIn, connect, createStory, finishReveal, finishReply, reloadAndUnlock, openSettings, closeSettings, PROVIDER } from './support.ts';
 
 const fixture = (page: Page, action: string) => page.request.post(`${PROVIDER}/__test/${action}`);
@@ -24,6 +25,21 @@ const expectExact = async (page: Page, n?: number) => {
   expect(f.session).toBe(count / 10_000);
 };
 
+// Present a metered connection to the UI, but send all catalogue and inference calls to the local fixture.
+// The fixture server also obtains balances from that same local origin.
+async function mockNanoGpt(page: Page) {
+  await page.route(/\/api\/(generate|models|model-providers|providers)(\?|$)/, (route) => {
+    const raw = route.request().postData();
+    const request = raw ? (JSON.parse(raw) as { baseUrl?: string; body?: object }) : null;
+    if (request?.baseUrl !== NANOGPT_BASE_URL) return route.continue();
+    return route.continue({ postData: JSON.stringify({
+      ...request, baseUrl: `${PROVIDER}/v1`,
+      ...(request.body ? { body: { ...request.body, provider: undefined } } : {}),
+    }) });
+  });
+  await page.route(/nano-gpt\.com/, (route) => route.abort());
+}
+
 for (const [name, viewport] of [
   ['desktop', { width: 1440, height: 900 }],
   ['phone', { width: 390, height: 844 }],
@@ -31,7 +47,11 @@ for (const [name, viewport] of [
   test(`USD spend: header, messages, rewind, summary, reload, unknown (${name})`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport);
     await fixture(page, 'reset');
-    const { title } = await setup(page, `spend-${name}`);
+    await mockNanoGpt(page);
+    await signIn(page);
+    await connect(page, NANOGPT_BASE_URL);
+    const title = `Rain at the observatory spend-${name}`;
+    await createStory(page, { title });
     await page.getByRole('button', { name: 'Begin the story', exact: true }).click();
     await finishReveal(page);
 
@@ -120,9 +140,15 @@ for (const [name, viewport] of [
     expect((await figures(page)).total).toBeCloseTo(persisted, 5);
     expect((await figures(page)).session).toBe(0);
 
+    // Switching to a free local endpoint hides even past spend without erasing the ledger.
+    await connect(page);
+    await expect(page.locator('.reader .meter')).toHaveAttribute('data-cost', 'off');
+    await expect(page.locator('.reader .meter')).not.toContainText('$');
+    await connect(page, NANOGPT_BASE_URL);
+    expect((await figures(page)).total).toBeCloseTo(persisted, 5);
+
     // A reply without a reported currency is unknown, and the total becomes a lower bound.
     await fixture(page, 'omit-currency');
-    await connect(page);
     await page.locator('#draft').fill('Unpriced scene');
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
     await finishReply(page);
@@ -182,25 +208,9 @@ for (const [name, viewport] of [
       expect(box!.x + box!.width).toBeLessThanOrEqual(meter!.x + meter!.width + 0.5);
       expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
     };
-    // The balance belongs to the NanoGPT connection, so the app is set to NanoGPT. Every proxy call that names a
-    // NanoGPT base URL is rewritten to the synthetic provider, and the server reads the balance from it too: nothing reaches NanoGPT.
-    await page.route(/\/api\/(generate|models|providers)(\?|$)/, async (route) => {
-      const raw = route.request().postData();
-      const body = raw ? (JSON.parse(raw) as { baseUrl?: unknown; body?: object }) : null;
-      const isObj = (v: unknown): v is object => typeof v === 'object' && v !== null;
-      if (body && typeof body.baseUrl === 'string' && body.baseUrl.includes('nano-gpt.com')) {
-        return route.continue({ postData: JSON.stringify({ ...body, baseUrl: `${PROVIDER}/v1`, ...(isObj(body.body) ? { body: { ...body.body, provider: undefined } } : {}) }) });
-      }
-      return route.continue();
-    });
-    await page.route(/nano-gpt\.com/, (route) => route.abort());
+    await mockNanoGpt(page);
     await signIn(page);
-    await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    await expect(page.getByRole('tab', { name: 'Connection', exact: true }).or(page.getByLabel(/^Endpoint URL/)).first()).toBeVisible();
-    if (await page.getByRole('tab', { name: 'Connection', exact: true }).count()) await page.getByRole('tab', { name: 'Connection', exact: true }).click();
-    await page.getByLabel(/^Endpoint URL/).fill('https://api.nano-gpt.com/api/v1');
-    await page.getByLabel(/^API key/).fill('synthetic-browser-key');
-    await page.getByRole('button', { name: '‹ Back to Library', exact: true }).click();
+    await connect(page, NANOGPT_BASE_URL);
 
     // The library shows it before any story is open.
     const pill = page.locator('.bar .bar-balance');
@@ -211,7 +221,7 @@ for (const [name, viewport] of [
     await page.screenshot({ path: testInfo.outputPath(`${name}-balance-library.png`), animations: 'disabled' });
     // Hovering keeps the figures readable (the generic light button hover must not apply).
     await pill.hover();
-    expect(await pill.evaluate((e) => {
+    await expect.poll(() => pill.evaluate((e) => {
       const style = getComputedStyle(e);
       const swatch = document.createElement('span');
       swatch.style.backgroundColor = style.getPropertyValue('--ink3').trim();

@@ -3,7 +3,7 @@
   padding: 18px 20px;
   border: 1px solid var(--line-strong);
   border-radius: 14px;
-  background: radial-gradient(120% 160% at 0% 0%, rgb(116 68 175 / .28), var(--ink2) 64%);
+  background: var(--surface-card);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -26,7 +26,7 @@
   cursor: pointer;
   transition: border-color var(--dur-fast), transform var(--dur-fast), background var(--dur-fast);
 }
-.studio-bp:hover { border-color: var(--amber); background: #312147; transform: translateY(-2px); }
+.studio-bp:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
 .studio-bp-tag { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--amber); font-weight: 650; }
 .studio-bp strong { font-family: var(--serif); font-size: 1.05rem; color: var(--paper); }
 .studio-bp p { margin: 0; font-size: 0.8rem; color: var(--dim); line-height: 1.45; font-weight: 400; }

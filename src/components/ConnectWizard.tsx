@@ -36,7 +36,8 @@ const CHOICES: readonly Choice[] = [
 
 const keyTarget = (url: string): ServerKeyProvider => (isOpenRouter(url) ? 'openrouter' : localKeyApplies(url) ? 'nanogpt' : 'custom');
 
-export function ConnectWizard({ settings, setSettings, setApiKey, onSavedKey, onDone }: {
+export function ConnectWizard({ compact, settings, setSettings, setApiKey, onSavedKey, onDone }: {
+  compact: boolean;
   settings: Settings;
   setSettings: (s: Settings) => void;
   setApiKey: (k: string) => void;
@@ -162,8 +163,8 @@ export function ConnectWizard({ settings, setSettings, setApiKey, onSavedKey, on
   };
 
   return (
-    <section className="card stack connect-wizard" aria-labelledby="connect-heading">
-      <h3 id="connect-heading">Connect your AI</h3>
+    <details className="card connect-wizard" open={!compact || undefined}>
+      <summary>Connect your AI</summary>
       <p className="hint">SillyNexus works with any OpenAI-compatible provider. Pick where your model runs; you can change it later in Settings.</p>
       <div className="connect-choices" role="radiogroup" aria-label="Provider">
         {CHOICES.map((c) => (
@@ -208,7 +209,7 @@ export function ConnectWizard({ settings, setSettings, setApiKey, onSavedKey, on
             <input value={model} spellCheck={false} onChange={(e) => { setModel(e.target.value); setRoute(undefined); }} placeholder={choice.keyless ? 'for example llama3.1:8b' : ''} />
           </Field>
           {choice.id === 'local' && (
-            <p className="hint">Local model selected: dollar cost ($) indicators will be hidden automatically (you can re-enable them anytime in Settings).</p>
+            <p className="hint">Local model selected: the header hides dollar amounts. Any reported costs remain available in the request inspector.</p>
           )}
           <fieldset className="stack remote-way">
             <legend>Passwords &amp; privacy (optional — off by default)</legend>
@@ -243,6 +244,6 @@ export function ConnectWizard({ settings, setSettings, setApiKey, onSavedKey, on
         </div>
       )}
       {!choice && <div className="row"><button type="button" className="ghost" onClick={onDone}>Set up later</button></div>}
-    </section>
+    </details>
   );
 }

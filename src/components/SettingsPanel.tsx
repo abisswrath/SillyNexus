@@ -1,6 +1,7 @@
 import type { Settings } from '../core/types.ts';
 import { NANOGPT_BASE_URL, OPENROUTER_BASE_URL, isOpenRouter, localKeyApplies, validateEndpoint } from '../core/endpoint.ts';
 import { Field, handleTablistKeyDown } from './common.tsx';
+import { Icon, type IconKind } from './icons.tsx';
 import { ProviderPicker } from './ProviderPicker.tsx';
 import { ModelPicker } from './ModelPicker.tsx';
 import { reasoningProfile } from '../core/reasoning.ts';
@@ -224,11 +225,11 @@ const presetOf = (url: string): Settings['preset'] => {
 
 export type SettingsSection = 'connection' | 'play-style' | 'sync' | 'updates';
 
-const SETTINGS_SECTIONS: ReadonlyArray<{ id: SettingsSection; label: string }> = [
-  { id: 'connection', label: 'Connection' },
-  { id: 'play-style', label: 'Play Style' },
-  { id: 'sync', label: 'Sync & Devices' },
-  { id: 'updates', label: 'Updates & Privacy' },
+const SETTINGS_SECTIONS: ReadonlyArray<{ id: SettingsSection; label: string; icon: IconKind }> = [
+  { id: 'connection', label: 'Connection', icon: 'connection' },
+  { id: 'play-style', label: 'Play Style', icon: 'writing' },
+  { id: 'sync', label: 'Sync & Devices', icon: 'retry' },
+  { id: 'updates', label: 'Updates & Privacy', icon: 'lock' },
 ];
 
 export function SettingsPanel({ updatesCard, pageMode = false, initialSection, onOpenChangelog, onBackToLibrary, settings, setSettings, apiKey, setApiKey, serverKey, setServerKey, openRouterKey, setOpenRouterKey, customKeyUrl = null, setCustomKeyUrl = () => {}, balance, onRefreshBalance, openRouterManagementKey, setOpenRouterManagementKey, orBalance, onRefreshOrBalance, onManagementKeyChanged, clearData, sync, onSyncNow, onLogout, loadModels, loadProviders, catalog }: Props) {
@@ -461,7 +462,7 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
   const playStyleCard = (
     <section className="card stack" aria-labelledby="play-style-heading">
       <h3 id="play-style-heading">How you like to play</h3>
-      <p className="hint">The play style for new stories, and for story packages that leave it out. Each story can change it later in Story settings → Overview → Play style.</p>
+      <p className="hint">The play style for new stories, and for story packages that leave it out. Each story can change it later in Story settings → Writing → Play style.</p>
       <PlayStyleEditor label="Default play style" value={settings.playStyle ?? DEFAULT_PLAY_STYLE} onChange={(playStyle) => change({ playStyle })} />
     </section>
   );
@@ -512,7 +513,7 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
         />
         <span>Show cost ($) &amp; balance in header</span>
       </label>
-      <p className="hint">Automatically hidden for free local models (Ollama, LM Studio, llama.cpp). Per-message cost details stay inside the expandable tab under each reply.</p>
+      <p className="hint">Local connections always hide dollar amounts in the header. Reported costs remain available under each reply and in the request inspector.</p>
       <label className="switch">
         <input
           type="checkbox"
@@ -564,7 +565,7 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
         <header className="settings-page-head">
           <div>
             <h2>Settings</h2>
-            <p className="hint">Configure your AI provider, default play style, multi-device sync, updates, and browser data in one organized workspace.</p>
+            <p className="hint">Set defaults for new stories and manage this device.</p>
           </div>
           <div className="row tight wrap">
             {onOpenChangelog && (
@@ -587,7 +588,7 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
               onClick={() => setSection(s.id)}
               onKeyDown={(e) => handleTablistKeyDown(e, SETTINGS_SECTIONS.map((x) => x.id), section, setSection)}
             >
-              {s.label}
+              <Icon kind={s.icon} size={18} />{s.label}
             </button>
           ))}
         </div>
