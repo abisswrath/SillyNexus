@@ -131,11 +131,12 @@ interface SceneProps {
   foreground?: string;
   /** Display name for a silhouette the narrator introduced. */
   foregroundLabel?: string;
+  onOpenForeground?: () => void;
   /** `ambient` sits behind the transcript; `full` is the complete 2:3 composition with its caption. */
   variant?: 'ambient' | 'full';
 }
 
-export function Scene({ scenery, time, backgrounds = [], foregrounds = [], background, foreground = '', foregroundLabel, variant = 'ambient' }: SceneProps) {
+export function Scene({ scenery, time, backgrounds = [], foregrounds = [], background, foreground = '', foregroundLabel, onOpenForeground, variant = 'ambient' }: SceneProps) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const p = PALETTES[time];
   const style = { '--sky1': p.sky1, '--sky2': p.sky2, '--glow': p.glow, '--water': p.water, '--far': p.far, '--near': p.near, '--rim': 'hsl(270 80% 66%)' } as React.CSSProperties;
@@ -154,13 +155,8 @@ export function Scene({ scenery, time, backgrounds = [], foregrounds = [], backg
   const stars = Array.from({ length: 28 }, (_, i) => ({ x: 580 + ((i * 211) % 440), y: (i * 97) % 260, d: (i % 7) * 0.5 }));
   const where = activeBg ? activeBg.label : scenery;
   const label = `Scene: ${where} at ${time}${figure ? `, foreground: ${figure.name}` : ''}`;
-  return (
+  const stage = (
     <div className="stage" style={style} data-time={time} data-variant={variant}>
-      {variant === 'ambient' && (
-        <div className="scene-fill" aria-hidden="true">
-          {bgLayers.map((l) => <BackgroundLayer key={l.id} media={l.value} on={l.on} />)}
-        </div>
-      )}
       <div className="scene-viewport"><div className="scene-window" data-testid="scene-window">
         <svg viewBox="560 0 480 600" preserveAspectRatio="xMidYMid slice" role="img" aria-label={label}>
           <defs>
@@ -201,6 +197,9 @@ export function Scene({ scenery, time, backgrounds = [], foregrounds = [], backg
         <div className="standins">
           {figLayers.map((l) => <StandIn key={l.id} fig={l.value} on={l.on} />)}
         </div>
+        {fg && onOpenForeground && (
+          <button type="button" className="scene-gallery-target" aria-label={`Open ${fg.label} in Gallery`} title="Open foreground in Gallery" onClick={onOpenForeground} />
+        )}
       </div></div>
       {(variant === 'full' || variant === 'ambient') && (
         <p className="scene-caption" aria-hidden={variant === 'ambient' ? true : undefined}>
@@ -210,5 +209,14 @@ export function Scene({ scenery, time, backgrounds = [], foregrounds = [], backg
         </p>
       )}
     </div>
+  );
+  if (variant === 'full') return stage;
+  return (
+    <>
+      <div className="scene-fill" aria-hidden="true">
+        {bgLayers.map((l) => <BackgroundLayer key={l.id} media={l.value} on={l.on} />)}
+      </div>
+      {stage}
+    </>
   );
 }

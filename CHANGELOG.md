@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.14.0 — A redesigned reader, library and story settings
+
+- **Read and write in one column.** On wide screens the character sheet fills the left side, the narration and input stay aligned, and the full scene fits beside them. Hide the sheet for more space. Without artwork, the text and input recenter together.
+- **Keep your place on a phone.** Hold the picture button beside Send to see the scene without covering the last line. The reveal button stays still as words arrive. Auto-scroll follows the last line when the keyboard opens, the font size changes or you rotate the device, unless you have scrolled back.
+- **Find a story faster.** The library puts covers, title search and Continue reading together. Use the navigation on the left on desktop or at the bottom on mobile to reach Characters, Create Storyline, Models, Settings and Changelog.
+- **Find the right story settings.** Writing groups play style, global policy, prompts and chat settings. Systems groups character sheets and menus. Open Request inspector for telemetry, logging and spending. The controls in Systems and Packs now agree, and manual sheet updates only appear when there is something to read.
+- **Use the keyboard throughout.** Tab and Shift+Tab stay inside the open drawer, skip collapsed sections and work while panels load. Escape returns from Quick commands to the button that opened them.
+- **Keep protected branches protected.** Branching a password-protected story asks for a new password. Branches of stories linked to an unlocked Master Vault stay in that vault. Branching copies the artwork and makes no model request.
+
+**Already branched a protected story in 0.13.0?** Check the branch's own Library card. This update does not change existing copies. If it says **Ready · No password**, choose **More → Encrypt with password…** or **Encrypt into Master Vault**.
+
 ## 0.13.0 — Per-story Expansion Packs, Codex v2 overhaul, sheer immersive reader & audit integrity hardening
 
 - **Per-story Expansion Packs (`Packs` tab & Storyline Creator presets).**

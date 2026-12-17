@@ -216,15 +216,18 @@ function TelemetrySection({ story, update }: { story: Story; update?: (f: (s: St
             <span>2 · Full messages</span>
           </div>
           {cfg.level !== 'off' && (
-            <label className="switch">
-              <span>Also save JSONL file on local server (<code>data/telemetry/</code>)</span>
-              <input
-                type="checkbox"
-                role="switch"
-                checked={cfg.persistToDisk}
-                onChange={(e) => setCfg({ persistToDisk: e.target.checked })}
-              />
-            </label>
+            <div className="preference">
+              <label className="switch">
+                <span>Also save JSONL file on local server (<code>data/telemetry/</code>)</span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={cfg.persistToDisk}
+                  onChange={(e) => setCfg({ persistToDisk: e.target.checked })}
+                />
+              </label>
+              <p className="hint">Server logs are plain text, even for encrypted stories. Leave this off to keep logs inside the story.</p>
+            </div>
           )}
         </>
       )}

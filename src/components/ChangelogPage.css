@@ -1,21 +1,14 @@
 .cl-page {
-  width: min(1040px, 100%);
-  margin: 0 auto;
-  padding: 24px 20px 80px;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
 }
-
-.cl-hero {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 14px 20px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--line);
+@media (min-width: 1240px) {
+  .cl-page { grid-template-columns: 270px minmax(0, 1fr); }
+  .cl-controls { position: sticky; top: 20px; max-height: calc(100dvh - 60px); overflow: auto; }
 }
+.cl-hero { grid-column: 1 / -1; }
 
 .cl-hero-main {
   display: flex;
@@ -24,33 +17,11 @@
   max-width: 68ch;
 }
 
-.cl-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 0.78rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--amber2);
-}
-
 .cl-version-pill {
-  font-family: var(--mono);
-  font-size: 0.74rem;
-  letter-spacing: 0;
-  text-transform: none;
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--amber) 14%, var(--ink2));
-  border: 1px solid color-mix(in srgb, var(--amber) 40%, var(--line));
-  color: var(--paper);
-}
-
-.cl-hero h2 {
-  font: 600 clamp(1.55rem, 3vw, 2.1rem)/1.15 var(--serif);
-  color: var(--paper);
-  margin: 0;
+  display: inline-block;
+  margin-inline-end: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ok);
 }
 
 .cl-controls {
@@ -88,9 +59,9 @@
 }
 
 .cl-chip {
-  min-height: 32px;
+  min-height: 38px;
   padding: 4px 12px;
-  border-radius: 999px;
+  border-radius: 7px;
   border: 1px solid var(--line);
   background: var(--ink3);
   color: var(--dim);
@@ -104,9 +75,9 @@
 }
 
 .cl-chip.on {
-  background: linear-gradient(135deg, rgb(134 99 224 / .36), rgb(184 152 255 / .2));
-  border-color: rgb(184 152 255 / .55);
-  color: #fff;
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--paper);
 }
 
 .cl-jump-bar {
@@ -185,10 +156,10 @@
 }
 
 .cl-card {
-  background: var(--ink2);
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  padding: 20px 22px;
+  padding: 12px 0 30px;
+  border-bottom: 1px solid var(--line-strong);
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -219,9 +190,9 @@
 }
 
 .cl-ver-badge.current {
-  background: linear-gradient(135deg, rgb(134 99 224 / .42), rgb(184 152 255 / .24));
-  border-color: rgb(184 152 255 / .6);
-  color: #fff;
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--paper);
 }
 
 .cl-latest-tag,
@@ -247,7 +218,7 @@
 }
 
 .cl-card-head h3 {
-  font: 600 1.25rem/1.25 var(--serif);
+  font: 600 1.5rem/1.25 var(--serif);
   color: var(--paper);
   margin: 0;
 }
@@ -281,7 +252,7 @@
   margin: 0;
   padding-left: 18px;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
   gap: 4px 18px;
   color: var(--paper);
   font-size: 0.9rem;
@@ -297,10 +268,8 @@
 }
 
 .cl-item {
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: var(--ink3);
-  border: 1px solid var(--line);
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -329,9 +298,9 @@
 }
 
 .cl-cat-badge.tone-feature {
-  background: rgb(139 104 235 / .22);
-  color: #d6c2ff;
-  border-color: rgb(184 152 255 / .4);
+  background: var(--accent-soft);
+  color: var(--amber2);
+  border-color: var(--line-strong);
 }
 
 .cl-cat-badge.tone-improvement {
@@ -391,9 +360,9 @@
 }
 
 @media (max-width: 720px) {
-  .cl-page { padding: 16px 12px 84px; }
   .cl-release { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .cl-rail { display: none; }
-  .cl-card { padding: 16px; }
+  .cl-filter-row, .cl-jump-bar { flex-wrap: nowrap; overflow-x: auto; }
+  .cl-filter-row button, .cl-jump-bar button { flex: none; min-height: 44px; }
   .cl-tags { margin-left: 0; }
 }

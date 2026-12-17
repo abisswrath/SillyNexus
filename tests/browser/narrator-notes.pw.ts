@@ -68,7 +68,7 @@ for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['pho
       expect(third.all).not.toMatch(/PLAN-[AB]/);
 
       // Off: nothing about notes is sent, and old ones stay hidden.
-      await openSettings(page);
+      await openSettings(page, 'Writing');
       await page.getByText('Chat settings', { exact: true }).click();
       const toggle = page.getByRole('switch', { name: "Narrator's notes", exact: true });
       await expect(toggle).toBeChecked();

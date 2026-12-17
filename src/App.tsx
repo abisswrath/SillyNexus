@@ -69,9 +69,9 @@ import { useReadingScroll } from './components/useReadingScroll.ts';
 import type { ArchitectSettingsPatch, ArchitectStoryCatalogItem } from './core/storyArchitect.ts';
 import type { SettingsSection } from './components/SettingsPanel.tsx';
 import { ChangelogPage, CharacterLibraryPage, CodexPanel, ConnectWizard, GalleryPanel, HomeModels, InspectorPanel, MemoryPanel, ModelPicker, PromptsPanel, SettingsPanel, SheetsPanel, StorySettings, StoryStudio, StorylineCreator, preloadPanels } from './components/lazyPanels.ts';
-import { Icon } from './components/icons.tsx';
+import { Icon, type IconKind } from './components/icons.tsx';
 
-type Panel = 'menu' | 'models' | 'visuals' | 'cast' | 'gallery' | 'prompts' | 'codex' | 'memory' | 'inspector' | 'settings' | 'stories' | 'sheets' | 'studio';
+type Panel = 'menu' | 'models' | 'visuals' | 'cast' | 'gallery' | 'prompts' | 'codex' | 'memory' | 'inspector' | 'settings' | 'stories' | 'sheets' | 'sheet-settings' | 'studio';
 type HomeTab = 'library' | 'characters' | 'create' | 'models' | 'settings' | 'changelog';
 interface PendingReply { index: number; turn: Turn; storyId: string; key: string; streaming: boolean; round?: number; activity?: LiveFunctionActivity }
 
@@ -209,6 +209,7 @@ export default function App() {
   const [stale, setStale] = useState<string | null>(null);
   const [staleDismissedKey, setStaleDismissedKey] = useState<string | null>(null);
   const [keepMine, setKeepMine] = useState(false);
+  const [branchTurn, setBranchTurn] = useState<number | null>(null);
   const [keptAs, setKeptAs] = useState<string | null>(null);
   const [reopen, setReopen] = useState<{ id: string; title: string } | null>(null);
 
@@ -309,6 +310,8 @@ export default function App() {
   const { state: orBalance, refresh: refreshOrBalance, afterSpend: orAfterSpend } = useOpenRouterBalance(orBalanceOn, mgmtRevision);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [homeTab, setHomeTab] = useState<HomeTab>('library');
+  const homeMain = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { homeMain.current?.scrollTo(0, 0); }, [homeTab]);
   const [inHome, setInHome] = useState(false);
   const [creatorMounted, setCreatorMounted] = useState(false);
   const [creatorResetKey, setCreatorResetKey] = useState(0);
@@ -345,6 +348,7 @@ export default function App() {
   const [lastSent, setLastSent] = useState<LastSent | null>(null);
   const [lastBackground, setLastBackground] = useState<LastSent | null>(null);
   const [revealing, setRevealing] = useState<{ id: string; from: number; key: string } | null>(null);
+  const [revealDock, setRevealDock] = useState<HTMLDivElement | null>(null);
   const [pendingReply, setPendingReply] = useState<PendingReply | null>(null);
   const [catalog, setCatalog] = useState<{ endpoint: string; value: Catalog } | null>(null);
   const [modelTarget, setModelTarget] = useState<'narration' | 'media' | 'summary' | 'sheets'>('narration');
@@ -440,6 +444,7 @@ export default function App() {
     setStale(null);
     setStaleDismissedKey(null);
     setKeepMine(false);
+    setBranchTurn(null);
     setKeptAs(null);
     prevBodies.current.clear();
     setSession(emptySession());
@@ -503,7 +508,16 @@ export default function App() {
   }, [settings.motion]);
   useEffect(() => {
     scrollReading();
-  }, [story.turns.length, busy, scrollReading]);
+  }, [story.turns.length, busy, presentation.fontSize, scrollReading]);
+  useEffect(() => {
+    const reader = scrollerRef.current;
+    if (!reader) return;
+    // The folio and the on-screen keyboard reflow the last turn without changing its text.
+    // The regular follow request respects a reader who has scrolled back.
+    const observer = new ResizeObserver(scrollReading);
+    observer.observe(reader);
+    return () => observer.disconnect();
+  }, [inHome, open?.epoch, story.id, scrollReading]);
   useEffect(() => {
     setRevealing(null);
     followLatest();
@@ -519,6 +533,9 @@ export default function App() {
       setViewportW(window.innerWidth);
       if (!window.visualViewport || window.visualViewport.scale === 1) {
         document.documentElement.style.setProperty('--app-height', `${window.visualViewport?.height ?? window.innerHeight}px`);
+        // Rotation can clamp scrollTop and fire scroll before ResizeObserver. Keep that
+        // layout change from looking like a deliberate scroll back through the story.
+        scrollReading();
       }
     };
     resize();
@@ -529,7 +546,7 @@ export default function App() {
       window.visualViewport?.removeEventListener('resize', resize);
       window.removeEventListener('resize', resize);
     };
-  }, []);
+  }, [scrollReading]);
 
   const setSettings = useCallback((nextOrFn: Settings | ((prev: Settings) => Settings)) => {
     setSettingsState((prev) => {
@@ -1256,6 +1273,30 @@ export default function App() {
     }
   };
 
+  const saveBranch = async (index: number, protection: { mode: ProtectionMode; password?: string; recovery?: boolean }) => {
+    const branched = forkStoryAtTurn(story, index);
+    if (!branched) return 'That turn no longer has a retained snapshot to branch from.';
+    const source = store();
+    const revision = revRef.current;
+    const media: VaultMediaItem[] = [];
+    for (const id of collectMediaRefs(branched)) {
+      const url = source.mediaUrl(id);
+      if (!url) return 'Some artwork is unavailable. Restore it or remove the reference before branching.';
+      const res = await fetch(url);
+      if (!res.ok) return `Could not read the artwork (${res.status}). The branch was not saved.`;
+      const blob = await res.blob();
+      media.push({ id, type: blob.type || 'image/webp', bytes: new Uint8Array(await blob.arrayBuffer()) });
+    }
+    const current = openNow();
+    if (busyRef.current || source !== store() || current?.epoch !== epoch || current.story.id !== story.id || revRef.current !== revision) {
+      return 'The open story changed. Reopen the original turn to create a branch.';
+    }
+    if (protection.mode === 'master' && !masterVault.getSnapshot().unlocked) return 'Unlock the Master Vault before branching.';
+    const error = await createStoryWithProtection(branched, media, protection);
+    if (!error) toast.push(`Branch created at turn ${index + 1} (0 extra inference calls).`, 'ok');
+    return error;
+  };
+
   const actionsFor = (i: number): TurnActions => ({
     retry: async (guidance) => {
       const later = story.turns.length - i - 1;
@@ -1297,24 +1338,16 @@ export default function App() {
       }
     },
     branch: () => {
-      const branched = forkStoryAtTurn(story, i);
-      if (!branched) { toast.push('That turn no longer has a retained snapshot to branch from.', 'error'); return; }
-      void (async () => {
-        const media: VaultMediaItem[] = [];
-        for (const id of collectMediaRefs(branched)) {
-          const url = store().mediaUrl(id);
-          if (!url) continue;
-          try {
-            const res = await fetch(url);
-            if (!res.ok) continue;
-            const blob = await res.blob();
-            media.push({ id, type: blob.type || 'image/webp', bytes: new Uint8Array(await blob.arrayBuffer()) });
-          } catch { /* ignore unreadable media */ }
-        }
-        const err = await createStoryWithProtection(branched, media, { mode: 'local' });
-        if (err) toast.push(`Could not create branch — ${err}`, 'error');
-        else toast.push(`Branch created at turn ${i + 1} (0 extra inference calls).`, 'ok');
-      })();
+      if (busyRef.current) return;
+      const protectedSource = !localOpen && !labOpen;
+      if (protectedSource && !(masterSnap.unlocked && masterVault.hasStorySecret(story.id))) {
+        setBranchTurn(i);
+        return;
+      }
+      void saveBranch(i, { mode: protectedSource ? 'master' : 'local' }).then(
+        (error) => { if (error) toast.push(`Could not create branch — ${error}`, 'error'); },
+        (error) => toast.push(`Could not create branch — ${error instanceof Error ? error.message : String(error)}`, 'error'),
+      );
     },
   });
   const actionsForRef = useRef(actionsFor);
@@ -1700,7 +1733,11 @@ export default function App() {
   const pendingBlocks = story.chapters.length === 0 && story.turns.length === 0 ? [] : planBlocks(story, memoryOf(story).chapterTurns).blocks;
   const activePreview = pendingReply?.storyId === story.id ? pendingReply : null;
   const displayedTurns = activePreview ? [...story.turns.slice(0, activePreview.index), activePreview.turn] : story.turns;
-  const openModels = (target: 'narration' | 'media' | 'summary' | 'sheets') => { setModelTarget(target); setModelsReturnPanel(target === 'media' ? 'visuals' : target === 'summary' ? 'memory' : target === 'sheets' ? 'menu' : panel); setPanel('models'); };
+  const openModels = (target: 'narration' | 'media' | 'summary' | 'sheets') => {
+    setModelTarget(target);
+    setModelsReturnPanel(target === 'media' ? 'visuals' : target === 'summary' ? 'memory' : target === 'sheets' ? 'sheet-settings' : panel);
+    setPanel('models');
+  };
   const selectModel = (id: string, model?: ModelDescriptor, provider?: ProviderChoice) => {
     if (modelTarget === 'summary') {
       const current = memoryOf(story);
@@ -1737,10 +1774,7 @@ export default function App() {
     });
     setPanel(modelsReturnPanel);
   };
-  const openGalleryFromScene = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (e.target !== e.currentTarget || window.innerWidth < 900 || !story.scene.foreground || story.scene.foreground === '@figure') return;
-    const win = e.currentTarget.parentElement?.querySelector('.scene-window')?.getBoundingClientRect();
-    if (!win || e.clientX < win.left || e.clientX > win.right || e.clientY < win.top || e.clientY > win.bottom) return;
+  const openGalleryFromScene = () => {
     setGalleryFocus(story.scene.foreground);
     setPanel('gallery');
   };
@@ -1824,7 +1858,12 @@ export default function App() {
     playStyle: settings.playStyle ?? DEFAULT_PLAY_STYLE,
     intro: <>
       <UpdateNotice rc={releases} />
-      {setup === 'pending' && reachable && !serverKey && !openRouterKey && !customKeyUrl && <Suspense fallback={null}><ConnectWizard settings={settings} setSettings={setSettings} setApiKey={setApiKey} onSavedKey={() => void refreshHealth()} onDone={finishSetup} /></Suspense>}
+      {setup === 'pending' && reachable && !serverKey && !openRouterKey && !customKeyUrl && (
+        <Suspense fallback={null}>
+          <ConnectWizard compact={snap.library.length + localSnap.stories.length > 0} settings={settings} setSettings={setSettings}
+            setApiKey={setApiKey} onSavedKey={() => void refreshHealth()} onDone={finishSetup} />
+        </Suspense>
+      )}
     </>,
     onOpenStudio: () => { if (open && !inHome) setPanel('studio'); else openHomeTab('create'); },
     onLockVault: lockAllVault,
@@ -1893,12 +1932,13 @@ export default function App() {
         initial={sheetDestination}
         updatingSheets={sheetUpdating?.storyId === story.id}
         busy={busy}
-        onUpdateNow={() => void runSheetAiNow(story)}
-        onBuildFromStory={() => void runSheetAiNow(story, { fromStory: true, force: true })}
+        onUpdateNow={pendingSheetPlan.waitingTurns > 0 ? () => void runSheetAiNow(story) : undefined}
+        onBuildFromStory={sheetsOn ? () => void runSheetAiNow(story, { fromStory: true, force: true }) : undefined}
       />
     )
     : !open ? connection : <StorySettings
       key={panel}
+      wide={viewportW >= 900}
       story={story} update={updateStory} settings={settings} setSettings={setSettings} initial={panel ?? undefined} onOpenSheets={(where) => openSheets(where)} onBuildSheetsFromStory={() => void runSheetAiNow(story, { fromStory: true, force: true })}
       loadModels={loadModels} loadProviders={loadProviders} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} onBrowseModels={openModels} onInspect={() => setPanel('inspector')} onUndo={undo} onEditLast={editLast} undoable={!busy && undoable} policy={labOpen ? undefined : { unencrypted: localSnap.open !== null, busy }}
       panels={{
@@ -1924,10 +1964,10 @@ export default function App() {
   if (auth === 'login') return <LoginScreen onSignedIn={() => void refreshHealth()} />;
 
   if (!open || inHome) {
-    const navItems: { id: HomeTab; label: string; shortLabel: string; icon: 'story' | 'users' | 'studio' | 'models' | 'settings' | 'changelog' }[] = [
-      { id: 'library', label: 'Library', shortLabel: 'Library', icon: 'story' },
+    const navItems: { id: HomeTab; label: string; shortLabel: string; icon: IconKind }[] = [
+      { id: 'library', label: 'Library', shortLabel: 'Library', icon: 'library' },
       { id: 'characters', label: 'Characters', shortLabel: 'Chars', icon: 'users' },
-      { id: 'create', label: 'Create Storyline', shortLabel: 'Create', icon: 'studio' },
+      { id: 'create', label: 'Create Storyline', shortLabel: 'Create', icon: 'writing' },
       { id: 'models', label: 'Models', shortLabel: 'Models', icon: 'models' },
       { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: 'settings' },
       { id: 'changelog', label: 'Changelog', shortLabel: 'Changes', icon: 'changelog' },
@@ -1936,7 +1976,7 @@ export default function App() {
       <div className="app app-shell-home">
         <header className="bar home-bar">
           <button type="button" className="brand-btn" onClick={() => openHomeTab('library')}>
-            <span className="brand-mark" aria-hidden="true">✦</span>
+            <img className="brand-mark" src="/favicon.svg" alt="" width="38" height="38" />
             <h1>SillyNexus</h1>
           </button>
           <nav className="primary-nav" aria-label="Workspace">
@@ -1944,10 +1984,11 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
+                title={item.label}
                 aria-current={homeTab === item.id ? 'page' : undefined}
                 onClick={() => openHomeTab(item.id)}
               >
-                <Icon kind={item.icon} size={16} />
+                <Icon kind={item.icon} size={21} />
                 <span>{item.label}</span>
               </button>
             ))}
@@ -1961,7 +2002,7 @@ export default function App() {
         </header>
         {updateReady && <UpdateBanner busy={busy} beforeReload={() => controller.flush()} />}
         {vaultNotice && <p className="note vault-notice" role="status">{vaultNotice}</p>}
-        <div className="home-main">
+        <div className="home-main" ref={homeMain}>
           {homeTab === 'library' && (
             <main className="welcome">
               <StoriesPanel {...storiesProps} />
@@ -2104,6 +2145,7 @@ export default function App() {
             <button
               key={item.id}
               type="button"
+              aria-label={item.label}
               aria-current={homeTab === item.id ? 'page' : undefined}
               onClick={() => openHomeTab(item.id)}
             >
@@ -2126,9 +2168,7 @@ export default function App() {
   const showHeaderContext = presentation.showContextMeter !== false;
 
   const hasSceneArt = Boolean(
-    story.backgrounds.length > 0
-    || story.foregrounds.length > 0
-    || (story.scene.background && story.scene.background !== 'none')
+    (story.scene.background && story.scene.background !== 'none')
     || (story.scene.foreground && story.scene.foreground !== 'none'),
   );
   const fixedCharPanel = sheetsOn && !!protagHit && charPanelOpen && viewportW >= 1200 && !theaterMode;
@@ -2140,6 +2180,7 @@ export default function App() {
     <div
       className="app reader"
       data-layout={presentation.layout ?? 'reader'}
+      data-char-panel={fixedCharPanel ? 'on' : 'off'}
       data-focus-header={presentation.focusHeader ? 'on' : undefined}
       data-peeking={peekingScene ? 'on' : undefined}
       data-clearing-stage={awaitingStageProse ? 'on' : undefined}
@@ -2153,8 +2194,20 @@ export default function App() {
       } as CSSProperties}
     >
       <a className="skip" href="#draft">Skip to the director input</a>
+      {sheetsOn && protagHit && charPanelOpen && (
+        <CharacterPanel
+          story={story}
+          variant={fixedCharPanel ? 'fixed' : 'overlay'}
+          onClose={toggleCharPanel}
+          onUpdateStory={updateStory}
+          onOpenAllSheets={(sheetId) => openSheets(sheetId ? { sheetId } : undefined)}
+          onUpdateSheetsNow={pendingSheetPlan.waitingTurns > 0 ? () => void runSheetAiNow(story) : undefined}
+          updatingSheets={sheetUpdating?.storyId === story.id}
+          busy={busy}
+        />
+      )}
       <header className="bar reader-bar">
-        <button type="button" className="ghost library-back" aria-label="Open stories" title="Back to Library" disabled={busy} onClick={() => void returnToLibrary()}>‹</button>
+        <button type="button" className="ghost library-back" aria-label="Open stories" title="Back to Library" disabled={busy} onClick={() => void returnToLibrary()}><Icon kind="back" /></button>
         <h1 className="reader-title" title={story.title}>{story.title}</h1>
         {labOpen && <span className="lab-badge" title={LAB_BADGE_TIP}>LAB</span>}
         {localOpen && !localSnap.remote && <span className="lab-badge" title="Stored locally in this browser (offline). Syncs automatically when connected to your SillyNexus server.">LOCAL</span>}
@@ -2168,7 +2221,7 @@ export default function App() {
           onOpen={() => { setPanel('inspector'); refreshBalance(); refreshOrBalance(); }}
         />
         <SaveIndicator save={open.save} onRetry={() => { setStaleDismissedKey(null); void store().flush(); }} />
-        {!labOpen && !localOpen && <button type="button" className="ghost lock-open" aria-label="Lock story" title="Lock story" disabled={busy} onClick={() => void lockStory()}><span aria-hidden="true">🔒</span><span className="lock-text"> Lock</span></button>}
+        {!labOpen && !localOpen && <button type="button" className="ghost lock-open" aria-label="Lock story" title="Lock story" disabled={busy} onClick={() => void lockStory()}><Icon kind="lock" size={18} /><span className="lock-text">Lock</span></button>}
         <button
           type="button"
           className="ghost layout-toggle"
@@ -2226,39 +2279,18 @@ export default function App() {
       {vaultNotice && <p className="note vault-notice" role="status">{vaultNotice}</p>}
       {open.brokenMedia?.length ? <p className="note vault-notice" role="status" data-testid="broken-media">{brokenMediaNotice(open.brokenMedia.length)}</p> : null}
       <main className="theatre">
-        {sheetsOn && protagHit && charPanelOpen && (
-          <CharacterPanel
-            story={story}
-            variant={viewportW >= 1200 && !theaterMode ? 'fixed' : 'overlay'}
-            onClose={() => {
-              setCharPanelOpen(false);
-              if (viewportW >= 1200 && !theaterMode) {
-                try { localStorage.setItem('sillynexus.charpanel.v1', 'closed'); } catch { /* ignore */ }
-              }
-            }}
-            onCollapse={viewportW >= 1200 && !theaterMode ? () => {
-              setCharPanelOpen(false);
-              try { localStorage.setItem('sillynexus.charpanel.v1', 'closed'); } catch { /* ignore */ }
-            } : undefined}
-            onUpdateStory={updateStory}
-            onOpenAllSheets={(sheetId) => openSheets(sheetId ? { sheetId } : undefined)}
-            onUpdateSheetsNow={() => void runSheetAiNow(story)}
-            updatingSheets={sheetUpdating?.storyId === story.id}
-            busy={busy}
-          />
-        )}
         <section
           className="play"
           aria-label="Story"
           data-scene={sceneMode ? 'on' : undefined}
           data-has-art={hasSceneArt ? 'on' : 'off'}
-          data-char-panel={fixedCharPanel ? 'on' : 'off'}
           onClick={(e) => { if (sceneMode && !(e.target as HTMLElement).closest('.scene-open')) setSceneMode(false); }}
         >
           <div className="scene-canvas">
-            <Scene scenery={story.scene.scenery} time={story.scene.time} backgrounds={story.backgrounds} foregrounds={story.foregrounds} background={story.scene.background} foreground={story.scene.foreground} foregroundLabel={story.scene.foregroundLabel} />
+            <Scene scenery={story.scene.scenery} time={story.scene.time} backgrounds={story.backgrounds} foregrounds={story.foregrounds} background={story.scene.background} foreground={story.scene.foreground} foregroundLabel={story.scene.foregroundLabel}
+              onOpenForeground={viewportW >= 900 && !sceneMode && !peekingScene ? openGalleryFromScene : undefined} />
           </div>
-          <div className="narrative" aria-label="Narration" tabIndex={0} aria-live="off" ref={scrollerRef} {...scrollHandlers} onClick={openGalleryFromScene} inert={sceneMode}>
+          <div className="narrative" aria-label="Narration" tabIndex={0} aria-live="off" ref={scrollerRef} {...scrollHandlers} inert={sceneMode}>
             <div className="reading-column">
             {buildFromStoryPreview && (
               <div className="card stack" style={{ marginBottom: 14 }} role="region" aria-label="Proposed sheets from story">
@@ -2335,12 +2367,12 @@ export default function App() {
                 onUndoAllSheetChanges={undoAllSheetChanges}
                 onApplyReviewSheets={needsReview ? () => applyReviewSheets(t.id) : undefined}
                 onDiscardReviewSheets={needsReview ? () => discardReviewSheets(t.id) : undefined}
-                revealFrom={isRevealingTurn ? revealing.from : undefined} revealKey={isRevealingTurn ? revealing.key : undefined}
+                revealFrom={isRevealingTurn ? revealing.from : undefined} revealKey={isRevealingTurn ? revealing.key : undefined} revealDock={isRevealingTurn ? revealDock : null}
                 onRevealDone={isRevealingTurn ? () => setRevealing((current) => current?.id === t.id ? null : current) : undefined} onRevealProgress={scrollReading} />
               );
             })}
             {busy && (
-              <div className={clearStageActive ? 'stage-anchor' : undefined}>
+              <div className={awaitingStageProse ? 'stage-anchor' : undefined}>
                 <p className="waiting" role="status">
                   <span className="quill" aria-hidden="true" /> {status}
                 </p>
@@ -2348,6 +2380,7 @@ export default function App() {
             )}
             </div>
           </div>
+          <div ref={setRevealDock} className="reveal-dock" hidden={sceneMode || peekingScene} />
           {!sceneMode && (
             <button
               type="button"
@@ -2408,6 +2441,20 @@ export default function App() {
         </Drawer>
       )}
       {keepMineDialog}
+      {branchTurn !== null && !localOpen && !labOpen && (
+        <SetPasswordDialog
+          title="Protect the branch"
+          intro={`The copy through turn ${branchTurn + 1} needs its own password. The original story stays protected.`}
+          submitLabel="Create protected branch"
+          onClose={() => setBranchTurn(null)}
+          onSubmit={async (password, recovery) => {
+            const error = await saveBranch(branchTurn, { mode: 'password', password, recovery });
+            if (error && !openNow()) toast.push(`Could not create branch — ${error}`, 'error');
+            if (!error) setBranchTurn(null);
+            return error;
+          }}
+        />
+      )}
       {recoveryShown && <RecoveryKeyDialog recoveryKey={recoveryShown.key} label={recoveryShown.label} onDone={() => setRecoveryShown(null)} />}
       <Toasts toasts={toast.toasts} onDismiss={toast.dismiss} />
     </div>

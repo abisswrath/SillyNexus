@@ -114,7 +114,7 @@ test('desktop to mobile: a 60 MB gallery syncs once, a later turn uploads only t
     await (await storyAction(storyCard(pa, title), 'Export')).click();
     const bundle = await (await download).path();
     expect(statSync(bundle).size).toBeGreaterThan(64 * 1024 * 1024);
-    await pa.getByRole('button', { name: /^Close/ }).first().click();
+    await storyCard(pa, title).getByRole('button', { name: `Return to “${title}”`, exact: true }).click();
     await lockStory(pa, title);
     await (await storyAction(storyCard(pa, title), 'Delete…')).click();
     const confirm = pa.getByRole('dialog', { name: `Delete “${title}”?`, exact: true });

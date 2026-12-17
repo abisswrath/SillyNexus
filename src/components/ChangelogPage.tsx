@@ -37,20 +37,17 @@ export function ChangelogPage({ appVersion, onOpenSettings }: Props) {
 
   const jumpTo = (version: string) => {
     const el = document.getElementById(`release-v${version}`);
-    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el?.scrollIntoView({ block: 'start' });
   };
 
   return (
     <div className="cl-page" data-testid="changelog-page">
       <header className="cl-hero">
         <div className="cl-hero-main">
-          <div className="cl-eyebrow">
-            <span>Release history</span>
-            {appVersion && <span className="cl-version-pill">Installed v{appVersion}</span>}
-          </div>
           <h2>Changelog &amp; What’s New</h2>
           <p className="hint">
-            Detailed record of every SillyNexus release — major capabilities, prompt &amp; mechanics refinements, security hardening, and bug fixes.
+            {appVersion && <span className="cl-version-pill">Installed v{appVersion}</span>}
+            Browse changes by version or search for a feature.
           </p>
         </div>
         {onOpenSettings && (

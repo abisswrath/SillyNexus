@@ -26,13 +26,14 @@ People roleplay in different ways, so each story has a **play style**. Pick one 
 - **Narration length:** short, medium, long, **AI decides** (each reply is as long as the moment needs) or **Own range**, where you type the paragraphs you want, such as `3-6` or `2-8`.
 - **Story language:** the language the narrator writes in, whatever language you type in. Pick one or type any other.
 
-Set your usual style in **Settings → How you like to play**. New stories start with it, and so do imported story packages that do not choose a style themselves. Each story can change its own style at any time in **Story settings → Overview → Play style**; the change applies from the next reply.
+Set your usual style in **Settings → Play Style → How you like to play**. New stories start with it, and so do imported story packages that do not choose a style themselves. Each story can change its own style at any time in **Story settings → Writing → Play style**; the change applies from the next reply.
 
 ## The library
 
-The library is the home screen. Each story is a book cover.
+The library is the home screen. Switch between the library, characters, creator, models, settings and changelog on the left, or along the bottom on a phone. When you have two or more stories, **Continue reading** opens the most recently updated one. You can also search by title across both local and protected stories.
 
 - **New story** creates a story from a title, a premise, a play style and an optional opening.
+- **Story Studio** opens **Create Storyline**. On a wide screen, write the premise and the opening side by side. Use **Media** and **Casts** to add art and characters, **Advanced** to choose packs, and **Save** to review the story and its protection.
 - **Import a story…** (or drag a `.zip`, `.json` or character card `.png` onto the page) adds a story package or a SillyTavern character card.
 - Click a cover, or **Unlock**, to open a story. **More** holds **Export**, **Duplicate**, password options and **Delete…**.
 - **Writing resources** hold optional tools: **App global policy**, **Saved protagonist** and **Write a story with another AI**.
@@ -51,17 +52,23 @@ The library is the home screen. Each story is a book cover.
 
 For password-protected stories, the password stays only in the open tab; reloading, signing out or clicking **Lock** locks the story again.
 
+**Already branched a protected story?** Earlier versions could save the branch without a password. Check its own card in **Library**. If it says **Ready · No password**, use **More → Encrypt with password…** or, with your vault unlocked, **Encrypt into Master Vault**. Protecting the original does not change an existing branch.
+
 ## The reader
 
-The header shows the story title and an optional telemetry meter:
+In **Reader**, the narration, shortcuts and input share one column. On a wide screen the illustration sits next to the text. With no art on stage, the text and input recenter together. On a phone, read over the scene and use **View scene** to hide the text until you tap the image or choose **Show story**.
+
+With a protagonist sheet, **Character** opens a full-height panel on the left in Reader at 1200 pixels and wider. The panel scrolls independently. Its filters reflect the sections in your sheet. Collapse it to make more room, or open **All sheets** to see the roster. On narrower screens and in **Theater**, the same control opens a drawer; press Escape or tap outside to close it.
+
+The header shows the story title and an optional usage meter:
 
 | Field | Meaning |
 | --- | --- |
 | **CTX** | Size of the last request's context. |
 | **CACHE** | How much of it the provider served from its prompt cache (cheaper), when reported. |
-| **LAST / SESSION / TOTAL** | Cost of the last reply, this session and the whole story, in **US dollars**. Automatically hidden when using a free local model endpoint (Ollama, LM Studio, llama.cpp, LAN) that reports no USD cost, and independently toggleable via **Show cost ($) in header** and **Show context & cache in header** in **Story Settings → UI / UX**. Per-message cost remains inside the expandable metrics tab below each reply. |
+| **LAST / SESSION / TOTAL** | Cost of the last reply, this session and the whole story, in **US dollars**. **Show cost ($) in header** and **Show context & cache in header** are independent in **Story settings → UI / UX**. Local and LAN connections always hide header dollar amounts, even if a previous provider billed the story. The totals are not erased. Open the metrics below a reply or the request inspector to see reported costs. |
 
-Then **Lock**, **Models** (the model browser) and **Settings** (this story's settings).
+Select the meter to open **Request inspector**. You can also open it from **/ → Inspect request**, even with the meter hidden. The header includes **Lock** for protected stories, **Models** and **Settings** for the current story.
 
 **Models → Compare providers** shows input, output and cached-input prices in USD/M beside quantization, time to first token, output speed and uptime when reported. Picking a row applies that exact model and route; **Back to models** cancels the tentative pick. The same browser is used for defaults, narration, the media picker and summaries. Logos and fallback emblems are local.
 
@@ -74,7 +81,7 @@ OpenRouter and NanoGPT expose selectable providers. On OpenRouter, authenticated
 Type in the box at the bottom (its hint changes with your play style) and press Enter (Shift+Enter adds a new line; you can turn Enter-to-send off in **UI / UX**).
 
 - Write actions and intentions: *I search the captain's cabin.*
-- Write dialogue with quotes: *"Who saw her last?"* The **"** button inserts quotes, and the **✳** button inserts *emphasis*.
+- Write dialogue with quotes: *"Who saw her last?"* Use the quotation mark or asterisk inside the input to wrap selected text in quotes or *emphasis*.
 - Direct the world: *A second ferry appears out of the fog.*
 
 What the narrator does with your text depends on **Who writes your character** in the story's [play style](#play-styles). By default it writes your character's chosen actions, not new ones you didn't ask for. With **You write your character**, write your character's part as you want it to read; the narrator continues from it.
@@ -84,15 +91,15 @@ What the narrator does with your text depends on **Who writes your character** i
 | Button | What it does |
 | --- | --- |
 | **Character** | Opens the collapsible **Protagonist Side Panel** (or **Sheets** when no protagonist sheet exists) to inspect vitals, spend points, equip/unequip gear, mark items to sell or drop items. |
-| **⚒** | Story shortcuts: **Sheets**, OOC, gallery, memory and request inspector. |
-| **Continue** | A new turn where the narrator advances the story without sending your draft. Choose in **Chat settings → Continue behavior** whether the narrator briefly acts for your protagonist or advances **World & NPCs only**. |
+| **Story settings** (sliders) | Opens the same panel as **Settings** in the header. On the smallest screens use the header shortcut. |
+| **Continue** | A new turn where the narrator advances the story without sending your draft. Choose in **Writing → Chat settings → Continue behavior** whether the narrator briefly acts for your protagonist or advances **World & NPCs only**. |
 | **Impersonate** | Opens a compact menu and generates 3 suggested protagonist actions/lines from the last 3 turns and protagonist profile (can be toggled per story under **Packs**). Pick one to drop it into the input box so you can edit it before sending, click **New ideas** to re-roll, or close the menu to keep your draft untouched. |
 | **Retry** / **Retry+** | With the box empty, **Retry** writes the last reply again. Type what to change ("shorter", "she lies instead") and it becomes **Retry+**: the narrator gets your last message, the reply on screen and your text, and rewrites the same scene with that change. Your text stays in the box if the request fails or you stop it. |
 | **OOC** | Sends your draft as an out-of-character note: `[OOC: …]`. Use it for questions or instructions to the narrator. |
 | **Erase** | Deletes the latest message. Your input and the reply are two messages: the first click removes the reply, the next one your input. |
-| **/** | Quick commands: **Scene direction…** (set a temporary 1-turn or scene-long direction note without breaking prompt caching), **Gallery**, **Chapters and memory**, **Inspect request**, **Send OOC direction**. |
+| **/** | Quick commands: **Scene direction…** (next reply or until cleared), **Gallery**, **Chapters and memory**, **Inspect request**, **Send OOC direction**. Tab moves through the commands; Escape returns to the button. |
 | **⤢** | Expands the input box for long text. |
-| **👁** *(bottom-right)* | **Hold to view scene:** press and hold (mouse, touch or Space/Enter) to smoothly hide the header, text, panels and composer so the full background and character art shine clearly; release to return immediately. |
+| **Hold to view scene** (picture, bottom right) | Hold with the mouse, touch, Space or Enter to see the artwork across the entire window. Release to return to your draft. |
 | **■** | Stops a reply in progress. A stopped request may still be billed. |
 
 ### Message actions
@@ -101,7 +108,7 @@ Your message and the narrator's reply are two messages. Click or tap either one 
 
 - **Extend** adds more prose to the latest reply.
 - **Retry** and **Retry from here** write a new reply. **Retry with guidance…** rewrites the same scene with the changes you ask for. Earlier alternatives are kept; switch with **Next alternative** or by swiping on a phone.
-- **Branch story from here** forks a standalone copy of the story up through that turn (preserving exact world state and resetting spend) with **zero extra inference calls**.
+- **Branch story from here** opens a separate copy through the selected turn with its saved state and artwork. Spending starts over; no model is called. A password-protected story asks for a new password for the branch. A story linked to your unlocked **Master Vault** keeps the branch in that vault. Cancelling leaves the original open and creates nothing.
 - **Edit** changes the text of that message only. To get a new reply for an edited input, edit it and then use **Retry**.
 - **Delete message** removes that message only: the reply, or your input. **Delete from here** removes it and everything after it.
 - **Usage details** (inside the expandable metrics row under a turn) opens a structured breakdown modal with per-request tabs (*Narration*, *Media Picker*, *Sheet AI*) showing prompt, output, reasoning, cached tokens (%) and reported USD cost.
@@ -110,21 +117,31 @@ Your message and the narrator's reply are two messages. Click or tap either one 
 
 ## Story settings
 
-Open **Settings** inside a story. The tabs:
+Open **Settings** inside a story. Choose a section in the side menu on desktop, or swipe the tab strip horizontally on smaller screens. With the keyboard, use the arrow keys to move between tabs, or Home and End to jump to the first and last.
+
+![Writing and Systems in the story settings panel](images/story-settings.jpg)
 
 ### Overview
 
-- **Connection:** this story's narrator model (**Browse models, prices & capabilities**) and provider route. **Next context** estimates the size of the next request; **Inspect request** shows the exact request and every past request with its usage.
-- **Custom prompts:** the **Storyteller** prompt (the narrator's rules and style), **Writing to avoid** (stock phrases, words, gestures and names language models overuse in fiction; add your own or clear it) and the per-turn **Reminder**. Everything the app sends to the model is here and editable.
-- **Play style:** this story's [play style](#play-styles): preset, perspective, tense, who writes your character and narration length.
-- **Chat settings:** streaming, **Narrator's notes**, reasoning and temperature.
-  - **Narrator's notes:** after each reply the narrator leaves itself a short private plan: where the story is heading, what people want and what is still open. It gets only the newest one back and rewrites it every turn, so it follows what you do. The reader hides it; **Edit** a reply to read or change it, between `<notes>` and `</notes>`. New stories start with it on, stories from before with it off. Each reply gets about 100 words longer, which you pay for.
-- **Sheets & dice:** see [Sheets and dice](#sheets-and-dice).
+- **Narrator:** select the model (**Browse models, prices & capabilities**) and provider route. **Next context** estimates the size of the next request. Select **Inspect request** to see usage and configure [telemetry](#request-inspector).
 - **Memory:** chapters and summaries for long stories. See [Long stories](#long-stories).
 - **Protagonist & cast:** characters with name, role, appearance, personality and notes. Mark your character as **Protagonist (you)**. Characters marked present are in the scene.
 - **Codex & lore:** world facts, quests, achievements, living records and secrets with a built-in **"What can the Codex be used for?"** guide, category tabs, discovery counter, per-entry token counts and **Author edit / Player view** toggle.
   - **Pinned / LIVE** entries always travel in context. Unpinned entries with **trigger words** inject once when mentioned and can define **negative keywords** to block false positives.
   - Supports **Read once** (one-shot events), **Unlockable (`???`)** discoveries, **Hidden (AI only)** GM notes, **Spoiler** tap-to-reveal shields, **locked-row teaser hints** (never sent to the AI), and `{{user}}` protagonist resolution.
+
+### Writing
+
+- **Play style:** choose a [preset](#play-styles), perspective, tense, language, who writes your character and narration length.
+- **App global policy:** attach, update or detach the [policy saved in the library](#saved-protagonist-and-app-global-policy). This option is not available for lab stories.
+- **Custom prompts:** edit the narrator's rules, writing to avoid and reminders, including the instructions used by **Continue**.
+- **Chat settings:** control **Continue behavior**, streaming, reasoning, temperature, output limit and **Narrator's notes**. Notes are the narrator's private plan. Only the latest plan goes into the next request. Use **Edit** on a reply to read or change its `<notes>` block. Notes add to the billed output.
+
+### Systems
+
+- **Character sheets:** enable tracking, select the Sheet AI model, set its update schedule and [open the roster](#character-sheets).
+- **Menus:** enable **Game-style menus**, then choose **Templates…** to select built-in formats or define your own. For example, a `[quest]` block can show a checklist in the narration.
+- **Expansion Packs:** see the active count and estimated prompt tokens. Choose **Toggle packs** to switch features on or off without removing their saved content.
 
 ### Packs (Expansion Packs)
 
@@ -148,21 +165,27 @@ Add the story **cover**, **character covers** (portraits), **backgrounds** and *
 
 ### UI / UX
 
-Stage layout (*Classic reader* / *Theater VN*), **Clear stage while generating**, **Narration backdrop tint** (sheer dark veil opacity behind text), **Reading colors** presets (*Classic Lilac*, *Ember*, *Moonlight*, *Monochrome*) + custom colors with live preview, reading speed and gradual reveal, auto-scroll, Send on Enter, font size, background visibility, and motion. These are saved on this device only.
+Choose **Classic reader** or **Theater VN**. **Clear stage while generating** scrolls the previous passage out of the way while you wait for new prose. Scroll up to read it again. **Narration backdrop tint** controls the veil on desktop; **Text backdrop on phones** controls it when the scene sits behind the text. Lower the value to see more of the artwork.
+
+Use **Reading colors** for presets or custom colors with a live preview. You can also adjust reveal speed, auto-scroll, Send on Enter, font size, background visibility and motion. These settings stay on this device. With gradual reveal on, use **Show available text** during streaming or **Show full reply** once generation finishes. Auto-scroll keeps the last line in view when the window or character panel changes size. Scroll up to pause it and return to the bottom to resume.
 
 ### History
 
 **Undo last turn** and **Edit last input**.
 
-## Sheets and dice
+### Connection
 
-By default the narrator only writes prose. In **Overview → Sheets & dice → Story mechanics**:
+Manage provider credentials and connection defaults. To change just this story's narrator, use **Overview** instead.
 
-- **Off:** plain roleplay.
-- **Sheets only:** the narrator can read character sheets (HP, level, items…) but not change them.
-- **Sheets + DM functions:** the narrator can also create and update sheets as the story confirms changes. Changes are saved only if the reply succeeds.
+## Request inspector
 
-Dice can be rolled by the narrator, by fixed rules or by you (**⚒ → Roll dice**). Each turn's mechanical results appear in a collapsed **Mechanical outcomes** row above the narration. Open **Sheets** from **⚒** to view or edit sheets yourself.
+Open **Overview → Inspect request** or **/ → Inspect request**. **Telemetry & message logging** is here, alongside spending, request previews and the log. Choose **Off** for no extra logging, **Metrics** for usage and performance, or **Full messages** to include message content. Saving a server JSONL copy is a separate opt-in: those files are plain text even for encrypted stories.
+
+## Character sheets
+
+Open **Systems → Character sheets**. Choose updates after every reply, every few replies or only when requested. Sheet AI runs separately from narration. Use **Open sheets** to create or edit plain-text sheets. Prefix a line or section with `!` to keep Sheet AI from changing it.
+
+In the **Character** panel, changes to attributes and gear are queued for your next turn. Review or undo them before sending. **Update now** reads pending replies; **Up to date** means there is nothing new to read. With **Only when I ask**, use **New sheet** to write one yourself, **Create now** when replies are waiting, or **Build sheets from the story** to review a proposal based on recent turns. **All sheets → Changes** shows the history.
 
 ## Long stories
 
@@ -190,7 +213,7 @@ In the library, open **Writing resources → Write a story with another AI**. It
 
 - **Saved protagonist:** keep one character profile (name, role, appearance, personality, notes) behind its own password. When you create or import a story, choose **Use my saved protagonist** to make it that story's player character.
 - **App global policy:** one text of your own, encrypted with its own password, that you can attach to any story. It is sent exactly as you write it, at the very end of the system message. Stories without it send nothing extra. It replaces the earlier *Extra storyteller prompt*; text saved there is still available with the same password.
-  - **Attach it** with **Attach my app global policy** when you create or import a story, or under **Settings → App global policy** in an existing one. The same place detaches it.
+  - **Attach it** with **Attach my app global policy** when you create or import a story, or under **Story settings → Writing → App global policy** in an existing one. The same place detaches it.
   - **Edits** reach an attached story when you open it with the policy unlocked. Otherwise the story keeps playing with the version it has and offers the update.
   - **Where it is stored:** each story keeps its own copy, protected like the rest of that story. A story with **No password** keeps it readable, on your devices and on your SillyNexus server, and the app says so before you attach it. Readable exports leave it out; an encrypted export contains it, sealed with the story's password.
   - The limit is 20,000 characters. A longer text is refused, never cut. The inspector and the logs show only its length.

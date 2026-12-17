@@ -440,8 +440,12 @@ export function StoriesPanel(p: StoriesProps) {
   const shown = needle ? snap.library.filter((s) => s.title.toLocaleLowerCase().includes(needle)) : snap.library;
   const shownLocal = needle ? localStories.filter((s) => s.title.toLocaleLowerCase().includes(needle)) : localStories;
   const count = snap.library.length + localStories.length;
-  // With a few stories on the shelf, the most recently updated one gets a "continue" shortcut at the top.
-  const recent = snap.library.length >= 2 && !needle ? snap.library.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a)) : undefined;
+  const recent = count > 1 && !needle && !newOpen
+    ? [...snap.library, ...localStories].reduce((a, b) => b.updatedAt > a.updatedAt ? b : a)
+    : undefined;
+  const recentOpen = recent && ('turns' in recent ? localOpen : open)?.id === recent.id;
+  const recentCover = recent && 'turns' in recent ? p.localController?.coverUrl(recent.id, recent.cover) : null;
+  const openLocalEntry = (s: LocalStoryMeta) => localOpen?.id === s.id ? p.onOpened() : p.onOpenLocal?.(s.id);
   const openEntry = (s: VaultEntry) => {
     if (open?.id === s.id) { p.onOpened(); return; }
     if (openingId) return;
@@ -488,33 +492,20 @@ export function StoriesPanel(p: StoriesProps) {
           Protected stories need a secure connection: HTTPS, or this computer's localhost. This page was opened over an insecure address, so creating, unlocking and importing are disabled.
         </p>
       )}
-      {p.intro}
-      {snap.ready && !waiting && (
-        <MasterVaultBanner
-          secure={snap.secure}
-          busy={p.busy}
-          linkedStoryCount={linkedVaultCount}
-          localStoryCount={localStories.length}
-          onProtectAllLocal={p.localController ? protectAllLocalIntoMaster : undefined}
-          onDecryptAllVault={p.localController ? decryptAllMasterStories : undefined}
-          onLockAll={p.onLockVault ?? (async () => { masterVault.lock(); })}
-          showRecoveryKey={p.showRecoveryKey}
-        />
-      )}
       <header className="library-head">
         <div className="library-heading">
           <h2 className="library-title">Library</h2>
           {snap.ready && count > 0 && <p className="library-count" aria-live="polite">{needle ? `${shown.length + shownLocal.length} of ${count}` : count} {count === 1 ? 'story' : 'stories'}</p>}
         </div>
         <div className="library-bar">
-          {formReady && p.onOpenStudio && (
-            <button type="button" className="library-new-toggle" disabled={disabled} onClick={p.onOpenStudio}>
-              <Icon kind="studio" /><span className="btn-label">Story Studio</span>
+          {formReady && (!firstRun || newOpen) && (
+            <button type="button" className="library-new-toggle" aria-expanded={newOpen} aria-controls="library-new" onClick={toggleNew}>
+              <Icon kind={newOpen ? 'close' : 'plus'} /><span className="btn-label">{newOpen ? 'Close new story' : 'New story'}</span>
             </button>
           )}
-          {formReady && (!firstRun || newOpen) && (
-            <button type="button" className={`ghost library-new-toggle${newOpen ? ' is-open' : ''}`} aria-expanded={newOpen} aria-controls="library-new" onClick={toggleNew}>
-              <Icon kind={newOpen ? 'close' : 'plus'} /><span className="btn-label">{newOpen ? 'Close new story' : 'New story'}</span>
+          {formReady && !firstRun && p.onOpenStudio && (
+            <button type="button" className="ghost library-new-toggle" title="Story Studio" disabled={disabled} onClick={p.onOpenStudio}>
+              <Icon kind="writing" size={18} /><span>Story Studio</span>
             </button>
           )}
           <div
@@ -529,13 +520,10 @@ export function StoriesPanel(p: StoriesProps) {
               void dropFile(e.dataTransfer.files[0]);
             }}
           >
-            <button type="button" className="ghost" disabled={disabled} onClick={() => file.current?.click()}>Import a story…</button>
+            <button type="button" className="ghost" title="Choose a ZIP package, JSON file or PNG character card" disabled={disabled} onClick={() => file.current?.click()}><Icon kind="import" size={18} />Import a story…</button>
             <input ref={file} type="file" accept="application/json,.json,application/zip,application/x-zip-compressed,.zip,image/png,.png" hidden onChange={(e) => void doImport(e.target.files?.[0])} />
-            {canDrop && <span className="hint">or drop a .zip package, .json file or character card (.png) here</span>}
+            {canDrop && <span className="hint">or drop a ZIP, JSON or PNG here</span>}
           </div>
-          {(count >= 5 || query !== '') && (
-            <input type="search" className="library-search" aria-label="Search stories" placeholder="Search stories" value={query} onChange={(e) => setQuery(e.target.value)} />
-          )}
         </div>
       </header>
       {!snap.ready && <p className="note" role="status">Opening your library…</p>}
@@ -543,29 +531,48 @@ export function StoriesPanel(p: StoriesProps) {
       {firstRun && formReady && !newOpen && (
         <section className="library-invite" aria-labelledby="library-invite-title">
           <h3 id="library-invite-title">Start your first story</h3>
-          <p>Create a story in one click with no password required — synced automatically to your SillyNexus server across devices. Optional AES-256-GCM encryption and Master Vault are always available whenever you want them.</p>
+          <p>Start with a title and a premise, or use Story Studio to build a cast, add artwork and write alternate openings.</p>
           <div className="row tight wrap">
-            <button type="button" aria-expanded={false} aria-controls="library-new" disabled={p.busy} onClick={toggleNew}>New story</button>
+            <button type="button" aria-expanded={false} aria-controls="library-new" disabled={p.busy} onClick={toggleNew}><Icon kind="plus" size={18} />New story</button>
             {p.onOpenStudio && (
-              <button type="button" className="ghost" disabled={p.busy} onClick={p.onOpenStudio}>Open Story Creator</button>
+              <button type="button" className="ghost" disabled={p.busy} onClick={p.onOpenStudio}><Icon kind="writing" size={18} />Story Studio</button>
             )}
           </div>
         </section>
       )}
+      {p.intro}
+      {formReady && (
+        <MasterVaultBanner
+          secure={snap.secure}
+          busy={p.busy}
+          linkedStoryCount={linkedVaultCount}
+          localStoryCount={localStories.length}
+          onProtectAllLocal={p.localController ? protectAllLocalIntoMaster : undefined}
+          onDecryptAllVault={p.localController ? decryptAllMasterStories : undefined}
+          onLockAll={p.onLockVault ?? (async () => { masterVault.lock(); })}
+          showRecoveryKey={p.showRecoveryKey}
+        />
+      )}
       {formReady && <div id="library-new" ref={newPanel} className="library-new" hidden={!showForm}>{form}</div>}
+      {(count > 1 || query !== '') && (
+        <input type="search" className="library-search" aria-label="Search stories" placeholder="Search stories by title" value={query} onChange={(e) => setQuery(e.target.value)} />
+      )}
       {recent && (
-        <section className={`library-continue${open?.id === recent.id ? ' active' : ''}`} aria-label="Continue reading">
-          <div className="library-continue-cover" aria-hidden="true" onClick={() => !disabled && openEntry(recent)}>
-            <LibraryCover id={recent.id} updatedAt={recent.updatedAt} title={recent.title} canPreview={remoteOn || snap.remote === 'offline'} />
-          </div>
-          <div className="library-continue-text">
-            <span className="library-continue-kicker">{open?.id === recent.id ? 'Open now' : 'Continue reading'}</span>
-            <strong>{recent.title}</strong>
-            <span className="library-sub">Updated {date(recent.updatedAt)}</span>
-            <button type="button" className="library-continue-go" disabled={disabled && open?.id !== recent.id} aria-label={`Continue “${recent.title}”`} onClick={() => openEntry(recent)}>
-              {open?.id === recent.id ? 'Return' : 'Continue'}
-            </button>
-          </div>
+        <section className="library-continue" aria-label="Continue reading">
+          <button type="button" className="library-continue-go" aria-label={`Continue “${recent.title}”`}
+            disabled={'turns' in recent ? p.busy || !p.onOpenLocal : disabled && !recentOpen}
+            onClick={() => 'turns' in recent ? openLocalEntry(recent) : openEntry(recent)}>
+            <span className="library-continue-cover" aria-hidden="true">
+              {recentCover
+                ? <img src={recentCover} alt="" className="jacket-art" />
+                : <LibraryCover id={recent.id} updatedAt={recent.updatedAt} title={recent.title} canPreview={!('turns' in recent) && (remoteOn || snap.remote === 'offline')} />}
+            </span>
+            <span className="library-continue-text">
+              <strong>{recent.title}</strong>
+              <span className="library-sub">Updated {date(recent.updatedAt)}</span>
+              <span className="library-resume">{recentOpen ? 'Return to story' : 'Continue reading'} <Icon kind="next" size={16} /></span>
+            </span>
+          </button>
         </section>
       )}
       {msg && (
@@ -623,7 +630,7 @@ export function StoriesPanel(p: StoriesProps) {
                 <li key={ls.id} className={`library-book ${isOpen ? 'active' : ''}`}>
                   <div className="library-jacket" aria-hidden="true" onClick={hitPrimary}>
                     {coverImg ? (
-                      <img src={coverImg} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                      <img src={coverImg} alt="" className="jacket-art" />
                     ) : (
                       <LibraryCover id={ls.id} updatedAt={ls.updatedAt} title={ls.title} canPreview={false} />
                     )}
@@ -640,7 +647,7 @@ export function StoriesPanel(p: StoriesProps) {
                       type="button"
                       className="library-primary"
                       disabled={p.busy}
-                      onClick={() => (isOpen ? p.onOpened() : p.onOpenLocal?.(ls.id))}
+                      onClick={() => openLocalEntry(ls)}
                     >
                       {isOpen ? 'Return to story' : 'Open'}
                     </button>
@@ -683,7 +690,6 @@ export function StoriesPanel(p: StoriesProps) {
       )}
       <section className="library-shelf-wrap" aria-label="Protected stories">
         {shownLocal.length > 0 && shown.length > 0 && <h3 className="library-section-title">Encrypted stories</h3>}
-        {firstRun && <p className="library-empty">Your first story will appear here as a jacket.</p>}
         {needle && shown.length === 0 && shownLocal.length === 0 && <p className="library-empty" role="status">No story title matches “{query.trim()}”.</p>}
         <ul className="library-shelf" data-testid="story-list">
           {shown.map((s) => {
@@ -694,7 +700,7 @@ export function StoriesPanel(p: StoriesProps) {
               <li key={s.id} className={`library-book ${isOpen ? 'active' : 'locked'}`}>
                 <div className="library-jacket" aria-hidden="true" onClick={hitPrimary}>
                   <LibraryCover id={s.id} updatedAt={s.updatedAt} title={s.title} canPreview={remoteOn || snap.remote === 'offline'} />
-                  <span className="jacket-state">{isOpen ? '●' : inMaster ? '✦' : <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" focusable="false"><path d="M7 11V8a5 5 0 0 1 10 0v3M6 11h12v9H6z" /></svg>}</span>
+                  <span className="jacket-state">{isOpen ? '●' : <Icon kind={inMaster ? 'studio' : 'lock'} size={15} />}</span>
                 </div>
                 <div className="story-meta library-meta">
                   <strong className="library-book-title" title={s.title}>{s.title}</strong>

@@ -60,7 +60,7 @@ export function UploadButton({ label, onStored }: { label: string; onStored: (id
   );
 }
 
-/** Keyboard navigation helper for ARIA tablists (Left/Right/Home/End roving focus). */
+/** Roving focus for tablists, including Up/Down for a vertical rail. */
 export function handleTablistKeyDown<T extends string>(
   e: React.KeyboardEvent,
   ids: readonly T[],
@@ -70,14 +70,15 @@ export function handleTablistKeyDown<T extends string>(
   const idx = ids.indexOf(current);
   if (idx < 0) return;
   let nextIdx = -1;
-  if (e.key === 'ArrowRight') nextIdx = (idx + 1) % ids.length;
-  else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + ids.length) % ids.length;
+  const list = e.currentTarget.closest('[role="tablist"]');
+  const vertical = list?.getAttribute('aria-orientation') === 'vertical';
+  if (e.key === 'ArrowRight' || (vertical && e.key === 'ArrowDown')) nextIdx = (idx + 1) % ids.length;
+  else if (e.key === 'ArrowLeft' || (vertical && e.key === 'ArrowUp')) nextIdx = (idx - 1 + ids.length) % ids.length;
   else if (e.key === 'Home') nextIdx = 0;
   else if (e.key === 'End') nextIdx = ids.length - 1;
   if (nextIdx < 0) return;
   e.preventDefault();
   onSelect(ids[nextIdx]!);
-  const list = e.currentTarget.closest('[role="tablist"]');
   const tabs = list ? [...list.querySelectorAll<HTMLElement>('[role="tab"]')] : [];
   tabs[nextIdx]?.focus();
 }
@@ -104,8 +105,10 @@ export function useFocusTrap(
         return;
       }
       if (e.key === 'Tab' && ref.current) {
-        const nodes = [...ref.current.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, a[href], [tabindex="0"]')]
-          .filter((node) => node.offsetParent !== null);
+        // Animated <details> can keep an offsetParent for controls that cannot receive Tab.
+        const nodes = [...ref.current.querySelectorAll<HTMLElement>('button, input, textarea, select, summary, a[href], [tabindex]')]
+          .filter((node) => node.tabIndex >= 0 && !node.matches(':disabled') && !node.closest('[inert]')
+            && node.checkVisibility({ visibilityProperty: true }));
         const first = nodes[0];
         const last = nodes[nodes.length - 1];
         const inside = document.activeElement && ref.current.contains(document.activeElement);

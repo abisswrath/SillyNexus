@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Markdown } from './Markdown.tsx';
 import { wordBoundaries } from './stats.ts';
 import type { CustomMenuTemplate } from '../core/menus.ts';
 
 /** Smooth presentation of received text; partial network output is never a persisted turn. */
-export function Narration({ text, from, speed, onDone, onProgress, streaming = false, customMenus }: {
+export function Narration({ text, from, dock, speed, onDone, onProgress, streaming = false, customMenus }: {
   text: string;
   from?: number;
+  dock?: HTMLDivElement | null;
   speed: number;
   onDone: () => void;
   onProgress: () => void;
@@ -69,10 +71,11 @@ export function Narration({ text, from, speed, onDone, onProgress, streaming = f
           ? <Markdown text={text} customMenus={customMenus} />
           : <Markdown text={visible} words from={skip ? Number.POSITIVE_INFINITY : from} partial={streaming || revealing} customMenus={customMenus} />}
       </div>
-      {revealing && text.length > shown && (
+      {revealing && text.length > shown && dock && createPortal(
         <button type="button" className="ghost reveal-skip" onClick={() => { setSkip(true); setShown(text.length); if (!streaming) onDone(); }}>
           {streaming ? 'Show available text' : 'Show full reply'}
-        </button>
+        </button>,
+        dock,
       )}
     </>
   );

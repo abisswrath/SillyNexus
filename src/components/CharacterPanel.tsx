@@ -19,6 +19,7 @@ import { estimateTokens } from '../core/prompts.ts';
 import { newId } from '../core/ids.ts';
 import { Thumb, useFocusTrap } from './common.tsx';
 import { GameIcon } from './MenuIcons.tsx';
+import { Icon } from './icons.tsx';
 import './ProtagonistPanel.css';
 
 const LEVEL_RE = /^(nivel|level|lv|rango|rank|grado|grade)$/;
@@ -62,17 +63,16 @@ function splitSkill(raw: string): { name: string; tag: string; detail: string } 
   return { name: head, tag, detail };
 }
 
-type MobileTab = 'all' | 'stats' | 'gear' | 'skills';
+type SheetTab = 'all' | 'stats' | 'gear' | 'skills';
 
 export interface CharacterPanelProps {
   story: Story;
   /** 'fixed' renders as left column on wide desktop; 'overlay' renders as slide-over / full-screen mobile drawer. */
   variant: 'fixed' | 'overlay';
   onClose: () => void;
-  onCollapse?: () => void;
   onUpdateStory: (f: (s: Story) => Story) => void;
   onOpenAllSheets: (sheetId?: string) => void;
-  onUpdateSheetsNow: () => void;
+  onUpdateSheetsNow?: () => void;
   updatingSheets: boolean;
   busy: boolean;
 }
@@ -81,7 +81,6 @@ export function CharacterPanel({
   story,
   variant,
   onClose,
-  onCollapse,
   onUpdateStory,
   onOpenAllSheets,
   onUpdateSheetsNow,
@@ -92,7 +91,8 @@ export function CharacterPanel({
   const [newSlotName, setNewSlotName] = useState('');
   const [itemMenuFor, setItemMenuFor] = useState<string | null>(null);
   const [expandedBio, setExpandedBio] = useState(false);
-  const [mobileTab, setMobileTab] = useState<MobileTab>('all');
+  const [section, setSection] = useState<SheetTab>('all');
+  const scrollRef = useRef<HTMLDivElement>(null);
   const [showExactSent, setShowExactSent] = useState(false);
   const [editingRaw, setEditingRaw] = useState(false);
   const [rawDraft, setRawDraft] = useState('');
@@ -192,36 +192,31 @@ export function CharacterPanel({
   const roleText = playerCast?.role?.trim() || '';
   const showGearTab = equipLines.length > 0 || invLines.length > 0 || moneyLines.length > 0 || resourceLines.length > 0;
   const showSkillsTab = skillLines.length > 0 || noteLines.length > 0 || customSections.length > 0;
-  const showMobileTabs = variant === 'overlay' && !!hero && !editingRaw && (showGearTab || showSkillsTab);
-  const tabActive = (group: 'stats' | 'gear' | 'skills') => !showMobileTabs || mobileTab === 'all' || mobileTab === group;
+  const tabs: Array<[SheetTab, string]> = [['all', 'All']];
+  if (combatGauges.length || attrs.length || conditions.length) tabs.push(['stats', 'Stats']);
+  if (showGearTab) tabs.push(['gear', 'Gear & Bag']);
+  if (showSkillsTab) tabs.push(['skills', 'Skills & Info']);
+  const selected = tabs.some(([id]) => id === section) ? section : 'all';
+  const tabActive = (group: SheetTab) => selected === 'all' || selected === group;
 
   const content = (
     <>
       <header className="cp-head">
         <div className="cp-topbar">
           <div className="cp-topbar-left">
-            <span className="cp-brand-label">Character Sheet</span>
+            <Icon kind="users" /><h2>Character sheet</h2>
             {hasPending && <span className="cp-pending-dot">{pills.length} pending</span>}
           </div>
-          <div className="cp-topbar-actions">
-            {variant === 'fixed' && onCollapse && (
-              <button type="button" className="ghost cp-icon-btn" onClick={onCollapse} aria-label="Hide character panel" title="Collapse panel">
-                ‹ Hide
-              </button>
-            )}
-            {variant === 'overlay' && (
-              <button type="button" className="ghost cp-icon-btn cp-close-btn" onClick={onClose} aria-label="Close character panel">
-                ✕
-              </button>
-            )}
-          </div>
+          <button type="button" className="ghost cp-close-btn" onClick={onClose} aria-label={variant === 'fixed' ? 'Hide character panel' : 'Close character panel'} title={variant === 'fixed' ? 'Collapse panel' : 'Close'}>
+            <Icon kind={variant === 'fixed' ? 'collapse' : 'close'} />
+          </button>
         </div>
 
         <div className="cp-hero">
           <div className="cp-portrait">
             {playerCast?.portrait
               ? <Thumb id={playerCast.portrait} alt={heroName} />
-              : <GameIcon name="person" className="" />}
+              : <span aria-hidden="true">{Array.from(heroName.trim())[0]}</span>}
           </div>
           <div className="cp-hero-meta">
             <div className="cp-name-row">
@@ -233,6 +228,7 @@ export function CharacterPanel({
                 type="button"
                 className={`cp-bio-btn${expandedBio ? ' is-open' : ''}`}
                 title={roleText}
+                aria-expanded={expandedBio}
                 onClick={() => setExpandedBio((v) => !v)}
               >
                 {roleText}
@@ -250,17 +246,17 @@ export function CharacterPanel({
           </div>
         </div>
 
-        {showMobileTabs && (
+        {tabs.length > 2 && !editingRaw && (
           <nav className="cp-tabs" aria-label="Character sections">
-            <button type="button" className="ghost" aria-pressed={mobileTab === 'all'} onClick={() => setMobileTab('all')}>All</button>
-            <button type="button" className="ghost" aria-pressed={mobileTab === 'stats'} onClick={() => setMobileTab('stats')}>Stats</button>
-            {showGearTab && <button type="button" className="ghost" aria-pressed={mobileTab === 'gear'} onClick={() => setMobileTab('gear')}>Gear &amp; Bag</button>}
-            {showSkillsTab && <button type="button" className="ghost" aria-pressed={mobileTab === 'skills'} onClick={() => setMobileTab('skills')}>Skills &amp; Info</button>}
+            {tabs.map(([id, label]) => (
+              <button key={id} type="button" className="ghost" aria-pressed={selected === id}
+                onClick={() => { setSection(id); scrollRef.current?.scrollTo(0, 0); }}>{label}</button>
+            ))}
           </nav>
         )}
       </header>
 
-      <div className="cp-scroll">
+      <div className="cp-scroll" ref={scrollRef}>
         {hasPending && (
           <div className="cp-pending" role="region" aria-label="Changes for your next message">
             <div className="cp-pending-head">
@@ -293,9 +289,9 @@ export function CharacterPanel({
 
         {!hero ? (
           <div className="cp-empty">
-            <p className="hint">No sheet yet. It will be created automatically after the next reply.</p>
+            <p className="hint">No protagonist sheet yet. Open the roster to write one or link a character.</p>
             <div className="row tight wrap">
-              <button type="button" className="ghost" disabled={busy || updatingSheets} onClick={onUpdateSheetsNow}>Create now</button>
+              {onUpdateSheetsNow && <button type="button" className="ghost" disabled={busy || updatingSheets} onClick={onUpdateSheetsNow}>Create now</button>}
               <button type="button" className="ghost" onClick={() => onOpenAllSheets()}>Write it myself</button>
             </div>
           </div>
@@ -678,8 +674,8 @@ export function CharacterPanel({
           </button>
         )}
         <button type="button" className="ghost" onClick={() => onOpenAllSheets()}>All sheets</button>
-        <button type="button" className="ghost" disabled={busy || updatingSheets} onClick={onUpdateSheetsNow}>
-          {updatingSheets ? 'Updating…' : 'Update now'}
+        <button type="button" className="ghost" disabled={busy || updatingSheets || !onUpdateSheetsNow} onClick={onUpdateSheetsNow}>
+          {updatingSheets ? 'Updating…' : onUpdateSheetsNow ? 'Update now' : 'Up to date'}
         </button>
       </footer>
 

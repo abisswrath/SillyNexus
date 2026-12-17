@@ -55,7 +55,7 @@ export function MasterVaultBanner({
           </span>
           <p className="mv-sub">
             {!snap.configured
-              ? 'Stories work without passwords by default and sync to your server. Set up Master Vault only if you want end-to-end AES-256-GCM encryption under one password.'
+              ? 'Stories need no password by default. Protect them with one password for end-to-end encryption.'
               : snap.unlocked
                 ? 'Vault stories open in 1 click with automatic 256-bit keys. Re-locks when you close this tab or click Lock vault.'
                 : 'Unlock once (or click any locked story) to open your encrypted stories without individual passwords.'}

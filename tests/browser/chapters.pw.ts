@@ -106,12 +106,12 @@ for (const [name, viewport] of [
       await size.pressSequentially('30');
       await size.blur();
       await expect(size).toHaveValue('30');
-      await expect(page.getByRole('radio', { name: /Balanced/ })).toHaveAccessibleName(/Up to 450 words/);
+      await expect(page.getByRole('radio', { name: /Balanced/ })).toHaveAccessibleName(/Up to 1[.,\s]?050 words \(35 words\/turn\)/);
       await size.selectText();
       await size.pressSequentially('3');
       await size.blur();
       await expect(size).toHaveValue('5');
-      await expect(page.getByRole('radio', { name: /Balanced/ })).toHaveAccessibleName(/Up to 75 words/);
+      await expect(page.getByRole('radio', { name: /Balanced/ })).toHaveAccessibleName(/Up to 175 words \(35 words\/turn\)/);
       await size.fill('');
       await size.blur();
       await expect(size).toHaveValue('5');
@@ -171,8 +171,12 @@ for (const [name, viewport] of [
       calls.forEach((c, i) => {
         const text = c.messages[0]!.content as string;
         expect(text).toContain('into a short event record');
-        expect(text).toContain('Treat 30 words as a firm limit');
-        expect(text).toContain(i === 0 ? 'Previous chapter (may be empty):\n(none)' : `Previous chapter (may be empty):\nSYNTHETIC CHAPTER SUMMARY #${i}:`);
+        expect(text).toContain('Treat 75 words as a firm limit');
+        const memory = text.split('\n\nTurns to summarize:')[0]!;
+        expect(memory).toContain('Memory so far (may be empty):\n');
+        if (i === 0) expect(memory).toContain('Memory so far (may be empty):\n(none)');
+        expect([...memory.matchAll(/SYNTHETIC CHAPTER SUMMARY #(\d+):/g)].map((m) => Number(m[1])))
+          .toEqual(Array.from({ length: i }, (_, j) => j + 1));
         expectOnlyBlock(c, i * 5 + 1, i * 5 + 5, 40);
       });
 
@@ -187,7 +191,9 @@ for (const [name, viewport] of [
 
       await openMemory(page);
       await expect(page.locator('details.chapter')).toHaveCount(4);
-      await page.getByRole('heading', { name: 'Chapters', exact: true }).scrollIntoViewIfNeeded();
+      const heading = page.getByRole('heading', { name: 'Story memory', exact: true });
+      await expect(heading).toBeVisible();
+      await heading.scrollIntoViewIfNeeded();
       expect(await noOverflow(page)).toBe(true);
       await page.screenshot({ path: testInfo.outputPath(`${name}-memory-chapters.png`), animations: 'disabled' });
       await closePanel(page);
@@ -207,7 +213,11 @@ for (const [name, viewport] of [
       expect(await summaryCalls(page)).toHaveLength(3);
       await page.screenshot({ path: testInfo.outputPath(`${name}-memory-failed.png`), animations: 'disabled' });
       await closePanel(page);
-      await expect(page.locator('.chapter-marker')).toHaveText('2 chapters are ready to package — open Memory');
+      const retry = page.getByRole('button', { name: 'Manual summary failed — open Memory to retry' });
+      await retry.click();
+      await expect(page.getByRole('button', { name: 'Package 2 chapters now', exact: true })).toBeEnabled();
+      await expect(page.locator('details.chapter')).toHaveCount(2);
+      await closePanel(page);
       await spendRow(page, '≥ $0.0002 · 3 requests, 1 without cost');
     });
   });

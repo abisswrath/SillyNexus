@@ -39,6 +39,7 @@ interface Props {
   /** The player writes their character's part of the story: show their input as story prose. */
   authoredInput?: boolean;
   revealFrom?: number;
+  revealDock?: HTMLDivElement | null;
   onRevealDone?: () => void;
   onRevealProgress?: () => void;
   revealKey?: string;
@@ -118,7 +119,7 @@ const noop = () => {};
 
 export const TurnView = memo(function TurnView({
   turn: t, openings, index, latest, busy, retryable, actions, authoredInput = false, presentation = DEFAULT_PRESENTATION,
-  revealFrom, onRevealDone = noop, onRevealProgress = noop, revealKey, streaming, round, activity, pending = false,
+  revealFrom, revealDock, onRevealDone = noop, onRevealProgress = noop, revealKey, streaming, round, activity, pending = false,
   editable = true, rewindable = true, reducedMotion = false, customMenus,
   sheetUpdate, sheetUpdating = false, sheetPendingCount = 0,
   onCancelSheetUpdate, onRunSheetUpdate, onUndoSheetChange, onUndoAllSheetChanges, onApplyReviewSheets, onDiscardReviewSheets,
@@ -268,7 +269,7 @@ export const TurnView = memo(function TurnView({
         <p className={authoredInput ? 'you authored' : 'you'} tabIndex={pending ? undefined : 0}>
           {playerInput}
           {t.panelPills && (
-            <span style={{ display: 'block', marginTop: playerInput ? 6 : 0, paddingTop: playerInput ? 6 : 0, borderTop: playerInput ? '1px solid rgb(228 212 255 / 0.18)' : undefined, fontSize: '0.84em', color: '#cbb8ea' }}>
+            <span style={{ display: 'block', marginTop: playerInput ? 6 : 0, paddingTop: playerInput ? 6 : 0, borderTop: playerInput ? '1px solid var(--line-strong)' : undefined, fontSize: '0.84em', color: 'var(--amber2)' }}>
               {t.panelPills}
             </span>
           )}
@@ -309,7 +310,7 @@ export const TurnView = memo(function TurnView({
           {t.narration || pending
             ? (!pending && isNotesOnlyReply(t.narration)
                 ? <p className="warn" role="status">The model returned only private narrator notes and no visible narration. Use Retry to generate a scene without revealing private notes.</p>
-                : <Narration key={revealKey ?? 'saved'} text={visibleNarration(t.narration, streaming)} from={revealFrom} speed={presentation.wordsPerMinute} onDone={onRevealDone} onProgress={onRevealProgress} streaming={streaming} customMenus={customMenus} />)
+                : <Narration key={revealKey ?? 'saved'} text={visibleNarration(t.narration, streaming)} from={revealFrom} dock={revealDock} speed={presentation.wordsPerMinute} onDone={onRevealDone} onProgress={onRevealProgress} streaming={streaming} customMenus={customMenus} />)
             : <p className="hint reply-deleted">Reply deleted. Your message was kept: Retry writes a new reply for it.</p>}
           {!pending && <OutcomeChips receipts={swipe ? swipe.receipts : t.receipts} />}
           {!pending && (() => {

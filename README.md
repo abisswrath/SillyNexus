@@ -5,11 +5,12 @@
 [![Latest release](https://img.shields.io/github/v/release/abisswrath/SillyNexus?label=release)](https://github.com/abisswrath/SillyNexus/releases/latest)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
-![A story in the reader: narration on the left, the current scene with a character on the right, the composer at the bottom](docs/images/reader.jpg)
+![The reader: a full-height character sheet on the left, narration and input in the center, and scene art on the right](docs/images/reader.jpg)
 
 ## Why SillyNexus
 
 - **Scene-first storytelling.** Stories are scenes, not chat logs. Each one has a background, the character on stage, a time of day and a cast, and the reader shows them next to the prose. Switch to **Theater** mode for a visual-novel layout, or open the full scene on its own.
+- **Story settings by task.** Open **Writing** for play style, global policy, prompts and chat settings. **Systems** groups character sheets and game menus. Use **Request inspector** for telemetry and message logging.
 - **Play your way.** Direct the scene, write your own character's lines while the AI plays everyone else, type text-adventure commands or co-write a novel. Pick first, second or third person, past or present tense, story language, and how long each reply should be, per story.
 - **Nothing hidden.** Narrator prompts, reminders, the cast, the keyword lorebook (codex) and the play rules are all plain text you can edit. **Inspect request** shows each request exactly as it was sent to the AI.
 - **Cost you can see — or hide completely.** Context size, prompt cache use and exact provider-reported costs appear in the header and inside an expandable tab below each reply. Running a free local model (Ollama, LM Studio, llama.cpp, KoboldCpp, LAN)? Dollar figures disappear automatically from the title bar, and **Show cost ($)** and **Show context & cache** are independent toggles.
@@ -23,8 +24,8 @@
 - **Per-story Expansion Packs:** activate or disable **Memory & Chapters**, **Codex & Lorebook**, **Character Sheets**, **Game Menus**, **Visual Scene & Media Picker**, **Director Notes**, **Local Rules/Functions**, and **Impersonate** per story (or start from 4 one-click presets: *Pure Story*, *Visual Novel*, *RPG / Isekai*, *Romance & Social*) with live token/call estimates and zero data loss when turned off.
 - **Sheer immersive reader & live customization:** translucent narration backdrop over full artwork, bottom-right **Hold-to-Peek Scene** button, optional **Clear stage while generating**, transparent **Reasoning** tabs, customizable **Reading Colors** presets with live preview, and a per-turn **Usage Details** modal breaking down Narration, Media Picker and Sheet AI tokens/cache.
 - **Codex v2 lorebook & living ledgers:** category tabs, discovery counter, per-entry token badges, **Author edit / Player view**, negative keywords, one-shot (`Read once`) events, unlockable (`???`) discoveries, AI-only hidden notes, spoiler shields, locked-row teaser hints and `{{user}}` resolution.
-- **Zero-inference roleplay controls:** independent **Continue behavior** (*World & NPCs only* vs *Protagonist*), **Temporary scene direction** (next reply or until cleared, zero cache invalidation), and **Branch story from here** at any retained turn snapshot.
-- **Ordered top-bar workspace:** dedicated full-page **Library**, **Characters**, **Create Storyline**, **Models**, **Settings** and searchable **Changelog** pages. Slide-over drawers appear only while reading/playing a story.
+- **Roleplay controls:** choose whether **Continue** acts for your protagonist, set a direction for the next reply or until cleared, and **Branch story from here** at any retained turn snapshot without a model call. Branches of encrypted stories use a new password or the original story's unlocked Master Vault.
+- **Workspace navigation:** switch between **Library**, **Characters**, **Create Storyline**, **Models**, **Settings** and the searchable **Changelog** on the left on desktop or along the bottom on a phone.
 - **AI Story Architect, MCP Hub & Internal Browser:** inside **Create Storyline**, chat with a streaming, reasoning-aware Story Architect agent that drafts premise, cast, keyword lorebook, openings and custom mechanics in a single batch call, imports reusable characters + sprites from your **Character Library**, searches the web and grabs art via an SSRF-protected internal browser, and connects to local (`stdio`) or remote (Streamable HTTP) **MCP servers** — or scaffolds new local MCP servers behind an explicit code-review prompt.
 - **Character Library & Story Packages:** store reusable NPCs, player personas and named expression sprites; import and export stories as `.zip` packages, `.json` files, or SillyTavern character cards (`.png`/`.json`, V1–V3).
 - **Game-style system menus:** 17 built-in RPG/system templates (`[status]`, `[quest]`, `[inventory]`, `[combat]`, `[message]`, `[shop]`, `[relationship]`, `[craft]`, `[level]`, `[loot]`, `[diary]`, `[calendar]`, `[lore]`, `[map]`, `[dialogue]`, `[system]`, `[stats]`), 4 tone modifiers, and custom user templates rendered cleanly inline.
@@ -64,7 +65,7 @@ The full walkthrough, including macOS/Linux without Docker, reverse proxies, API
 ## Learn the app
 
 - **[Setup guide](docs/SETUP.md):** install, get an API key, choose a model, update, troubleshoot.
-- **[User guide](docs/USER_GUIDE.md):** your first story, the reader, prompts, cast and codex, art, sheets and dice, importing and exporting, costs.
+- **[User guide](docs/USER_GUIDE.md):** your first story, the reader, prompts, cast and codex, art, character sheets, importing and exporting, costs.
 - **[Remote access](docs/REMOTE_ACCESS.md):** play from your phone or another computer.
 - **Write a story with another AI:** in the app's library, **Writing resources → Write a story with another AI** has the authoring guide, the JSON schema and an example package. Give them to any AI chat to get a story you can import.
 

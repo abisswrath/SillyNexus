@@ -51,7 +51,7 @@ test('desktop & mobile: Characters Library + 5-tab Create Storyline linking + Mo
     await page.screenshot({ path: `${SHOTS}/02-character-media-editor.png`, animations: 'disabled' });
     await page.getByRole('button', { name: 'Save Character' }).click();
     await expect(page.getByTestId('character-library-grid')).toContainText('Lyra Vance');
-    await expect(page.getByTestId('character-library-grid')).toContainText('1 sprites');
+    await expect(page.getByTestId('character-library-grid')).toContainText('1 sprite');
     await page.screenshot({ path: `${SHOTS}/03-characters-grid.png`, animations: 'disabled' });
 
     // 3. Navigate to full-page 5-tab Create Storyline, fill Story, link Lyra in Casts, verify Media sprite attached, Save & Play

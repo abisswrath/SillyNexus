@@ -91,7 +91,7 @@ for (const [name, viewport] of [
       await expect(report).toContainText('encrypted file');
 
       // Delete the closed story, then restore it from the envelope without a password prompt.
-      await page.getByRole('button', { name: /^Close/ }).first().click();
+      await card.getByRole('button', { name: `Return to “${IMPORTED}”`, exact: true }).click();
       await lockStory(page, IMPORTED);
       await (await storyAction(storyCard(page, IMPORTED), 'Delete…')).click();
       const confirm = page.getByRole('dialog', { name: `Delete “${IMPORTED}”?`, exact: true });

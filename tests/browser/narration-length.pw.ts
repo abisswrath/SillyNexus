@@ -5,7 +5,7 @@ import { APP, closeSettings, expectSaved, finishReply, openSettings, reloadAndUn
 const SHOTS = 'test-results/narration-length';
 const group = (page: Page) => page.getByRole('group', { name: 'Narration length (paragraphs)' });
 async function openStyle(page: Page) {
-  await openSettings(page);
+  await openSettings(page, 'Writing');
   await page.getByText('Play style', { exact: true }).click();
   await expect(group(page)).toBeVisible();
 }

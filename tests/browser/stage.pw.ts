@@ -21,6 +21,7 @@ async function expectSceneGeometry(page: Page) {
   const sceneArea = page.locator('.scene-canvas');
   const canvas = (await sceneArea.boundingBox())!;
   const aperture = (await sceneArea.locator('.scene-viewport').boundingBox())!;
+  expect(Math.abs(win.x + win.width / 2 - aperture.x - aperture.width / 2), 'art is centered in the aperture').toBeLessThan(1);
   expect(win.width / win.height).toBeCloseTo(scene, 2);
   expect(win.width).toBeLessThanOrEqual(canvas.width + 0.5);
   expect(win.height).toBeLessThanOrEqual(canvas.height + 0.5);
@@ -30,6 +31,11 @@ async function expectSceneGeometry(page: Page) {
   const composer = page.locator('.director');
   if (await composer.isVisible()) {
     expect(win.y + win.height, 'feet must stay above the opaque composer').toBeLessThanOrEqual((await composer.boundingBox())!.y + 1);
+    const column = (await page.locator('.reading-column').boundingBox())!;
+    for (const selector of ['.composer-toolbar', '.composer-line']) {
+      const box = (await composer.locator(selector).boundingBox())!;
+      expect(Math.abs(box.x + box.width / 2 - column.x - column.width / 2), selector).toBeLessThan(1);
+    }
   }
   if (await page.evaluate(() => innerWidth >= 900)) {
     const text = (await page.locator('.reading-column').boundingBox())!;

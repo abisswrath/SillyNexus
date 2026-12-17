@@ -27,11 +27,75 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.14.0',
+    headline: 'A redesigned reader, library and story settings',
+    summary:
+      'Keep your character, the current scene and your next move in view. The new library and story settings put related actions together, and new branches keep the protection of the original story.',
+    status: 'current',
+    highlights: [
+      'Full-height character sheet, aligned narration and input, and room for the complete illustration',
+      'A cover library with Continue reading, title search and navigation within reach on phones',
+      'Writing and Systems sections for story settings, with telemetry in Request inspector',
+      'Protected story branches and a way to check older copies',
+    ],
+    items: [
+      {
+        category: 'improvement',
+        title: 'Keep the character sheet beside the story',
+        detail:
+          'In Reader on wide screens, filter the left panel by stats, gear or skills. The narration, shortcuts and input share a column. The artwork fits alongside it without cropping. On smaller screens or in Theater, Character opens a drawer.',
+        tags: ['Reader', 'Character Panel', 'Theater'],
+      },
+      {
+        category: 'improvement',
+        title: 'Resume a story from the library',
+        detail:
+          'Search by title or use Continue reading. The navigation sits on the left on desktop and along the bottom on phones. Create Storyline shows the premise and opening side by side when there is room.',
+        tags: ['Library', 'Creator', 'Mobile'],
+      },
+      {
+        category: 'improvement',
+        title: 'Separate writing choices from game systems',
+        detail:
+          'Writing groups play style, global policy, prompts and chat settings. Systems groups character sheets and menus. Choose Overview → Inspect request to see spending, telemetry and message logs, even when the header meter is hidden.',
+        tags: ['Story Settings', 'Request inspector'],
+      },
+      {
+        category: 'fix',
+        title: 'Keep the last line and the reveal button in reach',
+        detail:
+          'Show full reply stays still while text appears. On phones, hold the picture button beside Send to see the scene. Auto-scroll follows changes in text size, keyboard height and orientation without pulling you away from earlier turns.',
+        tags: ['Reader', 'Mobile', 'Composer'],
+      },
+      {
+        category: 'fix',
+        title: 'Keep sheet and menu switches in sync',
+        detail:
+          'Systems and Packs now reflect the same choices. In manual mode, write a sheet at any time or wait for a reply before asking Sheet AI to update it.',
+        tags: ['Sheets', 'Menus', 'Expansion Packs'],
+      },
+      {
+        category: 'fix',
+        title: 'Keep keyboard focus in the active panel',
+        detail:
+          'Tab and Shift+Tab skip controls inside collapsed sections. Switching tabs keeps focus on the chosen tab while content loads. Escape returns from Quick commands to its button.',
+        tags: ['Accessibility', 'Keyboard'],
+      },
+      {
+        category: 'security',
+        title: 'Protect branches of encrypted stories',
+        detail:
+          'A new branch needs its own password or stays linked to the unlocked Master Vault. Existing copies are unchanged. If an older branch says Ready · No password, open Library → More and choose Encrypt with password… or Encrypt into Master Vault.',
+        tags: ['Branching', 'Master Vault'],
+      },
+    ],
+  },
+  {
     version: '0.13.0',
     headline: 'Per-story Expansion Packs, Codex v2 overhaul, sheer immersive reader & audit integrity hardening',
     summary:
       'Introduces modular per-story Expansion Packs with one-click presets, a major Codex v2 overhaul (negative keywords, one-shot events, unlockables, hidden GM notes, spoilers and Player view), a sheer immersive reader with Hold-to-Peek Scene, Clear-stage-on-generate, transparent Reasoning, Reading Colors and Usage Details modal, plus comprehensive P0/P1 sync, sheet, swipe, cache and accessibility fixes.',
-    status: 'current',
+    status: 'released',
     highlights: [
       '8 per-story Expansion Packs with live token/call estimates, 4 one-click presets and zero data loss when disabled',
       'Codex v2: negative keywords, Read once, Unlockable (???), Hidden (AI only), Spoiler shield, {{user}}, category tabs, Player view & built-in guide',

@@ -15,7 +15,7 @@ for (const [name, viewport] of [
     page.on('request', (r) => { if (r.url().startsWith('http')) destinations.add(new URL(r.url()).hostname); });
     try {
       const { title } = await setup(page, `roleplay ${name} ${testInfo.repeatEachIndex}`);
-      await openSettings(page);
+      await openSettings(page, 'Writing');
       const prompts = page.getByText('Custom prompts', { exact: true });
       await prompts.click();
       await page.getByRole('button', { name: 'Use full writing modes', exact: true }).click();
@@ -30,6 +30,7 @@ for (const [name, viewport] of [
       await expect(length.getByRole('radio', { name: /3–5/ })).toBeChecked();
       await length.getByRole('radio', { name: new RegExp(range) }).check();
       await page.getByText('Play style', { exact: true }).click();
+      await page.getByRole('tab', { name: 'Overview', exact: true }).click();
       await page.getByRole('button', { name: /Browse models, prices/ }).click();
       const list = page.getByRole('list', { name: 'Models', exact: true });
       await expect(list.getByRole('article')).toHaveCount(4);
@@ -158,7 +159,7 @@ for (const [name, viewport] of [
       await reloadAndUnlock(page, title);
       await expect(page.locator('.reader')).toBeVisible();
       await expect(page.getByRole('button', { name: 'Show full reply', exact: true })).toHaveCount(0);
-      await openSettings(page);
+      await openSettings(page, 'Writing');
       await page.getByText('Play style', { exact: true }).click();
       await expect(length.getByRole('radio', { name: new RegExp(range) })).toBeChecked();
       await page.getByRole('tab', { name: 'UI / UX', exact: true }).click();
@@ -178,3 +179,51 @@ for (const [name, viewport] of [
     } finally { await context.close(); }
   });
 }
+
+test('story settings separate writing, systems and logging without losing a draft', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setup(page, 'story areas');
+  await page.locator('#draft').fill('Wait by the harbour.');
+  const commands = page.getByRole('button', { name: 'Quick commands' });
+  await commands.press('Enter');
+  await expect(page.getByRole('button', { name: 'Scene direction…' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Gallery', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(commands).toBeFocused();
+  await openSettings(page);
+  const area = page.getByRole('tabpanel');
+  const tab = (name: string) => page.getByRole('tab', { name, exact: true });
+  const close = page.getByRole('button', { name: 'Close Story settings' });
+  const memory = area.locator('summary').filter({ hasText: /^Memory/ });
+  await expect(memory).toBeVisible();
+  await close.press('Shift+Tab');
+  await expect(memory).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(close).toBeFocused();
+  await expect(area.getByTestId('story-policy')).toHaveCount(0);
+  await expect(area.getByText('Telemetry & message logging')).toHaveCount(0);
+  await tab('Overview').press('ArrowDown');
+  await expect(tab('Writing')).toBeFocused();
+  await expect(area.getByText('Play style', { exact: true })).toBeVisible();
+  await expect(area.getByTestId('story-policy')).toBeVisible();
+  await expect(area.getByTestId('menus-settings')).toHaveCount(0);
+  await close.press('Shift+Tab');
+  await expect(area.locator('summary').filter({ hasText: 'Chat settings' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(close).toBeFocused();
+  await tab('Writing').press('ArrowDown');
+  await expect(tab('Systems')).toBeFocused();
+  await expect(area.getByTestId('menus-settings')).toBeVisible();
+  await expect(area.getByTestId('character-sheets-settings')).toBeVisible();
+  await area.getByRole('button', { name: /Toggle packs/ }).click();
+  await expect(tab('Packs')).toBeFocused();
+  await expect(area.getByTestId('expansion-packs-panel')).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await tab('Packs').press('Home');
+  await expect(tab('Overview')).toBeInViewport();
+  await area.getByRole('button', { name: /Inspect request/ }).click();
+  await expect(page.getByRole('slider', { name: 'Story telemetry logging level' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#draft')).toHaveValue('Wait by the harbour.');
+});

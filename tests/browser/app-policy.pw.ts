@@ -42,7 +42,7 @@ async function lastSystem(page: Page) {
   return systems.filter(narration).at(-1)!;
 }
 async function openPolicySection(page: Page) {
-  await openSettings(page);
+  await openSettings(page, 'Writing');
   const section = page.getByTestId('story-policy');
   if (!(await section.evaluate((e) => (e as HTMLDetailsElement).open))) await section.locator('summary').first().click();
   return section;
@@ -113,6 +113,7 @@ for (const vp of [{ name: 'desktop', width: 1440, height: 900 }, { name: 'phone'
       await section.scrollIntoViewIfNeeded();
       await shot('attached');
       // The inspector shows a placeholder.
+      await page.getByRole('tab', { name: 'Overview', exact: true }).click();
       await page.getByRole('button', { name: /^Next context/ }).click();
       await expect(page.getByText(/app_global_policy: \d+ characters, hidden/).first()).toBeAttached();
       expect(await page.locator('body').innerHTML()).not.toContain(marker);

@@ -45,7 +45,7 @@ test('Continue starts a fresh turn, preserves a draft, and supports Retry, Exten
   await expect(first.getByRole('button', { name: 'Extend', exact: true })).toBeVisible();
   expect(await requests(page)).toEqual([]);
 
-  await openSettings(page);
+  await openSettings(page, 'Writing');
   await page.getByText('Custom prompts', { exact: true }).click();
   await page.locator('summary').filter({ hasText: /^Continue request$/ }).click();
   await page.getByRole('textbox', { name: /^Continue request/ }).fill(direction);

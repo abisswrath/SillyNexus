@@ -460,7 +460,12 @@ export function SheetsPanel({
           </div>
           {!list.length ? (
             <div className="mech-empty stack">
-              <h3>No sheet yet. It is created after the next reply.</h3>
+              <h3>No sheets yet</h3>
+              <p className="hint">{!st.settings.enabled
+                ? 'Write a sheet here. Enable Character sheets in Systems to use Sheet AI.'
+                : st.settings.updates !== 'manual'
+                  ? 'Write a sheet now or wait for the next scheduled Sheet AI update.'
+                  : 'Manual updates are on. Write a sheet now or ask Sheet AI to build one after the first reply.'}</p>
               <div className="row tight wrap">
                 {onUpdateNow && <button type="button" disabled={busy || updatingSheets} onClick={onUpdateNow}>Create now</button>}
                 {onBuildFromStory && story.turns.length > 0 && (
@@ -476,11 +481,11 @@ export function SheetsPanel({
               {renderGroup('Others', others)}
               {renderGroup('Not in the story yet', waiting)}
               {renderGroup('Archived', archived)}
-              {onUpdateNow && (
+              {(onUpdateNow || (onBuildFromStory && story.turns.length > 0)) && (
                 <div className="row tight wrap">
-                  <button type="button" className="ghost" disabled={busy || updatingSheets} onClick={onUpdateNow}>
+                  {onUpdateNow && <button type="button" className="ghost" disabled={busy || updatingSheets} onClick={onUpdateNow}>
                     {updatingSheets ? 'Updating sheets…' : 'Update now'}
-                  </button>
+                  </button>}
                   {onBuildFromStory && story.turns.length > 0 && (
                     <button type="button" className="ghost" disabled={busy || updatingSheets} onClick={onBuildFromStory}>Build sheets from the story</button>
                   )}
