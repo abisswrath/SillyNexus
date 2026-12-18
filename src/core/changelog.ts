@@ -27,11 +27,39 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.16.1',
+    headline: 'Authoring guide and importer alignment with runtime limits',
+    summary:
+      'Aligns SKILL.md, story.schema.json and package import warnings with SillyNexus’s exact runtime caps, sheet parser limits and {{user}} expansion scope.',
+    status: 'current',
+    highlights: [
+      'Non-blocking import warnings for menu descriptions over 120 chars, sheet lines over 300 chars and section rules over 40 chars',
+      'Documented every silent runtime cap (Codex 6/turn, <notes> 2,000 chars, Sheet AI WORLD/PROFILES/batch caps, Character Library 280-char preview)',
+      'Clarified auto-appended Sheet AI format rules in prompts.sheetUpdate and exact {{user}} expansion scope',
+    ],
+    items: [
+      {
+        category: 'improvement',
+        title: 'Warn on truncated menu descriptions and uneditable sheet lines at import',
+        detail:
+          'Importing a story package now warns when play.menus.uses[*] or play.menus.custom[].use exceeds 120 characters, when an AI-updated cast[].sheet has a line over 300 characters, or when a sheetOptions section rule exceeds 40 characters—without breaking compatibility with earlier packages.',
+        tags: ['Authoring', 'Importer'],
+      },
+      {
+        category: 'improvement',
+        title: 'Complete runtime-cap and {{user}} documentation in SKILL.md',
+        detail:
+          'Updated public/story-authoring/SKILL.md and story.schema.json so external AIs know every exact runtime cap (6 Codex triggers/turn, 2,000-char notes, 8,000-char Sheet AI WORLD, 5 × 1,200-char PROFILES, 280-char Character Library summary preview), Heading:/Label:/line limits in text sheets, not to repeat auto-appended prompts.sheetUpdate formatting, and that {{user}} expands only in Codex entries and authored openings.',
+        tags: ['Authoring', 'Docs'],
+      },
+    ],
+  },
+  {
     version: '0.16.0',
     headline: 'Narrative framing, Anti-Slop slider and prose clarity',
     summary:
       'Control how the narrator frames your fiction, how strongly clichés are suppressed, and how simple or literary the prose reads—with real public-domain previews and zero extra API calls.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Narrative framing selector defaulting to Uncensored collaborative fiction (plus World simulation, Serialized novel, Classic roleplay and Unframed)',
       '4-step Anti-Slop slider (Off, Light positive craft, Balanced default, Strict) with transparent Custom prompts override',

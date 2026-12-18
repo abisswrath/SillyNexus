@@ -287,6 +287,23 @@ describe('SN-DC3 text sheet options', () => {
     expect(rejected(bad({ context: { rules: [{ section: 'Vitals', field: 'HP', mode: 'never' }, { section: 'Vitals:', field: 'hp:', mode: 'always' }] } }))).toContain('duplicate rule');
     const missing = imported(doc({ ...minimal, cast: [{ name: 'A', isPlayer: true, sheet, sheetOptions: { context: { rules: [{ section: 'Vitals', mode: 'keyword' }] } } }] }));
     expect(missing.warnings.join()).toContain('keyword field without any keywords');
+    const longSection = imported(doc({ ...minimal, cast: [{ name: 'A', isPlayer: true, sheet, sheetOptions: { context: { rules: [{ section: 'x'.repeat(41), mode: 'always' }] } } }] }));
+    expect(longSection.warnings.join('\n')).toMatch(/rules\.0\.section: exceeds 40 characters/);
+    const longLine = imported(doc({ ...minimal, cast: [{ name: 'A', isPlayer: true, sheet: `Notes:\nDetail: ${'a'.repeat(300)}` }] }));
+    expect(longLine.warnings.join('\n')).toMatch(/cast\.0\.sheet: has a line longer than 300 characters/);
+    const readonlyLongLine = imported(doc({ ...minimal, cast: [{ name: 'A', isPlayer: true, sheet: `Notes:\nDetail: ${'a'.repeat(300)}`, sheetOptions: { aiUpdates: false } }] }));
+    expect(readonlyLongLine.warnings.join('\n')).not.toMatch(/longer than 300 characters/);
+    const longMenuUses = imported(doc({
+      ...minimal,
+      play: { menus: { enabled: true, uses: { quest: 'q'.repeat(121) }, custom: [{ name: 'dispatch', use: 'u'.repeat(121), base: 'message' }] } },
+    }));
+    expect(longMenuUses.warnings.join('\n')).toMatch(/play\.menus\.uses\.quest: exceeds 120 characters/);
+    expect(longMenuUses.warnings.join('\n')).toMatch(/play\.menus\.custom\.0\.use: exceeds 120 characters/);
+    const exactMenuUses = imported(doc({
+      ...minimal,
+      play: { menus: { enabled: true, uses: { quest: 'q'.repeat(120) }, custom: [{ name: 'dispatch', use: 'u'.repeat(120), base: 'message' }] } },
+    }));
+    expect(exactMenuUses.warnings.join('\n')).not.toMatch(/exceeds 120 characters/);
     for (const options of [{ temperature: '-1' }, { temperature: 'high' }, { temperature: '2.01' }, { maxTokens: '0' }, { maxTokens: '1000001' }]) {
       rejected(doc({ ...minimal, play: { sheets: options } }));
     }

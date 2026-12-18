@@ -115,7 +115,7 @@
       }
     },
     "recordRule": {
-      "description": "Version 3. Sending rule for a section of a character's text sheet, or for one line of it when field is given. The most specific rule wins.",
+      "description": "Version 3. Sending rule for a section of a character's text sheet, or for one line of it when field is given. The most specific rule wins. Keep section within 40 characters to match recognized Heading: lines.",
       "type": "object",
       "additionalProperties": false,
       "required": ["section", "mode"],
@@ -769,6 +769,7 @@
               }
             },
             "uses": {
+              "description": "Custom use instructions per built-in menu ID. Keep within 120 characters; longer values (121-200) warn on import and are truncated to 120 characters at runtime.",
               "type": "object",
               "maxProperties": 20,
               "propertyNames": {
@@ -789,7 +790,13 @@
                 ],
                 "properties": {
                   "name": { "type": "string", "minLength": 2, "maxLength": 20, "pattern": "^[a-z0-9-]{2,20}$" },
-                  "use": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "\\S" },
+                  "use": {
+                    "description": "Use instruction for the narrator and Sheet AI. Keep within 120 characters; longer values (121-200) warn on import and are truncated to 120 characters at runtime.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "pattern": "\\S"
+                  },
                   "base": { "enum": ["attack", "defense", "enemy", "skill", "effect", "status", "stats", "levelup", "item", "loot", "inventory", "shop", "quest", "place", "notice", "message", "generic"] },
                   "look": { "enum": ["status", "quest", "inventory", "system", "combat", "message", "lore", "map", "dialogue", "shop", "relationship", "craft", "level", "loot", "diary", "calendar", "stats"] },
                   "tone": { "enum": ["default", "warning", "urgent", "rare", "success"] },
