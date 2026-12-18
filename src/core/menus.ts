@@ -334,25 +334,53 @@ export function partialMenuText(raw: string): string {
   return last.length > 48 ? raw : raw.slice(0, at);
 }
 
-/** Builds the `{{templates}}` variable for `prompts.menus` (MEN-11, MEN-25..26). */
-export function renderMenuTemplates(settings?: MenuSettings): string {
+export const MENU_FORMAT = [
+  `Menu cards are displays, not sheet edits. First line: > [id] Title or > [id tone] Title. Tones: ${MENU_TONES.join(', ')}.`,
+  'Every row starts with "> ". Examples: Name: value; HP 8/10; HP 8/10 => 6/10 (final value 6/10); Gold +5 (gain, not total); Rank: D => C; [Rare] Vial x2 - sealed; - [ ] pending; - [x] done. After A -> B, the following values belong to B.',
+].join('\n');
+
+/** The narrator gets the enabled catalogue. The updater only needs definitions for cards in this passage. */
+export function renderMenuTemplates(settings?: MenuSettings, used?: ReadonlySet<string>): string {
   const off = new Set<BuiltinMenuId>((settings?.off ?? []).filter((id) => id !== 'generic'));
   const uses = settings?.uses ?? {};
   const lines: string[] = [];
+  const useText = (value: string) => value.trim().replace(/\s+/g, ' ').slice(0, MAX_TEMPLATE_USE_CHARS);
   for (const spec of BUILTIN_MENUS) {
-    if (spec.id === 'generic') continue;
-    if (off.has(spec.id)) continue;
-    const use = (uses[spec.id]?.trim() || spec.defaultUse).slice(0, MAX_TEMPLATE_USE_CHARS);
-    lines.push(`${spec.id}: ${use}`);
+    if (spec.id === 'generic' || off.has(spec.id) || (used && !used.has(spec.id))) continue;
+    lines.push(`${spec.id}: ${useText(uses[spec.id]?.trim() || spec.defaultUse)}`);
   }
   for (const c of (settings?.custom ?? []).slice(0, MAX_CUSTOM_TEMPLATES)) {
-    const use = c.use.trim().slice(0, MAX_TEMPLATE_USE_CHARS);
-    if (c.name && use) lines.push(`${c.name}: ${use}`);
+    if (used && !used.has(c.name)) continue;
+    const use = useText(c.use);
+    if (c.name && use) lines.push(`${c.name}: ${use} (${c.base} layout)`);
   }
-  const gen = BUILTIN_MENU_MAP.get('generic')!;
-  const genUse = (uses.generic?.trim() || gen.defaultUse).slice(0, MAX_TEMPLATE_USE_CHARS);
-  lines.push(`generic: ${genUse}`);
+  if (!used || used.has('generic')) {
+    const gen = BUILTIN_MENU_MAP.get('generic')!;
+    lines.push(`generic: ${useText(uses.generic?.trim() || gen.defaultUse)}`);
+  }
   return lines.join('\n');
+}
+
+export function narrationMenus(prompt: string, settings: MenuSettings): string {
+  const list = renderMenuTemplates(settings);
+  return [
+    prompt.replaceAll('{{templates}}', () => list).trim(),
+    prompt.includes('{{templates}}') ? '' : `Enabled templates (ID: use):\n${list}`,
+    MENU_FORMAT,
+    'Use only the listed IDs, exactly as written, not the layout name. Write titles and rows in the story language. One fact per row, no fences or tables. Separate cards with a blank line. Example:',
+    '> [generic] Health',
+    '> HP 8/10 => 6/10',
+  ].filter(Boolean).join('\n');
+}
+
+export function passageMenus(settings: MenuSettings | undefined, passage: string): string {
+  if (!settings?.enabled) return '';
+  const used = new Set<string>();
+  for (const line of passage.split('\n')) {
+    const header = parseMenuHeader(line.replace(/^\s*>\s?/, ''), settings.custom);
+    if (header && !header.unknown) used.add(header.template);
+  }
+  return used.size ? renderMenuTemplates(settings, used) : '';
 }
 
 /** Sanitizes persisted MenuSettings (used by storage.ts and storyImport.ts). */

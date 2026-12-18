@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Menu and sheet formats.** The narrator receives the enabled card templates and Sheet AI reads the relevant ones as evidence, not edits. Sheet updates preserve the original layout, respect hidden fields and locks, and reject malformed replies without applying partial changes. Edited prompt text is kept.
+
 ## 0.15.0 — Dynamic Cast and story packages v3
 
 - **Dynamic Cast.** Keep a short roster and load details by name, alias, keyword, manual choice or the narrator's next-scene plan. Control delivery, reinjection and new-detail budgets per story. Inspect why a profile was selected before sending.

@@ -215,6 +215,17 @@ With Dynamic Cast on, type a name or alias without sending it, then open **Next 
 
 Open **Systems → Character sheets**. Choose updates after every reply, every few replies or only when requested. Sheet AI runs separately from narration. Use **Open sheets** to create or edit plain-text sheets. Prefix a line or section with `!` to keep Sheet AI from changing it.
 
+**Menu cards show events; sheets store current values.** For example, the narrator can show this change with a game-style menu:
+
+```text
+> [status] Ada
+> HP 8/10 => 6/10
+```
+
+Sheet AI reads that as one change, even if the prose also mentions it. It should write `HP: 6/10` under `Vitals:` on Ada's sheet, not paste the card or take two more points away. A shop price or a possible quest reward is not a completed transaction.
+
+Write one fact per line. Keep labels consistent and use `x2` for an item count. When updating totals the app keeps the existing headings, spacing, maximum, item tags and descriptions. If a reply mixes display markup with edits or replaces a number with unreadable text, the whole update is rejected. Use **Try again** below the reply; the narration stays in place.
+
 Open a sheet's **Sheet options → Sheet context**. **Auto** uses the protagonist, mentions in the current input or recent turns (default 2) and linked active characters. **Always** keeps a sheet available; **Never** hides it from the narrator and coach. **AI updates** is separate: switch it off too to exclude the sheet from Sheet AI. Archived sheets are omitted. Field rules filter the text sent without changing your saved values.
 
 For `Vitals:` followed by `Health: 8/8`, enter **Vitals** as the section and **Health** as the line label. Leave the label empty to cover an entire section. A line rule takes priority over the section rule. For example, keep Inventory out of the prompt except when *bag* appears. Only current values travel, at the end of the newest message. A `!` lock prevents edits, not disclosure.

@@ -16,7 +16,7 @@ import { parseNarration } from '../src/core/markdown.ts';
 import { Markdown } from '../src/components/Markdown.tsx';
 import { MenuCard } from '../src/components/MenuCard.tsx';
 import { buildRequest, buildSystem, outputReminder, prefixHash } from '../src/core/prompts.ts';
-import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, V010_NOTES } from '../src/core/defaults.ts';
+import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, V010_NOTES, V015_MENUS, V015_SHEETS, V015_SHEET_UPDATE } from '../src/core/defaults.ts';
 import { hydrateStory } from '../src/core/storage.ts';
 import { createSampleStory } from './fixtures.ts';
 
@@ -191,6 +191,16 @@ describe('Table 5.2 — Menu headers, aliases, tones, custom templates & streami
     expect(hydrated?.prompts.notes).toBe(DEFAULT_PROMPTS.notes);
     const customNotes = { ...createSampleStory(false), prompts: { ...DEFAULT_PROMPTS, notes: 'My custom notes prompt' } };
     expect(hydrateStory(customNotes)?.prompts.notes).toBe('My custom notes prompt');
+  });
+
+  it('upgrades only untouched menu and sheet instructions when loading a saved story', () => {
+    const story = createSampleStory(false);
+    const old = { menus: V015_MENUS, sheets: V015_SHEETS, sheetUpdate: V015_SHEET_UPDATE };
+    const load = (changes: typeof old) => hydrateStory({ ...story, prompts: { ...story.prompts, ...changes } })!.prompts;
+    const updated = load(old);
+    for (const key of ['menus', 'sheets', 'sheetUpdate'] as const) expect(updated[key]).toBe(DEFAULT_PROMPTS[key]);
+    const custom = { menus: `${old.menus}\nKeep headings short.`, sheets: '', sheetUpdate: 'Track the tide.' };
+    expect(load(custom)).toMatchObject(custom);
   });
 
   it('splits consecutive [template] menus separated by blank lines while keeping untagged legacy panels merged', () => {

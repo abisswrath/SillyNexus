@@ -1,12 +1,12 @@
 import type { ExpansionPackId, Story, StoryPacks } from './types.ts';
 import { EXPANSION_PACK_IDS } from './types.ts';
 import { defaultMemory, defaultPlay } from './defaults.ts';
-import { defaultStorySheets, selectSceneSheets } from './sheets.ts';
+import { defaultStorySheets, NARRATOR_SHEET_FORMAT, selectSceneSheets } from './sheets.ts';
 import { buildMemoryText, hasMemoryContent, memoryEndTurn } from './chapters.ts';
 import { planCast } from './castContext.ts';
 import { profileMode } from './contextSettings.ts';
 import type { BuildResult } from './prompts.ts';
-import { renderMenuTemplates } from './menus.ts';
+import { narrationMenus } from './menus.ts';
 
 const approxTokens = (s: string): number => Math.ceil(s.length / 4);
 
@@ -357,7 +357,7 @@ export function estimateStoryPackImpacts(story: Story, preview?: BuildResult): {
         const freq = story.sheets?.settings.updates ?? 'every';
         dataSummary = list.length ? `${list.length} sheets · ${freq}` : 'No sheets yet';
         if (enabled) {
-          const base = approxTokens(story.prompts.sheets);
+          const base = approxTokens(story.prompts.sheets) + approxTokens(NARRATOR_SHEET_FORMAT);
           const selected = preview?.ok ? preview.sceneSheets : selectSceneSheets(story, '', fallback?.active, history);
           promptTokens = base + approxTokens(selected?.text ?? '');
         }
@@ -368,7 +368,7 @@ export function estimateStoryPackImpacts(story: Story, preview?: BuildResult): {
         const customCount = m?.custom?.length ?? 0;
         dataSummary = customCount ? `Built-in + ${customCount} custom` : 'Built-in templates';
         if (enabled && m?.enabled) {
-          promptTokens = approxTokens(renderMenuTemplates(m)) + 40;
+          promptTokens = approxTokens(narrationMenus(story.prompts.menus, m));
         }
         break;
       }

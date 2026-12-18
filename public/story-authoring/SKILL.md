@@ -153,6 +153,8 @@ Omit `prompts`, or individual keys, to keep the app defaults. An authored overri
 | `sheetUpdate` | System prompt for the cheap background Sheet AI that updates free-text sheets after narration. | `{{sections}}`, `{{name}}`, `{{maxNew}}` |
 | `sheetUpdateTurn` | User prompt for the background Sheet AI. | `{{memory}}`, `{{world}}`, `{{sheets}}`, `{{profiles}}`, `{{recorded}}`, `{{passage}}` |
 
+**Keep the two formats separate.** The narrator writes prose and optional display cards. Sheet AI reads visible events and returns plain sheet edits, not cards. Do not tell either model to copy the other's syntax. When the corresponding pack is on, the app supplies the format rules even with custom writing prompts. It fills in missing template IDs, section names, protagonist and new-sheet limit. A nonempty `sheetsTurn` without `{{sheets}}` still receives the selected fields; an intentionally blank one omits that block. `sheetUpdateTurn` requires `{{passage}}`; the app supplies missing selected sheets and already-recorded changes separately. Keep the placeholders to control placement.
+
 **Narrator's notes** (`play.notes`, default on for new imports) ask the narrator to close each reply with `<notes>…</notes>` including a `Now:` line; the reader hides it, and `prompts.notesTurn` feeds only the newest one back (`{{notes}}`). Do not write prompts that ask for notes, hidden blocks or plans of their own.
 
 The image picker has its own prompts (section 10).
@@ -315,6 +317,10 @@ A **field rule** is `{ mode, enabled?, keywords?, negativeKeywords? }` with `mod
 
 `sheet` is the character's starting **free-text sheet**: sections written as a heading line ending in `:` (for example `Vitals:`, `Resources:`, `Inventory:`, `Skills:`, `Conditions:`, `Notes:`) followed by lines such as `Marks: 6` or `Health: 8/8`; a leading `!` locks a heading or line against automatic edits. It has no length limit but costs tokens whenever it is sent, so keep it short. Text sheets are imported with the Sheets pack and appear to the narrator on the **newest message only** (their dynamic values are never repeated in old history). An object-valued `sheet` is the retired format and is ignored with a warning.
 
+Use stable labels, one fact per line. For example, `"sheet": "Vitals:\nHP: 8/10\nInventory:\n[Rare] Vial x2 - sealed\nEquipment:\nWeapon: Spear"`. Do not put `## Character name`, `> [status]`, change arrows or edit operators in that string.
+
+During play, Sheet AI answers `No changes` or starts each block with `## Exact name` (`## Name (new)` only to create a sheet). Under the existing `Section:` heading, a bare row sets the **final total**, `+` adds an entry or extra units and `- Name` removes an entry. Do not use `-` as a bullet in edits. Keep each edit within 300 characters. Only a genuinely empty or new sheet needs full initialization. Hidden fields are not blank slots to fill. An invalid update can be retried without regenerating the scene.
+
 `sheetOptions` (version 3, requires a non-blank `sheet` on the same character) configures how that sheet behaves; nothing in it is silently dropped:
 
 | Key | Meaning |
@@ -465,6 +471,8 @@ Images are files inside the package, referenced by a relative path (1..240 chara
 - `sheets`: the text-sheet settings (section 8), including the version 3 `model`, `temperature` and `maxTokens` for the Sheet AI. `memory` (section 4) can set `model` and `maxTokens` for chapter summaries in version 3.
 
 **Menu templates (`play.menus`).** Use `off` to exclude built-in IDs and `uses` to give individual templates new use instructions (≤200 characters each). IDs: `attack`, `defense`, `enemy`, `skill`, `effect`, `status`, `stats`, `levelup`, `item`, `loot`, `inventory`, `shop`, `quest`, `place`, `notice`, `message`, `generic` (fallback, cannot be switched off individually). `custom` accepts up to 20 templates. Give each a unique `name` of 2..20 lowercase letters, digits or hyphens, a nonblank `use` (≤200), and optional `base`, `icon` and `color` from the schema. Do not reuse built-in names or tones. Legacy `look`, `tone` and `hint` are compatibility fields; prefer `use` and `base` in new packages.
+
+Keep each use description within 120 characters so it reaches the models in full. Use `> [id] Title` or `> [id quiet] Title` (tones: `corrupted`, `holy`, `danger`, `quiet`). Prefix every row with `> ` and separate cards with a blank line. For a custom card use its name, not its base: `> [dispatch] Orders` in the example below. The base chooses the layout. After `> A -> B`, the values refer to B. `> HP 8/10 => 6/10` means B ends with `HP: 6/10`; prose describing the same hit is not another hit. Offers, prices and prospective rewards do not authorize sheet changes.
 
 ```json
 {

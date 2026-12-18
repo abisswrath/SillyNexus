@@ -2,10 +2,10 @@ import type { CastReference, ChatBody, ChatMessage, Character, CodexBaseEntry, C
 import { PARAGRAPH_BUDGET, POLICY_MAX_CHARS, paragraphBounds, paragraphRange, defaultPlay } from './defaults.ts';
 import { parseNarration } from './markdown.ts';
 import { latestNotes, notesOn, ongoingNotes, visibleProseOnly } from './notes.ts';
-import { renderMenuTemplates } from './menus.ts';
+import { narrationMenus } from './menus.ts';
 import { reasoningParameters } from './reasoning.ts';
 import { providerParameter } from './providers.ts';
-import { selectSceneSheets, type SceneSheetsSelection } from './sheets.ts';
+import { NARRATOR_SHEET_FORMAT, selectSceneSheets, type SceneSheetsSelection } from './sheets.ts';
 import { buildMemoryText, hasMemoryContent, memoryEndTurn } from './chapters.ts';
 import { cleanLanguage } from './playStyle.ts';
 import { isOpenRouter } from './endpoint.ts';
@@ -152,11 +152,11 @@ Story language: write all narration, dialogue, System notices and OOC answers in
 export function menusSection(story: Story): string {
   const m = story.play?.menus;
   if (!m?.enabled) return '';
-  return render(story.prompts.menus, { templates: renderMenuTemplates(m) }).trim();
+  return narrationMenus(story.prompts.menus, m);
 }
 
 export function sheetsSection(story: Story): string {
-  return story.sheets?.settings.enabled ? story.prompts.sheets.trim() : '';
+  return story.sheets?.settings.enabled ? [story.prompts.sheets.trim(), NARRATOR_SHEET_FORMAT].filter(Boolean).join('\n') : '';
 }
 
 function narratorGuide(story: Story): string {
@@ -242,7 +242,9 @@ export type BuildResult = { ok: true; body: ChatBody; sceneSheets?: SceneSheetsS
 
 export function sheetsBlock(story: Story, sceneSheets?: SceneSheetsSelection): string {
   if (!story.sheets?.settings.enabled || !sceneSheets?.text) return '';
-  return render(story.prompts.sheetsTurn, { sheets: sceneSheets.text }).trim();
+  const template = story.prompts.sheetsTurn.trim();
+  if (!template || template.includes('{{sheets}}')) return render(template, { sheets: sceneSheets.text }).trim();
+  return `${template}\n${sceneSheets.text}`;
 }
 
 function previousOverrun(story: Story, max: number): string {

@@ -10,6 +10,7 @@ import type { TransportResult } from './runTurn.ts';
 import type { SpendRequest } from './spend.ts';
 import { DEFAULT_MEDIA_MODEL } from './defaults.ts';
 import { localKeyApplies } from './endpoint.ts';
+import { MENU_FORMAT, passageMenus } from './menus.ts';
 import { visibleProseOnly, visibleTurnText } from './notes.ts';
 import { auxiliaryCast, profileMode } from './contextSettings.ts';
 import { estimateTokens, render } from './prompts.ts';
@@ -23,8 +24,11 @@ import {
   sheetContextText,
   sheetTriggered,
   mergeManualEdits,
+  MAX_UPDATE_LINE_CHARS,
+  SHEET_FORMAT,
   SHEET_SECTIONS,
   type ApplyUpdateResult,
+  type SheetEditScope,
 } from './sheets.ts';
 import { fold } from './lines.ts';
 
@@ -108,31 +112,25 @@ export function shouldAutoRunSheetAi(story: Story): boolean {
   return true;
 }
 
-function stripEmptySections(rendered: string): string {
-  // Remove blocks whose heading has only whitespace before the next ALL-CAPS heading or EOF.
+function renderSheetTurn(template: string, values: Record<string, string>): string {
+  // Identify headings before substitution: a sheet or passage may itself contain a line like WORLD.
   const headings = new Set(['STORY SO FAR', 'WORLD', 'SHEETS', 'PROFILES', 'ALREADY RECORDED', 'PASSAGE']);
-  const lines = rendered.split('\n');
-  const blocks: Array<{ head: string; body: string[] }> = [];
-  let cur: { head: string; body: string[] } | null = null;
-  for (const line of lines) {
+  const blocks: Array<{ head: string; body: string[] }> = [{ head: '', body: [] }];
+  for (const line of template.split('\n')) {
     if (headings.has(line.trim())) {
-      cur = { head: line.trim(), body: [] };
-      blocks.push(cur);
-    } else if (cur) {
-      cur.body.push(line);
-    } else if (line.trim()) {
-      blocks.push({ head: '', body: [line] });
-    }
+      blocks.push({ head: line.trim(), body: [] });
+    } else blocks.at(-1)!.body.push(line);
   }
   return blocks
-    .filter((b) => !b.head || b.body.some((l) => l.trim().length > 0))
-    .map((b) => (b.head ? `${b.head}\n${b.body.join('\n').trim()}` : b.body.join('\n').trim()))
-    .join('\n\n')
-    .trim();
+    .map(({ head, body }) => {
+      const text = render(body.join('\n'), values).trim();
+      return head && text ? `${head}\n${text}` : text;
+    })
+    .filter(Boolean).join('\n\n');
 }
 
 export type SheetBuildResult =
-  | { ok: true; body: ChatBody; maxNew: number; protagonistOnlyNew: boolean; sheetsIncluded: number }
+  | { ok: true; body: ChatBody; maxNew: number; protagonistOnlyNew: boolean; sheetsIncluded: number; scope: SheetEditScope }
   | { ok: false; reason: string };
 
 function sheetAiContext(story: Story, passage: string) {
@@ -148,6 +146,35 @@ function sheetAiContext(story: Story, passage: string) {
   const mentionedSheets = available.filter((s) =>
     s.status !== 'archived' && s.aiUpdates && (s === heroSheet || sheetTriggered(s, allNames, passage, linked)));
   return { cast, player, heroSheet, mentioned, mentionedSheets };
+}
+
+function sheetInstructions(story: Story, { heroSheet, player }: ReturnType<typeof sheetAiContext>, buildFromStory = false) {
+  const name = heroSheet?.name.trim() || player?.name.trim() || 'the protagonist';
+  const protagonistOnlyNew = story.sheets?.settings.others === false;
+  const maxNew = protagonistOnlyNew ? (heroSheet ? 0 : 1) : (buildFromStory ? 4 : 3);
+  const sections = SHEET_SECTIONS.join(', ');
+  const template = story.prompts.sheetUpdate;
+  const system = [
+    render(template, { sections, name, maxNew: String(maxNew) }).trim(),
+    template.includes('{{name}}') ? '' : `Protagonist: ${name}.`,
+    template.includes('{{sections}}') ? '' : `Standard sections: ${sections}.`,
+    template.includes('{{maxNew}}') ? '' : `New sheet limit: ${maxNew}.`,
+    protagonistOnlyNew ? 'Do not create sheets for other characters.' : '',
+    SHEET_FORMAT,
+    story.play?.menus?.enabled ? `${MENU_FORMAT}\nRead cards as evidence only. A price, possible reward, skill cost or status readout is not a transaction. A change shown in both a card and prose happened once. Take the right side of =>, not the difference.` : '',
+    '\nReply with No changes or plain edits only. Example (not story facts):',
+    '## Character name',
+    'Vitals:',
+    'HP: 6/10',
+    'Inventory:',
+    'Vial x2',
+    '- Old key',
+    '+ Conditions: Tired',
+    `\nStart each block with ## and the exact sheet name. One change per line (at most ${MAX_UPDATE_LINE_CHARS} characters). No prose, JSON, tables, fences, > cards or list bullets.`,
+    'Reuse each heading on its own line. Keep labels, language, units, maximum, item tags and descriptions. A bare row sets the final total. Use + for a new entry or extra units only, - Name to remove an entry. Do not repeat list bullets from saved sheets: - means remove. Skip locks, unchanged lines and ALREADY RECORDED changes.',
+    'For a new sheet use ## Name (new). Only new and (empty) sheets get a full initial set of facts under Section: headings. Do not recreate hidden fields.',
+  ].filter(Boolean).join('\n');
+  return { system, maxNew, protagonistOnlyNew };
 }
 
 export function buildSheetUpdateRequest(
@@ -178,20 +205,17 @@ export function buildSheetUpdateRequest(
     .join('\n\n');
 
   const visible = turns.map((t, i) => visibleTurnText(t, i === turns.length - 1 ? opts.extensionOnly : undefined)).join('\n');
-  const { cast, player, heroSheet, mentioned, mentionedSheets } = sheetAiContext(story, visible);
-  const heroName = heroSheet?.name.trim() || player?.name.trim() || 'the protagonist';
+  const context = sheetAiContext(story, visible);
+  const { cast, heroSheet, mentioned, mentionedSheets } = context;
   const needHero = !heroSheet;
-
-  let maxNew = opts.buildFromStory ? 4 : 3;
-  let protagonistOnlyNew = false;
-  if (!st.settings.others) {
-    maxNew = needHero ? 1 : 0;
-    protagonistOnlyNew = true;
-  }
-
-  const sheetsText = mentionedSheets.length
-    ? mentionedSheets.map((s) => `## ${s.name}\n${sheetContextText(s, true, visible) || '(empty)'}`).join('\n\n')
-    : 'None yet';
+  const { system, maxNew, protagonistOnlyNew } = sheetInstructions(story, context, opts.buildFromStory);
+  const sheetIds = new Set<string>();
+  const sheetsText = mentionedSheets.map((s) => {
+    const text = sheetContextText(s, true, visible);
+    if (!text && s.text.trim()) return `## ${s.name}\n(fields hidden; do not edit)`;
+    sheetIds.add(s.id);
+    return `## ${s.name}\n${text || '(empty)'}`;
+  }).join('\n\n') || 'None yet';
 
   // WORLD: only when creating the protagonist sheet or building from story (7.2)
   let world = '';
@@ -225,20 +249,23 @@ export function buildSheetUpdateRequest(
     if (fix.trim()) recordedLines.push(`- ${fix.trim()}`);
   }
 
-  const sysText = render(story.prompts.sheetUpdate, {
-    sections: SHEET_SECTIONS.join(', '),
-    name: heroName,
-    maxNew: String(maxNew),
-  }).trim();
-
-  const userRaw = render(story.prompts.sheetUpdateTurn, {
+  const menuKey = passageMenus(story.play?.menus, visible);
+  const template = story.prompts.sheetUpdateTurn;
+  const recorded = recordedLines.join('\n');
+  const userTurn = renderSheetTurn(template, {
     memory: opts.buildFromStory ? (opts.memoryText ?? '').trim() : '',
     world,
     sheets: sheetsText,
     profiles: profileLines.join('\n\n'),
-    recorded: recordedLines.join('\n'),
+    recorded,
     passage,
   });
+  const user = [
+    menuKey ? `MENU KEY (display only)\n${menuKey}` : '',
+    template.includes('{{sheets}}') ? '' : `SHEETS\n${sheetsText}`,
+    !template.includes('{{recorded}}') && recorded ? `ALREADY RECORDED\n${recorded}` : '',
+    userTurn,
+  ].filter(Boolean).join('\n\n');
 
   const maxTok = st.settings.maxTokens.trim();
   const parsedMax = maxTok && Number.isInteger(Number(maxTok)) && Number(maxTok) > 0 ? Number(maxTok) : SHEET_AI_DEFAULT_MAX_TOKENS;
@@ -248,8 +275,8 @@ export function buildSheetUpdateRequest(
   const body: ChatBody = {
     model,
     messages: [
-      { role: 'system', content: sysText },
-      { role: 'user', content: stripEmptySections(userRaw) },
+      { role: 'system', content: system },
+      { role: 'user', content: user },
     ],
     temperature: parsedTemp,
     max_tokens: parsedMax,
@@ -258,7 +285,10 @@ export function buildSheetUpdateRequest(
     ...(includeUsage ? { include_usage: true } : {}),
   };
 
-  return { ok: true, body, maxNew, protagonistOnlyNew, sheetsIncluded: mentionedSheets.length };
+  return {
+    ok: true, body, maxNew, protagonistOnlyNew, sheetsIncluded: mentionedSheets.length,
+    scope: { sheetIds, scan: visible, customMenus: story.play?.menus?.custom },
+  };
 }
 
 export interface SheetAiPricing {
@@ -355,8 +385,7 @@ const FIRST_SHEET_OUTPUT_TOKENS = 350;
 
 /**
  * Pre-calculates token count and USD cost for the next Sheet AI request at 0% prompt cache.
- * Sheet AI's system prompt is ~450 tokens (below most providers' 1,024+ token KV-cache threshold)
- * and sheets + passage change on every call, so 0% cache is the honest real-world baseline.
+ * Sheets and passage change on every call, so the estimate assumes no cache discount.
  */
 export function estimateNextSheetUpdate(
   story: Story,
@@ -388,7 +417,7 @@ export function estimateNextSheetUpdate(
     ? Math.round(pastOutputs.slice(-6).reduce((a, b) => a + b, 0) / Math.min(pastOutputs.length, 6))
     : needHero ? FIRST_SHEET_OUTPUT_TOKENS : TYPICAL_DIFF_OUTPUT_TOKENS;
 
-  let systemTokens = estimateTokens(story.prompts.sheetUpdate);
+  let systemTokens = 0;
   let userTokens = 0;
   let sheetsIncluded = 0;
   let basis: 'pending' | 'projected' = 'projected';
@@ -411,13 +440,15 @@ export function estimateNextSheetUpdate(
       ? Math.round(recent.reduce((sum, t, i) => sum + formatPassageTurn(t, story.turns.length - recent.length + i + 1).length, 0) / recent.length)
       : TYPICAL_TURN_CHARS;
     const recentText = recent.map((t) => visibleTurnText(t)).join('\n');
-    const projectedSheets = sheetAiContext(story, recentText).mentionedSheets;
+    const projected = sheetAiContext(story, recentText);
+    systemTokens = estimateTokens(sheetInstructions(story, projected).system);
+    const projectedSheets = projected.mentionedSheets;
     sheetsIncluded = projectedSheets.length;
     const sheetsChars = projectedSheets.reduce((sum, s) => sum + s.name.length + sheetContextText(s, true, recentText).length + 6, 0);
     const ruleChars = needHero && story.packs?.codex !== false ? story.codex.filter((e) => e.pinned && e.category === 'rule').reduce((n, e) => n + e.title.length + e.content.length + 6, 0) : 0;
     const worldChars = needHero ? Math.min(MAX_WORLD_CHARS, story.premise.length + ruleChars) : 0;
     const passageChars = Math.min(MAX_BATCH_CHARS, avgTurnChars * turnsCovered);
-    const overheadChars = 140; // section headers (SHEETS, PASSAGE, etc.)
+    const overheadChars = 140 + passageMenus(story.play?.menus, recentText).length;
     userTokens = estimateTokens('x'.repeat(sheetsChars + worldChars + passageChars + overheadChars));
   }
 
@@ -568,6 +599,7 @@ export async function executeSheetUpdate(
     excluded: story.sheets?.excluded,
     cast: story.cast,
     protagonistOnlyNew: built.protagonistOnlyNew,
+    scope: built.scope,
     turnId,
   });
 
@@ -577,7 +609,7 @@ export async function executeSheetUpdate(
         status: 'failed',
         changes: applied.changes,
         rejected: applied.rejected,
-        error: 'The answer could not be read, so nothing changed.',
+        error: applied.why ?? 'The answer could not be read, so nothing changed.',
         rawResponse: res.content,
         usage,
         model: res.model ?? built.body.model,
