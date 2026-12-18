@@ -1,17 +1,22 @@
 import type { ErrorObject } from 'ajv';
 import validateStoryDocument from './storyValidator.generated.js';
 import { authoredOpening } from './factory.ts';
-import { initialPickerModel } from './defaults.ts';
+import { initialPickerModel, defaultMemory, DEFAULT_PROMPTS } from './defaults.ts';
 import type { ArtworkRole } from './artwork.ts';
 import { MAX_IMPORT_BYTES, parseSave, parseStory } from './storage.ts';
 import type { MediaExport } from './storage.ts';
-import type { PlayStyle, Story } from './types.ts';
+import { EXPANSION_PACK_IDS } from './types.ts';
+import type { PlayStyle, Story, StoryPacks } from './types.ts';
+import { parseStoryPacks, toggleStoryPack } from './packs.ts';
+import { sheetRuleKey } from './sheets.ts';
 import { SCENERIES, TIMES } from './scene.ts';
 import { BUILTIN_MENU_MAP, parseMenuHeader, type BuiltinMenuId } from './menus.ts';
 import { CARD_AVATAR, cardToStoryDocument, parseCard } from './characterCard.ts';
 
 export const STORY_FORMAT = 'sillynexus.story';
-export const STORY_FORMAT_VERSION = 2;
+/** Current authoring version. Version 2 (and v1, upgraded to 2) stays importable with its previous behaviour. */
+export const STORY_FORMAT_VERSION = 3;
+const LEGACY_FORMAT_VERSION = 2;
 
 export type StoryImportResult =
   | { ok: true; stories: Story[]; media: MediaExport[]; warnings: string[] }
@@ -21,7 +26,7 @@ const MAX_ERRORS = 25;
 export const IMAGES_NEED_PACKAGE = (n: number): string =>
   `This story references ${n} image${n === 1 ? '' : 's'}; import the .zip package that contains them.`;
 const V1_PLACEHOLDERS =
-  'This v1 story file has image placeholders. Placeholders are no longer imported; use a version 2 .zip package that contains the images.';
+  'This v1 story file has image placeholders. Placeholders are no longer imported; use a version 2 or 3 .zip package that contains the images.';
 
 export interface ImagePath {
   at: string;
@@ -147,6 +152,139 @@ function sameName(list: string[], wanted: string): string | undefined {
   return list.find((x) => keyOf(x) === keyOf(wanted));
 }
 
+const CODEX_V3_KEYS = ['negativeKeywords', 'autoExpand', 'readOnce', 'unlockable', 'hiddenFromPlayer', 'spoiler', 'lockedHint'] as const;
+
+/** Every field that exists only in version 3 documents, as JSON locations. Version 2 files using them are refused. */
+function versionThreeFields(story: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  const within = (at: string, value: unknown, keys: readonly string[]) => {
+    if (isRecord(value)) for (const key of keys) if (key in value) out.push(`${at}.${key}`);
+  };
+  within('story', story, ['packs', 'dynamicCast', 'narratorGuide', 'localRules', 'writing']);
+  within('story.memory', story.memory, ['model', 'maxTokens']);
+  const play = isRecord(story.play) ? story.play : {};
+  within('story.play', play, ['continueControl']);
+  within('story.play.sheets', play.sheets, ['model', 'temperature', 'maxTokens']);
+  within('story.play.media', play.media, ['maxOutputTokens']);
+  if (Array.isArray(story.cast)) story.cast.forEach((c, i) => within(`story.cast.${i}`, c, ['context', 'sheetOptions']));
+  if (Array.isArray(story.codex)) {
+    story.codex.forEach((e, i) => {
+      within(`story.codex.${i}`, e, CODEX_V3_KEYS);
+      if (isRecord(e) && e.category === 'achievement') out.push(`story.codex.${i}.category`);
+    });
+  }
+  return out;
+}
+
+interface WritingPart {
+  mode: 'append' | 'replace';
+  text: string;
+}
+
+/** Authored writing parts and the prompt each one changes. Only these two prompts can be customized this way. */
+const WRITING_TARGETS = [
+  { key: 'system', prompt: 'system', label: 'System prompt' },
+  { key: 'storyteller', prompt: 'narrator', label: 'Storyteller prompt' },
+] as const;
+
+function writingPart(value: unknown): WritingPart | null {
+  if (!isRecord(value) || typeof value.text !== 'string') return null;
+  const mode = value.mode;
+  return mode === 'append' || mode === 'replace' ? { mode, text: value.text } : null;
+}
+
+/** Subjects the app already controls with its own settings, so writing text about them is likely to conflict. */
+const APP_MANAGED =
+  /(?:first|second|third)[- ]person|(?:primera|segunda|tercera) persona|\b(?:present|past) tense\b|perspectiv[ae]|protagonist control|control (?:del )?protagonista|response length|párrafos?|\bparagraphs?\b|<\/?notes>|\bmenus?\b|menús?|\bsheets?\b|\bfichas?\b|\bfunctions?\b|\bfunci[oó]n(?:es)?\b|\btool calls?\b|\bdice\b|narrator guide|dynamic cast|prepare:/gi;
+
+function recordList(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+/** Checks that only exist in version 3: pack switches, Dynamic Cast, sheet options, local rules and writing. */
+function versionThreeChecks(story: Record<string, unknown>, errors: string[], warnings: string[]): void {
+  const cast = recordList(story.cast);
+  const checkRule = (at: string, rule: unknown) => {
+    if (isRecord(rule) && rule.mode === 'keyword' && !(Array.isArray(rule.keywords) && rule.keywords.length)) {
+      warnings.push(`${at}: a keyword field without any keywords will never be sent.`);
+    }
+  };
+  cast.forEach((c, i) => {
+    if (c.sheetOptions !== undefined && (typeof c.sheet !== 'string' || !c.sheet.trim())) {
+      errors.push(`story.cast.${i}.sheetOptions: requires a non-blank "sheet" on the same character`);
+    }
+    const context = isRecord(c.context) ? c.context : {};
+    const fields = recordList(context.fields);
+    if (dupes(fields.map((f) => String(f.label)))) errors.push(`story.cast.${i}.context.fields: duplicate labels (case-insensitive)`);
+    fields.forEach((f, j) => checkRule(`story.cast.${i}.context.fields.${j}`, f));
+    if (isRecord(context.rules)) for (const [k, rule] of Object.entries(context.rules)) checkRule(`story.cast.${i}.context.rules.${k}`, rule);
+    if (isRecord(c.sheetOptions) && isRecord(c.sheetOptions.context)) {
+      const seen = new Set<string>();
+      recordList(c.sheetOptions.context.rules).forEach((rule, j) => {
+        const at = `story.cast.${i}.sheetOptions.context.rules.${j}`;
+        checkRule(at, rule);
+        const key = sheetRuleKey(String(rule.section), String(rule.field ?? ''));
+        if (seen.has(key)) errors.push(`${at}: duplicate rule for the same section or line`);
+        seen.add(key);
+      });
+    }
+  });
+  const rules = recordList(story.localRules);
+  if (dupes(rules.map((r) => String(r.name)))) errors.push('story.localRules: duplicate names (case-insensitive)');
+
+  const prompts = isRecord(story.prompts) ? story.prompts : {};
+  const writing = isRecord(story.writing) ? story.writing : {};
+  for (const { key, prompt, label } of WRITING_TARGETS) {
+    const part = writingPart(writing[key]);
+    if (part && prompts[prompt] !== undefined) {
+      errors.push(`story.writing.${key}: conflicts with story.prompts.${prompt}; customize the ${label} through only one of them`);
+    }
+    if (part?.mode === 'replace') {
+      warnings.push(`story.writing.${key} replaces the whole default ${label}, not play mode or pack instructions. Use "append" to keep the original writing block.`);
+    }
+    const text = part?.text ?? prompts[prompt];
+    if (typeof text !== 'string' || text === DEFAULT_PROMPTS[prompt]) continue;
+    const terms = [...new Set([...text.matchAll(APP_MANAGED)].map((m) => m[0].toLowerCase()))].slice(0, 5);
+    if (terms.length) {
+      const path = part ? `story.writing.${key}` : `story.prompts.${prompt}`;
+      warnings.push(`${path} mentions ${terms.map((t) => `"${t}"`).join(', ')}. Check for conflicts with play settings and enabled packs before importing.`);
+    }
+  }
+
+  const packs = parseStoryPacks(story.packs) ?? {};
+  const play = isRecord(story.play) ? story.play : {};
+  const media = isRecord(play.media) ? play.media : {};
+  const menus = isRecord(play.menus) ? play.menus : {};
+  const sheets = isRecord(play.sheets) ? play.sheets : {};
+  const memory = isRecord(story.memory) ? story.memory : {};
+  const conflict = (id: keyof StoryPacks, at: string, value: unknown) => {
+    if (typeof value === 'boolean' && packs[id] !== undefined && packs[id] !== value) {
+      warnings.push(`story.packs.${id} conflicts with ${at}; the pack choice is used and the other settings are kept, not deleted.`);
+    }
+  };
+  conflict('menus', 'story.play.menus.enabled', menus.enabled);
+  conflict('theatre', 'story.play.media.enabled', media.enabled);
+  conflict('notes', 'story.play.notes', play.notes);
+  conflict('sheets', 'story.play.sheets.enabled', sheets.enabled);
+  if (packs.memory === false && memory.auto === true) warnings.push('story.packs.memory conflicts with story.memory.auto; the pack choice is used and the memory settings are kept.');
+  if (packs.sheets === false && cast.some((c) => typeof c.sheet === 'string' && c.sheet.trim())) {
+    warnings.push('story.packs.sheets is false: cast sheets are imported but stay switched off until the Sheets pack is turned on.');
+  }
+
+  const dynamic = packs.dynamicCast !== false;
+  if (!dynamic && (story.dynamicCast !== undefined || cast.some((c) => c.context !== undefined))) {
+    warnings.push('story.packs.dynamicCast is false: Dynamic Cast settings are saved but inactive. Base profiles retain privacy restrictions and extra fields stay dormant.');
+  }
+  const dc = isRecord(story.dynamicCast) ? story.dynamicCast : {};
+  const notesOn = packs.notes ?? (typeof play.notes === 'boolean' ? play.notes : true);
+  if (dynamic && dc.prepare !== false && dc.maxPrepare !== 0 && !notesOn) {
+    warnings.push('story.dynamicCast.prepare needs the narrator notes ("Prepare: Name" in the last <notes>); notes are off, so nothing will be prepared.');
+  }
+  if (rules.length && packs.functions !== true) {
+    warnings.push('story.localRules are saved but sent only while the Functions pack is on (story.packs.functions).');
+  }
+}
+
 interface OpeningInput {
   title: string;
   narration: string;
@@ -159,9 +297,11 @@ function openingsOf(story: Record<string, unknown>): OpeningInput[] {
   return Array.isArray(story.openings) ? story.openings as OpeningInput[] : [];
 }
 
-function semanticChecks(story: Record<string, unknown>, requireCovers: boolean): Semantic {
+function semanticChecks(story: Record<string, unknown>, requireCovers: boolean, isV3: boolean): Semantic {
   const errors: string[] = [];
   const warnings: string[] = [];
+  if (isV3) versionThreeChecks(story, errors, warnings);
+  else errors.push(...versionThreeFields(story).map((at) => `${at}: requires "version": ${STORY_FORMAT_VERSION}`));
   const prompts = isRecord(story.prompts) ? story.prompts : {};
   if (typeof prompts.turn === 'string' && !prompts.turn.includes('{{input}}')) {
     errors.push('story.prompts.turn: an overridden turn prompt must contain {{input}}');
@@ -375,9 +515,10 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
   if (data.format !== STORY_FORMAT) {
     return { ok: false, reason: 'Not a SillyNexus story file.', errors: ['format: must be "sillynexus.story"'] };
   }
-  if (data.version !== 1 && data.version !== STORY_FORMAT_VERSION) {
-    return { ok: false, reason: 'Unsupported story format version.', errors: ['version: must be 1 or 2'] };
+  if (data.version !== 1 && data.version !== LEGACY_FORMAT_VERSION && data.version !== STORY_FORMAT_VERSION) {
+    return { ok: false, reason: 'Unsupported story format version.', errors: ['version: must be 1, 2 or 3'] };
   }
+  const isV3 = data.version === STORY_FORMAT_VERSION;
   const legacy = data.version === 1;
   if (legacy) {
     const old = isRecord(data.story) ? data.story : {};
@@ -395,7 +536,7 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
         return rest;
       });
     }
-    data = { ...data, version: STORY_FORMAT_VERSION, story: upgraded };
+    data = { ...data, version: LEGACY_FORMAT_VERSION, story: upgraded };
   }
   const needed = collectImagePaths(data);
   if (needed.length > 0 && !images) {
@@ -411,7 +552,7 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
 
   const story = (data as Record<string, unknown>).story as Record<string, unknown>;
   // A card without its picture (plain JSON) has no portrait to require.
-  const sem = semanticChecks(story, !legacy && !converted);
+  const sem = semanticChecks(story, !legacy && !converted, isV3);
   if (sem.errors.length) return { ok: false, reason: 'The story file has inconsistent content.', errors: sem.errors.slice(0, MAX_ERRORS) };
 
   const raw: Record<string, unknown> = { ...story };
@@ -461,10 +602,10 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
     ...(typeof f.character === 'string' ? { character: sameName(castNames, f.character) ?? f.character } : {}),
   }));
   const castIds = new Map<string, string>();
-  const textSheets: Array<{ castId: string; name: string; isPlayer: boolean; present: boolean; text: string }> = [];
+  const textSheets: Array<{ castId: string; name: string; isPlayer: boolean; present: boolean; text: string; options: Record<string, unknown> }> = [];
   if (Array.isArray(story.cast)) {
     raw.cast = (story.cast as Record<string, unknown>[]).map((c, i) => {
-      const { cover, coverPrompt: _p, sheet: rawSheet, ...rest } = c;
+      const { cover, coverPrompt: _p, sheet: rawSheet, sheetOptions, ...rest } = c;
       // parseStory remints these temporary ids along with the references in openings[].present.
       const id = `cast_${i}`;
       castIds.set(keyOf(String(c.name)), id);
@@ -475,6 +616,7 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
           isPlayer: c.isPlayer === true,
           present: c.present === true,
           text: rawSheet.trim(),
+          options: isRecord(sheetOptions) ? sheetOptions : {},
         });
       }
       return { ...rest, id, portrait: ref(cover) };
@@ -495,24 +637,30 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
         enabled: playSheets?.enabled === true || (playSheets?.enabled !== false && textSheets.length > 0),
         updates: playSheets?.updates ?? 'every',
         every: playSheets?.every ?? 3,
-        model: initialPickerModel(endpoint),
-        maxTokens: '4096',
+        model: typeof playSheets?.model === 'string' ? playSheets.model.trim() : initialPickerModel(endpoint),
+        ...(typeof playSheets?.temperature === 'string' && playSheets.temperature.trim() ? { temperature: playSheets.temperature.trim() } : {}),
+        maxTokens: typeof playSheets?.maxTokens === 'string' ? playSheets.maxTokens.trim() : '4096',
         others: playSheets?.others !== false,
         narrate: playSheets?.narrate !== false,
       },
-      list: textSheets.map((ts, idx) => ({
-        id: `sh_${idx}`,
-        name: ts.name,
-        aliases: [],
-        castId: ts.castId,
-        ...(ts.isPlayer ? { isProtagonist: true } : {}),
-        text: ts.text,
-        status: ts.isPlayer || ts.present ? 'active' : 'waiting',
-        send: 'auto',
-        aiUpdates: true,
-        origin: 'imported',
-        updatedAt: Date.now(),
-      })),
+      list: textSheets.map((ts, idx) => {
+        const o = ts.options;
+        const status = o.status === 'active' || o.status === 'waiting' || o.status === 'archived' ? o.status : ts.isPlayer || ts.present ? 'active' : 'waiting';
+        return {
+          id: `sh_${idx}`,
+          name: ts.name,
+          aliases: Array.isArray(o.aliases) ? o.aliases : [],
+          castId: ts.castId,
+          ...(ts.isPlayer ? { isProtagonist: true } : {}),
+          text: ts.text,
+          status,
+          send: o.send === 'always' || o.send === 'never' ? o.send : 'auto',
+          ...(isRecord(o.context) ? { context: o.context } : {}),
+          aiUpdates: o.aiUpdates !== false,
+          origin: 'imported',
+          updatedAt: Date.now(),
+        };
+      }),
       excluded: [],
       readToTurn: 0,
       history: [],
@@ -522,6 +670,21 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
   }
   const authoredMemory = isRecord(story.memory) ? story.memory : {};
   raw.memory = { auto: true, suggestCodex: true, ...authoredMemory };
+
+  // Version 3: writing text becomes only the System and Storyteller prompts; everything else follows the defaults.
+  delete raw.writing;
+  delete raw.packs;
+  const writing = isRecord(story.writing) ? story.writing : {};
+  const writtenPrompts: Record<string, unknown> = { ...(isRecord(raw.prompts) ? raw.prompts : {}) };
+  for (const { key, prompt } of WRITING_TARGETS) {
+    const part = writingPart(writing[key]);
+    if (part) writtenPrompts[prompt] = part.mode === 'append' ? `${DEFAULT_PROMPTS[prompt]}\n\n${part.text.trim()}` : part.text.trim();
+  }
+  if (isV3) {
+    raw.prompts = writtenPrompts;
+    raw.narratorGuide = typeof story.narratorGuide === 'boolean' ? story.narratorGuide : true;
+  }
+  const packs: StoryPacks = { ...(isV3 ? { dynamicCast: true } : {}), ...parseStoryPacks(story.packs) };
 
   const parsed = parseStory(raw, 3);
   if (!parsed) return { ok: false, reason: 'The story could not be built.', errors: ['story: malformed'] };
@@ -534,5 +697,22 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
     };
   }
   // Authored function settings are kept only as inert legacy data (see parseStory); nothing executes them.
-  return { ok: true, stories: [parsed], media: [], warnings: [...(converted?.warnings ?? []), ...(retired ? [retired] : []), ...sem.warnings] };
+  const result = Object.keys(packs).length ? applyPacks(parsed, packs, endpoint) : parsed;
+  return { ok: true, stories: [result], media: [], warnings: [...(converted?.warnings ?? []), ...(retired ? [retired] : []), ...sem.warnings] };
+}
+
+/**
+ * Applies the authored pack switches through the same function the app uses, so each pack's underlying setting follows it
+ * and no stored data is dropped. Only authored switches (and Dynamic Cast, on by default in version 3) are written;
+ * every other pack keeps deriving its state from the story. An authored manual memory schedule stays manual.
+ */
+function applyPacks(story: Story, packs: StoryPacks, endpoint?: string): Story {
+  const manualMemory = story.memory?.auto === false;
+  let next = story;
+  for (const id of EXPANSION_PACK_IDS) {
+    const on = packs[id];
+    if (on !== undefined) next = toggleStoryPack(next, id, on, endpoint);
+  }
+  if (manualMemory && packs.memory === true) next = { ...next, memory: { ...(next.memory ?? defaultMemory()), auto: false } };
+  return { ...next, packs };
 }

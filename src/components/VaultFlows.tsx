@@ -443,7 +443,7 @@ export function ConflictDialog({ preview, orphan = false, onResolve, onClose }: 
         {preview?.ok && (
           <dl className="conflict-preview" data-testid="conflict-preview">
             <dt>Title</dt><dd>{preview.value.title}</dd>
-            <dt>Last changed</dt><dd>{new Date(preview.value.updatedAt).toLocaleString()}</dd>
+            <dt>Last changed</dt><dd>{new Date(preview.value.updatedAt).toLocaleString('en-US')}</dd>
             <dt>Turns</dt><dd>{preview.value.turns}</dd>
             {preview.value.readable && <><dt>Protection</dt><dd className="warn">This copy is stored unencrypted.</dd></>}
           </dl>

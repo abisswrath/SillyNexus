@@ -400,7 +400,7 @@ export function ModelPicker({ selected, endpoint, provider, limits = NO_ROUTE_LI
             {shown.length > visible.length && <button type="button" className="mp-more" onClick={() => setLimit((n) => n + PAGE)}>Show more ({shown.length - visible.length} left)</button>}
             <details className="mp-source"><summary>About these prices and capabilities</summary>
               <p>Showing interactive text models. Dedicated vision, batch, image and other specialist models are hidden{cat.excluded ? ` (${cat.excluded})` : ''}. Chat models with optional vision or batch support remain available. A saved model ID is never changed by this filter.</p>
-              <p>{cat.basic ? 'This endpoint returned only model IDs. ' : ''}Prices are in US dollars per million tokens. Source: {cat.source} ({cat.priceUnit}), {new Date(cat.fetchedAt).toLocaleString()}. Missing prices are not estimated.</p>
+              <p>{cat.basic ? 'This endpoint returned only model IDs. ' : ''}Prices are in US dollars per million tokens. Source: {cat.source} ({cat.priceUnit}), {new Date(cat.fetchedAt).toLocaleString('en-US')}. Missing prices are not estimated.</p>
               <p>Model cards show creator logos; the next step shows serving providers. If a local logo is unavailable, a generated emblem identifies the entry. Marks: LobeHub lobe-icons (MIT).</p>
               {selected && !allModels.some((model) => model.id === selected) && <p>Your current ID is not in this catalogue; it is kept until you choose another model.</p>}
             </details>

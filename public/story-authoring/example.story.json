@@ -1,14 +1,53 @@
 {
   "format": "sillynexus.story",
-  "version": 2,
+  "version": 3,
   "story": {
     "title": "The Lantern Keeper of Marrow Quay",
     "cover": "images/cover.png",
     "coverPrompt": "Vertical 2:3 painting of a dark lighthouse above a foggy harbor at dusk.",
-    "premise": "You are Wren, a newly arrived apprentice at a storm-battered harbor town. The old lighthouse has gone dark, and the town believes the lantern keeper vanished with its flame. Captain Odalys, the harbor master, is wary of you because you carry a brass key she recognizes. You direct Wren's choices; the narrator describes the world in second person and answers each action.",
-    "prompts": {
-      "turn": "The player directs the protagonist with this instruction:\n{{input}}\nNarrate the result in second person."
+    "premise": "You are Wren, a newly arrived apprentice at a storm-battered harbor town. The old lighthouse has gone dark, and the town believes the lantern keeper vanished with its flame. Captain Odalys, the harbor master, is wary of you because you carry a brass key she recognizes.",
+    "writing": {
+      "system": {
+        "mode": "append",
+        "text": "Let the harbor's routines continue beyond Wren's sight. Distinguish rumors about the missing keeper from established facts."
+      }
     },
+    "prompts": {
+      "turn": "Player direction:\n{{input}}"
+    },
+    "packs": {
+      "memory": true,
+      "codex": true,
+      "dynamicCast": true,
+      "sheets": true,
+      "menus": true,
+      "theatre": false,
+      "notes": true,
+      "functions": true,
+      "impersonate": true
+    },
+    "dynamicCast": {
+      "matchNames": true,
+      "reinject": true,
+      "prepare": true,
+      "keepTurns": 3,
+      "maxPrepare": 2,
+      "budgetTokens": 1200,
+      "delivery": "history"
+    },
+    "narratorGuide": true,
+    "localRules": [
+      {
+        "name": "Fog",
+        "text": "Fog muffles sound and shortens sight. Nothing farther than a ship's length is seen clearly unless the fog is cleared."
+      },
+      {
+        "name": "The flame",
+        "text": "The lighthouse flame can be relit only from the lamp room, never from the harbor.",
+        "keywords": ["flame", "lantern", "lighthouse"],
+        "negativeKeywords": ["ledger"]
+      }
+    ],
     "scene": {
       "time": "dusk",
       "scenery": "harbor",
@@ -21,12 +60,31 @@
         "role": "Protagonist, apprentice",
         "appearance": "Slight, salt-stained coat, a brass key on a cord.",
         "personality": "Curious, stubborn, quietly brave. Fears deep water.",
-        "notes": "Controlled by the player.",
+        "notes": "The key was a gift from an aunt who once kept the harbor accounts.",
         "present": true,
         "hue": 200,
         "isPlayer": true,
         "cover": "images/characters/wren.png",
-        "coverPrompt": "3:4 portrait of Wren, a slight apprentice in a salt-stained coat."
+        "coverPrompt": "3:4 portrait of Wren, a slight apprentice in a salt-stained coat.",
+        "context": {
+          "summary": "The player's apprentice, carrying a brass key.",
+          "mode": "permanent",
+          "aliases": ["the apprentice"]
+        },
+        "sheet": "Vitals:\nHealth: 8/8\nResources:\nMarks: 6\nInventory:\nBrass key on a cord\nNotes:\nFears deep water.",
+        "sheetOptions": {
+          "aliases": ["the apprentice"],
+          "status": "active",
+          "send": "always",
+          "aiUpdates": true,
+          "context": {
+            "keepTurns": 3,
+            "rules": [
+              { "section": "Notes", "mode": "keyword", "keywords": ["water", "dive", "sea"] },
+              { "section": "Resources", "field": "Marks", "mode": "always" }
+            ]
+          }
+        }
       },
       {
         "name": "Captain Odalys",
@@ -35,7 +93,54 @@
         "personality": "Gruff, protective, hides grief. Wary of Wren until the brass key is explained.",
         "present": true,
         "hue": 30,
-        "cover": "images/characters/odalys.png"
+        "cover": "images/characters/odalys.png",
+        "context": {
+          "summary": "Gruff harbor master, wary of Wren.",
+          "mode": "auto",
+          "preload": true,
+          "delivery": "history",
+          "keepTurns": 4,
+          "aliases": ["Odalys", "the harbor master"],
+          "keywords": ["harbor office"],
+          "negativeKeywords": ["statue"],
+          "rules": {
+            "role": { "mode": "always" },
+            "appearance": { "mode": "keyword", "keywords": ["braid", "scarred hands"] },
+            "personality": { "mode": "active" },
+            "notes": { "mode": "never" }
+          },
+          "fields": [
+            {
+              "label": "Dialogue example",
+              "text": "Voice only: “Count the lamps again, apprentice. The sea never rounds down.”",
+              "mode": "active"
+            },
+            {
+              "label": "Guilt",
+              "text": "Odalys blames herself for not climbing the lighthouse stairs the night the flame went out. She admits it only to someone who shows the brass key.",
+              "mode": "keyword",
+              "keywords": ["brass key", "keeper"],
+              "negativeKeywords": ["ferryman"]
+            },
+            {
+              "label": "Office",
+              "text": "The harbor office smells of tar and cold tea; the ledger lies open on her left.",
+              "mode": "manual",
+              "enabled": false
+            }
+          ]
+        },
+        "sheet": "Resources:\nMarks: 8\nInventory:\nHarbor ledger\nNotes:\nOwes the ferryman for three crossings.",
+        "sheetOptions": {
+          "status": "waiting",
+          "send": "auto",
+          "aiUpdates": true,
+          "context": {
+            "keywords": ["ledger", "ferryman"],
+            "negativeKeywords": ["rumor"],
+            "rules": [{ "section": "Notes", "mode": "keyword", "keywords": ["ferryman", "owes"] }]
+          }
+        }
       }
     ],
     "turns": [
@@ -64,23 +169,48 @@
         "content": "Keeper of the lighthouse for forty years. Vanished three nights ago, leaving the twin of Wren's brass key in the lamp room.",
         "category": "character",
         "writable": false,
-        "revealed": false
+        "revealed": false,
+        "spoiler": true,
+        "lockedHint": "Someone tended the flame until three nights ago."
       },
       {
         "title": "Harbor ledger",
         "description": "Ships lost and debts owed since the flame went out.",
         "content": "No ships lost yet. Captain Odalys owes the ferryman for three crossings.",
-        "category": "record"
+        "category": "record",
+        "keywords": ["ledger", "debt"],
+        "negativeKeywords": ["forged"]
       }
     ],
     "play": {
       "perspective": "second",
       "protagonistControl": "directed",
+      "continueControl": "protagonist",
       "responseLength": "medium",
       "streaming": true,
+      "notes": true,
+      "menus": {
+        "enabled": true
+      },
+      "sheets": {
+        "enabled": true,
+        "updates": "interval",
+        "every": 3,
+        "others": true,
+        "narrate": true,
+        "maxTokens": "4096"
+      },
       "media": {
-        "enabled": false
+        "enabled": false,
+        "maxOutputTokens": 4096
       }
+    },
+    "memory": {
+      "auto": true,
+      "chapterTurns": 20,
+      "compression": "medium",
+      "suggestCodex": true,
+      "maxTokens": "4096"
     },
     "backgrounds": [
       {

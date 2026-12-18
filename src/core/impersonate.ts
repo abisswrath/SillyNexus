@@ -1,11 +1,11 @@
 import type { Character, ChatBody, ChatMessage, Settings, Story } from './types.ts';
 import type { RunRequest, Transport } from './runTurn.ts';
 import { defaultPlay } from './defaults.ts';
-import { firstMention } from './lore.ts';
 import { cleanLanguage } from './playStyle.ts';
-import { visibleNarration } from './notes.ts';
+import { visibleProseOnly, visibleTurnText } from './notes.ts';
+import { auxiliaryCast } from './contextSettings.ts';
 import { finalizeChatBody } from './prompts.ts';
-import { sheetMentionKeys } from './sheets.ts';
+import { mentionedCast, sheetContextText } from './sheets.ts';
 import { requestUsd } from './spend.ts';
 
 export const IMPERSONATE_OPTION_COUNT = 3;
@@ -245,24 +245,15 @@ function buildImpersonateSystem(story: Story, instructions: string): string {
   if (sceneBits.length) storyBits.push(`Current scene: ${sceneBits.join(' · ')}`);
   if (storyBits.length) sections.push(`## Story context\n${storyBits.join('\n')}`);
 
-  const player = story.cast.find((c) => c.isPlayer);
-  if (player) sections.push(`## Protagonist\n${formatProtagonistContext(player)}`);
-
   const recent = story.turns.slice(-IMPERSONATE_RECENT_TURNS);
-  const recentVisible = recent
-    .map((t) => `${t.kind === 'action' ? t.input : ''}\n${visibleNarration(t.narration)}`)
-    .join('\n');
-  const nonPlayers = story.cast.filter((c) => !c.isPlayer);
-  const allNames = story.cast.map((c) => c.name);
-  const aliasesByCastId = new Map<string, string[]>();
-  for (const sh of story.sheets?.list ?? []) {
-    if (sh.castId && sh.aliases.length) aliasesByCastId.set(sh.castId, sh.aliases);
-  }
-  const mentioned = nonPlayers.filter((c) => {
-    const keys = sheetMentionKeys({ name: c.name, aliases: aliasesByCastId.get(c.id) ?? [] }, allNames);
-    return keys.length > 0 && firstMention({ keywords: keys }, recentVisible) >= 0;
-  });
-  const othersPresent = mentioned.length ? mentioned : nonPlayers.filter((c) => c.present);
+  const recentVisible = recent.map((t) => visibleTurnText(t)).join('\n');
+  const cast = auxiliaryCast(story, recentVisible);
+  const player = cast.find((c) => c.isPlayer);
+  if (player) sections.push(`## Protagonist\n${formatProtagonistContext(player)}`);
+  const nonPlayers = cast.filter((c) => !c.isPlayer);
+  const ids = mentionedCast(story, recentVisible);
+  const mentioned = nonPlayers.filter((c) => ids.has(c.id));
+  const othersPresent = mentioned.length || story.packs?.dynamicCast ? mentioned : nonPlayers.filter((c) => c.present);
   if (othersPresent.length) {
     const lines = othersPresent.map((c) => {
       const details = [c.role.trim(), c.personality.trim()].filter(Boolean).join(' — ');
@@ -272,13 +263,15 @@ function buildImpersonateSystem(story: Story, instructions: string): string {
   }
 
   if (story.sheets?.settings.enabled) {
-    const heroSheet = story.sheets.list.find((sh) => sh.isProtagonist || (player && sh.castId === player.id));
-    if (heroSheet && heroSheet.text.trim()) {
-      sections.push(`## Protagonist sheet (${heroSheet.name})\n${heroSheet.text.trim()}`);
+    const heroSheet = story.sheets.list.find((sh) => sh.status === 'active' && sh.send !== 'never'
+      && (!sh.castId || cast.some((c) => c.id === sh.castId)) && (sh.isProtagonist || sh.castId === player?.id));
+    const text = heroSheet && sheetContextText(heroSheet, true, recentVisible);
+    if (heroSheet && text) {
+      sections.push(`## Protagonist sheet (${heroSheet.name})\n${text}`);
     }
   }
 
-  const cue = impersonateStyleCue(story);
+  const cue = impersonateStyleCue({ ...story, cast });
   if (cue) sections.push(`## Style & language\n${cue}`);
 
   const policy = story.app_global_policy?.text.trim();
@@ -306,7 +299,7 @@ export function buildImpersonateRequest(story: Story, settings: Settings): Imper
   const recent = story.turns.slice(-IMPERSONATE_RECENT_TURNS);
   for (const t of recent) {
     if ((t.kind === 'action' || t.kind === 'continue') && t.input.trim()) appendUser(t.input.trim());
-    const text = visibleNarration(t.narration).trim();
+    const text = visibleProseOnly(t.narration).trim();
     if (text) {
       if (messages.at(-1)?.role !== 'user') {
         appendUser(t.kind === 'opening' ? '[Opening scene]' : '[Continue]');

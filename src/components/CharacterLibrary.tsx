@@ -7,12 +7,13 @@ import {
   type LibraryCharacter,
 } from '../core/characterLibrary.ts';
 import { masterVault } from '../core/masterVault.ts';
+import { authoringLanguageOptions } from '../core/playStyle.ts';
 import { MasterVaultBanner } from './MasterVaultPanel.tsx';
 import { Field, handleTablistKeyDown } from './common.tsx';
 import { Icon } from './icons.tsx';
+import { CharacterContextControls, StartingSheetControls, setOpt } from './ContextControls.tsx';
 import './CharacterLibrary.css';
 
-const LANGUAGES = ['English', 'Español', '日本語', 'Français', 'Deutsch', 'Português', '한국어', '中文'];
 const VN_READY_TARGET = 10;
 
 function CharCoverPreview({ char, lib, className }: { char: LibraryCharacter; lib: CharacterLibraryController; className?: string }) {
@@ -276,7 +277,7 @@ function CharacterEditor({
               </Field>
               <Field label="Language">
                 <select value={char.language} onChange={(e) => setChar({ ...char, language: e.target.value })}>
-                  {LANGUAGES.map((l) => <option key={l} value={l}>{l}</option>)}
+                  {authoringLanguageOptions(char.language).map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
                 </select>
               </Field>
             </div>
@@ -340,6 +341,8 @@ function CharacterEditor({
                 onChange={(e) => setChar({ ...char, sheet: e.target.value || undefined })}
               />
             </Field>
+            <CharacterContextControls name={char.name} isPlayer={char.isPersona} context={char.context} onChange={(context) => setChar(setOpt(char, 'context', context))} />
+            {char.sheet?.trim() && <StartingSheetControls text={char.sheet} options={char.sheetOptions} onChange={(options) => setChar(setOpt(char, 'sheetOptions', options))} />}
           </div>
         </div>
       )}

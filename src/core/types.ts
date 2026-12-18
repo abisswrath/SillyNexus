@@ -304,6 +304,60 @@ export interface MechReceipt {
   key: string;
 }
 
+export type CastMode = 'permanent' | 'auto' | 'chapter' | 'manual' | 'dormant';
+export type ContextDelivery = 'history' | 'temporary';
+export type ProfileKey = 'role' | 'appearance' | 'personality' | 'notes';
+
+export interface ContextTriggers {
+  keywords?: string[];
+  negativeKeywords?: string[];
+}
+
+export interface ContextFieldRule extends ContextTriggers {
+  mode: 'always' | 'active' | 'keyword' | 'manual' | 'never';
+  /** Manual inclusion, independent of the character's physical presence. */
+  enabled?: boolean;
+}
+
+export interface ProfileField extends ContextFieldRule {
+  label: string;
+  text: string;
+}
+
+export interface CharacterContext extends ContextTriggers {
+  mode?: CastMode;
+  summary?: string;
+  aliases?: string[];
+  keepTurns?: number;
+  preload?: boolean;
+  manualActive?: boolean;
+  delivery?: ContextDelivery;
+  rules?: Partial<Record<ProfileKey, ContextFieldRule>>;
+  fields?: ProfileField[];
+}
+
+export interface DynamicCastSettings {
+  matchNames?: boolean;
+  reinject?: boolean;
+  keepTurns?: number;
+  prepare?: boolean;
+  maxPrepare?: number;
+  /** Approximate tokens for new automatic details per request. Zero removes this limit. */
+  budgetTokens?: number;
+  delivery?: ContextDelivery;
+}
+
+/** A reference, not a copy of the character's potentially large or subsequently edited profile. */
+export interface CastReference {
+  castId: string;
+  signature: string;
+}
+
+export interface LocalRule extends ContextTriggers {
+  name: string;
+  text: string;
+}
+
 export interface Character {
   id: string;
   name: string;
@@ -311,6 +365,7 @@ export interface Character {
   appearance: string;
   personality: string;
   notes: string;
+  context?: CharacterContext;
   present: boolean;
   hue: number;
   /** The protagonist ("you"). Never drawn as a stand-in. */
@@ -485,6 +540,25 @@ export type SheetSendMode = 'auto' | 'always' | 'never';
 export type SheetOrigin = 'ai' | 'user' | 'imported' | 'converted';
 export type SheetFrequency = 'every' | 'interval' | 'manual';
 
+export interface SheetFieldRule extends ContextFieldRule {
+  section: string;
+  /** A line label inside the section. Omit for the entire section. */
+  field?: string;
+}
+
+export interface SheetContext extends ContextTriggers {
+  keepTurns?: number;
+  rules?: SheetFieldRule[];
+}
+
+export interface SheetOptions {
+  aliases?: string[];
+  status?: TextSheetStatus;
+  send?: SheetSendMode;
+  aiUpdates?: boolean;
+  context?: SheetContext;
+}
+
 export interface TextSheet {
   id: string;
   name: string;
@@ -494,6 +568,7 @@ export interface TextSheet {
   text: string;
   status: TextSheetStatus;
   send: SheetSendMode;
+  context?: SheetContext;
   aiUpdates: boolean;
   origin: SheetOrigin;
   firstReadDone?: boolean;
@@ -779,6 +854,7 @@ export interface ReadingColors {
 export const EXPANSION_PACK_IDS = [
   'memory',
   'codex',
+  'dynamicCast',
   'sheets',
   'menus',
   'theatre',
@@ -974,6 +1050,7 @@ export interface Swipe {
   sheetUpdate?: SheetUpdateRecord;
   /** Keyword-lore blocks sent with this specific alternative (F08). */
   lore?: string[];
+  castRefs?: CastReference[];
 }
 
 export interface Snapshot {
@@ -1018,6 +1095,7 @@ export interface Turn {
   playerRolls?: DiceResult[];
   /** Keyword-lore blocks sent with this turn's input, exactly as sent (see core/lore.ts). */
   lore?: string[];
+  castRefs?: CastReference[];
   /** Exact panel note frozen into this turn's user message forever for cache stability (PAN-17). */
   panelNote?: string;
   /** Human-readable summary of panel changes for Sheet AI ALREADY RECORDED (ACT-13). */
@@ -1164,10 +1242,14 @@ export interface Story {
    * revealed, re-described, re-pinned or deleted after it travel in the current state instead.
    */
   codexBase?: CodexBaseEntry[];
-  /** Free-text character sheets tracked by the optional Sheet AI (Entrega 2 & 3). */
+  /** Free-text character sheets tracked by the optional Sheet AI (phases 2 and 3). */
   sheets?: StorySheets;
-  /** Per-story Expansion Pack toggles (memory, codex, sheets, menus, theatre, notes, functions, impersonate). */
+  /** Per-story Expansion Pack toggles. */
   packs?: StoryPacks;
+  dynamicCast?: DynamicCastSettings;
+  narratorGuide?: boolean;
+  /** Declarative narrative guidance, never executable code or a model tool. */
+  localRules?: LocalRule[];
   /** Optional temporary scene direction injected into the volatile tail of the newest user message. */
   sceneDirection?: SceneDirection;
   /** Higher-level 5-chapter Arcs (Parts) keeping original chapters inside (RES-8..13). */

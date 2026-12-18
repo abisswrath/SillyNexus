@@ -82,6 +82,8 @@ function blankStory(title: string, premise: string, opening: string, media: bool
     title,
     engine: 'api',
     premise,
+    packs: { dynamicCast: true },
+    narratorGuide: true,
     prompts: { ...DEFAULT_PROMPTS },
     scene: { time: 'dusk', scenery: 'harbor' },
     cast: protagonist.trim() ? [newCharacter({ name: protagonist.trim().slice(0, 120), isPlayer: true, present: true })] : [],
@@ -736,31 +738,41 @@ export default function App() {
     }
   }, [settings, apiKey, epoch, toast, updateStory]);
 
-  const undoSheetChangeById = useCallback((changeId: string) => {
-    let reason: string | null = null;
-    updateStory((s) => {
-      const st = s.sheets;
-      if (!st) return s;
-      const undone = undoSheetChange(st.list, st.history, changeId);
-      if (!undone.ok) { reason = undone.reason; return s; }
-      const mark = (list?: SheetChangeLog[]) => list?.map((c) => (c.id === changeId ? { ...c, undone: true } : c));
-      return {
-        ...s,
-        sheets: { ...st, list: undone.sheets, history: undone.history },
-        turns: s.turns.map((t) => ({
-          ...t,
-          ...(t.sheetUpdate ? { sheetUpdate: { ...t.sheetUpdate, changes: mark(t.sheetUpdate.changes) ?? [] } } : {}),
-          ...(t.swipes ? { swipes: t.swipes.map((sw) => (sw.sheetUpdate ? { ...sw, sheetUpdate: { ...sw.sheetUpdate, changes: mark(sw.sheetUpdate.changes) ?? [] } } : sw)) } : {}),
-        })),
-      };
-    });
-    if (reason) toast.push(reason, 'error');
-    else toast.push('Sheet change undone.', 'ok');
-  }, [toast, updateStory]);
+  const undoSheetChanges = useCallback((turnId: string, changeIds: string[]) => {
+    const cur = openNow();
+    const st = cur?.story.sheets;
+    if (!cur || !st) { toast.push('The sheets are no longer available.', 'error'); return; }
 
-  const undoAllSheetChanges = useCallback((changeIds: string[]) => {
-    for (const id of [...changeIds].reverse()) undoSheetChangeById(id);
-  }, [undoSheetChangeById]);
+    // Reverse dependent changes in order, but save and notify only once for the whole reply.
+    let { list, history } = st;
+    const undone = new Set<string>();
+    const errors = new Set<string>();
+    for (const id of [...changeIds].reverse()) {
+      const result = undoSheetChange(list, history, id);
+      if (!result.ok) { errors.add(result.reason); continue; }
+      list = result.sheets;
+      history = result.history;
+      undone.add(id);
+    }
+    if (!undone.size) { toast.push([...errors].join(' '), 'error'); return; }
+
+    const mark = (record: SheetUpdateRecord): SheetUpdateRecord => ({
+      ...record,
+      changes: record.changes.map((c) => undone.has(c.id) ? { ...c, undone: true } : c),
+      ...(record.sheets && cur.story.turns.at(-1)?.id === turnId ? { sheets: list } : {}),
+    });
+    const turns = cur.story.turns.map((t) => {
+      if (t.id !== turnId) return t;
+      const swipes = t.swipes?.map((sw, i) => i === (t.swipeIndex ?? 0) && sw.sheetUpdate
+        ? { ...sw, sheetUpdate: mark(sw.sheetUpdate) } : sw);
+      return { ...t, swipes, ...(t.sheetUpdate ? { sheetUpdate: mark(t.sheetUpdate) } : {}) };
+    });
+    const saved = store().update(cur.epoch, { ...cur.story, turns, sheets: { ...st, list, history }, updatedAt: Date.now() });
+    if (!saved.ok) { toast.push(saved.message, 'error'); return; }
+    revRef.current++;
+    if (errors.size) toast.push(`${undone.size} of ${changeIds.length} sheet changes undone. ${[...errors].join(' ')}`, 'error');
+    else toast.push(undone.size === 1 ? 'Sheet change undone.' : `${undone.size} sheet changes undone.`, 'ok');
+  }, [toast]);
 
   const cancelSheetUpdate = useCallback(() => {
     sheetAbortRef.current?.abort();
@@ -2363,8 +2375,7 @@ export default function App() {
                 sheetPendingCount={isLatestTurn ? pendingSheetPlan.waitingTurns : 0}
                 onCancelSheetUpdate={cancelSheetUpdate}
                 onRunSheetUpdate={runSheetUpdateForOpen}
-                onUndoSheetChange={undoSheetChangeById}
-                onUndoAllSheetChanges={undoAllSheetChanges}
+                onUndoSheetChanges={undoSheetChanges}
                 onApplyReviewSheets={needsReview ? () => applyReviewSheets(t.id) : undefined}
                 onDiscardReviewSheets={needsReview ? () => discardReviewSheets(t.id) : undefined}
                 revealFrom={isRevealingTurn ? revealing.from : undefined} revealKey={isRevealingTurn ? revealing.key : undefined} revealDock={isRevealingTurn ? revealDock : null}

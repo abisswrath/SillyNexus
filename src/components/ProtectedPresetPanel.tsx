@@ -119,7 +119,7 @@ export function ProtectedPresetPanel<T>({ def, secure, remote }: { def: PresetDe
       <p className="hint">{def.description}</p>
       {!secure && <p className="warn-text">Encryption needs a secure connection (HTTPS or localhost). Open the app that way to use this.</p>}
       {replaced && <p className="note" role="status">Another device changed this {def.noun}; its version was kept.</p>}
-      {st.set && <p>Protected · changed {st.updatedAt && new Date(st.updatedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}{st.pending ? ' · waiting to sync' : ''}</p>}
+      {st.set && <p>Protected · changed {st.updatedAt && new Date(st.updatedAt).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })}{st.pending ? ' · waiting to sync' : ''}</p>}
       <div className="row">
         <button type="button" disabled={!secure} onClick={() => setDialog(st.set ? 'edit' : 'setup')}>{st.set ? 'Edit…' : 'Set up…'}</button>
         {st.set && <button type="button" className="ghost danger" disabled={!secure} onClick={() => setDialog('remove')}>Remove…</button>}

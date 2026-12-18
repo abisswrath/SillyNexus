@@ -1,4 +1,4 @@
-import type { Story } from './types.ts';
+import type { Story, Turn } from './types.ts';
 
 /**
  * The narrator's private notes: a short plan it leaves after a reply, between <notes> and </notes>. They are saved inside
@@ -11,6 +11,7 @@ const TAG = /<\/?(?:notes|hidden)>/gi;
 const GROWING = /<\/?([a-z]*)$/i;
 const LOOK_BACK = 10;
 const MAX_SENT = 2000;
+const PREPARE = /^[ \t]*(?:[-*][ \t]*)?Prepare:[ \t]*([^\r\n]*)$/gim;
 
 /**
  * The reply as the reader shows it. Without notes the text comes back untouched. `partial`: the text is still arriving,
@@ -44,6 +45,11 @@ export function visibleProseOnly(text: string): string {
   return isNotesOnlyReply(text) ? '' : visibleNarration(text);
 }
 
+/** Match what was written, never a Continue template, format labels, private plans or previous injections. */
+export function visibleTurnText(turn: Turn, narration = turn.narration): string {
+  return [turn.kind === 'action' ? turn.input : '', visibleProseOnly(narration)].filter(Boolean).join('\n');
+}
+
 /** The notes left in a reply, or ''. */
 export function narratorNotes(text: string): string {
   if (!text.includes('<')) return '';
@@ -54,6 +60,15 @@ export function narratorNotes(text: string): string {
 export const withNotes = (narration: string, notes: string): string => (notes ? `${narration}\n\n<notes>\n${notes}\n</notes>` : narration);
 
 export const notesOn = (story: Story): boolean => story.play?.notes === true;
+
+/** A preparation is a one-request instruction, not part of the narrator's ongoing plan. */
+export function preparationNames(narration: string): string[] {
+  return [...narratorNotes(narration).slice(0, MAX_SENT).matchAll(PREPARE)].flatMap((line) => line[1]!.split(/[;,]/));
+}
+
+export function ongoingNotes(story: Story, notes: string): string {
+  return story.packs?.dynamicCast === undefined ? notes : notes.replace(PREPARE, '').trim();
+}
 
 /** The newest notes still standing; a reply without any (an OOC answer, an edit) leaves the earlier ones in force. */
 export function latestNotes(story: Story): string {

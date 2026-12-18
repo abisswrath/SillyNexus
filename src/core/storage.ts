@@ -2,7 +2,8 @@ import type {
   AppGlobalPolicy, Background, Chapter, Character, CodexCategory, CodexEntry, CodexSuggestion, CodexViewEntry, Engine, Foreground, InventoryItem, ItemChange, OpenThread, PanelAction, Prompts,
   Progression, RoundInfo, RpgSchema, Swipe, Scene, SceneTime, Scenery, Settings, Sheet, SheetChange, SheetChangeLog, SheetStat, SheetUpdateRecord, Skill, SkillChange, Snapshot, StatChange, StatDef,
   StatValue, Story, StoryArc, StorySheets, SpendBucket, SpendLedger, LegacyMessage, LegacyData, TextSheet, TextSheetsSettings, ToolEvent, ToolView, Turn, Usage, PlaySettings, PresentationSettings, MediaOutcome, ReasoningPreference, ProviderChoice, ProfileBase, CodexBaseEntry,
-  AuthoredOpening, ChapterSource, Mechanics, RoundMechanics, VerbatimRange,
+  AuthoredOpening, ChapterSource, Mechanics, RoundMechanics, VerbatimRange, CharacterContext, ContextFieldRule,
+  CastReference, DynamicCastSettings, SheetContext, SheetOptions, LocalRule,
 } from './types.ts';
 import { CODEX_CATEGORIES, COMPRESSION_LEVELS, MAX_CHAPTER_EVIDENCE, MAX_OPENINGS, MAX_POLICIES, OPENING_TITLE_MAX } from './types.ts';
 import type { DiceRollView, MemorySettings } from './types.ts';
@@ -22,6 +23,7 @@ import { cleanKeys, MAX_LORE_PER_TURN } from './lore.ts';
 import { collectStoryMediaRefs } from './mediaRefs.ts';
 import { parseTelemetryLog, parseTelemetrySettings } from './telemetryLog.ts';
 import { parseStoryPacks } from './packs.ts';
+import { PROFILE_KEYS } from './contextSettings.ts';
 import { parseReadingColors } from './readingTheme.ts';
 import { parseMechanics, remapIds } from './mechanics/parse.ts';
 import { MechanicsHistoryError } from './mechanics/ledger.ts';
@@ -212,6 +214,105 @@ interface LegacyCast {
   expression: string;
 }
 
+function limits(r: Record<string, unknown>, key: string, max: number) {
+  const value = nnum(r[key]);
+  return value === null ? {} : { [key]: Math.min(max, Math.floor(value)) };
+}
+
+function contextTriggers(r: Record<string, unknown>) {
+  return {
+    ...(Array.isArray(r.keywords) ? { keywords: strs(r.keywords, 32) } : {}),
+    ...(Array.isArray(r.negativeKeywords) ? { negativeKeywords: strs(r.negativeKeywords, 32) } : {}),
+  };
+}
+
+function fieldRule(r: Record<string, unknown>): ContextFieldRule {
+  const mode = r.mode;
+  return {
+    mode: mode === 'active' || mode === 'always' || mode === 'keyword' || mode === 'manual' ? mode : 'never',
+    ...(typeof r.enabled === 'boolean' ? { enabled: r.enabled } : {}),
+    ...contextTriggers(r),
+  };
+}
+
+function characterContext(r: Record<string, unknown>): CharacterContext {
+  const mode = r.mode;
+  const rawRules = rec(r.rules);
+  const rules: CharacterContext['rules'] = {};
+  for (const key of PROFILE_KEYS) {
+    const rule = rec(rawRules?.[key]);
+    if (rule) rules[key] = fieldRule(rule);
+  }
+  return {
+    ...(mode === 'permanent' || mode === 'auto' || mode === 'manual' || mode === 'chapter' || mode === 'dormant' ? { mode } : {}),
+    ...(typeof r.summary === 'string' ? { summary: str(r.summary, 600) } : {}),
+    ...(Array.isArray(r.aliases) ? { aliases: strs(r.aliases, 20, 80) } : {}),
+    ...contextTriggers(r), ...limits(r, 'keepTurns', 20),
+    ...(typeof r.preload === 'boolean' ? { preload: r.preload } : {}),
+    ...(typeof r.manualActive === 'boolean' ? { manualActive: r.manualActive } : {}),
+    ...(r.delivery === 'history' || r.delivery === 'temporary' ? { delivery: r.delivery } : {}),
+    ...(rawRules ? { rules } : {}),
+    ...(Array.isArray(r.fields) ? { fields: arr(r.fields, 32).flatMap((value) => {
+      const field = rec(value);
+      return field ? [{ label: str(field.label, 80), text: txt(field.text), ...fieldRule(field) }] : [];
+    }) } : {}),
+  };
+}
+
+function sheetContext(r: Record<string, unknown>): SheetContext {
+  return {
+    ...contextTriggers(r), ...limits(r, 'keepTurns', 20),
+    ...(Array.isArray(r.rules) ? { rules: arr(r.rules, 64).flatMap((value) => {
+      const rule = rec(value);
+      return rule ? [{ section: str(rule.section, 120), ...(typeof rule.field === 'string' ? { field: str(rule.field, 120) } : {}), ...fieldRule(rule) }] : [];
+    }) } : {}),
+  };
+}
+
+export function parseCharacterOptions(raw: Record<string, unknown>): { context?: CharacterContext; sheetOptions?: SheetOptions } {
+  const context = rec(raw.context);
+  const options = rec(raw.sheetOptions);
+  const sheet = rec(options?.context);
+  return {
+    ...(context ? { context: characterContext(context) } : {}),
+    ...(options ? { sheetOptions: {
+      ...(options.status === 'active' || options.status === 'waiting' || options.status === 'archived' ? { status: options.status } : {}),
+      ...(options.send === 'always' || options.send === 'auto' || options.send === 'never' ? { send: options.send } : {}),
+      ...(Array.isArray(options.aliases) ? { aliases: strs(options.aliases, 20, 80) } : {}),
+      ...(typeof options.aiUpdates === 'boolean' ? { aiUpdates: options.aiUpdates } : {}),
+      ...(sheet ? { context: sheetContext(sheet) } : {}),
+    } } : {}),
+  };
+}
+
+function castSettings(r: Record<string, unknown>): DynamicCastSettings {
+  return {
+    ...(typeof r.matchNames === 'boolean' ? { matchNames: r.matchNames } : {}),
+    ...(typeof r.reinject === 'boolean' ? { reinject: r.reinject } : {}),
+    ...(typeof r.prepare === 'boolean' ? { prepare: r.prepare } : {}),
+    ...(r.delivery === 'history' || r.delivery === 'temporary' ? { delivery: r.delivery } : {}),
+    ...limits(r, 'keepTurns', 20), ...limits(r, 'maxPrepare', 5), ...limits(r, 'budgetTokens', 64_000),
+  };
+}
+
+function parseLocalRules(v: unknown): LocalRule[] {
+  return arr(v, 32).flatMap((value) => {
+    const r = rec(value);
+    return r ? [{ name: str(r.name, 100), text: txt(r.text), ...contextTriggers(r) }] : [];
+  });
+}
+
+export function parseStoryContext(r: Record<string, unknown>): Pick<Story, 'packs' | 'dynamicCast' | 'narratorGuide' | 'localRules'> {
+  const packs = parseStoryPacks(r.packs);
+  const dynamicCast = rec(r.dynamicCast);
+  return {
+    ...(packs ? { packs } : {}),
+    ...(dynamicCast ? { dynamicCast: castSettings(dynamicCast) } : {}),
+    ...(typeof r.narratorGuide === 'boolean' ? { narratorGuide: r.narratorGuide } : {}),
+    ...(Array.isArray(r.localRules) ? { localRules: parseLocalRules(r.localRules) } : {}),
+  };
+}
+
 function parseCast(v: unknown, legacy?: LegacyCast[]): Character[] {
   const out: Character[] = [];
   // F09: If a cast array exceeds MAX_CAST, never silently drop the protagonist (`isPlayer: true`).
@@ -239,6 +340,8 @@ function parseCast(v: unknown, legacy?: LegacyCast[]): Character[] {
     };
     const portrait = media(r.portrait);
     if (portrait) c.portrait = portrait;
+    const context = rec(r.context);
+    if (context) c.context = characterContext(context);
     if (legacy) {
       const expressions: LegacyCast['expressions'] = [];
       for (const [k, m] of Object.entries(rec(r.expressions) ?? {}).slice(0, 30)) {
@@ -805,6 +908,7 @@ function parseTextSheetsList(v: unknown): TextSheet[] {
     if (!r || typeof r.name !== 'string') continue;
     const castId = typeof r.castId === 'string' ? refOf(r.castId, 'c') : null;
     const status = r.status === 'waiting' || r.status === 'archived' ? r.status : 'active';
+    const context = rec(r.context);
     const send = r.send === 'always' || r.send === 'never' ? r.send : 'auto';
     const origin = r.origin === 'ai' || r.origin === 'imported' || r.origin === 'converted' ? r.origin : 'user';
     out.push({
@@ -816,6 +920,7 @@ function parseTextSheetsList(v: unknown): TextSheet[] {
       text: txt(r.text),
       status,
       send,
+      ...(context ? { context: sheetContext(context) } : {}),
       aiUpdates: r.aiUpdates !== false,
       origin,
       ...(r.firstReadDone === true ? { firstReadDone: true } : {}),
@@ -959,6 +1064,16 @@ function parseMediaOutcome(v: unknown): MediaOutcome | undefined {
     ? { status: r.status, message: txt(r.message) } : undefined;
 }
 
+function castReferences(v: unknown): { castRefs?: CastReference[] } {
+  const castRefs = arr(v, MAX_CAST).flatMap((value) => {
+    const r = rec(value);
+    const castId = refOf(r?.castId, 'c');
+    return castId && typeof r?.signature === 'string' && /^[a-f0-9]{8}$/.test(r.signature)
+      ? [{ castId, signature: r.signature }] : [];
+  });
+  return castRefs.length ? { castRefs } : {};
+}
+
 function parseSwipes(v: unknown, keepAfter: boolean, customTools?: ReadonlySet<string>): Swipe[] {
   const out: Swipe[] = [];
   for (const x of arr(v, Infinity)) {
@@ -974,6 +1089,7 @@ function parseSwipes(v: unknown, keepAfter: boolean, customTools?: ReadonlySet<s
       ...(receipts ? { receipts } : {}),
       ...(sheetUpdate ? { sheetUpdate } : {}),
       ...(lore ? { lore } : {}),
+      ...castReferences(r.castRefs),
       narration: txt(r.narration),
       reasoning: optTxt(r.reasoning),
       toolEvents: parseToolEvents(r.toolEvents),
@@ -1034,6 +1150,7 @@ function parseTurns(v: unknown, customTools?: ReadonlySet<string>): Turn[] {
       ...(swipes.length ? { swipes, swipeIndex: Math.min(swipes.length - 1, Math.floor(si ?? swipes.length - 1)) } : {}),
       ...(receipts ? { receipts } : {}), ...(playerRolls ? { playerRolls } : {}),
       ...(parseLore(r.lore) ? { lore: parseLore(r.lore) } : {}),
+      ...castReferences(r.castRefs),
       ...(typeof r.panelNote === 'string' && r.panelNote ? { panelNote: r.panelNote } : {}),
       ...(typeof r.panelSummary === 'string' && r.panelSummary ? { panelSummary: r.panelSummary } : {}),
       ...(typeof r.panelPills === 'string' && r.panelPills ? { panelPills: r.panelPills } : {}),
@@ -1221,7 +1338,6 @@ function readStory(raw: unknown, version: number): Story | null {
   const codexSuggestions = parseCodexSuggestions(r.codexSuggestions);
   const ignoredSuggestions = Array.isArray(r.ignoredSuggestions) && r.ignoredSuggestions.length ? strs(r.ignoredSuggestions, 200, 160) : undefined;
   const sheets = parseStorySheets(r.sheets, turns.length);
-  const packs = parseStoryPacks(r.packs);
   const rawDir = rec(r.sceneDirection);
   const sceneDirection = rawDir && typeof rawDir.text === 'string' && rawDir.text.trim()
     ? { text: rawDir.text.trim().slice(0, 1000), scope: (rawDir.scope === 'next_turn' ? 'next_turn' : 'scene') as 'next_turn' | 'scene' }
@@ -1261,7 +1377,7 @@ function readStory(raw: unknown, version: number): Story | null {
     ...(keepIds && Array.isArray(r.codexBase) ? { codexBase: parseCodexBase(r.codexBase) } : {}),
     ...(openings ? { openings } : {}),
     ...(sheets ? { sheets } : {}),
-    ...(packs ? { packs } : {}),
+    ...parseStoryContext(r),
     ...(sceneDirection ? { sceneDirection } : {}),
     ...(mechanics ? { mechanics } : {}),
     ...(telemetry ? { telemetry } : {}),

@@ -1,8 +1,8 @@
 import type { Mechanics, Settings, Story, Swipe, Turn, TurnStats } from './types.ts';
 import type { RunOptions, RunResult, Transport } from './runTurn.ts';
-import { joinReasoning, pruneSnapshots, restoreSnapshot, runLoop, sumUsage, swipeOf } from './runTurn.ts';
+import { joinReasoning, pruneSnapshots, restoredSheets, restoreSnapshot, runLoop, sumUsage, swipeOf } from './runTurn.ts';
 import { buildRequest, firstDiff, guidedRetry, liveFrom, prefixHash } from './prompts.ts';
-import { narratorNotes, visibleNarration, withNotes } from './notes.ts';
+import { narratorNotes, ongoingNotes, visibleProseOnly, withNotes } from './notes.ts';
 import { clone, takeSnapshot } from './factory.ts';
 import { newId } from './ids.ts';
 import { statsFromRounds, turnStats as computeTurnStats } from './stats.ts';
@@ -60,6 +60,8 @@ function mirror(turn: Turn, s: Swipe): void {
   else delete turn.receipts;
   if (s.sheetUpdate) turn.sheetUpdate = s.sheetUpdate;
   else delete turn.sheetUpdate;
+  if (s.castRefs?.length) turn.castRefs = s.castRefs;
+  else delete turn.castRefs;
   if (s.lore !== undefined) {
     if (s.lore.length) turn.lore = s.lore;
     else delete turn.lore;
@@ -130,7 +132,7 @@ export async function retryLast(story: Story, settings: Settings, transport: Tra
   if (before.sheets) {
     before.sheets = {
       ...before.sheets,
-      ...(old.preReplySheets ? { list: clone(old.preReplySheets) } : {}),
+      ...(old.preReplySheets ? { list: restoredSheets(before.sheets.list, old.preReplySheets) } : {}),
       readToTurn: Math.min(before.sheets.readToTurn, index),
     };
   }
@@ -163,6 +165,7 @@ export async function retryLast(story: Story, settings: Settings, transport: Tra
     after: takeSnapshot(work),
     media: r.media,
     lore: built.lore ?? [],
+    ...(built.castRefs ? { castRefs: built.castRefs } : {}),
   });
   evictSwipes(swipes);
   const turn: Turn = {
@@ -207,13 +210,13 @@ export function selectSwipe(story: Story, turnIndex: number, swipeIndex: number)
   if (next.sheets) {
     const okSheetStatus = chosen.sheetUpdate?.status === 'updated' || chosen.sheetUpdate?.status === 'no_changes';
     if (okSheetStatus && chosen.sheetUpdate?.sheets) {
-      next.sheets = { ...next.sheets, list: clone(chosen.sheetUpdate.sheets), readToTurn: Math.max(next.sheets.readToTurn, turnIndex + 1) };
+      next.sheets = { ...next.sheets, list: restoredSheets(next.sheets.list, chosen.sheetUpdate.sheets), readToTurn: Math.max(next.sheets.readToTurn, turnIndex + 1) };
     } else if (okSheetStatus) {
       next.sheets = { ...next.sheets, readToTurn: Math.max(next.sheets.readToTurn, turnIndex + 1) };
     } else {
       next.sheets = {
         ...next.sheets,
-        ...(turn.preReplySheets ? { list: clone(turn.preReplySheets) } : {}),
+        ...(turn.preReplySheets ? { list: restoredSheets(next.sheets.list, turn.preReplySheets) } : {}),
         readToTurn: Math.min(next.sheets.readToTurn, turnIndex),
       };
     }
@@ -233,14 +236,18 @@ export async function continueLast(story: Story, settings: Settings, transport: 
   const first = built.body;
   const old = story.turns[index]!;
   if (!old.narration) return { ok: false, aborted: false, message: 'The reply was deleted; retry the turn instead.', requests: [] };
-  const r = await runLoop(story, first, transport, { ...opts, baseUrl: settings.baseUrl, mediaPrefix: visibleNarration(old.narration) });
+  const r = await runLoop(story, first, transport, { ...opts, baseUrl: settings.baseUrl, mediaPrefix: visibleProseOnly(old.narration) });
   if (!r.ok) return r;
   const work = r.work;
   const turn = work.turns[index]!;
-  const extensionText = visibleNarration(r.narration);
+  const extensionText = visibleProseOnly(r.narration);
   // Notes always close the reply: the new ones replace those of the part being extended.
-  const notes = narratorNotes(r.narration) || narratorNotes(turn.narration);
-  turn.narration = withNotes(continuedText(visibleNarration(turn.narration), extensionText), notes);
+  const notes = narratorNotes(r.narration) || ongoingNotes(story, narratorNotes(turn.narration));
+  turn.narration = withNotes(continuedText(visibleProseOnly(turn.narration), extensionText), notes);
+  if (built.castRefs?.length) {
+    const added = new Set(built.castRefs.map((ref) => ref.castId));
+    turn.castRefs = [...(turn.castRefs ?? []).filter((ref) => !added.has(ref.castId)), ...built.castRefs];
+  }
   turn.rounds = [...turn.rounds, ...r.rounds];
   turn.usage = sumUsage(turn.rounds.map((x) => x.usage));
   turn.reasoning = joinReasoning(turn.rounds);
@@ -337,6 +344,8 @@ export function deleteMessage(story: Story, index: number, part?: MessagePart): 
     delete turn.panelSummary;
     delete turn.panelPills;
     delete turn.panelActions;
+    delete turn.castRefs;
+    for (const sw of turn.swipes ?? []) delete sw.castRefs;
     next.updatedAt = Date.now();
     return next;
   }
@@ -346,7 +355,7 @@ export function deleteMessage(story: Story, index: number, part?: MessagePart): 
   if (deletingWhole) {
     if (latest && turn.snapshot) {
       if (hadReply) restoreSnapshot(next, turn.snapshot);
-      else if (turn.snapshot.sheets && next.sheets) next.sheets = { ...next.sheets, list: clone(turn.snapshot.sheets) };
+      else if (turn.snapshot.sheets && next.sheets) next.sheets = { ...next.sheets, list: restoredSheets(next.sheets.list, turn.snapshot.sheets) };
     }
     next.turns.splice(index, 1);
     if (next.sheets) {
@@ -360,7 +369,7 @@ export function deleteMessage(story: Story, index: number, part?: MessagePart): 
       if (next.sheets) {
         next.sheets = {
           ...next.sheets,
-          ...(turn.preReplySheets ? { list: clone(turn.preReplySheets) } : {}),
+          ...(turn.preReplySheets ? { list: restoredSheets(next.sheets.list, turn.preReplySheets) } : {}),
           readToTurn: Math.min(next.sheets.readToTurn, index),
         };
       }
@@ -382,6 +391,7 @@ export function deleteMessage(story: Story, index: number, part?: MessagePart): 
     delete turn.swipeIndex;
     delete turn.media;
     delete turn.sheetUpdate;
+    delete turn.castRefs;
     if (latest) delete turn.receipts;
   }
   next.updatedAt = Date.now();
@@ -395,7 +405,11 @@ export function editTurn(story: Story, index: number, patch: { input?: string; n
   if (patch.input === undefined && patch.narration === undefined) return null;
   const next = clone(story);
   const turn = next.turns[index]!;
-  if (patch.input !== undefined && turn.kind === 'action') turn.input = patch.input;
+  if (patch.input !== undefined && turn.kind === 'action' && patch.input !== turn.input) {
+    turn.input = patch.input;
+    delete turn.castRefs;
+    for (const sw of turn.swipes ?? []) delete sw.castRefs;
+  }
   if (patch.narration !== undefined) {
     turn.narration = patch.narration;
     const active = turn.swipes?.[turn.swipeIndex ?? -1];

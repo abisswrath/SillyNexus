@@ -57,8 +57,7 @@ interface Props {
   sheetPendingCount?: number;
   onCancelSheetUpdate?: () => void;
   onRunSheetUpdate?: () => void;
-  onUndoSheetChange?: (changeId: string) => void;
-  onUndoAllSheetChanges?: (changeIds: string[]) => void;
+  onUndoSheetChanges?: (turnId: string, changeIds: string[]) => void;
   onApplyReviewSheets?: () => void;
   onDiscardReviewSheets?: () => void;
 }
@@ -122,7 +121,7 @@ export const TurnView = memo(function TurnView({
   revealFrom, revealDock, onRevealDone = noop, onRevealProgress = noop, revealKey, streaming, round, activity, pending = false,
   editable = true, rewindable = true, reducedMotion = false, customMenus,
   sheetUpdate, sheetUpdating = false, sheetPendingCount = 0,
-  onCancelSheetUpdate, onRunSheetUpdate, onUndoSheetChange, onUndoAllSheetChanges, onApplyReviewSheets, onDiscardReviewSheets,
+  onCancelSheetUpdate, onRunSheetUpdate, onUndoSheetChanges, onApplyReviewSheets, onDiscardReviewSheets,
 }: Props) {
   // A turn holds two messages, the player's input and the reply; each opens its own menu and its own editor.
   const [editing, setEditing] = useState<MessagePart | null>(null);
@@ -370,21 +369,22 @@ export const TurnView = memo(function TurnView({
                   </summary>
                   <div className="stack tight" style={{ paddingTop: 6 }}>
                     {appliedChanges.map((c) => (
-                      <div key={c.id} className="row tight" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-                        <span className="hint" style={{ overflowWrap: 'anywhere' }}>
-                          <strong>{c.sheetName}</strong> · {c.before && c.after ? `${c.before} → ${c.after}` : c.after ?? c.before ?? c.result}
-                        </span>
-                        {onUndoSheetChange && <button type="button" className="ghost small-btn" onClick={() => onUndoSheetChange(c.id)}>Undo</button>}
-                      </div>
+                      <p key={c.id} className="hint" style={{ overflowWrap: 'anywhere' }}>
+                        <strong>{c.sheetName}</strong> · {c.before && c.after ? `${c.before} → ${c.after}` : c.after ?? c.before ?? c.result}
+                      </p>
                     ))}
-                    <div className="row tight wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div className="row tight wrap">
                       {rec?.usage && (
                         <span className="hint">
                           Sheet update · {fmtTokens(rec.usage.promptTokens)} tokens in · {fmtTokens(rec.usage.completionTokens)} out · {fmtUsd(cost)}
                         </span>
                       )}
-                      {onUndoAllSheetChanges && appliedChanges.length > 1 && (
-                        <button type="button" className="ghost small-btn" onClick={() => onUndoAllSheetChanges(appliedChanges.map((c) => c.id))}>Undo all</button>
+                      {onUndoSheetChanges && (
+                        <button type="button" className="ghost small-btn sheet-undo" disabled={busy}
+                          title="Undo the sheet changes from this reply"
+                          onClick={() => onUndoSheetChanges(t.id, appliedChanges.map((c) => c.id))}>
+                          {appliedChanges.length === 1 ? 'Undo' : 'Undo all'}
+                        </button>
                       )}
                     </div>
                   </div>

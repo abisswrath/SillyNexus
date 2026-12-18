@@ -336,7 +336,7 @@ export function StoryStudio({
             <Field label="Story language">
               <input
                 value={concept.language}
-                placeholder="English, Español…"
+                placeholder="English, Spanish…"
                 onChange={(e) => {
                   const language = e.target.value;
                   setConcept((c) => {

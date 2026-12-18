@@ -107,7 +107,7 @@ for (const [name, viewport, columns] of [
       await page.locator('summary').filter({ hasText: 'Protagonist & cast' }).click();
       await page.getByRole('button', { name: 'Add character', exact: true }).click();
       const sheet = page.locator('details.sheet').filter({ hasText: 'New character' });
-      await sheet.locator('summary').click();
+      await sheet.locator(':scope > summary').click();
       await sheet.getByLabel('Name', { exact: true }).fill('Mira Vale');
       await closeSettings(page);
 

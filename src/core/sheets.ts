@@ -1,10 +1,11 @@
 /**
- * Free-text character sheets engine (Entrega 2: FIC-1..38, ACT-16..27, RET-8..16).
+ * Free-text character sheets engine (phase 2: FIC-1..38, ACT-16..27, RET-8..16).
  * Pure, deterministic, zero network / zero clock assumptions where testable.
  */
 import { fold, NUM_RE_SRC, parseLine, squash, toNumber, UNIT_RE_SRC } from './lines.ts';
-import { firstMention } from './lore.ts';
-import { visibleNarration } from './notes.ts';
+import { firstMention, mentionFinder } from './lore.ts';
+import { visibleProseOnly, visibleTurnText } from './notes.ts';
+import { blocked, includeField, matchesTrigger, profileMode } from './contextSettings.ts';
 import { newId } from './ids.ts';
 import { initialPickerModel } from './defaults.ts';
 import { uniqueSlug } from './factory.ts';
@@ -752,13 +753,89 @@ export function isSheetMentioned(sheet: Pick<TextSheet, 'name' | 'aliases'>, all
   return firstMention({ keywords }, text) >= 0;
 }
 
+/** Shared visible cues for narration, Sheet AI and the protagonist coach. Never look at private plans here. */
+export function castTriggers(story: Story) {
+  const names = story.cast.map((c) => c.name);
+  const aliases = new Map<string, string[]>();
+  if (story.sheets?.settings.enabled) {
+    for (const sheet of story.sheets.list) if (sheet.castId && sheet.status !== 'archived') aliases.set(sheet.castId, sheet.aliases);
+  }
+  const dynamic = story.packs?.dynamicCast;
+  return story.cast.map((character) => {
+    const ctx = dynamic ? character.context : undefined;
+    const alsoCalled = [...(ctx?.aliases ?? []), ...(aliases.get(character.id) ?? [])];
+    const keys = dynamic && story.dynamicCast?.matchNames === false
+      ? [] : sheetMentionKeys({ name: character.name, aliases: alsoCalled }, names);
+    if (ctx?.keywords) keys.push(...ctx.keywords);
+    return { character, keys, negative: ctx?.negativeKeywords };
+  });
+}
+
+export function mentionedCast(story: Story, text: string): Set<string> {
+  const find = mentionFinder(text);
+  const ids = new Set<string>();
+  for (const { character, keys, negative } of castTriggers(story)) {
+    const mode = profileMode(character);
+    if (mode === 'dormant' || (mode === 'manual' && !character.context?.manualActive)) continue;
+    if (find(keys) >= 0 && find(negative) < 0) ids.add(character.id);
+  }
+  return ids;
+}
+
+export function sheetTriggered(sheet: TextSheet, names: readonly string[], text: string, linked?: ReadonlySet<string>): boolean {
+  return !blocked(sheet.context, text) && (
+    !!sheet.castId && !!linked?.has(sheet.castId) || isSheetMentioned(sheet, names, text) || !!sheet.context && matchesTrigger(sheet.context, text)
+  );
+}
+
+/** Both character panels group sheets by visible mentions, not by possible future arrivals. */
+export function sceneRoster(story: Story): TextSheet[] {
+  const list = story.sheets?.list ?? [];
+  const names = [...new Set([...story.cast.map((c) => c.name), ...list.map((s) => s.name)])];
+  const hidden = new Set(story.cast.filter((c) => profileMode(c) === 'dormant').map((c) => c.id));
+  const recent = story.turns.slice(-20).map((t) => visibleTurnText(t));
+  const linked = story.packs?.dynamicCast ? mentionedCast(story, recent.slice(-2).join('\n')) : undefined;
+  return list.filter((s) => {
+    if (s.status !== 'active' || (s.castId && hidden.has(s.castId))) return false;
+    if (s.isProtagonist || s.send === 'always') return true;
+    const lookback = s.context?.keepTurns ?? 2;
+    return sheetTriggered(s, names, lookback ? recent.slice(-lookback).join('\n') : '', linked);
+  });
+}
+
+const contextLabel = (line: string) => labelOf(line.trim().replace(/:$/, '').replace(/:(?=\S)/, ': '));
+
+export function sheetRuleKey(section: string, field = ''): string {
+  return `${sectionKey(headingOf(section) ?? section.trim())}\n${contextLabel(field)}`;
+}
+
+/** Select lines for a model without modifying the stored sheet. A line override beats its section. */
+export function sheetContextText(sheet: Pick<TextSheet, 'text' | 'context'>, active: boolean, scan: string): string {
+  const rules = sheet.context?.rules;
+  if (!rules?.length) return active ? sheet.text.trim() : '';
+  const byTarget = new Map(rules.filter((r) => r.section.trim()).map((r) => [sheetRuleKey(r.section, r.field), includeField(r, active, scan)]));
+  const visible: SheetSection[] = [];
+  for (const section of parseSheet(sheet.text)) {
+    const sectionId = `${section.key}\n`;
+    const fallback = byTarget.get(sectionId);
+    const lines = section.lines.filter((line) => byTarget.get(sectionId + contextLabel(line)) ?? fallback ?? active);
+    if (lines.length) visible.push({ ...section, lines });
+  }
+  return printSheet(visible);
+}
+
 /** FIC-16: Activates `waiting` sheets whose character appears in `scanText`. Zero AI calls. */
-export function wakeWaitingSheets(sheets: readonly TextSheet[], allNames: readonly string[], scanText: string): { sheets: TextSheet[]; woken: string[] } {
-  if (!scanText.trim()) return { sheets: [...sheets], woken: [] };
+export function wakeWaitingSheets(
+  sheets: readonly TextSheet[], allNames: readonly string[], scanText: string,
+  story?: Story, present?: ReadonlySet<string> | null,
+): { sheets: TextSheet[]; woken: string[] } {
+  if (!scanText.trim() && !present?.size) return { sheets: [...sheets], woken: [] };
+  const linked = story?.packs?.dynamicCast ? mentionedCast(story, scanText) : undefined;
+  const hidden = new Set(story?.cast.filter((c) => profileMode(c) === 'dormant').map((c) => c.id));
   const woken: string[] = [];
   const next = sheets.map((s) => {
-    if (s.status !== 'waiting') return s;
-    if (isSheetMentioned(s, allNames, scanText)) {
+    if (s.status !== 'waiting' || (s.castId && hidden.has(s.castId))) return s;
+    if ((s.castId && present?.has(s.castId)) || sheetTriggered(s, allNames, scanText, linked)) {
       woken.push(s.id);
       return { ...s, status: 'active' as const };
     }
@@ -781,22 +858,26 @@ export interface SceneSheetsSelection {
   chars: number;
 }
 
-/** Builds the `## Sheets now` block for the narrator: protagonist + every always/in-scene sheet in full (no total char cap). */
-export function selectSceneSheets(story: Story, pendingInput: string): SceneSheetsSelection {
+/** Current values only, filtered by sheet, section and field. Never replay these from historical turns. */
+export function selectSceneSheets(story: Story, pendingInput: string, activeCast?: ReadonlySet<string>, history = story.turns): SceneSheetsSelection {
   const st = story.sheets;
   if (!st?.settings.enabled || !st.list.length) return { text: '', included: [], shortened: [], omitted: [], chars: 0 };
 
   const allNames = [...new Set([...story.cast.map((c) => c.name), ...st.list.map((s) => s.name)])];
-  const recent = story.turns.slice(-2);
-  const active = st.list.filter((s) => s.status === 'active' || (s.status === 'waiting' && isSheetMentioned(s, allNames, pendingInput)));
+  const recent = history.slice(-20).reverse().map((t) => mentionFinder(visibleTurnText(t)));
+  const scan = `${pendingInput}\n${visibleProseOnly(history.at(-1)?.narration ?? '')}`;
+  const hidden = new Set(story.cast.filter((c) => profileMode(c) === 'dormant').map((c) => c.id));
+  const active = st.list.filter((s) => !(s.castId && hidden.has(s.castId)) && s.status !== 'archived' &&
+    (s.status === 'active' || s.send === 'always' || sheetTriggered(s, allNames, pendingInput, activeCast)));
   const hero = active.find((s) => s.isProtagonist) ?? active.find((s) => s.castId && story.cast.find((c) => c.id === s.castId)?.isPlayer);
 
   const blocks: string[] = [];
   const included: string[] = [];
 
-  if (hero && hero.text.trim()) {
+  const heroText = hero && hero.send !== 'never' ? sheetContextText(hero, true, scan) : '';
+  if (hero && heroText) {
     const heroTitle = hero.name.trim() ? `${hero.name.trim()} (the protagonist)` : 'The protagonist';
-    blocks.push(`### ${heroTitle}\n${hero.text.trim()}`);
+    blocks.push(`### ${heroTitle}\n${heroText}`);
     included.push(hero.name || 'The protagonist');
   }
 
@@ -804,19 +885,20 @@ export function selectSceneSheets(story: Story, pendingInput: string): SceneShee
   const others = active.filter((s) => s !== hero && s.send !== 'never' && s.text.trim());
   const recencyRank = (s: TextSheet): number => {
     if (s.send === 'always') return -1;
-    if (isSheetMentioned(s, allNames, pendingInput)) return 0;
-    for (let i = recent.length - 1; i >= 0; i--) {
-      if (isSheetMentioned(s, allNames, `${recent[i]!.input}\n${visibleNarration(recent[i]!.narration)}`)) return recent.length - i;
-    }
-    return 999;
+    if (blocked(s.context, pendingInput)) return Infinity;
+    if (sheetTriggered(s, allNames, pendingInput, activeCast)) return 0;
+    const keys = [...sheetMentionKeys(s, allNames), ...(s.context?.keywords ?? [])];
+    const index = recent.slice(0, s.context?.keepTurns ?? 2).findIndex((find) => find(keys) >= 0 && find(s.context?.negativeKeywords) < 0);
+    return index < 0 ? Infinity : index + 1;
   };
   const candidates = others
     .map((s) => ({ s, rank: recencyRank(s) }))
-    .filter((x) => x.rank < 999)
     .sort((a, b) => a.rank - b.rank);
 
-  for (const { s } of candidates) {
-    blocks.push(`### ${s.name}\n${s.text.trim()}`);
+  for (const { s, rank } of candidates) {
+    const text = sheetContextText(s, Number.isFinite(rank), scan);
+    if (!text) continue;
+    blocks.push(`### ${s.name}\n${text}`);
     included.push(s.name);
   }
 

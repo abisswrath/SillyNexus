@@ -122,7 +122,7 @@ function OpenRouterBalanceCard({ state, saved, setSaved, onRefresh, onKeyChanged
           <dt>Remaining</dt><dd>{fmtUsd(data.remaining)} USD</dd>
           <dt>Total credits</dt><dd>{fmtUsd(data.totalCredits)} USD</dd>
           <dt>Total usage</dt><dd>{fmtUsd(data.totalUsage)} USD</dd>
-          {state.at !== null && (<><dt>Last checked</dt><dd>{new Date(state.at).toLocaleTimeString()}</dd></>)}
+          {state.at !== null && (<><dt>Last checked</dt><dd>{new Date(state.at).toLocaleTimeString('en-US')}</dd></>)}
         </dl>
       )}
       {state.error && <p className="warn" role="alert">{state.error}{data ? ' Showing the last known value.' : ''}</p>}
@@ -475,7 +475,7 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
       </p>
       <p role="status" aria-live="polite" className={sync.available ? '' : 'warn'}>
         {sync.busy ? 'Syncing…' : sync.status}
-        {!sync.busy && sync.lastAt !== null && <span className="muted"> · last synced {new Date(sync.lastAt).toLocaleTimeString()}</span>}
+        {!sync.busy && sync.lastAt !== null && <span className="muted"> · last synced {new Date(sync.lastAt).toLocaleTimeString('en-US')}</span>}
       </p>
       {sync.notices.length > 0 && (
         <ul className="plain sync-notices">

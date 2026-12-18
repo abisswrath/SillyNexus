@@ -18,7 +18,7 @@ async function inspectPlayer(p: Page, name: string | null, appearance = '') {
   const cast = p.getByRole('complementary', { name: 'Cast' });
   if (name) {
     const player = cast.locator('details.sheet').filter({ has: p.getByText(name, { exact: true }) });
-    await player.locator('summary').click();
+    await player.locator(':scope > summary').click();
     await expect(player.getByLabel('Protagonist (you)')).toBeChecked();
     await expect(player.getByLabel('Name', { exact: true })).toHaveValue(name);
     await expect(player.getByRole('textbox', { name: 'Appearance', exact: true })).toHaveValue(appearance);
@@ -168,7 +168,7 @@ test('import reconciles conflicting story protagonist into per-story notes witho
     await p.locator('summary').filter({ hasText: 'Protagonist & cast' }).click();
     const cast = p.getByRole('complementary', { name: 'Cast' });
     const player = cast.locator('details.sheet').filter({ has: p.getByText(savedName, { exact: true }) });
-    await player.locator('summary').click();
+    await player.locator(':scope > summary').click();
     await expect(player.getByLabel('Name', { exact: true })).toHaveValue(savedName);
     await expect(player.getByRole('textbox', { name: 'Role', exact: true })).toHaveValue('Uncounted Level 1 Anomaly');
     await expect(player.getByRole('textbox', { name: 'Appearance', exact: true })).toHaveValue(savedLook);

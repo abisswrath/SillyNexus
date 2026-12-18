@@ -1,6 +1,7 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { parseSheet } from '../../src/core/sheets.ts';
 import type { Story } from '../../src/core/types.ts';
-import { closeSettings, connect, expectSaved, finishReply, openSettings, PROVIDER, setup, signIn } from './support.ts';
+import { closeSettings, connect, expectSaved, finishReply, openSettings, PROVIDER, requests, setup, signIn } from './support.ts';
 
 const labCard = (p: Page, title: string) =>
   p.getByTestId('lab-card').filter({ hasText: title }).getByRole('button', { name: 'Open', exact: true });
@@ -157,6 +158,59 @@ test('manual sheets offer a request only once there is a reply to read', async (
   await page.getByRole('button', { name: 'Character', exact: true }).click();
   await expect(roster.getByRole('button', { name: 'Create now' })).toBeEnabled();
   await expect(roster.getByRole('button', { name: 'Build sheets from the story' })).toBeEnabled();
+});
+
+test('phone: a failed sheet update offers retry and ten changes share one undo', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { read } = await openSeededSheetsStory(page, info, 'undo batch');
+  const turn = page.locator('.turn').last();
+  const original = (await read()).sheets!.list[0]!.text;
+  const say = async (data: string) => expect((await page.request.post(`${PROVIDER}/__test/say`, { data })).ok()).toBe(true);
+  await say('');
+  await turn.getByRole('button', { name: 'Update now' }).click();
+  const retry = turn.getByRole('button', { name: 'Try again' });
+  await expect(retry).toBeVisible();
+  await say([
+    '### Ada', 'Vitals:', 'HP: 42/50', 'MP: 12/25', 'EXP: 35/100', 'Money:', 'Gold: 12',
+    'Inventory:', '+ Red ribbon', '+ Pencil', '+ Inkwell', '+ Map', '+ Chalk',
+    '+ A sealed letter from the archivist with instructions for opening the western gate after sunset',
+  ].join('\n'));
+  await retry.click();
+  const changes = turn.locator('details').filter({ hasText: '10 sheet changes' });
+  await changes.locator('summary').click();
+  await expect(changes).toContainText('western gate after sunset');
+  await expect(changes.getByRole('button')).toHaveCount(1);
+  await expect(retry).toHaveCount(0);
+  const undo = changes.getByRole('button', { name: 'Undo all', exact: true });
+  expect((await undo.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await page.screenshot({ path: info.outputPath('phone-sheet-changes.png'), animations: 'disabled' });
+  await undo.click();
+  await expect(changes).toHaveCount(0);
+  await expect(page.locator('.toast').filter({ hasText: /undone/i })).toHaveCount(1);
+  await expectSaved(page);
+  const { sheets } = await read();
+  expect(parseSheet(sheets!.list[0]!.text)).toEqual(parseSheet(original));
+  expect(sheets!.history.filter((c) => c.undone)).toHaveLength(10);
+  expect(await requests(page)).toHaveLength(2);
+});
+
+test('the sheet history still undoes individual lines and the reader can undo the remaining change', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { read } = await openSeededSheetsStory(page, info, 'undo single');
+  const turn = page.locator('.turn').last();
+  expect((await page.request.post(`${PROVIDER}/__test/say`, { data: '### Ada\nVitals:\nHP: 42/50\nMP: 12/25' })).ok()).toBe(true);
+  await turn.getByRole('button', { name: 'Update now' }).click();
+  await expect(turn.locator('details').filter({ hasText: '2 sheet changes' }).locator('button')).toHaveCount(1);
+  await page.getByRole('button', { name: 'All sheets', exact: true }).click();
+  await page.getByRole('tab', { name: /^Changes/ }).click();
+  await page.locator('.mech-panel .card').filter({ hasText: 'HP: 42/50' }).getByRole('button', { name: 'Undo' }).click();
+  await page.keyboard.press('Escape');
+  const changes = turn.locator('details').filter({ hasText: '1 sheet change' });
+  await changes.locator('summary').click();
+  await expect(changes).toContainText('MP: 12/25');
+  await changes.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expectSaved(page);
+  expect((await read()).sheets!.list[0]!.text).toContain('HP: 50/50\nMP: 25/25');
 });
 
 test('desktop: Protagonist Side Panel spend/undo, unlimited sheet editing (>12k chars), and structured Sheets roster', async ({ page }, info) => {

@@ -41,7 +41,7 @@ const HERO_BASE = [
   '- Old coin (for sale)',
 ].join('\n');
 
-describe('Entrega 3 — Protagonist Panel actions, replay, net diff, PAN-11 & Table 8.3', () => {
+describe('Phase 3 — Protagonist Panel actions, replay, net diff, PAN-11 & Table 8.3', () => {
   it('replays all 6 panel actions, computes exact Table 8.3 phrasing, and supports per-pill Undo', () => {
     const actions: PanelAction[] = [
       { id: 'a1', type: 'point', name: 'Strength', by: 1 },

@@ -18,6 +18,7 @@ import type { StorageLike } from '../src/core/storage.ts';
 import type { Story } from '../src/core/types.ts';
 import { DEFAULT_PROMPTS, defaultPlay } from '../src/core/defaults.ts';
 import { defaultRpg, newCharacter } from '../src/core/factory.ts';
+import { defaultStorySheets } from '../src/core/sheets.ts';
 import { createApp } from '../server/app.ts';
 
 function memStorage(): StorageLike {
@@ -82,6 +83,11 @@ const stubMvRemote = () => ({
   del: async () => ({ status: 200, json: { ok: true } }),
 });
 
+async function expectUploadedRevision(remote: CharLibraryRemote, revision: number | null) {
+  expect(revision).not.toBeNull();
+  await expect.poll(async () => (await remote.getEnvelope()).json.updatedAt, { timeout: 5000 }).toBe(revision);
+}
+
 describe('Master Vault hardened KDF & Encrypted Character Library', () => {
   it('seals Master Vault with hardened 64 MiB Argon2id parameters (m=65536, t=3, p=1)', async () => {
     const storage = memStorage();
@@ -130,8 +136,7 @@ describe('Master Vault hardened KDF & Encrypted Character Library', () => {
     expect(lib.getSnapshot().characters).toHaveLength(1);
     expect(lib.getImageBytes(stored.id)?.type).toBe('image/png');
 
-    // Allow fire-and-forget remote push to settle
-    await new Promise((r) => setTimeout(r, 40));
+    await expectUploadedRevision(remote, lib.getSnapshot().updatedAt);
     const rawEnv = getRawEnv();
     expect(rawEnv).toBeTruthy();
     expect(rawEnv).not.toContain('Lyra Vance'); // Never plaintext!
@@ -170,7 +175,8 @@ describe('Master Vault hardened KDF & Encrypted Character Library', () => {
       prompts: { ...DEFAULT_PROMPTS },
       scene: { time: 'night', scenery: 'harbor' },
       cast: [
-        newCharacter({ name: 'Kuro', role: 'Street Runner', portrait: 'med-cover', personality: 'Calm and observant' }),
+        newCharacter({ name: 'Kuro', role: 'Street Runner', portrait: 'med-cover', personality: 'Calm and observant',
+          context: { aliases: ['Courier'], fields: [{ label: 'Voice', text: 'Keeps answers short.', mode: 'active' }], rules: { notes: { mode: 'never' } } } }),
         newCharacter({ name: 'You', isPlayer: true, role: 'Investigator' }),
       ],
       turns: [],
@@ -187,6 +193,11 @@ describe('Master Vault hardened KDF & Encrypted Character Library', () => {
       updatedAt: 1000,
     };
     const resolveMedia = async (mid: string) => (['med-cover', 'med-fg-1', 'med-fg-2'].includes(mid) ? { type: 'image/png', bytes: TINY_PNG } : null);
+    story.sheets = { ...defaultStorySheets(true), list: [{
+      id: 'sh_kuro', castId: story.cast[0]!.id, name: 'Kuro', aliases: ['Runner'], status: 'waiting',
+      text: 'Notes:\nSafehouse: lighthouse', send: 'auto', aiUpdates: false, origin: 'user', updatedAt: 1000,
+      context: { rules: [{ section: 'Notes', mode: 'never' }] },
+    }] };
     const added = await lib.importCastFromStory(story, resolveMedia);
     expect(added.imported).toBe(2);
     const kuro = lib.getSnapshot().characters.find((c) => c.name === 'Kuro')!;
@@ -197,6 +208,11 @@ describe('Master Vault hardened KDF & Encrypted Character Library', () => {
     const dup = await lib.importCastFromStory(story, resolveMedia);
     expect(dup.imported).toBe(0);
     expect(lib.getSnapshot().characters).toHaveLength(2);
+    const unrelated = newCharacter({ name: 'Kuro', appearance: 'PRIVATE_MARK', context: { rules: { appearance: { mode: 'never' } } } });
+    await lib.importCastFromStory({ ...story, cast: [unrelated] }, resolveMedia);
+    const kept = lib.getSnapshot().characters.find((c) => c.id === kuro.id)!;
+    expect(kept.appearance).not.toContain('PRIVATE_MARK');
+    expect(kept.context).toEqual(story.cast[0]!.context);
 
     // Export standalone character package and re-import into a fresh library
     const pkg = lib.exportPackage(kuro.id);
@@ -208,6 +224,9 @@ describe('Master Vault hardened KDF & Encrypted Character Library', () => {
     expect(imp.ok).toBe(true);
     if (imp.ok) {
       expect(imp.character.name).toBe('Kuro');
+      expect(imp.character.context).toEqual(story.cast[0]!.context);
+      expect(imp.character.sheet).toBe(story.sheets.list[0]!.text);
+      expect(imp.character.sheetOptions).toEqual({ aliases: ['Runner'], status: 'waiting', send: 'auto', aiUpdates: false, context: story.sheets.list[0]!.context });
       expect(imp.character.foregrounds).toHaveLength(2);
       expect(imp.character.cover).toBeTruthy();
     }
@@ -265,7 +284,7 @@ describe('Master Vault hardened KDF & Encrypted Character Library', () => {
       expect(img.ok).toBe(true);
       if (!img.ok) return;
       await lib.upsert(newLibraryCharacter({ name: 'Sora', foregrounds: [{ label: 'Sora - calm', media: img.id }] }));
-      await new Promise((r) => setTimeout(r, 80));
+      await expectUploadedRevision(httpRemote, lib.getSnapshot().updatedAt);
 
       const storyList = (await (await fetch(`${base}/api/library`)).json()) as { stories: unknown[] };
       expect(storyList.stories).toEqual([]);

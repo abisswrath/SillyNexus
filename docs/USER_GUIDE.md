@@ -125,7 +125,7 @@ Open **Settings** inside a story. Choose a section in the side menu on desktop, 
 
 - **Narrator:** select the model (**Browse models, prices & capabilities**) and provider route. **Next context** estimates the size of the next request. Select **Inspect request** to see usage and configure [telemetry](#request-inspector).
 - **Memory:** chapters and summaries for long stories. See [Long stories](#long-stories).
-- **Protagonist & cast:** characters with name, role, appearance, personality and notes. Mark your character as **Protagonist (you)**. Characters marked present are in the scene.
+- **Protagonist & cast:** characters with name, role, appearance, personality and notes. Mark your character as **Protagonist (you)**. Open **Context for the narrator** to choose [which details travel](#dynamic-cast). Sending a profile does not place a character in the scene.
 - **Codex & lore:** world facts, quests, achievements, living records and secrets with a built-in **"What can the Codex be used for?"** guide, category tabs, discovery counter, per-entry token counts and **Author edit / Player view** toggle.
   - **Pinned / LIVE** entries always travel in context. Unpinned entries with **trigger words** inject once when mentioned and can define **negative keywords** to block false positives.
   - Supports **Read once** (one-shot events), **Unlockable (`???`)** discoveries, **Hidden (AI only)** GM notes, **Spoiler** tap-to-reveal shields, **locked-row teaser hints** (never sent to the AI), and `{{user}}` protagonist resolution.
@@ -145,7 +145,35 @@ Open **Settings** inside a story. Choose a section in the side menu on desktop, 
 
 ### Packs (Expansion Packs)
 
-Turn capabilities on or off per story without cluttering stories that do not need them: **Memory & Chapters**, **Codex & Lorebook**, **Character Sheets & Inventory**, **Game-Style Menus**, **Visual Scene & Media Picker**, **Director's Private Notes**, **Local Rules & Custom Functions**, and **Protagonist Coach (Impersonate)**. Pick one of 4 one-click presets (*Pure Story*, *Visual Novel*, *RPG / Isekai*, *Romance & Social*) or toggle any individual pack. Turning a pack off drops its prompt tokens and extra calls to **0** while keeping all saved data intact.
+Use **Story settings → Packs** or **Systems → Toggle packs** to choose **Memory & Chapters**, **Codex & Lorebook**, **Dynamic Cast**, **Character Sheets & Inventory**, **Game-Style Menus**, **Visual Scene & Media Picker**, **Director's Private Notes**, **Local Rules & Custom Functions** and **Protagonist Coach (Impersonate)**. Choose a preset (*Pure Story*, *Visual Novel*, *RPG / Isekai*, *Romance & Social*) or toggle packs individually. Turning a pack off keeps its data.
+
+**Narrator guide** adds a short description of enabled features to the system message. Turn it off to omit the explanation, not the features. It is separate from the editable System and Storyteller prompts. Under **Local rules**, give each rule a name and a short instruction. Leave the triggers blank for a standing rule, or add words that apply or block it for the next request. Rules are plain text, not scripts or callable tools.
+
+### Dynamic Cast
+
+New stories, the four presets and v3 packages start with Dynamic Cast on unless you opt out. Existing stories and v1/v2 packages keep their original behavior. To try it, turn it on in **Packs**, then open a character under **Overview → Protagonist & cast → Context for the narrator**. The same controls are available in Create Storyline and the Character Library.
+
+![Dynamic Cast defaults in Packs, alongside Captain Odalys's identity, aliases and trigger words in the example story](images/dynamic-cast.jpg)
+
+| Setting | What the narrator receives |
+|---|---|
+| **Always sent** | Ordinary details stay in the fixed roster. This is the protagonist's default. |
+| **Automatic** | A short identity, plus details when the opening marks someone present or their name, unambiguous first name, alias or keyword appears. This is the default for other characters. |
+| **Chapter** | Details remain relevant while a mention is in the live history sent for the current chapter. |
+| **Manual** | The short identity remains; **Active now** controls the details. |
+| **Dormant** | No profile or linked sheet. Earlier prose, summaries and independently written lore are not erased. |
+
+Under **Advanced**, add a **Compact identity**, aliases and trigger or blocking keywords, one per line. Under **Fields**, set each part of the profile to **Always**, **When active**, **When a keyword appears**, **Manual** or **Never**. Use **Add custom field** for dialogue samples, mannerisms or backstory. Keep a secret in **Never** or an unchecked manual field, not in the public role or identity.
+
+For example, give Ada the role *Ferrymaster*, the alias *the skipper* and a voice sample set to **When active**. “I ask the skipper” brings in her voice; an unrelated conversation does not have to carry it from the start. A field with its own keyword, such as *fare*, can appear without the name.
+
+**Packs → Dynamic Cast settings** controls what happens next:
+
+- **Keep in history** adds a reference to one turn and reuses it without repeating the profile in every new message. Once a chapter summary or history limit removes that turn, mentioning the character brings the current profile back. Disable **Send details again** for a one-time insertion. **Temporary** sends details only while relevant, without a history reference.
+- **Keep details for turns** is a mention window (default 3, range 0–20), not an expiry timer for references already in history. Set **Token budget for new details** to limit estimated new detail text per request. Zero means unlimited. Direct mentions take priority over future plans. Existing history, fixed fields and sheets do not use this budget.
+- **Prepare characters with notes** is on by default when notes are enabled. The narrator can write `Prepare: Ada Vale; Jo` in its latest private notes to request profiles for the next reply only. Set the slider to 0–5 characters (default 2) or opt a character out under **Advanced**. This makes no extra call, does not mark anyone present, and does not reveal Codex entries or activate sheets.
+
+With Dynamic Cast off, ordinary base profiles return, so the prompt can get longer. Custom fields stay saved but are not sent. Dormant characters, hidden base fields and inactive manual details remain restricted. Changing a field does not remove copies of the same fact from past prose, logs or other story material.
 
 ### Visuals
 
@@ -181,20 +209,28 @@ Manage provider credentials and connection defaults. To change just this story's
 
 Open **Overview → Inspect request** or **/ → Inspect request**. **Telemetry & message logging** is here, alongside spending, request previews and the log. Choose **Off** for no extra logging, **Metrics** for usage and performance, or **Full messages** to include message content. Saving a server JSONL copy is a separate opt-in: those files are plain text even for encrypted stories.
 
+With Dynamic Cast on, type a name or alias without sending it, then open **Next request (preview) → Character context → Why these profiles?** Compare the fixed roster, profiles still in history, new references and temporary details. The full/selected comparison covers character text only. A profile in history still occupies space. Cached reads can cost less than new input, so fewer tokens do not guarantee the same percentage off your bill. The preview uses approximate counts and catalogue prices when available; **Usage Details** shows what the provider reported.
+
 ## Character sheets
 
 Open **Systems → Character sheets**. Choose updates after every reply, every few replies or only when requested. Sheet AI runs separately from narration. Use **Open sheets** to create or edit plain-text sheets. Prefix a line or section with `!` to keep Sheet AI from changing it.
 
+Open a sheet's **Sheet options → Sheet context**. **Auto** uses the protagonist, mentions in the current input or recent turns (default 2) and linked active characters. **Always** keeps a sheet available; **Never** hides it from the narrator and coach. **AI updates** is separate: switch it off too to exclude the sheet from Sheet AI. Archived sheets are omitted. Field rules filter the text sent without changing your saved values.
+
+For `Vitals:` followed by `Health: 8/8`, enter **Vitals** as the section and **Health** as the line label. Leave the label empty to cover an entire section. A line rule takes priority over the section rule. For example, keep Inventory out of the prompt except when *bag* appears. Only current values travel, at the end of the newest message. A `!` lock prevents edits, not disclosure.
+
 In the **Character** panel, changes to attributes and gear are queued for your next turn. Review or undo them before sending. **Update now** reads pending replies; **Up to date** means there is nothing new to read. With **Only when I ask**, use **New sheet** to write one yourself, **Create now** when replies are waiting, or **Build sheets from the story** to review a proposal based on recent turns. **All sheets → Changes** shows the history.
+
+Expand the sheet changes below a reply to review the full list. **Undo** (one change) or **Undo all** (several) reverses the changes it can still undo from that reply without calling the model. To undo just one line, use **All sheets → Changes**. If an update fails, **Try again** requests a new sheet update, not a new narration.
 
 ## Long stories
 
 Every reply sends the story so far, so long stories cost more per turn. Two tools help:
 
 - **History sent per request** (library **Settings → Connection**): send only the last N turns.
-- **Memory:** compress finished chapters into summaries. Summaries run only when you choose; each is one extra request, visible in the Inspector, with its own model.
+- **Memory:** compress finished chapters automatically or manually. Each summary is one extra request, visible in the Inspector, with its own model.
 
-Pinned codex entries and cast notes are the best place for facts the narrator must never forget.
+Use pinned Codex entries or **Always** fields for facts the narrator must never forget.
 
 ## Importing and exporting
 
@@ -202,12 +238,16 @@ Pinned codex entries and cast notes are the best place for facts the narrator mu
 - **Import a story…** accepts:
   - **Story packages** (`.zip` with `story.json` and images, or a bare `.json`) written for SillyNexus. A package can offer several openings to choose from; choosing one costs nothing.
   - **Encrypted exports** from SillyNexus. You need their password.
-  - **SillyTavern character cards** (`.png` or `.json`, V1 to V3). The character becomes the story's cast, alternative greetings become openings, and the character book becomes keyword codex entries.
+  - **SillyTavern character cards** (`.png` or `.json`, V1 to V3). Alternative greetings become openings, and the character book becomes Codex entries. Long descriptions and dialogue examples stay with the character instead of becoming a second pinned biography. The main character starts as **Always sent**; change it to **Automatic** if you reuse it in a larger cast.
 - An imported package defaults to **No password (synced)** — or choose **Master Vault** / **Story password** if you want it encrypted. You can also apply your **Saved protagonist** (below) and copy its cast + sprites into your **Character Library**. An encrypted export opens with its original password.
 
 ### Write your own package with another AI
 
-In the library, open **Writing resources → Write a story with another AI**. It offers the **Authoring guide**, the **JSON schema**, an **Example story** and an **Example package**. Give the guide to any capable AI chat together with your idea or an existing character card, ask it for a `story.json`, then zip it with your images and import it.
+In the library, open **Writing resources → Write a story with another AI**. Give the assistant the [Authoring guide](../public/story-authoring/SKILL.md), [JSON schema](../public/story-authoring/story.schema.json), [Example story](../public/story-authoring/example.story.json) and your own material. The [Example package](../public/story-authoring/example-package.zip) includes the artwork. Try this instruction:
+
+> Build a SillyNexus v3 story. Choose the nine pack switches explicitly. Give each supporting character a short public identity, aliases, an on-demand voice sample and a starting sheet if needed. Use `writing.storyteller` in append mode for style. Leave play mode, tools and pack instructions to the app. Tell me which triggers to try and which features make extra requests.
+
+Import a standalone JSON for stories without images, or a ZIP containing `story.json` and every referenced image. Each non-player character in a new story package requires a portrait. In **Writing & packs**, review or edit each story's **System prompt** and **Storyteller prompt** before saving. **Reset to package** restores the imported text; **Use app defaults** resets only these two blocks. `writing.system` and `writing.storyteller` support **append** or **replace**. The importer flags common conflicts with app-managed instructions and rejects two overrides of the same block.
 
 ## Saved protagonist and app global policy
 

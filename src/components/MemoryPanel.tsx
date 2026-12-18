@@ -346,7 +346,7 @@ export function MemoryPanel({
                   <summary>
                     <strong>Part {a.number}: {a.title}</strong>{' '}
                     <span className="hint">turns {a.fromTurn + 1}–{a.toTurn} · {a.chapters.length} chapters</span>
-                    <span className="hint mem-meta">{[a.model, usd !== null ? fmtUsd(usd) : null, new Date(a.createdAt).toLocaleDateString()].filter(Boolean).join(' · ')}</span>
+                    <span className="hint mem-meta">{[a.model, usd !== null ? fmtUsd(usd) : null, new Date(a.createdAt).toLocaleDateString('en-US')].filter(Boolean).join(' · ')}</span>
                   </summary>
                   <div className="stack">
                     <Field label="Title"><input value={a.title} maxLength={120} onChange={(e) => update((s) => ({ ...s, arcs: (s.arcs ?? []).map((x) => (x.id === a.id ? { ...x, title: e.target.value } : x)) }))} /></Field>
@@ -411,7 +411,7 @@ export function MemoryPanel({
               <details key={c.id} className="card chapter" open={idx === pieces.length - 1}>
                 <summary>
                   <strong>Chapter {p.ordinal}: {c.title}</strong> <span className="hint">turns {c.fromTurn + 1}–{c.toTurn}</span>
-                  <span className="hint mem-meta">{[c.level ? COMPRESSION_LABELS[c.level].label : null, c.model, usd !== null ? fmtUsd(usd) : null, new Date(c.frozenAt).toLocaleDateString()].filter(Boolean).join(' · ')}</span>
+                  <span className="hint mem-meta">{[c.level ? COMPRESSION_LABELS[c.level].label : null, c.model, usd !== null ? fmtUsd(usd) : null, new Date(c.frozenAt).toLocaleDateString('en-US')].filter(Boolean).join(' · ')}</span>
                 </summary>
                 <div className="stack">
                   <Field label="Title"><input value={c.title} maxLength={120} onChange={(e) => update((s) => ({ ...s, chapters: s.chapters.map((x) => (x.id === c.id ? { ...x, title: e.target.value } : x)) }))} /></Field>

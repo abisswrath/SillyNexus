@@ -77,7 +77,7 @@ function storedLabel(e: VaultEntry): string {
   return sync ? `${where} · ${sync}` : where;
 }
 
-const date = (t: number) => new Date(t).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+const date = (t: number) => new Date(t).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
 /** Longest wait for the server's story list before an empty library is treated as a first run. */
 const LIST_WAIT_MS = 10_000;
 
@@ -744,8 +744,9 @@ export function StoriesPanel(p: StoriesProps) {
           <details className="card authoring-kit">
             <summary><strong>Write a story with another AI</strong></summary>
             <p className="hint">
-              Download the guide, schema and example package, then give them to ChatGPT or another assistant together with material you are allowed to use. Import the .zip package it builds: story.json plus every cover, background and foreground image. Everything is checked before anything is created, you choose a password, and it is added as a new protected story with all its images. A story.json without its images cannot be imported.
+              Give another AI the guide, JSON schema and example alongside material you have permission to use. Ask for a v3 story with the packs, cast, sheet rules and writing style you want. Import the JSON, or a ZIP containing story.json and every image it references. Review prompts and choose protection before saving.
             </p>
+            <p className="hint">The guide covers all nine packs, aliases, field visibility and note-based preparation. Ask for only the System or Storyteller changes you need. SillyNexus supplies play mode and active pack instructions separately.</p>
             <div className="row tight wrap">
               <a className="ghost" href={`${KIT}SKILL.md`} download="SKILL.md">Authoring guide</a>
               <a className="ghost" href={`${KIT}story.schema.json`} download="story.schema.json">JSON schema</a>

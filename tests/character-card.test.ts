@@ -81,7 +81,8 @@ describe('character cards', () => {
     expect(story.cast[0]).toMatchObject({ name: 'Seraphine', personality: 'Wry, guarded, kind underneath.', notes: 'Seraphine is a lighthouse keeper who distrusts you.' });
     expect(story.cast[0].cover).toBeUndefined();
     const codex = story.codex as any[];
-    expect(codex.find((e) => e.title === 'How Seraphine speaks').content).toContain('---\nyou: Hello.\nSeraphine: Hm.');
+    expect(story.cast[0].context.fields[0].text).toContain('---\nyou: Hello.\nSeraphine: Hm.');
+    expect(JSON.stringify(codex)).not.toContain('Seraphine: Hm.');
     expect(codex.find((e) => e.title === 'Card instructions')).toMatchObject({ content: 'Keep Seraphine terse.', pinned: true });
     expect(codex.find((e) => e.title === 'The Lamp')).toMatchObject({ keywords: ['lighthouse', 'lamp'], pinned: false });
     expect(codex.find((e) => e.content === 'The sea is always cold.')).toMatchObject({ pinned: true });
@@ -89,12 +90,12 @@ describe('character cards', () => {
     expect(warnings.join(' ')).toMatch(/creator notes/);
   });
 
-  it('moves a long description to the codex instead of cutting it', () => {
+  it('keeps a long description in the character profile without a duplicate pinned entry', () => {
     const long = 'x'.repeat(5000);
     const { doc } = cardToStoryDocument(parseCard({ name: 'Long', description: long, first_mes: 'Hi' })!, false);
     const story = doc.story as Record<string, any>;
-    expect(story.cast[0].notes).toMatch(/pinned codex entry “Long”/);
-    expect(story.codex[0]).toMatchObject({ title: 'Long', content: long, pinned: true });
+    expect(story.cast[0].context.fields).toContainEqual({ label: 'Description', text: long, mode: 'active' });
+    expect(story.codex).toBeUndefined();
     expect(story.opening).toBe('Hi');
   });
 

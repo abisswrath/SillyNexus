@@ -19,8 +19,11 @@ import type {
   ToolSchema,
 } from './types.ts';
 import { parseResponseLength } from './defaults.ts';
-import { visibleNarration } from './notes.ts';
-import { CODEX_CATEGORIES, CUSTOM_ACTION_KINDS, CUSTOM_ACTION_WHEN, CUSTOM_COLUMN_TYPES } from './types.ts';
+import { visibleProseOnly } from './notes.ts';
+import { auxiliaryCast, PROFILE_KEYS } from './contextSettings.ts';
+import { MAX_CAST } from './factory.ts';
+import { parseCharacterOptions, parseStoryContext } from './storage.ts';
+import { CODEX_CATEGORIES, CUSTOM_ACTION_KINDS, CUSTOM_ACTION_WHEN, CUSTOM_COLUMN_TYPES, EXPANSION_PACK_IDS } from './types.ts';
 import type { ClientResult, ClientMcpServer, ScaffoldMcpRequest, WebBrowserPage } from '../api.ts';
 import type { StudioCharacterDraft, StudioDraft, StudioMechanicsPack } from './storyStudio.ts';
 import type { LibraryCharacter } from './characterLibrary.ts';
@@ -172,12 +175,15 @@ export const ARCHITECT_SYSTEM_PROMPT = `You are the SillyNexus Story Architect â
 ## Deep knowledge of SillyNexus architecture
 - **Story structure (StudioDraft -> Story):**
   - Core: title, premise (world, conflict, tone, stakes), optional narratorPrompt (appended to the storyteller rules), language (match the user's requested story language), scenery (harbor|woods|rooftops|hall), time (dusk|night|dawn|storm).
+  - Keep narratorPrompt about prose, tone and pacing. Never repeat or countermand playStyle, protagonist control, turn format, private notes, sheet updates, menu conventions or function instructions. SillyNexus composes them separately. The optional narratorGuide explains enabled packs, including how private notes may prepare a profile for the next reply without causing an appearance. Do not write Prepare lines in the story.
+  - core.packs toggles each expansion. For a large cast, keep dynamicCast on. Give each character a short public role and context.summary. The protagonist defaults to permanent, others to auto. Provide aliases, keywords and distinctive voice samples in context.fields rather than duplicating profiles in the premise or pinned lore. Use never for secrets and keep current values in sheet, not profiles. Field rules are always, active, keyword, manual or never. An array replaces its previous contents; omit unchanged settings.
+  - core.localRules are narrative text, not scripts or callable functions. Enable packs.functions for them. Do not invent tool behavior or send rules that conflict with enabled packs.
   - playStyle: perspective (first|second|third), tense (present|past), protagonistControl (directed|free|player|own), responseLength (auto = the narrator fits each reply to the moment | short | medium | long | a paragraph range such as "3-6").
-  - cast: characters with name, role, appearance, personality, notes (private secrets can be marked clearly), optional free-text character sheet (e.g. "Vitals:\nHP: 20/20\n\nInventory:\n- Lantern"), isPlayer (exactly one protagonist), hue (0-359). Can also import existing characters + artwork directly from the user's Character Library.
-  - codex (Lorebook): entries with title, category (lore|character|location|faction|item|event|rule), description, content, pinned (boolean), keywords (string[]). **Cache best practice:** pin only 1-3 always-relevant core lore entries; put everything else as unpinned keyword-triggered entries so SillyNexus keeps prompt caching near 95%+.
+  - cast: characters with name, role, appearance, personality, notes, optional free-text character sheet (e.g. "Vitals:\nHP: 20/20\n\nInventory:\n- Lantern"), sheetOptions (send, aliases, status, aiUpdates and context.rules by section and optional line label), isPlayer (exactly one protagonist), present (only if in the opening scene), hue (0-359). Can also import existing characters + artwork directly from the user's Character Library.
+  - codex (Lorebook): entries with title, category (lore|character|location|faction|item|event|rule), description, content, pinned (boolean), keywords (string[]). Pin only essential always-relevant lore and use keyword triggers for the rest. Never promise a cache hit or a particular cost.
   - openings: 1-3 vivid, playable starting scenes (title + narration) that drop the protagonist straight into a concrete moment with a character, sensory anchor, and hook.
   - media: cover (2:3 vertical), backgrounds (2:3 scene images matched by label by the Media Picker), foregrounds (character portraits/sprites with label + optional character name).
-  - character sheets & menus: optional free-text character sheets (tracked automatically by a cheap background Sheet AI, with an interactive Protagonist Side Panel) and game-style menus ([status], [quest], [inventory], [combat], [message], etc.). No DM tool calls or dice functions are used during narration so narration stays fast, cheap and 95%+ cache-stable.
+  - character sheets & menus: optional free-text character sheets (tracked by a separate Sheet AI, with an interactive Protagonist Side Panel) and game-style menus ([status], [quest], [inventory], [combat], [message], etc.). No DM tool calls or dice functions are used during narration.
   - storage & encryption: stories can be stored unencrypted locally or AES-256-GCM encrypted (standalone password or unified Master Vault). When authorised by the user, read_existing_stories decrypts vaults strictly locally on-device â€” never ask the user to paste passwords into chat.
 
 ## Extreme Token & Cost Efficiency Rules (CRITICAL)
@@ -201,10 +207,19 @@ function isObj(v: unknown): v is Record<string, unknown> {
 
 const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
-/** Builds the minimal, stable 7-tool batch catalogue (~1.1k tokens total even with 100+ MCP tools). */
+/** Keep draft options in the existing batch tool, not in a new tool or a per-request schema. */
 export function buildArchitectTools(perms: ArchitectPermissions, mcpServers: readonly ClientMcpServer[]): ToolSchema[] {
   const connectedMcp = perms.allowMcp && mcpServers.some((s) => s.status === 'connected');
   const mcpEnabled = connectedMcp || (perms.allowMcp && perms.allowMcpBuilder);
+  const flag = { type: 'boolean' };
+  const words = { type: 'array', maxItems: 32, items: { type: 'string', maxLength: 120 } };
+  const aliases = { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 80 } };
+  const triggers = { keywords: words, negativeKeywords: words };
+  const keepTurns = { type: 'integer', minimum: 0, maximum: 20 };
+  const delivery = { type: 'string', enum: ['history', 'temporary'] };
+  const field = { mode: { type: 'string', enum: ['always', 'active', 'keyword', 'manual', 'never'] }, enabled: flag, ...triggers };
+  const fieldRule = { type: 'object', required: ['mode'], properties: field };
+  const label = { type: 'string', maxLength: 120 };
   const tools: ToolSchema[] = [
     {
       type: 'function',
@@ -221,6 +236,15 @@ export function buildArchitectTools(perms: ArchitectPermissions, mcpServers: rea
                 title: { type: 'string' },
                 premise: { type: 'string' },
                 narratorPrompt: { type: 'string' },
+                narratorGuide: flag,
+                packs: { type: 'object', properties: Object.fromEntries(EXPANSION_PACK_IDS.map((id) => [id, flag])), additionalProperties: false },
+                dynamicCast: { type: 'object', properties: {
+                  matchNames: flag, reinject: flag, prepare: flag, keepTurns, delivery,
+                  maxPrepare: { type: 'integer', minimum: 0, maximum: 5 },
+                  budgetTokens: { type: 'integer', minimum: 0, maximum: 64000 },
+                } },
+                localRules: { type: 'array', maxItems: 32, items: { type: 'object', required: ['name', 'text'],
+                  properties: { name: { type: 'string', maxLength: 100 }, text: { type: 'string', maxLength: 4000 }, ...triggers } } },
                 language: { type: 'string' },
                 scenery: { type: 'string', enum: ['harbor', 'woods', 'rooftops', 'hall'] },
                 time: { type: 'string', enum: ['dusk', 'night', 'dawn', 'storm'] },
@@ -251,7 +275,25 @@ export function buildArchitectTools(perms: ArchitectPermissions, mcpServers: rea
                   appearance: { type: 'string' },
                   personality: { type: 'string' },
                   notes: { type: 'string' },
+                  present: flag,
+                  context: { type: 'object', properties: {
+                    summary: { type: 'string', maxLength: 600 },
+                    mode: { type: 'string', enum: ['permanent', 'auto', 'chapter', 'manual', 'dormant'] },
+                    aliases, ...triggers, delivery, keepTurns, manualActive: flag, preload: flag,
+                    rules: { type: 'object', properties: Object.fromEntries(PROFILE_KEYS.map((key) => [key, fieldRule])) },
+                    fields: { type: 'array', maxItems: 32, items: { type: 'object', required: ['label', 'text', 'mode'],
+                      properties: { label: { type: 'string', maxLength: 80 }, text: { type: 'string', maxLength: 20000 }, ...field } } },
+                  } },
                   sheet: { type: 'string', description: 'Optional plain-text character sheet (Vitals, Attributes, Equipment, Inventory, etc.).' },
+                  sheetOptions: { type: 'object', properties: {
+                    aliases, aiUpdates: flag,
+                    send: { type: 'string', enum: ['auto', 'always', 'never'] },
+                    status: { type: 'string', enum: ['active', 'waiting', 'archived'] },
+                    context: { type: 'object', properties: { ...triggers, keepTurns,
+                      rules: { type: 'array', maxItems: 64, items: { type: 'object', required: ['section', 'mode'],
+                        properties: { section: label, field: label, ...field } } },
+                    } },
+                  } },
                   isPlayer: { type: 'boolean' },
                   hue: { type: 'integer' },
                 },
@@ -619,6 +661,7 @@ export function buildLiveStateNote(
   const lines = [
     '[Live SillyNexus Draft State]',
     `Title: ${draft.title || '(empty)'} | Lang: ${draft.playStyle.language || 'English'} | Scene: ${draft.scenery}/${draft.time} | Mechanics: ${draft.customMechanics ? 'custom' : draft.mechanicsPack}`,
+    `Dynamic Cast: ${draft.packs?.dynamicCast === false ? 'off' : 'on'} | Narrator guide: ${draft.narratorGuide === false ? 'off' : 'on'} | Pack choices: ${JSON.stringify(draft.packs ?? {})}`,
     `Premise: ${draft.premise ? `${draft.premise.length} chars` : '(empty)'} | Cast (${draft.cast.length}): ${draft.cast.map((c) => `${c.name}${c.isPlayer ? ' [PC]' : ''}`).join(', ') || 'none'}`,
     `Codex (${draft.codex.length}): ${draft.codex.map((e) => `${e.title}${e.pinned ? '*' : ''}`).join(', ') || 'none'} | Openings (${draft.openings.length}): ${draft.openings.map((o) => o.title).join(', ') || 'none'}`,
     `Media: cover=${media.hasCover ? 'yes' : 'no'}, bgs=${media.backgrounds.length} (${media.backgrounds.map((b) => b.label).join(', ') || 'none'}), fgs=${media.foregrounds.length}`,
@@ -675,7 +718,8 @@ export function applyDraftBatchEdits(
 
   const topCore = (typeof args.title === 'string' || typeof args.premise === 'string' || typeof args.narratorPrompt === 'string'
     || typeof args.scenery === 'string' || typeof args.time === 'string' || typeof args.language === 'string'
-    || typeof args.mechanicsPack === 'string' || isObj(args.playStyle)) ? args : null;
+    || typeof args.mechanicsPack === 'string' || isObj(args.playStyle) || isObj(args.packs) || isObj(args.dynamicCast)
+    || typeof args.narratorGuide === 'boolean' || Array.isArray(args.localRules)) ? args : null;
   if (isObj(args.core) || topCore) {
     const c: Record<string, unknown> = { ...(topCore ?? {}), ...(isObj(args.core) ? args.core : {}) };
     if (typeof c.title === 'string' && c.title.trim()) { next.title = str(c.title, 200); opsCount++; }
@@ -690,6 +734,15 @@ export function applyDraftBatchEdits(
       next.sheetsEnabled = c.mechanicsPack !== 'none';
       opsCount++;
     }
+    const options = parseStoryContext(c);
+    if (options.packs) { next.packs = { ...next.packs, ...options.packs }; opsCount++; }
+    if (options.dynamicCast) { next.dynamicCast = { ...next.dynamicCast, ...options.dynamicCast }; opsCount++; }
+    if (options.narratorGuide !== undefined) { next.narratorGuide = options.narratorGuide; opsCount++; }
+    if (options.localRules) { next.localRules = options.localRules; opsCount++; }
+    if (options.packs?.sheets !== undefined) next.sheetsEnabled = options.packs.sheets;
+    else if (next.packs && (typeof c.sheetsEnabled === 'boolean' || typeof c.mechanicsPack === 'string')) next.packs.sheets = next.sheetsEnabled;
+    if (options.packs?.menus !== undefined) next.menusEnabled = options.packs.menus;
+    else if (next.packs && typeof c.menusEnabled === 'boolean') next.packs.menus = c.menusEnabled;
     const nextStyle = { ...next.playStyle };
     if (typeof c.language === 'string' && c.language.trim()) { nextStyle.language = str(c.language, 60); opsCount++; }
     if (isObj(c.playStyle)) {
@@ -715,17 +768,32 @@ export function applyDraftBatchEdits(
 
   if (Array.isArray(args.cast) && args.cast.length) {
     let added = 0, updated = 0;
-    for (const raw of args.cast.slice(0, 24)) {
+    for (const raw of args.cast) {
       if (!isObj(raw)) continue;
       const name = str(raw.name, 120);
       if (!name) continue;
       const idx = next.cast.findIndex((c) => c.name.trim().toLowerCase() === name.toLowerCase());
+      if (idx < 0 && next.cast.length >= MAX_CAST) throw new Error(`The cast is limited to ${MAX_CAST} characters.`);
+      const { context, sheetOptions } = parseCharacterOptions(raw);
+      const prev = next.cast[idx];
+      const options = {
+        ...(typeof raw.present === 'boolean' ? { present: raw.present } : {}),
+        ...(context ? { context: {
+          ...prev?.context, ...context,
+          ...(context.rules ? { rules: { ...prev?.context?.rules, ...context.rules } } : {}),
+        } } : {}),
+        ...(sheetOptions ? { sheetOptions: {
+          ...prev?.sheetOptions, ...sheetOptions,
+          ...(sheetOptions.context ? { context: { ...prev?.sheetOptions?.context, ...sheetOptions.context } } : {}),
+        } } : {}),
+      };
       const wantPlayer = raw.isPlayer === true;
       if (wantPlayer) next.cast.forEach((c) => { c.isPlayer = false; });
       if (idx >= 0) {
         const cur = next.cast[idx]!;
         next.cast[idx] = {
           ...cur,
+          ...options,
           name,
           ...(typeof raw.role === 'string' ? { role: str(raw.role, 200) } : {}),
           ...(typeof raw.appearance === 'string' ? { appearance: str(raw.appearance, 2000) } : {}),
@@ -739,6 +807,7 @@ export function applyDraftBatchEdits(
       } else {
         const entry: StudioCharacterDraft = {
           name,
+          ...options,
           role: str(raw.role, 200),
           appearance: str(raw.appearance, 2000),
           personality: str(raw.personality, 2000),
@@ -903,7 +972,7 @@ function summarizeExistingStory(story: Story, include: Set<string>, turnsRange?:
     };
   }
   if (include.has('cast')) {
-    out.cast = story.cast.slice(0, 24).map((c) => ({
+    out.cast = auxiliaryCast(story).slice(0, MAX_CAST).map((c) => ({
       name: c.name, role: c.role, isPlayer: c.isPlayer,
       appearance: c.appearance.slice(0, 600), personality: c.personality.slice(0, 600), notes: c.notes.slice(0, 1200),
     }));
@@ -933,7 +1002,7 @@ function summarizeExistingStory(story: Story, include: Set<string>, turnsRange?:
       turn: start + i + 1,
       kind: t.kind,
       input: t.input.slice(0, 600),
-      narration: visibleNarration(t.narration).slice(0, 1600),
+      narration: visibleProseOnly(t.narration).slice(0, 1600),
     }));
   }
   return out;

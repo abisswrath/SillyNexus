@@ -1,8 +1,11 @@
 import type { ExpansionPackId, Story, StoryPacks } from './types.ts';
 import { EXPANSION_PACK_IDS } from './types.ts';
 import { defaultMemory, defaultPlay } from './defaults.ts';
-import { defaultStorySheets } from './sheets.ts';
-import { buildMemoryText, hasMemoryContent } from './chapters.ts';
+import { defaultStorySheets, selectSceneSheets } from './sheets.ts';
+import { buildMemoryText, hasMemoryContent, memoryEndTurn } from './chapters.ts';
+import { planCast } from './castContext.ts';
+import { profileMode } from './contextSettings.ts';
+import type { BuildResult } from './prompts.ts';
 import { renderMenuTemplates } from './menus.ts';
 
 const approxTokens = (s: string): number => Math.ceil(s.length / 4);
@@ -37,6 +40,15 @@ export const EXPANSION_PACKS: readonly ExpansionPackDef[] = [
     shortName: 'Codex',
     category: 'continuity',
     summary: 'Pinned world entries and keyword-triggered lore blocks that inject only when mentioned.',
+    callsNote: '0 extra calls',
+    hasExtraCalls: false,
+  },
+  {
+    id: 'dynamicCast',
+    name: 'Dynamic Cast',
+    shortName: 'Dynamic Cast',
+    category: 'continuity',
+    summary: 'Keep short identities in view and bring in character details when names, aliases or scenes call for them.',
     callsNote: '0 extra calls',
     hasExtraCalls: false,
   },
@@ -81,7 +93,7 @@ export const EXPANSION_PACKS: readonly ExpansionPackDef[] = [
     name: 'Local Rules & Custom Functions',
     shortName: 'Functions',
     category: 'rpg',
-    summary: 'Deterministic local dice, custom tables (affection, faction, quests) and structured story rules.',
+    summary: 'Apply author-defined rules by keyword or keep them in the narrator’s instructions. No scripts or model tools.',
     callsNote: '0 extra calls',
     hasExtraCalls: false,
   },
@@ -113,6 +125,7 @@ export const PACK_PRESETS: readonly PackPreset[] = [
     packs: {
       memory: false,
       codex: true,
+      dynamicCast: true,
       sheets: false,
       menus: false,
       theatre: false,
@@ -128,6 +141,7 @@ export const PACK_PRESETS: readonly PackPreset[] = [
     packs: {
       memory: true,
       codex: true,
+      dynamicCast: true,
       sheets: false,
       menus: false,
       theatre: true,
@@ -143,6 +157,7 @@ export const PACK_PRESETS: readonly PackPreset[] = [
     packs: {
       memory: true,
       codex: true,
+      dynamicCast: true,
       sheets: true,
       menus: true,
       theatre: true,
@@ -158,6 +173,7 @@ export const PACK_PRESETS: readonly PackPreset[] = [
     packs: {
       memory: true,
       codex: true,
+      dynamicCast: true,
       sheets: false,
       menus: true,
       theatre: true,
@@ -181,6 +197,7 @@ export function resolveStoryPacks(story: Story): Record<ExpansionPackId, boolean
       ? explicit.memory
       : (story.memory?.auto !== false || hasMemoryContent(story)),
     codex: typeof explicit.codex === 'boolean' ? explicit.codex : true,
+    dynamicCast: explicit.dynamicCast === true,
     sheets: typeof explicit.sheets === 'boolean' ? explicit.sheets : story.sheets?.settings.enabled === true,
     menus: typeof explicit.menus === 'boolean' ? explicit.menus : play?.menus?.enabled === true,
     theatre: typeof explicit.theatre === 'boolean' ? explicit.theatre : play?.media?.enabled === true,
@@ -213,6 +230,7 @@ export function toggleStoryPack(story: Story, id: ExpansionPackId, enabled: bool
       };
     }
     case 'codex':
+    case 'dynamicCast':
       return { ...story, packs: nextPacks };
     case 'sheets': {
       const cur = story.sheets ?? defaultStorySheets(enabled, endpoint);
@@ -294,8 +312,12 @@ export interface PackImpact {
  * Estimates the per-turn narration prompt token footprint and stored data count of each Expansion Pack.
  * Disabled packs always contribute 0 tokens while still showing how much dormant data is preserved.
  */
-export function estimateStoryPackImpacts(story: Story): { items: PackImpact[]; totalTokens: number; activeCount: number } {
+export function estimateStoryPackImpacts(story: Story, preview?: BuildResult): { items: PackImpact[]; totalTokens: number; activeCount: number } {
   const resolved = resolveStoryPacks(story);
+  // Reuse the actual preview so the cards respect the player's history limit, even after a chapter.
+  const history = preview?.ok ? [] : story.turns.slice(memoryEndTurn(story));
+  const fallback = preview?.ok ? undefined : planCast(story, history, '');
+  const report = preview?.ok ? preview.castReport : fallback?.report;
   const items: PackImpact[] = EXPANSION_PACK_IDS.map((id) => {
     const enabled = resolved[id];
     let promptTokens = 0;
@@ -324,14 +346,20 @@ export function estimateStoryPackImpacts(story: Story): { items: PackImpact[]; t
         }
         break;
       }
+      case 'dynamicCast': {
+        const permanent = story.cast.filter((c) => profileMode(c) === 'permanent');
+        dataSummary = `${story.cast.length} ${story.cast.length === 1 ? 'character' : 'characters'} · ${permanent.length} permanent`;
+        if (report) promptTokens = report.fixedTokens + report.historyTokens + report.newTokens + report.temporaryTokens;
+        break;
+      }
       case 'sheets': {
         const list = story.sheets?.list ?? [];
         const freq = story.sheets?.settings.updates ?? 'every';
         dataSummary = list.length ? `${list.length} sheets · ${freq}` : 'No sheets yet';
         if (enabled) {
           const base = approxTokens(story.prompts.sheets);
-          const sheetsChars = list.filter((s) => s.status === 'active').reduce((sum, s) => sum + s.text.length, 0);
-          promptTokens = base + Math.ceil(sheetsChars / 4);
+          const selected = preview?.ok ? preview.sceneSheets : selectSceneSheets(story, '', fallback?.active, history);
+          promptTokens = base + approxTokens(selected?.text ?? '');
         }
         break;
       }
@@ -360,10 +388,9 @@ export function estimateStoryPackImpacts(story: Story): { items: PackImpact[]; t
         break;
       }
       case 'functions': {
-        const stores = story.mechanics?.customStores?.length ?? 0;
-        const fns = story.mechanics?.customFunctions?.length ?? 0;
-        dataSummary = stores + fns ? `${fns} rules · ${stores} tables` : 'Ready for local rules';
-        promptTokens = 0;
+        const rules = story.localRules ?? [];
+        dataSummary = rules.length ? `${rules.length} narrative rules` : 'Ready for local rules';
+        if (enabled) promptTokens = approxTokens(rules.filter((r) => !r.keywords?.length).map((r) => r.text).join('\n'));
         break;
       }
       case 'impersonate': {
