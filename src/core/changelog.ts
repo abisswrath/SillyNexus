@@ -27,11 +27,54 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.16.0',
+    headline: 'Narrative framing, Anti-Slop slider and prose clarity',
+    summary:
+      'Control how the narrator frames your fiction, how strongly clichés are suppressed, and how simple or literary the prose reads—with real public-domain previews and zero extra API calls.',
+    status: 'current',
+    highlights: [
+      'Narrative framing selector defaulting to Uncensored collaborative fiction (plus World simulation, Serialized novel, Classic roleplay and Unframed)',
+      '4-step Anti-Slop slider (Off, Light positive craft, Balanced default, Strict) with transparent Custom prompts override',
+      'Prose clarity slider (Easy & plain to Literary) and Narrative flavor selector, each previewed with real public-domain literature excerpts',
+      'Balanced default prompts that keep stakes and momentum high without assistant deference, saving ~133 tokens per turn',
+    ],
+    items: [
+      {
+        category: 'feature',
+        title: 'Choose how the narrator frames the story',
+        detail:
+          'Under Play style → Fine-tune (globally or per story), pick Uncensored collaborative fiction, World simulation, Serialized novel, Classic roleplay or Unframed. Neutralized System and Narrative preferences defaults drop helpful-assistant and roleplay-bot phrasing while keeping stories gripping, consequential and alive. Novel and World simulation automatically add a short protagonist-control safeguard in own/player modes.',
+        tags: ['Play Style', 'Narration'],
+      },
+      {
+        category: 'feature',
+        title: 'Tune cliché suppression with the Anti-Slop slider',
+        detail:
+          'Slide between Off (0 tokens), Light positive craft (no phrase blacklist, ideal for smaller/open models sensitive to negative lists), Balanced (new default, cutting cliché-list tokens in half) and Strict (the full list). Editing Custom prompts → Writing to avoid overrides the slider cleanly, with a one-click Use slider button to hand control back.',
+        tags: ['Play Style', 'Prompts'],
+      },
+      {
+        category: 'feature',
+        title: 'Dial vocabulary simplicity and narrative flavor independently',
+        detail:
+          'Use the Prose clarity & vocabulary slider (Easy & plain, Direct & grounded, Natural, Literary & vivid) together with Narrative flavor (Story-led, Expressive / Light Novel, Cinematic & punchy, Gritty & restrained). Every option displays a verbatim public-domain passage from Project Gutenberg so you can read the style before sending a turn. Easy & plain also keeps Impersonate suggestions simple and everyday.',
+        tags: ['Play Style', 'Impersonate'],
+      },
+      {
+        category: 'improvement',
+        title: 'Story packages v3 and Story Architect support',
+        detail:
+          'Version 3 packages and Story Architect now support play.framing, play.antiSlop, play.prose and play.flavor, documented in SKILL.md and validated by story.schema.json. Existing stories keep edited prompts untouched; only unchanged defaults upgrade automatically.',
+        tags: ['Authoring', 'Story Architect'],
+      },
+    ],
+  },
+  {
     version: '0.15.1',
     headline: 'Menu templates and sheet updates',
     summary:
       'Keep the scene and the edits that make sense. A formatting mistake in a menu or sheet update does not rewrite the narration.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Short examples for the menu templates you enable',
       'Valid sheet changes survive an unreadable line',

@@ -7,7 +7,7 @@ import type {
 } from './types.ts';
 import { CODEX_CATEGORIES, COMPRESSION_LEVELS, MAX_CHAPTER_EVIDENCE, MAX_OPENINGS, MAX_POLICIES, OPENING_TITLE_MAX } from './types.ts';
 import type { DiceRollView, MemorySettings } from './types.ts';
-import { LEGACY_SUMMARY, V010_NOTES, V010_RETRY, V010_SUMMARY, V010_SUMMARY_DETAILED, V010_SUMMARY_HIGH, V011_IMPERSONATE, V015_MENUS, V015_SHEETS, V015_SHEET_UPDATE, V090_RETRY, SN029_CODEX, SN029_MEDIA_PROMPT, SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM, V070_SYSTEM, LEGACY_STORYTELLERS, SN035_REMINDER, SN039_MECHANICS_RECORD, SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_CHARACTERS, SN051_MECHANICS, SN051_MECHANICS_TOOLS, SN052_MECHANICS_TOOLS, defaultMemory } from './defaults.ts';
+import { LEGACY_SUMMARY, V010_NOTES, V010_RETRY, V010_SUMMARY, V010_SUMMARY_DETAILED, V010_SUMMARY_HIGH, V011_IMPERSONATE, V015_AVOID, V015_CONTROL, V015_MENUS, V015_SHEETS, V015_SHEET_UPDATE, V015_SYSTEM, V090_RETRY, SN029_CODEX, SN029_MEDIA_PROMPT, SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM, V070_SYSTEM, LEGACY_STORYTELLERS, SN035_REMINDER, SN039_MECHANICS_RECORD, SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_CHARACTERS, SN051_MECHANICS, SN051_MECHANICS_TOOLS, SN052_MECHANICS_TOOLS, defaultMemory } from './defaults.ts';
 import { parseMenuSettings } from './menus.ts';
 import { defaultSheetsSettings, MAX_HISTORY_ENTRIES, migrateLegacyMechanics } from './sheets.ts';
 import { DEFAULTS_VERSION, parseResponseLength, DEFAULT_MEDIA_MODEL, DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, LEGACY_CONTROL, LEGACY_MEDIA_PROMPT, LEGACY_MEDIA_TURN, LEGACY_OPENING, LEGACY_REMINDER, SN021_REMINDER, SN046_CONTROL, PRE_PACING_ADVANCE, PRE_PACING_CONTROL, PRE_PACING_EXTEND, PRE_PACING_REMINDER, SN060_CONTROL, SN060_REMINDER, V050_ADVANCE, V050_CONTROL, defaultPlay, validPickerLimit } from './defaults.ts';
@@ -18,7 +18,7 @@ import { statsFromRounds } from './stats.ts';
 import { backfillLedger, pricingOf, usdFromRaw } from './spend.ts';
 import { isReasoningEffort } from './reasoning.ts';
 import { allowedServiceTier, providerIdValid, providerKind } from './providers.ts';
-import { cleanLanguage, parsePlayStyle } from './playStyle.ts';
+import { cleanLanguage, parseAntiSlop, parseFlavor, parseFraming, parsePlayStyle, parseProse } from './playStyle.ts';
 import { cleanKeys, MAX_LORE_PER_TURN } from './lore.ts';
 import { collectStoryMediaRefs } from './mediaRefs.ts';
 import { parseTelemetryLog, parseTelemetrySettings } from './telemetryLog.ts';
@@ -131,7 +131,7 @@ function parsePrompts(v: unknown, version: number): Prompts {
   out.summaryDetailed = upgradeLegacy(out.summaryDetailed, V010_SUMMARY_DETAILED, DEFAULT_PROMPTS.summaryDetailed);
   out.reminder = upgradeLegacy(out.reminder, [LEGACY_REMINDER, SN021_REMINDER, SN035_REMINDER, PRE_PACING_REMINDER, SN060_REMINDER], DEFAULT_PROMPTS.reminder);
   out.opening = upgradeLegacy(out.opening, LEGACY_OPENING, DEFAULT_PROMPTS.opening);
-  out.control = upgradeLegacy(out.control, [LEGACY_CONTROL, SN046_CONTROL, PRE_PACING_CONTROL, SN060_CONTROL, V050_CONTROL], DEFAULT_PROMPTS.control);
+  out.control = upgradeLegacy(out.control, [LEGACY_CONTROL, SN046_CONTROL, PRE_PACING_CONTROL, SN060_CONTROL, V050_CONTROL, V015_CONTROL], DEFAULT_PROMPTS.control);
   out.advance = upgradeLegacy(out.advance, [PRE_PACING_ADVANCE, V050_ADVANCE], DEFAULT_PROMPTS.advance);
   out.impersonate = upgradeLegacy(out.impersonate, V011_IMPERSONATE, DEFAULT_PROMPTS.impersonate);
   out.continue = upgradeLegacy(out.continue, PRE_PACING_EXTEND, DEFAULT_PROMPTS.continue);
@@ -140,7 +140,8 @@ function parsePrompts(v: unknown, version: number): Prompts {
   out.menus = upgradeLegacy(out.menus, V015_MENUS, DEFAULT_PROMPTS.menus);
   out.sheets = upgradeLegacy(out.sheets, V015_SHEETS, DEFAULT_PROMPTS.sheets);
   out.sheetUpdate = upgradeLegacy(out.sheetUpdate, V015_SHEET_UPDATE, DEFAULT_PROMPTS.sheetUpdate);
-  out.system = upgradeLegacy(out.system, [SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM, V070_SYSTEM], DEFAULT_PROMPTS.system);
+  out.system = upgradeLegacy(out.system, [SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM, V070_SYSTEM, V015_SYSTEM], DEFAULT_PROMPTS.system);
+  out.avoid = upgradeLegacy(out.avoid, V015_AVOID, DEFAULT_PROMPTS.avoid);
   out.codex = upgradeLegacy(out.codex, SN029_CODEX, DEFAULT_PROMPTS.codex);
   out.mechanicsTools = upgradeLegacy(out.mechanicsTools, [SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_MECHANICS_TOOLS, SN052_MECHANICS_TOOLS], DEFAULT_PROMPTS.mechanicsTools);
   out.mechanics = upgradeLegacy(out.mechanics, SN051_MECHANICS, DEFAULT_PROMPTS.mechanics);
@@ -1235,6 +1236,10 @@ export function parsePlay(v: unknown): PlaySettings {
   const r = rec(v) ?? {};
   const d = defaultPlay();
   const m = rec(r.media) ?? {};
+  const framing = parseFraming(r.framing);
+  const antiSlop = parseAntiSlop(r.antiSlop);
+  const prose = parseProse(r.prose);
+  const flavor = parseFlavor(r.flavor);
   return {
     model: str(r.model, 200),
     temperature: str(r.temperature, 10),
@@ -1245,6 +1250,10 @@ export function parsePlay(v: unknown): PlaySettings {
     ...(r.tense === 'past' || r.tense === 'present' ? { tense: r.tense } : {}),
     responseLength: parseResponseLength(r.responseLength) ?? 'medium',
     ...(cleanLanguage(r.language) ? { language: cleanLanguage(r.language) } : {}),
+    ...(framing !== undefined ? { framing } : {}),
+    ...(antiSlop !== undefined ? { antiSlop } : {}),
+    ...(prose !== undefined ? { prose } : {}),
+    ...(flavor !== undefined ? { flavor } : {}),
     streaming: r.streaming !== false,
     ...(typeof r.notes === 'boolean' ? { notes: r.notes } : {}),
     ...(parseMenuSettings(r.menus) ? { menus: parseMenuSettings(r.menus) } : {}),

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createSampleStory } from './fixtures.ts';
 import { buildSystem } from '../src/core/prompts.ts';
 import { parseStory } from '../src/core/storage.ts';
-import { DEFAULT_PROMPTS, DEV_STORYTELLER, SN060_CONTROL, SN060_REMINDER, SN060_STORYTELLER, V050_ADVANCE, V050_CONTROL } from '../src/core/defaults.ts';
+import { DEFAULT_PROMPTS, DEV_STORYTELLER, SN060_CONTROL, SN060_REMINDER, SN060_STORYTELLER, V015_AVOID, V015_CONTROL, V015_SYSTEM, V050_ADVANCE, V050_CONTROL } from '../src/core/defaults.ts';
 import type { PlaySettings } from '../src/core/types.ts';
 
 const system = (control: PlaySettings['protagonistControl']) => {
@@ -41,11 +41,14 @@ describe('default prompts (0.5+)', () => {
     expect(parseStory(raw)!.prompts.avoid).toBe(DEFAULT_PROMPTS.avoid);
   });
 
-  it('paces by the story, stops at important decisions, encourages engaging/anime-LN range and keeps content unfiltered', () => {
+  it('paces by the story, stops at important decisions, stays compelling without pleasing bias and keeps content unfiltered', () => {
     const text = system('directed');
     expect(text).toContain('when the story\'s own instructions or premise set a pace, follow them');
     expect(text).toContain('A reply stops where an important decision for the protagonist comes up');
-    expect(text).toContain('anime or light-novel flair');
+    expect(text).toContain('Do not soften setbacks or flatter the protagonist to please the reader');
+    expect(text).toContain('uncensored collaborative fiction');
+    expect(text).not.toContain('role-playing characters');
+    expect(text).not.toContain('anime or light-novel flair');
     expect(text).toContain('earned plot twists');
     expect(text).toContain('do not make characters cynical, edgy or quippy by default');
     expect(text).not.toContain('adults only');
@@ -53,7 +56,7 @@ describe('default prompts (0.5+)', () => {
     expect(text).toContain('Do not reuse lines, catchphrases, gestures, descriptions or sentence shapes from earlier replies');
   });
 
-  it('upgrades untouched 0.3 and 0.5.0 prompts and keeps edited ones', () => {
+  it('upgrades untouched 0.3, 0.5.0 and 0.15.1 prompts and keeps edited ones', () => {
     const raw = JSON.parse(JSON.stringify(createSampleStory())) as Record<string, any>;
     raw.prompts = { ...raw.prompts, narrator: SN060_STORYTELLER, control: SN060_CONTROL, reminder: SN060_REMINDER };
     const upgraded = parseStory(raw)!.prompts;
@@ -68,5 +71,17 @@ describe('default prompts (0.5+)', () => {
     const upgradedV050 = parseStory(raw)!.prompts;
     expect(upgradedV050.control).toBe(DEFAULT_PROMPTS.control);
     expect(upgradedV050.advance).toBe(DEFAULT_PROMPTS.advance);
+    raw.prompts.system = V015_SYSTEM;
+    raw.prompts.control = V015_CONTROL;
+    raw.prompts.avoid = V015_AVOID;
+    const upgradedV015 = parseStory(raw)!.prompts;
+    expect(upgradedV015.system).toBe(DEFAULT_PROMPTS.system);
+    expect(upgradedV015.control).toBe(DEFAULT_PROMPTS.control);
+    expect(upgradedV015.avoid).toBe(DEFAULT_PROMPTS.avoid);
+    raw.prompts.system = `${V015_SYSTEM}\nCustom line.`;
+    raw.prompts.avoid = 'Custom anti-slop only.';
+    const kept = parseStory(raw)!.prompts;
+    expect(kept.system).toBe(raw.prompts.system);
+    expect(kept.avoid).toBe('Custom anti-slop only.');
   });
 });

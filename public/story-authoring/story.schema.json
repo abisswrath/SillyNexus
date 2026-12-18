@@ -730,6 +730,22 @@
           "type": "string",
           "maxLength": 60
         },
+        "framing": {
+          "description": "Version 3. Narrative framing for the narrator: fiction (default, uncensored collaborative fiction), simulation (world simulation), novel (serialized novel), roleplay (classic roleplay) or unframed.",
+          "enum": ["fiction", "simulation", "novel", "roleplay", "unframed"]
+        },
+        "antiSlop": {
+          "description": "Version 3. Anti-slop slider level: 0 (off), 1 (light positive craft), 2 (balanced, default) or 3 (strict). Overridden when prompts.avoid is customized.",
+          "enum": [0, 1, 2, 3]
+        },
+        "prose": {
+          "description": "Version 3. Prose clarity / vocabulary slider: 0 (easy & plain), 1 (direct & grounded), 2 (natural / model default) or 3 (literary & vivid).",
+          "enum": [0, 1, 2, 3]
+        },
+        "flavor": {
+          "description": "Version 3. Narrative flavor layered on top of prose clarity: neutral (premise-led, default), expressive (light-novel/anime energy), cinematic (punchy visual beats) or gritty (restrained realism).",
+          "enum": ["neutral", "expressive", "cinematic", "gritty"]
+        },
         "responseLength": {
           "type": "string",
           "pattern": "^(auto|short|medium|long|[1-9][0-9]?(-[1-9][0-9]?)?)$"

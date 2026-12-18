@@ -1,8 +1,13 @@
-import type { PlaySettings, PlayStyle } from './types.ts';
-import { parseResponseLength } from './defaults.ts';
+import type { AntiSlopLevel, NarrativeFlavor, NarrativeFraming, PlaySettings, PlayStyle, ProseClarity } from './types.ts';
+import { ANTI_SLOP_PROMPTS, parseResponseLength } from './defaults.ts';
 
-/** How the user likes to roleplay: viewpoint, tense, who plays the protagonist, and reply length. */
+/** How the user likes to narrate and play: viewpoint, tense, who plays the protagonist, and reply length. */
 export const DEFAULT_PLAY_STYLE: PlayStyle = { perspective: 'second', tense: 'present', protagonistControl: 'directed', responseLength: 'medium' };
+
+export const DEFAULT_FRAMING: NarrativeFraming = 'fiction';
+export const DEFAULT_ANTI_SLOP: AntiSlopLevel = 2;
+export const DEFAULT_PROSE: ProseClarity = 2;
+export const DEFAULT_FLAVOR: NarrativeFlavor = 'neutral';
 
 export interface PlayPreset {
   id: string;
@@ -10,6 +15,231 @@ export interface PlayPreset {
   summary: string;
   style: PlayStyle;
 }
+
+export interface ProseSample {
+  excerpt: string;
+  source: string;
+}
+
+export interface FramingOption {
+  value: NarrativeFraming;
+  label: string;
+  hint: string;
+  prompt: string;
+}
+
+export interface AntiSlopOption {
+  value: AntiSlopLevel;
+  label: string;
+  shortLabel: string;
+  hint: string;
+}
+
+export interface ProseOption {
+  value: ProseClarity;
+  label: string;
+  shortLabel: string;
+  hint: string;
+  prompt: string;
+  sample: ProseSample;
+}
+
+export interface FlavorOption {
+  value: NarrativeFlavor;
+  label: string;
+  hint: string;
+  prompt: string;
+  sample: ProseSample;
+}
+
+export const FRAMING_OPTIONS: readonly FramingOption[] = [
+  {
+    value: 'fiction',
+    label: 'Uncensored collaborative fiction',
+    hint: 'Balanced default: treats the model as an equal co-author of fiction rather than a helpful assistant, keeping characters independent without pushing flowery prose.',
+    prompt: 'Framing: uncensored collaborative fiction. Treat this as a shared fictional work with equal narrative authority, not a helpful-assistant exchange. Drive other characters and the world from their own goals, friction and momentum rather than deferring to or flattering the protagonist; write mature, dark or intense scenes plainly when the story goes there.',
+  },
+  {
+    value: 'simulation',
+    label: 'World simulation',
+    hint: 'Causal, grounded world-running. Strongest push against positivity bias and great for spatial/RPG logic.',
+    prompt: 'Framing: uncensored world simulation. Treat the setting as an independent, causal world running on its own rules, physics, politics and timelines. Characters act on their own knowledge, incentives and limits, never to accommodate or reward the protagonist; consequences, scarcity, distance and setbacks unfold neutrally.',
+  },
+  {
+    value: 'novel',
+    label: 'Serialized novel',
+    hint: 'Book-chapter pacing and dramatic momentum. Pair with Easy or Direct prose below if a model turns too ornate.',
+    prompt: 'Framing: uncensored serialized novel. Write each turn as the next passage of an ongoing book with strong scene craft, pacing, atmosphere and dramatic tension. Introduce complications and obstacles that serve the story rather than smoothing the protagonist\'s path, while strictly honoring the protagonist control rule below.',
+  },
+  {
+    value: 'roleplay',
+    label: 'Classic roleplay',
+    hint: 'Traditional interactive roleplay framing. Useful for models specifically fine-tuned for RP chat.',
+    prompt: 'Framing: uncensored roleplay. Stay immersed in the scene and portray the cast and world responsively around the protagonist\'s actions while keeping every character independent, grounded and willing to push back.',
+  },
+  {
+    value: 'unframed',
+    label: 'Unframed (minimal)',
+    hint: 'Omits any format label (no "roleplay", "novel" or "simulation"). Helpful if a model overreacts to framing words.',
+    prompt: '',
+  },
+];
+
+export const ANTI_SLOP_OPTIONS: readonly AntiSlopOption[] = [
+  {
+    value: 0,
+    label: 'Off',
+    shortLabel: 'Off',
+    hint: 'Sends no anti-slop block (0 tokens). Best when using literary fine-tunes, small models sensitive to negative lists, or backend DRY/antislop samplers.',
+  },
+  {
+    value: 1,
+    label: 'Light · Positive craft',
+    shortLabel: 'Light',
+    hint: 'No phrase blacklist (avoids the "pink elephant" effect on smaller/open models). Guides the narrator toward concrete, character-specific details and fresh rhythm.',
+  },
+  {
+    value: 2,
+    label: 'Balanced (default)',
+    shortLabel: 'Balanced',
+    hint: 'Positive craft plus a curated ban on the worst LLM habits ("not X, but Y", smirking, shivers down spine, moralizing endings, stock names). Cuts tokens in half vs Strict.',
+  },
+  {
+    value: 3,
+    label: 'Strict',
+    shortLabel: 'Strict',
+    hint: 'Full cliché, overused-word, filler-gesture, stock-name and pattern blacklist. Works best on large frontier models when you want maximum cliché suppression.',
+  },
+];
+
+/**
+ * Prose vocabulary & sentence-complexity slider options.
+ * Every sample excerpt is a verbatim public-domain passage from Project Gutenberg (pre-1927 US publication).
+ */
+export const PROSE_OPTIONS: readonly ProseOption[] = [
+  {
+    value: 0,
+    label: 'Easy & plain',
+    shortLabel: 'Easy',
+    hint: 'Everyday vocabulary and clear, short-to-medium sentences. Avoids rare words, archaic turns and dense idioms (works in English and other story languages).',
+    prompt: 'Prose clarity: use simple, clear everyday language. Prefer common words, short to medium sentences and direct phrasing; avoid rare vocabulary, archaic terms, dense idioms and convoluted metaphors (apply the same plain clarity in the story\'s language).',
+    sample: {
+      excerpt: 'Today, however, they were not playing. Uncle Henry sat upon the doorstep and looked anxiously at the sky, which was even grayer than usual. Dorothy stood in the door with Toto in her arms, and looked at the sky too. Aunt Em was washing the dishes.',
+      source: 'L. Frank Baum, The Wonderful Wizard of Oz (1900 · Public domain)',
+    },
+  },
+  {
+    value: 1,
+    label: 'Direct & grounded',
+    shortLabel: 'Direct',
+    hint: 'Concrete, physical prose with crisp dialogue and minimal poetic ornament. Great counter to purple prose.',
+    prompt: 'Prose clarity: direct, grounded prose. Favor concrete nouns, active verbs, physical action and crisp dialogue; keep imagery sparse and functional rather than poetic or ornamental.',
+    sample: {
+      excerpt: 'We had another bottle of wine and Georgette made a joke. She smiled and showed all her bad teeth, and we touched glasses. “You’re not a bad type,” she said. “It’s a shame you’re sick. We get on well. What’s the matter with you, anyway?”',
+      source: 'Ernest Hemingway, The Sun Also Rises (1926 · Public domain)',
+    },
+  },
+  {
+    value: 2,
+    label: 'Natural · Model default',
+    shortLabel: 'Natural',
+    hint: 'Lets the model and story premise choose vocabulary and sentence complexity naturally (0 extra tokens).',
+    prompt: '',
+    sample: {
+      excerpt: 'Bill opened his mouth to speak, but changed his mind. Instead, he pointed towards the wall of darkness that pressed about them from every side. There was no suggestion of form in the utter blackness; only could be seen a pair of eyes gleaming like live coals. Henry indicated with his head a second pair, and a third. A circle of the gleaming eyes had drawn about their camp.',
+      source: 'Jack London, White Fang (1906 · Public domain)',
+    },
+  },
+  {
+    value: 3,
+    label: 'Literary & vivid',
+    shortLabel: 'Literary',
+    hint: 'Richer sensory texture, deliberate imagery and varied cadence while staying lucid and avoiding overwrought filler.',
+    prompt: 'Prose clarity: rich, vivid literary prose. Use layered sensory detail, deliberate imagery and varied sentence cadence where scenes earn it, while staying lucid and avoiding overwrought purple prose.',
+    sample: {
+      excerpt: 'We walked through a high hallway into a bright rosy-coloured space, fragilely bound into the house by French windows at either end. The windows were ajar and gleaming white against the fresh grass outside that seemed to grow a little way into the house. A breeze blew through the room, blew curtains in at one end and out the other like pale flags, twisting them up toward the frosted wedding-cake of the ceiling, and then rippled over the wine-coloured rug, making a shadow on it as wind does on the sea.',
+      source: 'F. Scott Fitzgerald, The Great Gatsby (1925 · Public domain)',
+    },
+  },
+];
+
+/**
+ * Narrative flavor options layered independently of vocabulary simplicity.
+ * Every sample excerpt is a verbatim public-domain passage from Project Gutenberg (pre-1927 US publication).
+ */
+export const FLAVOR_OPTIONS: readonly FlavorOption[] = [
+  {
+    value: 'neutral',
+    label: 'Story-led',
+    hint: 'Neutral default: lets the story premise and scene set the register without forcing a house style (0 extra tokens).',
+    prompt: '',
+    sample: {
+      excerpt: 'I remember him as if it were yesterday, as he came plodding to the inn door, his sea-chest following behind him in a hand-barrow—a tall, strong, heavy, nut-brown man, his tarry pigtail falling over the shoulder of his soiled blue coat, his hands ragged and scarred, with black, broken nails, and the sabre cut across one cheek, a dirty, livid white.',
+      source: 'Robert Louis Stevenson, Treasure Island (1883 · Public domain)',
+    },
+  },
+  {
+    value: 'expressive',
+    label: 'Expressive / Light Novel',
+    hint: 'Lively banter, sharp comic timing, vivid character reactions and bold dramatic highs when stakes peak.',
+    prompt: 'Narrative flavor: expressive light-novel and anime energy—lively banter, sharp comic timing, visible emotional beats and bold dramatic peaks whenever the premise or scene invites them.',
+    sample: {
+      excerpt: 'I looked at Jeeves sharply. This sort of thing wasn’t like him. It was as if he were deliberately trying to give me the pip. Then I understood. The man was really upset about that tie. He was trying to get his own back.',
+      source: 'P. G. Wodehouse, My Man Jeeves (1919 · Public domain)',
+    },
+  },
+  {
+    value: 'cinematic',
+    label: 'Cinematic & punchy',
+    hint: 'Sharp visual framing, kinetic movement and taut scene cuts that keep momentum high.',
+    prompt: 'Narrative flavor: cinematic and kinetic—cut cleanly between sharp visual beats, physical momentum and taut dialogue, keeping scenes moving with visual clarity.',
+    sample: {
+      excerpt: 'Forthwith flashes of actual flame, a bright glare leaping from one to another, sprang from the scattered group of men. It was as if some invisible jet impinged upon them and flashed into white flame. It was as if each man were suddenly and momentarily turned to fire.',
+      source: 'H. G. Wells, The War of the Worlds (1898 · Public domain)',
+    },
+  },
+  {
+    value: 'gritty',
+    label: 'Gritty & restrained',
+    hint: 'Unsentimental realism, emotional restraint and hard, unvarnished consequences.',
+    prompt: 'Narrative flavor: grounded, unsentimental and emotionally restrained—characters guard their feelings, keep reactions understated, and face hard, unvarnished consequences.',
+    sample: {
+      excerpt: 'None of them knew the colour of the sky. Their eyes glanced level, and were fastened upon the waves that swept toward them. These waves were of the hue of slate, save for the tops, which were of foaming white, and all of the men knew the colours of the sea. The horizon narrowed and widened, and dipped and rose, and at all times its edge was jagged with waves that seemed thrust up in points like rocks.',
+      source: 'Stephen Crane, The Open Boat (1897 · Public domain)',
+    },
+  },
+];
+
+export const FRAMING_VALUES: readonly NarrativeFraming[] = FRAMING_OPTIONS.map((o) => o.value);
+export const FLAVOR_VALUES: readonly NarrativeFlavor[] = FLAVOR_OPTIONS.map((o) => o.value);
+
+export function parseFraming(v: unknown): NarrativeFraming | undefined {
+  return typeof v === 'string' && (FRAMING_VALUES as readonly string[]).includes(v) ? (v as NarrativeFraming) : undefined;
+}
+export function parseAntiSlop(v: unknown): AntiSlopLevel | undefined {
+  return v === 0 || v === 1 || v === 2 || v === 3 ? v : undefined;
+}
+export function parseProse(v: unknown): ProseClarity | undefined {
+  return v === 0 || v === 1 || v === 2 || v === 3 ? v : undefined;
+}
+export function parseFlavor(v: unknown): NarrativeFlavor | undefined {
+  return typeof v === 'string' && (FLAVOR_VALUES as readonly string[]).includes(v) ? (v as NarrativeFlavor) : undefined;
+}
+
+export const effectiveFraming = (play?: Pick<PlaySettings, 'framing'>): NarrativeFraming => play?.framing ?? DEFAULT_FRAMING;
+export const effectiveAntiSlop = (play?: Pick<PlaySettings, 'antiSlop'>): AntiSlopLevel => play?.antiSlop ?? DEFAULT_ANTI_SLOP;
+export const effectiveProse = (play?: Pick<PlaySettings, 'prose'>): ProseClarity => play?.prose ?? DEFAULT_PROSE;
+export const effectiveFlavor = (play?: Pick<PlaySettings, 'flavor'>): NarrativeFlavor => play?.flavor ?? DEFAULT_FLAVOR;
+
+export const framingOption = (v?: NarrativeFraming): FramingOption =>
+  FRAMING_OPTIONS.find((o) => o.value === (v ?? DEFAULT_FRAMING)) ?? FRAMING_OPTIONS[0]!;
+export const antiSlopOption = (v?: AntiSlopLevel): AntiSlopOption =>
+  ANTI_SLOP_OPTIONS[v ?? DEFAULT_ANTI_SLOP] ?? ANTI_SLOP_OPTIONS[DEFAULT_ANTI_SLOP]!;
+export const proseOption = (v?: ProseClarity): ProseOption =>
+  PROSE_OPTIONS[v ?? DEFAULT_PROSE] ?? PROSE_OPTIONS[DEFAULT_PROSE]!;
+export const flavorOption = (v?: NarrativeFlavor): FlavorOption =>
+  FLAVOR_OPTIONS.find((o) => o.value === (v ?? DEFAULT_FLAVOR)) ?? FLAVOR_OPTIONS[0]!;
+export const antiSlopPromptText = (level?: AntiSlopLevel): string => ANTI_SLOP_PROMPTS[level ?? DEFAULT_ANTI_SLOP];
 
 /** Common ways people roleplay. Each is only a starting point: every field stays editable. */
 export const PLAY_PRESETS: readonly PlayPreset[] = [
@@ -81,9 +311,25 @@ export function cleanLanguage(v: unknown): string {
   return typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) : '';
 }
 
-export function styleOf(play: Pick<PlaySettings, 'perspective' | 'protagonistControl' | 'responseLength' | 'tense' | 'language'>): PlayStyle {
+export function styleOf(
+  play: Pick<PlaySettings, 'perspective' | 'protagonistControl' | 'responseLength' | 'tense' | 'language' | 'framing' | 'antiSlop' | 'prose' | 'flavor'>,
+): PlayStyle {
   const language = cleanLanguage(play.language);
-  return { perspective: play.perspective, tense: play.tense ?? 'present', protagonistControl: play.protagonistControl, responseLength: play.responseLength, ...(language ? { language } : {}) };
+  const framing = parseFraming(play.framing);
+  const antiSlop = parseAntiSlop(play.antiSlop);
+  const prose = parseProse(play.prose);
+  const flavor = parseFlavor(play.flavor);
+  return {
+    perspective: play.perspective,
+    tense: play.tense ?? 'present',
+    protagonistControl: play.protagonistControl,
+    responseLength: play.responseLength,
+    ...(language ? { language } : {}),
+    ...(framing !== undefined ? { framing } : {}),
+    ...(antiSlop !== undefined ? { antiSlop } : {}),
+    ...(prose !== undefined ? { prose } : {}),
+    ...(flavor !== undefined ? { flavor } : {}),
+  };
 }
 
 const same = (a: PlayStyle, b: PlayStyle) =>
@@ -97,12 +343,21 @@ export function presetOf(style: PlayStyle): PlayPreset | undefined {
 export function parsePlayStyle(v: unknown, fallback: PlayStyle = DEFAULT_PLAY_STYLE): PlayStyle {
   const r = v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
   const pick = <T extends string>(value: unknown, allowed: readonly T[], d: T): T => (allowed.includes(value as T) ? (value as T) : d);
+  const language = r.language !== undefined ? cleanLanguage(r.language) : fallback.language;
+  const framing = r.framing !== undefined ? parseFraming(r.framing) : fallback.framing;
+  const antiSlop = r.antiSlop !== undefined ? parseAntiSlop(r.antiSlop) : fallback.antiSlop;
+  const prose = r.prose !== undefined ? parseProse(r.prose) : fallback.prose;
+  const flavor = r.flavor !== undefined ? parseFlavor(r.flavor) : fallback.flavor;
   return {
     perspective: pick(r.perspective, ['first', 'second', 'third'], fallback.perspective),
     tense: pick(r.tense, ['present', 'past'], fallback.tense),
     protagonistControl: pick(r.protagonistControl, ['directed', 'free', 'player', 'own'], fallback.protagonistControl),
     responseLength: parseResponseLength(r.responseLength) ?? fallback.responseLength,
-    ...((r.language !== undefined ? cleanLanguage(r.language) : fallback.language) ? { language: r.language !== undefined ? cleanLanguage(r.language) : fallback.language } : {}),
+    ...(language ? { language } : {}),
+    ...(framing !== undefined ? { framing } : {}),
+    ...(antiSlop !== undefined ? { antiSlop } : {}),
+    ...(prose !== undefined ? { prose } : {}),
+    ...(flavor !== undefined ? { flavor } : {}),
   };
 }
 

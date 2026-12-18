@@ -750,6 +750,19 @@ html[data-motion="reduced"] .fn-card, html[data-motion="reduced"] .toast, html[d
 .play-style-summary { margin: 0; }
 .play-style-details > summary { cursor: pointer; color: var(--amber2); font-size: .85rem; padding: 4px 0; }
 .play-style-details[open] > summary { margin-bottom: 8px; }
+.writing-slider { gap: 6px; padding-top: 4px; }
+.writing-slider-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.writing-slider-head label { color: var(--amber2); font-size: 13px; font-weight: 550; }
+.writing-slider-badge { font-size: 12px; color: var(--paper); font-variant-numeric: tabular-nums; background: var(--ink3); border: 1px solid var(--line-strong); border-radius: 999px; padding: 2px 9px; }
+.writing-slider input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; min-height: 28px; margin: 0; }
+.slider-ticks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.slider-tick { padding: 6px 4px; font-size: 11.5px; line-height: 1.25; border: 1px solid var(--line); border-radius: 6px; background: var(--ink); color: var(--dim); cursor: pointer; text-align: center; transition: background var(--dur-fast), border-color var(--dur-fast), color var(--dur-fast); }
+.slider-tick:hover { border-color: var(--accent); color: var(--paper); background: var(--ink3); }
+.slider-tick.active { background: var(--accent-soft); border-color: var(--accent); color: var(--paper); font-weight: 600; }
+.writing-override-note { align-items: center; justify-content: space-between; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--ink); }
+.prose-sample { margin: 0; padding: 11px 13px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--ink2); }
+.prose-sample blockquote { margin: 0; font-family: var(--serif); font-size: .88rem; line-height: 1.58; color: var(--paper); }
+.prose-sample figcaption { margin-top: 7px; font-size: 11.5px; color: var(--dim); }
 .choice-options input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .choice-options label:has(input:focus-visible) { outline: 2px solid var(--amber2); outline-offset: 3px; }
 .preference { padding: 6px 0 12px; border-bottom: 1px solid var(--line); }

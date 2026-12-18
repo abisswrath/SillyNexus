@@ -36,7 +36,8 @@ describe('placement', () => {
   it('is the last text of the single system message, verbatim and once', () => {
     const plain = rich(), s = attachPolicy(plain, policy);
     expect(buildSystem(s)).toBe(`${buildSystem(plain)}\n\n${TEXT}`);
-    expect(buildSystem(s).indexOf('DO NOT BREAK CHARACTER.')).toBeLessThan(buildSystem(s).indexOf(TEXT));
+    expect(buildSystem(s).indexOf('STAY INSIDE THE FICTION.')).toBeGreaterThanOrEqual(0);
+    expect(buildSystem(s).indexOf('STAY INSIDE THE FICTION.')).toBeLessThan(buildSystem(s).indexOf(TEXT));
     const r = buildRequest(s, DEFAULT_SETTINGS, 'I wait.');
     if (!r.ok) throw Error(r.reason);
     expect(r.body.messages.filter((m) => m.role === 'system')).toHaveLength(1);

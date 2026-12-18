@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.16.0 — Narrative framing, Anti-Slop slider and prose clarity
+
+- **Narrative framing.** Choose how the narrator frames the collaboration in **Play style**: **Uncensored collaborative fiction** (new default), **World simulation**, **Serialized novel**, **Classic roleplay** or **Unframed (minimal)**. Neutralized default `System` and `Narrative preferences` prompts keep stories vivid, driven and consequential without helpful-assistant deference or pleasing-the-user bias. In **Serialized novel** and **World simulation**, `own` and `player` protagonist modes receive a compact end-of-turn reminder so the model never writes for your character.
+- **Anti-Slop slider (`0`–`3`).** Adjust cliché suppression per story or globally: **0 · Off** (`0` tokens), **1 · Light · Positive craft** (no phrase blacklist, avoiding the "pink elephant" effect on smaller models), **2 · Balanced** (default, ~50% fewer tokens than Strict) or **3 · Strict** (full cliché list). Editing **Custom prompts → Writing to avoid** overrides the slider until you click **Use slider**.
+- **Prose clarity & narrative flavor with real public-domain previews.** Tune vocabulary simplicity with the **Prose clarity & vocabulary** slider (**Easy & plain**, **Direct & grounded**, **Natural · Model default**, **Literary & vivid**) independently of **Narrative flavor** (**Story-led**, **Expressive / Light Novel**, **Cinematic & punchy**, **Gritty & restrained**). Every step previews a verbatim public-domain passage (Baum, Hemingway, London, Fitzgerald, Stevenson, Wodehouse, Wells, Crane) so you can judge the register at a glance. **Easy & plain** also guides **Impersonate** toward everyday wording.
+- **Story packages v3 & Story Architect.** Version 3 packages and Story Architect now accept `play.framing`, `play.antiSlop`, `play.prose` and `play.flavor` (with schema validation and `SKILL.md` documentation), while omitting them inherits the player's default play style.
+
+No new model calls are required; prompt caching stays intact across turns, and the new defaults save ~133 tokens per turn vs 0.15.1. Existing stories keep custom prompts unchanged; only untouched default copies of `system`, `control` and `avoid` upgrade automatically.
+
 ## 0.15.1 — Menu templates and sheet updates
 
 - **Menu templates.** The narrator gets short row examples for enabled templates. Custom cards use their own ID and the layout of their base. An imperfect card does not cancel or regenerate the scene.

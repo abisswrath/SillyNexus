@@ -223,6 +223,7 @@ export function impersonateStyleCue(story: Story): string {
   }
   const language = cleanLanguage(play.language);
   if (language) parts.push(`Write all options and labels in ${language}.`);
+  if (play.prose === 0) parts.push('Keep wording simple and everyday.');
   return parts.join(' ');
 }
 

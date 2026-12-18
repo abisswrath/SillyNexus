@@ -11,7 +11,11 @@
     { "id": "S9", "count": 1, "from": "1. **Mode & Instruction**: What mode is set? What do", "to": "1. **Instruction**: What is the user's latest message asking for this turn? What do" },
     { "id": "S10", "count": 1, "from": "5. Never output anything that is not story related.", "to": "5. Never output anything that is not story related, except an OOC answer, which is not a scene." },
     { "id": "S11", "count": 1, "from": "- NO titles or chapter headings\n", "to": "- NO titles or chapter headings\n- NO Markdown, with one exception: the `> ` blockquotes of System notices, when the narrative preferences call for them\n" },
-    { "id": "S12", "count": 1, "from": "double quotes for dialogue, no markdown, no XML tags", "to": "double quotes for dialogue, no Markdown except System notices, no XML tags" }
+    { "id": "S12", "count": 1, "from": "double quotes for dialogue, no markdown, no XML tags", "to": "double quotes for dialogue, no Markdown except System notices, no XML tags" },
+    { "id": "S13", "count": 1, "from": "You are a fellow human story writer engaged with the user in this continuous, immersive story writing.", "to": "You are a fellow story writer working with the user on a continuous, immersive piece of fiction." },
+    { "id": "S14", "count": 1, "from": "Your task is to continue the narrative by role-playing characters,", "to": "Your task is to continue the narrative by bringing characters to life," },
+    { "id": "S15", "count": 1, "from": "8. Do not end the story randomly, keep it going keep the user engaged and interested like your life depends on it.", "to": "8. Do not end the story randomly; keep the narrative compelling, forward-moving, and alive with real stakes and momentum." },
+    { "id": "S16", "count": 1, "from": "DO NOT BREAK CHARACTER.", "to": "STAY INSIDE THE FICTION." }
   ],
   "core": [
     { "id": "C1", "count": 1, "from": "1. WRITING MODES EXPLAINED\n\n", "to": "1. WRITING MODES EXPLAINED\n\nIn this app the mode is not sent as a tag. The user's latest message tells you which mode applies: a regular message is NORMAL MODE, or IMPROVISE MODE when it is a short idea or seed the user wants grown into prose; a message that asks you to continue is CONTINUE MODE; a message wrapped as [OOC: ...] is OOC MODE. Any other text in [square brackets] is the user's direction to you, never dialogue. The protagonist is the character the user directs; the narrative preferences decide whether you also control them.\n\n" },

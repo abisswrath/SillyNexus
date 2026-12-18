@@ -1,7 +1,30 @@
 import { useId, useState } from 'react';
-import type { PlayStyle, ResponseLength } from '../core/types.ts';
-import { CONTROL_OPTIONS, LANGUAGE_SUGGESTIONS, LENGTH_OPTIONS, PERSPECTIVE_OPTIONS, PLAY_PRESETS, TENSE_OPTIONS, cleanLanguage, presetOf } from '../core/playStyle.ts';
+import type { AntiSlopLevel, PlayStyle, ProseClarity, ResponseLength } from '../core/types.ts';
+import {
+  ANTI_SLOP_OPTIONS,
+  CONTROL_OPTIONS,
+  FLAVOR_OPTIONS,
+  FRAMING_OPTIONS,
+  LANGUAGE_SUGGESTIONS,
+  LENGTH_OPTIONS,
+  PERSPECTIVE_OPTIONS,
+  PLAY_PRESETS,
+  PROSE_OPTIONS,
+  TENSE_OPTIONS,
+  antiSlopOption,
+  antiSlopPromptText,
+  cleanLanguage,
+  effectiveAntiSlop,
+  effectiveFlavor,
+  effectiveFraming,
+  effectiveProse,
+  flavorOption,
+  framingOption,
+  presetOf,
+  proseOption,
+} from '../core/playStyle.ts';
 import { MAX_PARAGRAPHS, paragraphRange, parseResponseLength } from '../core/defaults.ts';
+import { estimateTokens } from '../core/prompts.ts';
 import { Field } from './common.tsx';
 
 function Radios<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: readonly (readonly [T, string])[]; onChange: (v: T) => void }) {
@@ -18,6 +41,15 @@ function Radios<T extends string>({ label, value, options, onChange }: { label: 
         ))}
       </div>
     </fieldset>
+  );
+}
+
+function SampleExcerpt({ excerpt, source, label }: { excerpt: string; source: string; label: string }) {
+  return (
+    <figure className="prose-sample" aria-label={label}>
+      <blockquote>“{excerpt}”</blockquote>
+      <figcaption>— {source}</figcaption>
+    </figure>
   );
 }
 
@@ -68,20 +100,47 @@ function LengthChoice({ value, onChange }: { value: ResponseLength; onChange: (v
 }
 
 /**
- * How the user likes to roleplay: a preset for common styles, then every field on its own.
+ * How the user likes to narrate and play: a preset for common styles, then every field on its own.
  * `detailsOpen` shows the individual fields expanded (story settings); the creation form keeps them folded.
  */
-export function PlayStyleEditor({ value, onChange, detailsOpen = false, label = 'Play style' }: {
+export function PlayStyleEditor({
+  value,
+  onChange,
+  detailsOpen = false,
+  label = 'Play style',
+  avoidCustomized = false,
+  onResetAvoid,
+}: {
   value: PlayStyle;
   onChange: (style: PlayStyle) => void;
   detailsOpen?: boolean;
   label?: string;
+  avoidCustomized?: boolean;
+  onResetAvoid?: () => void;
 }) {
   const id = useId();
   const languages = useId();
+  const antiSlopId = useId();
+  const proseId = useId();
   const preset = presetOf(value);
   const control = CONTROL_OPTIONS.find((c) => c.value === value.protagonistControl) ?? CONTROL_OPTIONS[0]!;
+  const framing = effectiveFraming(value);
+  const activeFraming = framingOption(framing);
+  const antiSlop = effectiveAntiSlop(value);
+  const activeAntiSlop = antiSlopOption(antiSlop);
+  const antiSlopTokens = estimateTokens(antiSlopPromptText(antiSlop));
+  const prose = effectiveProse(value);
+  const activeProse = proseOption(prose);
+  const flavor = effectiveFlavor(value);
+  const activeFlavor = flavorOption(flavor);
   const set = (patch: Partial<PlayStyle>) => onChange({ ...value, ...patch });
+  const keepExtras = {
+    ...(value.language ? { language: value.language } : {}),
+    ...(value.framing !== undefined ? { framing: value.framing } : {}),
+    ...(value.antiSlop !== undefined ? { antiSlop: value.antiSlop } : {}),
+    ...(value.prose !== undefined ? { prose: value.prose } : {}),
+    ...(value.flavor !== undefined ? { flavor: value.flavor } : {}),
+  };
   return (
     <div className="play-style stack">
       <fieldset className="choice-field">
@@ -89,7 +148,7 @@ export function PlayStyleEditor({ value, onChange, detailsOpen = false, label = 
         <div className="choice-options play-presets">
           {PLAY_PRESETS.map((p) => (
             <label key={p.id} className={preset?.id === p.id ? 'selected' : ''}>
-              <input type="radio" name={id} value={p.id} checked={preset?.id === p.id} onChange={() => onChange({ ...p.style, ...(value.language ? { language: value.language } : {}) })} />
+              <input type="radio" name={id} value={p.id} checked={preset?.id === p.id} onChange={() => onChange({ ...p.style, ...keepExtras })} />
               {p.label}
             </label>
           ))}
@@ -119,6 +178,104 @@ export function PlayStyleEditor({ value, onChange, detailsOpen = false, label = 
           <Radios label="Who writes your character" value={value.protagonistControl} options={CONTROL_OPTIONS.map((c) => [c.value, c.label] as const)} onChange={(protagonistControl) => set({ protagonistControl })} />
           <p className="hint">{control.hint}</p>
           <LengthChoice value={value.responseLength} onChange={(responseLength) => set({ responseLength })} />
+
+          <Radios
+            label="Narrative framing"
+            value={framing}
+            options={FRAMING_OPTIONS.map((o) => [o.value, o.label] as const)}
+            onChange={(nextFraming) => set({ framing: nextFraming })}
+          />
+          <p className="hint">{activeFraming.hint}</p>
+
+          <div className="writing-slider stack">
+            <div className="writing-slider-head">
+              <label htmlFor={antiSlopId}>Anti-slop</label>
+              <span className="writing-slider-badge">
+                {activeAntiSlop.label} · ≈ {antiSlopTokens} tokens
+              </span>
+            </div>
+            <input
+              id={antiSlopId}
+              type="range"
+              min={0}
+              max={3}
+              step={1}
+              value={antiSlop}
+              aria-valuetext={`${activeAntiSlop.label}, about ${antiSlopTokens} tokens`}
+              onChange={(e) => set({ antiSlop: Number(e.target.value) as AntiSlopLevel })}
+            />
+            <div className="slider-ticks" role="group" aria-label="Anti-slop levels">
+              {ANTI_SLOP_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={antiSlop === opt.value ? 'slider-tick active' : 'slider-tick'}
+                  onClick={() => set({ antiSlop: opt.value })}
+                >
+                  {opt.shortLabel}
+                </button>
+              ))}
+            </div>
+            <p className="hint">{activeAntiSlop.hint}</p>
+            {avoidCustomized && (
+              <div className="row tight writing-override-note">
+                <span className="warn-text">Custom prompts → “Writing to avoid” overrides this slider.</span>
+                {onResetAvoid && (
+                  <button type="button" className="ghost small-btn" onClick={onResetAvoid}>
+                    Use slider
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="writing-slider stack">
+            <div className="writing-slider-head">
+              <label htmlFor={proseId}>Prose clarity &amp; vocabulary</label>
+              <span className="writing-slider-badge">{activeProse.label}</span>
+            </div>
+            <input
+              id={proseId}
+              type="range"
+              min={0}
+              max={3}
+              step={1}
+              value={prose}
+              aria-valuetext={activeProse.label}
+              onChange={(e) => set({ prose: Number(e.target.value) as ProseClarity })}
+            />
+            <div className="slider-ticks" role="group" aria-label="Prose clarity levels">
+              {PROSE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={prose === opt.value ? 'slider-tick active' : 'slider-tick'}
+                  onClick={() => set({ prose: opt.value })}
+                >
+                  {opt.shortLabel}
+                </button>
+              ))}
+            </div>
+            <p className="hint">{activeProse.hint}</p>
+            <SampleExcerpt
+              excerpt={activeProse.sample.excerpt}
+              source={activeProse.sample.source}
+              label={`Prose clarity sample: ${activeProse.label}`}
+            />
+          </div>
+
+          <Radios
+            label="Narrative flavor"
+            value={flavor}
+            options={FLAVOR_OPTIONS.map((o) => [o.value, o.label] as const)}
+            onChange={(nextFlavor) => set({ flavor: nextFlavor })}
+          />
+          <p className="hint">{activeFlavor.hint}</p>
+          <SampleExcerpt
+            excerpt={activeFlavor.sample.excerpt}
+            source={activeFlavor.sample.source}
+            label={`Narrative flavor sample: ${activeFlavor.label}`}
+          />
         </div>
       </details>
     </div>

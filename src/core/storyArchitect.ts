@@ -19,6 +19,7 @@ import type {
   ToolSchema,
 } from './types.ts';
 import { parseResponseLength } from './defaults.ts';
+import { parseAntiSlop, parseFlavor, parseFraming, parseProse } from './playStyle.ts';
 import { visibleProseOnly } from './notes.ts';
 import { auxiliaryCast, PROFILE_KEYS } from './contextSettings.ts';
 import { MAX_CAST } from './factory.ts';
@@ -178,7 +179,7 @@ export const ARCHITECT_SYSTEM_PROMPT = `You are the SillyNexus Story Architect â
   - Keep narratorPrompt about prose, tone and pacing. Never repeat or countermand playStyle, protagonist control, turn format, private notes, sheet updates, menu conventions or function instructions. SillyNexus composes them separately. The optional narratorGuide explains enabled packs, including how private notes may prepare a profile for the next reply without causing an appearance. Do not write Prepare lines in the story.
   - core.packs toggles each expansion. For a large cast, keep dynamicCast on. Give each character a short public role and context.summary. The protagonist defaults to permanent, others to auto. Provide aliases, keywords and distinctive voice samples in context.fields rather than duplicating profiles in the premise or pinned lore. Use never for secrets and keep current values in sheet, not profiles. Field rules are always, active, keyword, manual or never. An array replaces its previous contents; omit unchanged settings.
   - core.localRules are narrative text, not scripts or callable functions. Enable packs.functions for them. Do not invent tool behavior or send rules that conflict with enabled packs.
-  - playStyle: perspective (first|second|third), tense (present|past), protagonistControl (directed|free|player|own), responseLength (auto = the narrator fits each reply to the moment | short | medium | long | a paragraph range such as "3-6").
+  - playStyle: perspective (first|second|third), tense (present|past), protagonistControl (directed|free|player|own), responseLength (auto = the narrator fits each reply to the moment | short | medium | long | a paragraph range such as "3-6"), optional framing (fiction = uncensored collaborative fiction default | simulation | novel | roleplay | unframed), antiSlop (0 off | 1 light | 2 balanced default | 3 strict), prose (0 easy & plain | 1 direct & grounded | 2 natural default | 3 literary & vivid), flavor (neutral | expressive | cinematic | gritty).
   - cast: characters with name, role, appearance, personality, notes, optional free-text character sheet (e.g. "Vitals:\nHP: 20/20\n\nInventory:\n- Lantern"), sheetOptions (send, aliases, status, aiUpdates and context.rules by section and optional line label), isPlayer (exactly one protagonist), present (only if in the opening scene), hue (0-359). Can also import existing characters + artwork directly from the user's Character Library.
   - codex (Lorebook): entries with title, category (lore|character|location|faction|item|event|rule), description, content, pinned (boolean), keywords (string[]). Pin only essential always-relevant lore and use keyword triggers for the rest. Never promise a cache hit or a particular cost.
   - openings: 1-3 vivid, playable starting scenes (title + narration) that drop the protagonist straight into a concrete moment with a character, sensory anchor, and hook.
@@ -259,6 +260,10 @@ export function buildArchitectTools(perms: ArchitectPermissions, mcpServers: rea
                     protagonistControl: { type: 'string', enum: ['directed', 'free', 'player', 'own'] },
                     responseLength: { type: 'string', description: 'auto, short, medium, long, or a paragraph range such as "3-6"' },
                     language: { type: 'string' },
+                    framing: { type: 'string', enum: ['fiction', 'simulation', 'novel', 'roleplay', 'unframed'] },
+                    antiSlop: { type: 'integer', enum: [0, 1, 2, 3] },
+                    prose: { type: 'integer', enum: [0, 1, 2, 3] },
+                    flavor: { type: 'string', enum: ['neutral', 'expressive', 'cinematic', 'gritty'] },
                   },
                 },
               },
@@ -752,6 +757,14 @@ export function applyDraftBatchEdits(
       if (ps.protagonistControl === 'directed' || ps.protagonistControl === 'free' || ps.protagonistControl === 'player' || ps.protagonistControl === 'own') nextStyle.protagonistControl = ps.protagonistControl;
       nextStyle.responseLength = parseResponseLength(ps.responseLength) ?? nextStyle.responseLength;
       if (typeof ps.language === 'string' && ps.language.trim()) nextStyle.language = str(ps.language, 60);
+      const framing = parseFraming(ps.framing);
+      if (framing !== undefined) nextStyle.framing = framing;
+      const antiSlop = parseAntiSlop(ps.antiSlop);
+      if (antiSlop !== undefined) nextStyle.antiSlop = antiSlop;
+      const prose = parseProse(ps.prose);
+      if (prose !== undefined) nextStyle.prose = prose;
+      const flavor = parseFlavor(ps.flavor);
+      if (flavor !== undefined) nextStyle.flavor = flavor;
       opsCount++;
     }
     next.playStyle = nextStyle;

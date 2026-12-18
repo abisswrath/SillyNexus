@@ -16,7 +16,7 @@ async function play(page: Page, text: string) {
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await finishReply(page);
   await expectSaved(page);
-  const sent = (await requests(page)).filter((b) => String(b.messages[0]!.content).includes('DO NOT BREAK CHARACTER.')).at(-1)!;
+  const sent = (await requests(page)).filter((b) => String(b.messages[0]!.content).includes('STAY INSIDE THE FICTION.')).at(-1)!;
   return { system: String(sent.messages[0]!.content), last: String(sent.messages.at(-1)!.content) };
 }
 
@@ -65,3 +65,69 @@ for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['pho
     }
   });
 }
+
+test('writing controls: framing, anti-slop slider, prose clarity & flavor samples and custom override', async ({ browser }) => {
+  test.setTimeout(150_000);
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, baseURL: APP });
+  const page = await ctx.newPage();
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  try {
+    const { title } = await setup(page, 'writing controls');
+    await openStyle(page);
+
+    const framingGroup = page.getByRole('group', { name: 'Narrative framing' });
+    await expect(framingGroup.getByLabel('Uncensored collaborative fiction')).toBeChecked();
+    await framingGroup.getByText('World simulation', { exact: true }).click();
+
+    const antiSlop = page.getByLabel('Anti-slop', { exact: true });
+    await expect(antiSlop).toHaveValue('2');
+    await page.getByRole('group', { name: 'Anti-slop levels' }).getByRole('button', { name: 'Light', exact: true }).click();
+    await expect(antiSlop).toHaveValue('1');
+
+    const prose = page.getByLabel('Prose clarity & vocabulary', { exact: true });
+    await expect(prose).toHaveValue('2');
+    await expect(page.getByRole('figure', { name: 'Prose clarity sample: Natural · Model default' })).toContainText('Jack London, White Fang');
+    await page.getByRole('group', { name: 'Prose clarity levels' }).getByRole('button', { name: 'Easy', exact: true }).click();
+    await expect(prose).toHaveValue('0');
+    await expect(page.getByRole('figure', { name: 'Prose clarity sample: Easy & plain' })).toContainText('The Wonderful Wizard of Oz');
+
+    const flavorGroup = page.getByRole('group', { name: 'Narrative flavor' });
+    await expect(flavorGroup.getByLabel('Story-led')).toBeChecked();
+    await flavorGroup.getByText('Gritty & restrained', { exact: true }).click();
+    await expect(page.getByRole('figure', { name: 'Narrative flavor sample: Gritty & restrained' })).toContainText('Stephen Crane, The Open Boat');
+
+    const first = await play(page, 'I step onto the dock.');
+    expect(first.system).toContain('Framing: uncensored world simulation.');
+    expect(first.system).toContain('## Prose craft');
+    expect(first.system).not.toContain('shivers down her spine');
+    expect(first.system).toContain('simple, clear everyday language');
+    expect(first.system).toContain('unsentimental and emotionally restrained');
+
+    // Custom prompts -> Writing to avoid overrides the slider until "Use slider" is clicked.
+    await openSettings(page, 'Writing');
+    await page.locator('details.settings-section > summary', { hasText: 'Custom prompts' }).click();
+    await page.locator('details.prompt-block > summary', { hasText: 'Writing to avoid' }).click();
+    await page.locator('details.prompt-block', { hasText: 'Writing to avoid' }).locator('textarea').fill('Custom ban: neon fog.');
+    await page.locator('details.settings-section > summary', { hasText: 'Play style' }).click();
+    await expect(page.getByText('overrides this slider')).toBeVisible();
+
+    const overridden = await play(page, 'I check the lantern.');
+    expect(overridden.system).toContain('Custom ban: neon fog.');
+    expect(overridden.system).not.toContain('## Prose craft');
+
+    await openStyle(page);
+    await page.getByRole('button', { name: 'Use slider', exact: true }).click();
+    await expect(page.getByText('overrides this slider')).toHaveCount(0);
+
+    await reloadAndUnlock(page, title);
+    await openStyle(page);
+    await expect(framingGroup.getByLabel('World simulation')).toBeChecked();
+    await expect(antiSlop).toHaveValue('1');
+    await expect(prose).toHaveValue('0');
+    await expect(flavorGroup.getByLabel('Gritty & restrained')).toBeChecked();
+    expect(errors).toEqual([]);
+  } finally {
+    await ctx.close();
+  }
+});
