@@ -174,7 +174,7 @@ function versionThreeFields(story: Record<string, unknown>): string[] {
   within('story.play', play, [
     'continueControl', 'framing', 'antiSlop', 'prose', 'flavor',
     'friction', 'earnedRomance', 'tonalStability', 'profilesAsFloor',
-    'conciseReasoning', 'minimalReminder', 'compactCore', 'notesMode', 'fateRoll', 'topP', 'minP',
+    'conciseReasoning', 'minimalReminder', 'compactCore', 'notesMode', 'fateRoll', 'topP', 'minP', 'stylePrompts',
   ]);
   within('story.play.sheets', play.sheets, ['model', 'temperature', 'maxTokens']);
   within('story.play.media', play.media, ['maxOutputTokens']);

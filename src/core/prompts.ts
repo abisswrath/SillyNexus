@@ -1,5 +1,5 @@
 import type { CastReference, ChatBody, ChatMessage, Character, CodexBaseEntry, CodexEntry, FateRoll, ProfileBase, ResponseLength, Settings, Story, Turn } from './types.ts';
-import { COMPACT_SYSTEM_PROMPT, DEFAULT_PROMPTS, PARAGRAPH_BUDGET, POLICY_MAX_CHARS, V015_AVOID, paragraphBounds, paragraphRange, defaultPlay } from './defaults.ts';
+import { DEFAULT_PROMPTS, PARAGRAPH_BUDGET, POLICY_MAX_CHARS, V015_AVOID, paragraphBounds, paragraphRange, defaultPlay } from './defaults.ts';
 import { parseNarration } from './markdown.ts';
 import { latestNotes, notesOn, ongoingNotes, planOn, visibleProseOnly } from './notes.ts';
 import { narrationMenus } from './menus.ts';
@@ -8,19 +8,16 @@ import { providerParameter } from './providers.ts';
 import { NARRATOR_SHEET_FORMAT, selectSceneSheets, type SceneSheetsSelection } from './sheets.ts';
 import { buildMemoryText, hasMemoryContent, memoryEndTurn } from './chapters.ts';
 import {
-  CONCISE_REASONING_PROMPT,
-  EARNED_ROMANCE_PROMPT,
-  PROFILES_AS_FLOOR_PROMPT,
-  antiSlopPromptText,
   cleanLanguage,
   cleanUnitSampler,
   effectiveAntiSlop,
+  effectiveFlavor,
   effectiveFraming,
-  flavorOption,
-  framingOption,
-  frictionOption,
-  proseOption,
-  tonalStabilityOption,
+  effectiveFriction,
+  effectiveProse,
+  effectiveTonalStability,
+  isStylePromptEdited,
+  resolveStylePrompt,
 } from './playStyle.ts';
 import { formatFateCue } from './fate.ts';
 import { isOpenRouter } from './endpoint.ts';
@@ -150,14 +147,14 @@ export function narrativePreferences(story: Story): string {
     protagonistControl: controls[p.protagonistControl],
     responseLength: narrationLength(p.responseLength),
   }).trim();
-  const framing = framingOption(p.framing).prompt;
-  const prose = proseOption(p.prose).prompt;
-  const flavor = flavorOption(p.flavor).prompt;
-  const friction = frictionOption(p.friction).prompt;
-  const romance = p.earnedRomance ? EARNED_ROMANCE_PROMPT : '';
-  const tonal = tonalStabilityOption(p.tonalStability).prompt;
-  const floor = p.profilesAsFloor ? PROFILES_AS_FLOOR_PROMPT : '';
-  const reasoningDiscipline = p.conciseReasoning ? CONCISE_REASONING_PROMPT : '';
+  const framing = resolveStylePrompt(p, `framing:${effectiveFraming(p)}`).trim();
+  const prose = resolveStylePrompt(p, `prose:${effectiveProse(p)}`).trim();
+  const flavor = resolveStylePrompt(p, `flavor:${effectiveFlavor(p)}`).trim();
+  const friction = resolveStylePrompt(p, `friction:${effectiveFriction(p)}`).trim();
+  const romance = p.earnedRomance ? resolveStylePrompt(p, 'earnedRomance').trim() : '';
+  const tonal = resolveStylePrompt(p, `tonal:${effectiveTonalStability(p)}`).trim();
+  const floor = p.profilesAsFloor ? resolveStylePrompt(p, 'profilesAsFloor').trim() : '';
+  const reasoningDiscipline = p.conciseReasoning ? resolveStylePrompt(p, 'conciseReasoning').trim() : '';
   const nonEnglish = !!language && !/^english\b/i.test(language);
   const langLine = language
     ? `Story language: write all narration, dialogue, System notices and OOC answers in ${language}, whatever language the user or these instructions use. Keep names as the story established them.${nonEnglish ? ` Use native idioms, cadence, and dialogue punctuation for ${language}; never translate English phrasing or clichés literally.` : ''}`
@@ -171,10 +168,10 @@ export function isCustomAvoid(story: Story): boolean {
   return story.prompts.avoid !== DEFAULT_PROMPTS.avoid && story.prompts.avoid !== V015_AVOID;
 }
 
-/** Effective anti-slop block sent in the cached system message: custom text if edited, otherwise the Anti-Slop slider tier. */
+/** Effective anti-slop block sent in the cached system message: custom text if edited, otherwise the Anti-Slop slider tier (with optional per-tier override). */
 export function resolveAvoidBlock(story: Story): string {
   if (isCustomAvoid(story)) return story.prompts.avoid.trim();
-  return antiSlopPromptText(effectiveAntiSlop(story.play)).trim();
+  return resolveStylePrompt(story.play, `antiSlop:${effectiveAntiSlop(story.play)}`).trim();
 }
 
 /**
@@ -239,7 +236,7 @@ function preProsePlanSection(story: Story): string {
 
 export function buildSystem(story: Story, cast?: CastPlan): string {
   const systemBase = story.play?.compactCore && story.prompts.system === DEFAULT_PROMPTS.system
-    ? COMPACT_SYSTEM_PROMPT
+    ? resolveStylePrompt(story.play, 'compactCore').trim()
     : story.prompts.system.trim();
   const parts: string[] = [systemBase, notesOn(story) ? story.prompts.notes.trim() : '', preProsePlanSection(story), story.prompts.narrator.trim(), resolveAvoidBlock(story)];
   parts.push(narrativePreferences(story));
@@ -319,11 +316,17 @@ export function outputReminder(story: Story): string {
         : '')
     : '';
   if (story.play?.minimalReminder) {
-    const minLine = max === undefined
-      ? 'Fit reply length to the moment.'
-      : max === 1
-        ? '1 short prose paragraph.'
-        : `${paragraphRange(length)} short prose paragraphs max.`;
+    const custom = isStylePromptEdited(story.play, 'minimalReminder');
+    const minLine = custom
+      ? render(resolveStylePrompt(story.play, 'minimalReminder'), {
+        paragraphRange: paragraphRange(length) || 'as many as the moment needs',
+        paragraphMax: max === undefined ? 'of your choice' : String(max),
+      }).trim()
+      : max === undefined
+        ? 'Fit reply length to the moment.'
+        : max === 1
+          ? '1 short prose paragraph.'
+          : `${paragraphRange(length)} short prose paragraphs max.`;
     return [minLine, safeguard].filter(Boolean).join(' ').trim();
   }
   const budget = max === undefined ? 'as many short prose paragraphs as this moment needs, one or many. Do not pad it, and do not copy the length of earlier replies.'

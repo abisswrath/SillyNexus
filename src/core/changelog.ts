@@ -27,11 +27,39 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.17.1',
+    headline: 'Open, editable prompt disclosures on every Play style control',
+    summary:
+      'No more guessing what a slider sends. Every Play style slider, selector and switch now shows its exact injected prompt open and editable right below the control, with per-option overrides and one-click reset.',
+    status: 'current',
+    highlights: [
+      'Open, collapsible Prompt sent editor with live token count under Narrative framing, Anti-Slop, Prose clarity, Narrative flavor, World friction, Tonal stability and all 5 Craft & reasoning switches',
+      'Edits save per individual option (play.stylePrompts, v3) so sliding to another level shows that level’s own prompt without conflicts',
+      'Works per story, in global Settings → Play Style, and in v3 story packages with one-click Reset to default',
+    ],
+    items: [
+      {
+        category: 'improvement',
+        title: 'Inspect and edit the exact prompt behind every slider and switch',
+        detail:
+          'Every slider, selector and switch in Play style → Fine-tune displays an open, collapsible Prompt sent box showing the exact built-in instruction and estimated token count for the active step. Edit any level directly to customize it, or click Reset to default to restore the built-in wording.',
+        tags: ['Play Style', 'Prompts'],
+      },
+      {
+        category: 'feature',
+        title: 'Per-option play.stylePrompts overrides in stories, Settings and v3 packages',
+        detail:
+          'Overrides are keyed per option (for example prose:0 or friction:2) and supported in story saves, global default play styles and v3 story packages, documented in SKILL.md and validated by story.schema.json.',
+        tags: ['Authoring', 'Play Style'],
+      },
+    ],
+  },
+  {
     version: '0.17.0',
     headline: 'World friction, reasoning discipline, Core memories & Fate d20',
     summary:
       'Brings the strongest modular techniques from top community presets natively into SillyNexus—friction, anti-overthinking, compact core, pre-prose planning, self-repairing replies, Core memories, local Fate d20 rolls and Scene pivots—with zero cache breakage.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'World friction slider (Forgiving to Harsh), Tonal stability (anti-melodrama) and Earned romance / Profiles-as-floor switches',
       'Concise reasoning, Minimal turn reminder, Compact system core (~290 tokens, saving ~790 cached tokens), native non-English idiom rules and Top-P / Min-P samplers',

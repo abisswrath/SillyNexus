@@ -782,6 +782,20 @@ export type WorldFriction = 0 | 1 | 2 | 3;
 export type TonalStability = 'adaptive' | 'lighthearted' | 'steady';
 /** Director's private planning placement: after reply (<notes>) or before + after (<plan> + <notes>). */
 export type NotesMode = 'after' | 'plan';
+/** Option-specific key for overriding the built-in prompt text of any Play style slider, selector or switch. */
+export type StylePromptKey =
+  | `framing:${NarrativeFraming}`
+  | `antiSlop:${AntiSlopLevel}`
+  | `prose:${ProseClarity}`
+  | `flavor:${NarrativeFlavor}`
+  | `friction:${WorldFriction}`
+  | `tonal:${TonalStability}`
+  | 'earnedRomance'
+  | 'profilesAsFloor'
+  | 'conciseReasoning'
+  | 'minimalReminder'
+  | 'compactCore';
+export type StylePromptOverrides = Partial<Record<StylePromptKey, string>>;
 
 export interface FateRoll {
   roll: number;
@@ -834,6 +848,8 @@ export interface PlaySettings {
   notesMode?: NotesMode;
   /** Show the quick Fate Roll (d20) toggle directly in the composer toolbar for risky actions. */
   fateRoll?: boolean;
+  /** Optional per-option text overrides for Play style sliders, selectors and craft/reasoning switches. */
+  stylePrompts?: StylePromptOverrides;
   media: MediaPickerSettings;
   streaming?: boolean;
   /** The narrator keeps private notes between replies. Absent (stories from before notes) means off. */
@@ -1413,6 +1429,7 @@ export type PlayStyle = Pick<
   | 'conciseReasoning'
   | 'minimalReminder'
   | 'compactCore'
+  | 'stylePrompts'
 > & { tense: 'present' | 'past' };
 
 export interface ToolCall {

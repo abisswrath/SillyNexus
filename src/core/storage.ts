@@ -18,7 +18,7 @@ import { statsFromRounds } from './stats.ts';
 import { backfillLedger, pricingOf, usdFromRaw } from './spend.ts';
 import { isReasoningEffort } from './reasoning.ts';
 import { allowedServiceTier, providerIdValid, providerKind } from './providers.ts';
-import { cleanLanguage, cleanUnitSampler, parseAntiSlop, parseFlavor, parseFraming, parseFriction, parseNotesMode, parsePlayStyle, parseProse, parseTonalStability } from './playStyle.ts';
+import { cleanLanguage, cleanUnitSampler, parseAntiSlop, parseFlavor, parseFraming, parseFriction, parseNotesMode, parsePlayStyle, parseProse, parseStylePrompts, parseTonalStability } from './playStyle.ts';
 import { cleanKeys, MAX_LORE_PER_TURN } from './lore.ts';
 import { collectStoryMediaRefs } from './mediaRefs.ts';
 import { parseTelemetryLog, parseTelemetrySettings } from './telemetryLog.ts';
@@ -1256,6 +1256,7 @@ export function parsePlay(v: unknown): PlaySettings {
   const notesMode = parseNotesMode(r.notesMode);
   const topP = cleanUnitSampler(r.topP, 0.01);
   const minP = cleanUnitSampler(r.minP, 0);
+  const stylePrompts = parseStylePrompts(r.stylePrompts);
   return {
     model: str(r.model, 200),
     temperature: str(r.temperature, 10),
@@ -1281,6 +1282,7 @@ export function parsePlay(v: unknown): PlaySettings {
     ...(typeof r.compactCore === 'boolean' ? { compactCore: r.compactCore } : {}),
     ...(notesMode ? { notesMode } : {}),
     ...(typeof r.fateRoll === 'boolean' ? { fateRoll: r.fateRoll } : {}),
+    ...(stylePrompts ? { stylePrompts } : {}),
     streaming: r.streaming !== false,
     ...(typeof r.notes === 'boolean' ? { notes: r.notes } : {}),
     ...(parseMenuSettings(r.menus) ? { menus: parseMenuSettings(r.menus) } : {}),

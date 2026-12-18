@@ -84,6 +84,14 @@ test('writing controls: framing, anti-slop slider, prose clarity & flavor sample
     await expect(antiSlop).toHaveValue('2');
     await page.getByRole('group', { name: 'Anti-slop levels' }).getByRole('button', { name: 'Light', exact: true }).click();
     await expect(antiSlop).toHaveValue('1');
+    // The open editable prompt box displays the default prompt and allows customizing & resetting per step.
+    const frictionBox = page.getByLabel('Prompt for World friction (Balanced (default))');
+    await expect(frictionBox).toBeVisible();
+    await page.getByRole('group', { name: 'World friction levels' }).getByRole('button', { name: 'High', exact: true }).click();
+    const highBox = page.getByLabel('Prompt for World friction (High friction)');
+    await expect(highBox).toContainText('Characters are guarded');
+    await highBox.fill('World friction: custom extra-guarded locals.');
+    await expect(page.getByText('Custom override active for this option.')).toBeVisible();
 
     const prose = page.getByLabel('Prose clarity & vocabulary', { exact: true });
     await expect(prose).toHaveValue('2');
@@ -103,6 +111,12 @@ test('writing controls: framing, anti-slop slider, prose clarity & flavor sample
     expect(first.system).not.toContain('shivers down her spine');
     expect(first.system).toContain('simple, clear everyday language');
     expect(first.system).toContain('unsentimental and emotionally restrained');
+    expect(first.system).toContain('World friction: custom extra-guarded locals.');
+
+    await openStyle(page);
+    await page.getByLabel('Prompt for World friction (High friction)').locator('..').getByRole('button', { name: 'Reset to default', exact: true }).click();
+    await expect(page.getByLabel('Prompt for World friction (High friction)')).toContainText('Characters are guarded');
+    await closeSettings(page);
 
     // Custom prompts -> Writing to avoid overrides the slider until "Use slider" is clicked.
     await openSettings(page, 'Writing');
@@ -142,9 +156,9 @@ test('preset upgrades: friction, compact core, core memories, fate d20, plot nud
     await setup(page, 'preset upgrades');
     await openStyle(page);
     await page.getByRole('group', { name: 'World friction levels' }).getByRole('button', { name: 'High', exact: true }).click();
-    await page.getByLabel('Earned romance & conditional intimacy').check();
-    await page.getByLabel('Concise reasoning (anti-overthinking)').check();
-    await page.getByLabel('Compact system core (≈ 290 tokens)').check();
+    await page.getByRole('switch', { name: 'Earned romance & conditional intimacy' }).check();
+    await page.getByRole('switch', { name: 'Concise reasoning (anti-overthinking)' }).check();
+    await page.getByRole('switch', { name: 'Compact system core (≈ 290 tokens)' }).check();
 
     // Add a permanent Core memory under Overview -> Memory.
     await page.getByRole('tab', { name: 'Overview' }).click();

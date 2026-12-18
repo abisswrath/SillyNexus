@@ -7,7 +7,7 @@ import { formatFateCue, pickPlotNudge, rollFate } from '../src/core/fate.ts';
 import { isNotesOnlyReply, narratorNotes, narratorPlan, repairReplyMarkup, visibleNarration } from '../src/core/notes.ts';
 import { loadSettings, parsePlay, parseStory } from '../src/core/storage.ts';
 import { parseStoryImport } from '../src/core/storyImport.ts';
-import { DEFAULT_PLAY_STYLE, FLAVOR_OPTIONS, FRAMING_OPTIONS, PLAY_PRESETS, PROSE_OPTIONS, authoringLanguageOptions, cleanLanguage, composerPlaceholder, parsePlayStyle, presetOf, styleOf } from '../src/core/playStyle.ts';
+import { DEFAULT_PLAY_STYLE, FLAVOR_OPTIONS, FRAMING_OPTIONS, PLAY_PRESETS, PROSE_OPTIONS, authoringLanguageOptions, cleanLanguage, composerPlaceholder, defaultStylePrompt, parsePlayStyle, presetOf, resolveStylePrompt, styleOf, withStylePromptOverride } from '../src/core/playStyle.ts';
 import { ANTI_SLOP_PROMPTS, COMPACT_SYSTEM_PROMPT, DEFAULT_PROMPTS, DEFAULT_SETTINGS, V016_SUMMARY, V016_SUMMARY_DETAILED, parseResponseLength } from '../src/core/defaults.ts';
 import type { PlayStyle, Story } from '../src/core/types.ts';
 
@@ -406,5 +406,37 @@ describe('preset-inspired upgrades (Packages A, B & C)', () => {
         minP: '0.05',
       });
     }
+  });
+
+  it('supports per-option editable stylePrompts overrides with clean isolation and reset to default', () => {
+    const edited = withStylePromptOverride(undefined, 'prose:0', 'Use short sentences under 15 words.');
+    expect(edited).toEqual({ 'prose:0': 'Use short sentences under 15 words.' });
+    // Editing prose:0 affects prose level 0 without leaking into prose level 3.
+    const s0 = withStyle({ prose: 0, stylePrompts: edited });
+    expect(narrativePreferences(s0)).toContain('Use short sentences under 15 words.');
+    const s3 = withStyle({ prose: 3, stylePrompts: edited });
+    expect(narrativePreferences(s3)).not.toContain('Use short sentences under 15 words.');
+    expect(narrativePreferences(s3)).toContain('rich, vivid literary prose');
+
+    // Editing antiSlop:1 and compactCore flows directly into buildSystem, and resetting clears the map to undefined.
+    const custom = withStyle({
+      antiSlop: 1,
+      compactCore: true,
+      minimalReminder: true,
+      stylePrompts: { 'antiSlop:1': 'Custom light craft rule.', compactCore: 'My compact core.', minimalReminder: 'Max {{paragraphMax}} paras.' },
+    });
+    expect(resolveAvoidBlock(custom)).toBe('Custom light craft rule.');
+    expect(buildSystem(custom)).toContain('My compact core.');
+    expect(outputReminder(custom)).toBe('Max 5 paras.');
+    expect(withStylePromptOverride(edited, 'prose:0', defaultStylePrompt('prose:0'))).toBeUndefined();
+    expect(resolveStylePrompt(parsePlay({ stylePrompts: { 'friction:2': 'Extra tough NPCs.', __proto__: 'bad' } }), 'friction:2')).toBe('Extra tough NPCs.');
+
+    const v3Override = parseStoryImport(JSON.stringify({
+      format: 'sillynexus.story',
+      version: 3,
+      story: { title: 'T', premise: 'P', play: { prose: 0, stylePrompts: { 'prose:0': 'Simple B1 English only.' } } },
+    }));
+    expect(v3Override.ok).toBe(true);
+    if (v3Override.ok) expect(v3Override.stories[0]!.play!.stylePrompts).toEqual({ 'prose:0': 'Simple B1 English only.' });
   });
 });

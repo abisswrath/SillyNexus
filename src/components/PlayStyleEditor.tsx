@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import type { AntiSlopLevel, PlayStyle, ProseClarity, ResponseLength, WorldFriction } from '../core/types.ts';
+import type { AntiSlopLevel, PlayStyle, ProseClarity, ResponseLength, StylePromptKey, WorldFriction } from '../core/types.ts';
 import {
   ANTI_SLOP_OPTIONS,
   CONTROL_OPTIONS,
@@ -8,14 +8,15 @@ import {
   FRICTION_OPTIONS,
   LANGUAGE_SUGGESTIONS,
   LENGTH_OPTIONS,
+  MAX_STYLE_PROMPT_CHARS,
   PERSPECTIVE_OPTIONS,
   PLAY_PRESETS,
   PROSE_OPTIONS,
   TENSE_OPTIONS,
   TONAL_STABILITY_OPTIONS,
   antiSlopOption,
-  antiSlopPromptText,
   cleanLanguage,
+  defaultStylePrompt,
   effectiveAntiSlop,
   effectiveFlavor,
   effectiveFraming,
@@ -25,13 +26,68 @@ import {
   flavorOption,
   framingOption,
   frictionOption,
+  isStylePromptEdited,
   presetOf,
   proseOption,
+  resolveStylePrompt,
   tonalStabilityOption,
+  withStylePromptOverride,
 } from '../core/playStyle.ts';
 import { MAX_PARAGRAPHS, paragraphRange, parseResponseLength } from '../core/defaults.ts';
 import { estimateTokens } from '../core/prompts.ts';
 import { Field } from './common.tsx';
+
+function PromptEditorDisclosure({
+  label,
+  value,
+  edited,
+  active = true,
+  disabled = false,
+  onChange,
+  onReset,
+}: {
+  label: string;
+  value: string;
+  edited: boolean;
+  active?: boolean;
+  disabled?: boolean;
+  onChange: (next: string) => void;
+  onReset: () => void;
+}) {
+  const tokens = estimateTokens(value.trim());
+  const rows = Math.min(8, Math.max(2, Math.ceil(Math.max(value.length, 1) / 88) + (value.match(/\n/g)?.length ?? 0)));
+  return (
+    <details className="style-prompt-box" open>
+      <summary>
+        <span>{active ? 'Prompt sent' : 'Prompt sent when enabled'}</span>
+        <span className="style-prompt-meta">
+          {tokens > 0 ? `≈ ${tokens} tokens` : '0 tokens · none'}
+          {edited ? ' · edited' : ''}
+        </span>
+      </summary>
+      <div className="style-prompt-body stack">
+        <textarea
+          className="mono style-prompt-input"
+          aria-label={`Prompt for ${label}`}
+          rows={rows}
+          maxLength={MAX_STYLE_PROMPT_CHARS}
+          disabled={disabled}
+          value={value}
+          placeholder="No extra prompt at this level. Type here to add your own instruction…"
+          onChange={(e) => onChange(e.target.value)}
+        />
+        <div className="row tight style-prompt-foot">
+          <span className="hint">{edited ? 'Custom override active for this option.' : 'Built-in default · edit freely to customize.'}</span>
+          {edited && (
+            <button type="button" className="ghost small-btn" disabled={disabled} onClick={onReset}>
+              Reset to default
+            </button>
+          )}
+        </div>
+      </div>
+    </details>
+  );
+}
 
 function Radios<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: readonly (readonly [T, string])[]; onChange: (v: T) => void }) {
   const id = useId();
@@ -135,7 +191,9 @@ export function PlayStyleEditor({
   const activeFraming = framingOption(framing);
   const antiSlop = effectiveAntiSlop(value);
   const activeAntiSlop = antiSlopOption(antiSlop);
-  const antiSlopTokens = estimateTokens(antiSlopPromptText(antiSlop));
+  const antiSlopKey: StylePromptKey = `antiSlop:${antiSlop}`;
+  const antiSlopText = resolveStylePrompt(value, antiSlopKey);
+  const antiSlopTokens = estimateTokens(antiSlopText.trim());
   const prose = effectiveProse(value);
   const activeProse = proseOption(prose);
   const flavor = effectiveFlavor(value);
@@ -145,6 +203,21 @@ export function PlayStyleEditor({
   const tonal = effectiveTonalStability(value);
   const activeTonal = tonalStabilityOption(tonal);
   const set = (patch: Partial<PlayStyle>) => onChange({ ...value, ...patch });
+  const setPrompt = (key: StylePromptKey, nextText: string) =>
+    set({ stylePrompts: withStylePromptOverride(value.stylePrompts, key, nextText) });
+  const resetPrompt = (key: StylePromptKey) => setPrompt(key, defaultStylePrompt(key));
+  const promptEditor = (key: StylePromptKey, editorLabel: string, active = true, disabled = false) => (
+    <PromptEditorDisclosure
+      key={key}
+      label={editorLabel}
+      value={resolveStylePrompt(value, key)}
+      edited={isStylePromptEdited(value, key)}
+      active={active}
+      disabled={disabled}
+      onChange={(next) => setPrompt(key, next)}
+      onReset={() => resetPrompt(key)}
+    />
+  );
   const keepExtras = {
     ...(value.language ? { language: value.language } : {}),
     ...(value.framing !== undefined ? { framing: value.framing } : {}),
@@ -158,6 +231,7 @@ export function PlayStyleEditor({
     ...(value.conciseReasoning !== undefined ? { conciseReasoning: value.conciseReasoning } : {}),
     ...(value.minimalReminder !== undefined ? { minimalReminder: value.minimalReminder } : {}),
     ...(value.compactCore !== undefined ? { compactCore: value.compactCore } : {}),
+    ...(value.stylePrompts ? { stylePrompts: value.stylePrompts } : {}),
   };
   return (
     <div className="play-style stack">
@@ -204,6 +278,7 @@ export function PlayStyleEditor({
             onChange={(nextFraming) => set({ framing: nextFraming })}
           />
           <p className="hint">{activeFraming.hint}</p>
+          {promptEditor(`framing:${framing}`, `Narrative framing (${activeFraming.label})`)}
 
           <div className="writing-slider stack">
             <div className="writing-slider-head">
@@ -245,6 +320,7 @@ export function PlayStyleEditor({
                 )}
               </div>
             )}
+            {promptEditor(antiSlopKey, `Anti-slop (${activeAntiSlop.label})`, !avoidCustomized, avoidCustomized)}
           </div>
 
           <div className="writing-slider stack">
@@ -280,6 +356,7 @@ export function PlayStyleEditor({
               source={activeProse.sample.source}
               label={`Prose clarity sample: ${activeProse.label}`}
             />
+            {promptEditor(`prose:${prose}`, `Prose clarity (${activeProse.label})`)}
           </div>
 
           <Radios
@@ -294,6 +371,7 @@ export function PlayStyleEditor({
             source={activeFlavor.sample.source}
             label={`Narrative flavor sample: ${activeFlavor.label}`}
           />
+          {promptEditor(`flavor:${flavor}`, `Narrative flavor (${activeFlavor.label})`)}
 
           <div className="writing-slider stack">
             <div className="writing-slider-head">
@@ -323,6 +401,7 @@ export function PlayStyleEditor({
               ))}
             </div>
             <p className="hint">{activeFriction.hint}</p>
+            {promptEditor(`friction:${friction}`, `World friction (${activeFriction.label})`)}
           </div>
 
           <Radios
@@ -332,6 +411,7 @@ export function PlayStyleEditor({
             onChange={(tonalStability) => set({ tonalStability })}
           />
           <p className="hint">{activeTonal.hint}</p>
+          {promptEditor(`tonal:${tonal}`, `Tonal stability (${activeTonal.label})`)}
 
           <fieldset className="choice-field writing-switches stack">
             <legend>Craft &amp; reasoning discipline</legend>
@@ -341,6 +421,7 @@ export function PlayStyleEditor({
                 <input type="checkbox" role="switch" checked={value.earnedRomance === true} onChange={(e) => set({ earnedRomance: e.target.checked })} />
               </label>
               <p className="hint">Stops instant flirting or unsolicited romantic escalation; switches to explicit erotic prose only once an intimate scene starts.</p>
+              {promptEditor('earnedRomance', 'Earned romance & conditional intimacy', value.earnedRomance === true)}
             </div>
             <div className="preference">
               <label className="switch">
@@ -348,6 +429,7 @@ export function PlayStyleEditor({
                 <input type="checkbox" role="switch" checked={value.profilesAsFloor === true} onChange={(e) => set({ profilesAsFloor: e.target.checked })} />
               </label>
               <p className="hint">Encourages characters to develop habits and grow beyond their profile summary. Keep off for strict canon fandoms.</p>
+              {promptEditor('profilesAsFloor', 'Profiles as a starting floor', value.profilesAsFloor === true)}
             </div>
             <div className="preference">
               <label className="switch">
@@ -355,6 +437,7 @@ export function PlayStyleEditor({
                 <input type="checkbox" role="switch" checked={value.conciseReasoning === true} onChange={(e) => set({ conciseReasoning: e.target.checked })} />
               </label>
               <p className="hint">Asks reasoning models (MiMo, Kimi, GLM, DeepSeek) to plan briefly in bullets and never draft prose inside internal thinking.</p>
+              {promptEditor('conciseReasoning', 'Concise reasoning', value.conciseReasoning === true)}
             </div>
             <div className="preference">
               <label className="switch">
@@ -362,6 +445,7 @@ export function PlayStyleEditor({
                 <input type="checkbox" role="switch" checked={value.minimalReminder === true} onChange={(e) => set({ minimalReminder: e.target.checked })} />
               </label>
               <p className="hint">Replaces the verbose end-of-turn reminder with a single length line so reasoning models stop re-checking rules dozens of times.</p>
+              {promptEditor('minimalReminder', 'Minimal turn reminder', value.minimalReminder === true)}
             </div>
             <div className="preference">
               <label className="switch">
@@ -369,6 +453,7 @@ export function PlayStyleEditor({
                 <input type="checkbox" role="switch" checked={value.compactCore === true} onChange={(e) => set({ compactCore: e.target.checked })} />
               </label>
               <p className="hint">Saves ~790 cached tokens by swapping the full System prompt examples for a tight core (ideal for small or fast models; ignored if System prompt is customized).</p>
+              {promptEditor('compactCore', 'Compact system core', value.compactCore === true)}
             </div>
           </fieldset>
         </div>
