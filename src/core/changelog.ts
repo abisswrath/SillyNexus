@@ -27,11 +27,46 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.15.1',
+    headline: 'Menu templates and sheet updates',
+    summary:
+      'Keep the scene and the edits that make sense. A formatting mistake in a menu or sheet update does not rewrite the narration.',
+    status: 'current',
+    highlights: [
+      'Short examples for the menu templates you enable',
+      'Valid sheet changes survive an unreadable line',
+      'Updated totals keep your sheet layout, item tags and notes',
+    ],
+    items: [
+      {
+        category: 'improvement',
+        title: 'Give the narrator the right card format',
+        detail:
+          'Choose templates in Story settings → Systems → Menus. A custom card uses its own name and inherits the layout you choose. Sheet AI receives the definitions for cards in the passage, not the entire catalogue. This adds no model calls.',
+        tags: ['Menus', 'Narration'],
+      },
+      {
+        category: 'fix',
+        title: 'Keep valid edits without repeating them',
+        detail:
+          'If a reply includes a valid inventory change and an unreadable health value, the inventory change still applies. If no changes can be read, Try again requests a sheet update only.',
+        tags: ['Sheet AI', 'Reader'],
+      },
+      {
+        category: 'fix',
+        title: 'Preserve the details around a value',
+        detail:
+          'Updating HP from 8/10 to 6 keeps the maximum: 6/10. Sheet AI respects hidden fields and locked sections. Edits and undo keep the original headings and spacing, including when you edit another line by hand.',
+        tags: ['Sheets', 'Undo'],
+      },
+    ],
+  },
+  {
     version: '0.15.0',
     headline: 'Dynamic Cast and story packages v3',
     summary:
       'Give supporting characters more depth without sending every biography on every turn. New stories start with Dynamic Cast on. To try it in an existing story, open Story settings → Packs.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'A short roster with voice, motives and dialogue examples available on demand',
       'Field rules for character profiles, sheet sections and individual lines',
