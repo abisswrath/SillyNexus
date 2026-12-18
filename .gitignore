@@ -53,4 +53,7 @@ Thumbs.db
 !/docs/USER_GUIDE.md
 !/docs/REMOTE_ACCESS.md
 !/docs/images/
+!/docs/research/
+/docs/research/*
+!/docs/research/v0.12.1/
 /scripts/live-stats.ts

@@ -243,7 +243,9 @@ Use pinned Codex entries or **Always** fields for facts the narrator must never 
 
 ### Write your own package with another AI
 
-In the library, open **Writing resources → Write a story with another AI**. Give the assistant the [Authoring guide](../public/story-authoring/SKILL.md), [JSON schema](../public/story-authoring/story.schema.json), [Example story](../public/story-authoring/example.story.json) and your own material. The [Example package](../public/story-authoring/example-package.zip) includes the artwork. Try this instruction:
+In the library, open **Writing resources → Write a story with another AI**. You can also download the **Story Authoring Kit** from the [release page](https://github.com/abisswrath/SillyNexus/releases/latest). Extract the kit first. The file to import for a demo is `example-package.zip` inside it, not the whole kit.
+
+Give the assistant the [Authoring guide](../public/story-authoring/SKILL.md), [JSON schema](../public/story-authoring/story.schema.json), [Example story](../public/story-authoring/example.story.json) and your own material. The [Example package](../public/story-authoring/example-package.zip) includes the artwork. Try this instruction:
 
 > Build a SillyNexus v3 story. Choose the nine pack switches explicitly. Give each supporting character a short public identity, aliases, an on-demand voice sample and a starting sheet if needed. Use `writing.storyteller` in append mode for style. Leave play mode, tools and pack instructions to the app. Tell me which triggers to try and which features make extra requests.
 

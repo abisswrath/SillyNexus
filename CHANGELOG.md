@@ -6,6 +6,7 @@
 - **Field-level context.** Choose when individual profile fields, sheet sections and lines travel. Save these choices in the Character Library and reuse them in Create Storyline. Live sheet values stay out of old turns.
 - **Story packages v3.** Configure all nine Expansion Packs, local narrative rules, sheet settings and writing blocks. Review System and Storyteller prompts before import without changing play style. Earlier packages keep their previous defaults.
 - **One undo per reply.** Reverse a group of sheet changes with one action, use the Changes tab for a single line, or retry a failed sheet update without regenerating the prose.
+- **English interface and guides.** Language selectors and dates use English labels without changing the language of your stories. The earlier product audit, cost study and interface research are now archived in English under `docs/research/v0.12.1`.
 
 **Upgrading an existing story?** Your current cast stays as it was. To try Dynamic Cast, open **Story settings → Packs**, then choose **Overview → Protagonist & cast → Context for the narrator**. New stories and v3 packages start with it on unless you opt out. Character selection adds no model call. Fewer context tokens do not guarantee a lower bill: cache pricing varies by provider.
 
