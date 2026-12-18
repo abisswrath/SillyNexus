@@ -200,6 +200,11 @@ export function buildMemoryText(
   const pieces = orderedMemoryPieces(story).filter((p) => p.toTurn <= limit);
   const blocks: string[] = [];
 
+  const core = (story.coreMemories ?? []).map((x) => x.trim()).filter(Boolean);
+  if (core.length) {
+    blocks.push(`### Core memories\n${core.map((line) => `- ${line}`).join('\n')}`);
+  }
+
   for (const p of pieces) {
     if (p.kind === 'arc') {
       const nums = p.arc.chapters.map((c, i) => c.number ?? i + 1);
@@ -225,7 +230,8 @@ export function buildMemoryText(
 
 export function hasMemoryContent(story: Story): boolean {
   return (
-    story.chapters.length > 0
+    (story.coreMemories?.some((x) => x.trim().length > 0) ?? false)
+    || story.chapters.length > 0
     || (story.arcs?.length ?? 0) > 0
     || (story.deletedRanges?.length ?? 0) > 0
     || (story.threads ?? []).some((t) => t.status === 'open')

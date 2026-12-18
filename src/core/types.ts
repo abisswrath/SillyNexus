@@ -776,10 +776,28 @@ export type AntiSlopLevel = 0 | 1 | 2 | 3;
 export type ProseClarity = 0 | 1 | 2 | 3;
 /** Narrative delivery flavor layered on top of prose clarity. */
 export type NarrativeFlavor = 'neutral' | 'expressive' | 'cinematic' | 'gritty';
+/** World friction / resistance level: 0 (forgiving), 1 (balanced), 2 (high friction), 3 (harsh). */
+export type WorldFriction = 0 | 1 | 2 | 3;
+/** Tonal drift control: adaptive (default), lighthearted (anti-melodrama), or steady (sustained tension). */
+export type TonalStability = 'adaptive' | 'lighthearted' | 'steady';
+/** Director's private planning placement: after reply (<notes>) or before + after (<plan> + <notes>). */
+export type NotesMode = 'after' | 'plan';
+
+export interface FateRoll {
+  roll: number;
+  sides: 20;
+  tier: 'critical_fail' | 'fail' | 'mixed' | 'success' | 'critical_success';
+  label: string;
+  cue: string;
+}
 
 export interface PlaySettings {
   model: string;
   temperature: string;
+  /** Optional Top-P nucleus sampling override (0..1); blank leaves unset. */
+  topP?: string;
+  /** Optional Min-P sampling override (0..1); blank leaves unset; omitted on strict endpoints like api.openai.com. */
+  minP?: string;
   maxTokens: string;
   perspective: 'first' | 'second' | 'third';
   protagonistControl: 'directed' | 'free' | 'player' | 'own';
@@ -796,8 +814,26 @@ export interface PlaySettings {
   antiSlop?: AntiSlopLevel;
   /** Prose clarity / vocabulary level (0–3); absent defaults to 2 (natural / model default). */
   prose?: ProseClarity;
-  /** Narrative flavor; absent defaults to 'neutral' (premise-led). */
+  /** Narrative flavor; absent defaults to 'neutral' (story-led). */
   flavor?: NarrativeFlavor;
+  /** World friction slider (0–3); absent defaults to 1 (balanced). */
+  friction?: WorldFriction;
+  /** Slow-burn / earned attraction + conditional explicit intimacy only once intimacy begins. */
+  earnedRomance?: boolean;
+  /** Tonal stability control; absent defaults to 'adaptive'. */
+  tonalStability?: TonalStability;
+  /** Treat character profiles as a starting floor rather than a repetitive script. */
+  profilesAsFloor?: boolean;
+  /** Instruct reasoning models to keep internal thinking brief/bulleted and never draft prose inside reasoning. */
+  conciseReasoning?: boolean;
+  /** Replace the verbose post-history reminder with a compact budget line for models prone to over-checking. */
+  minimalReminder?: boolean;
+  /** Use the compact ~290-token System prompt core instead of the full verbose default (ignored when System prompt is customized). */
+  compactCore?: boolean;
+  /** Notes placement when Notes pack is enabled: 'after' (default) or 'plan' (pre-prose <plan> + post-prose <notes>). */
+  notesMode?: NotesMode;
+  /** Show the quick Fate Roll (d20) toggle directly in the composer toolbar for risky actions. */
+  fateRoll?: boolean;
   media: MediaPickerSettings;
   streaming?: boolean;
   /** The narrator keeps private notes between replies. Absent (stories from before notes) means off. */
@@ -1124,6 +1160,8 @@ export interface Turn {
   preReplySheets?: TextSheet[];
   /** Background Sheet AI update record of the active alternative (FIC-36). */
   sheetUpdate?: SheetUpdateRecord;
+  /** Optional local RNG Fate Roll attached to this turn for risky actions (never written as dice numbers into prose). */
+  fateRoll?: FateRoll;
 }
 
 export interface Background {
@@ -1274,6 +1312,8 @@ export interface Story {
   deletedRanges?: VerbatimRange[];
   /** Uncompressed open/closed plot threads tracked across chapters (RES-20..24). */
   threads?: OpenThread[];
+  /** Pinned core memories that survive chapter and Part compression intact (at most 16 short lines). */
+  coreMemories?: string[];
   /** Pending codex suggestions proposed by the chapter summarizer (LOR-1..7). */
   codexSuggestions?: CodexSuggestion[];
   /** Titles of codex suggestions the user ignored so the summarizer does not propose them again (LOR-5). */
@@ -1336,6 +1376,8 @@ export interface Settings {
   baseUrl: string;
   model: string;
   temperature: string;
+  topP?: string;
+  minP?: string;
   maxTokens: string;
   historyLimit: number;
   motion: 'system' | 'reduced' | 'full';
@@ -1356,7 +1398,21 @@ export interface Settings {
 /** The part of PlaySettings that describes how the user likes to narrate and play. */
 export type PlayStyle = Pick<
   PlaySettings,
-  'perspective' | 'protagonistControl' | 'responseLength' | 'language' | 'framing' | 'antiSlop' | 'prose' | 'flavor'
+  | 'perspective'
+  | 'protagonistControl'
+  | 'responseLength'
+  | 'language'
+  | 'framing'
+  | 'antiSlop'
+  | 'prose'
+  | 'flavor'
+  | 'friction'
+  | 'earnedRomance'
+  | 'tonalStability'
+  | 'profilesAsFloor'
+  | 'conciseReasoning'
+  | 'minimalReminder'
+  | 'compactCore'
 > & { tense: 'present' | 'past' };
 
 export interface ToolCall {
@@ -1390,6 +1446,8 @@ export interface ChatBody {
   model: string;
   messages: ChatMessage[];
   temperature?: number;
+  top_p?: number;
+  min_p?: number;
   max_tokens?: number;
   include_usage?: boolean;
   stream?: boolean;

@@ -131,3 +131,61 @@ test('writing controls: framing, anti-slop slider, prose clarity & flavor sample
     await ctx.close();
   }
 });
+
+test('preset upgrades: friction, compact core, core memories, fate d20, plot nudge and scene pivots', async ({ browser }) => {
+  test.setTimeout(150_000);
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, baseURL: APP });
+  const page = await ctx.newPage();
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  try {
+    await setup(page, 'preset upgrades');
+    await openStyle(page);
+    await page.getByRole('group', { name: 'World friction levels' }).getByRole('button', { name: 'High', exact: true }).click();
+    await page.getByLabel('Earned romance & conditional intimacy').check();
+    await page.getByLabel('Concise reasoning (anti-overthinking)').check();
+    await page.getByLabel('Compact system core (≈ 290 tokens)').check();
+
+    // Add a permanent Core memory under Overview -> Memory.
+    await page.getByRole('tab', { name: 'Overview' }).click();
+    await page.locator('details.settings-section > summary', { hasText: 'Memory' }).click();
+    await page.getByPlaceholder('Add a permanent core memory…').fill('Promised to return the brass key.');
+    await page.getByRole('region', { name: 'Core memories' }).getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(page.getByText('Promised to return the brass key.')).toBeVisible();
+
+    await closeSettings(page);
+    // Arm Fate roll (d20) + apply Plot nudge via quick commands /
+    await page.getByRole('button', { name: 'Quick commands' }).click();
+    await page.getByRole('button', { name: 'Plot nudge (next reply)' }).click();
+    await expect(page.getByText('Scene direction (next reply):')).toBeVisible();
+    await page.getByRole('button', { name: 'Quick commands' }).click();
+    await page.getByRole('button', { name: 'Roll fate (d20) next turn' }).click();
+    await expect(page.getByText('Fate roll armed (d20):')).toBeVisible();
+
+    await page.locator('#draft').fill('I leap across the wet pilings.');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    await finishReply(page);
+    await expectSaved(page);
+
+    const sent = (await requests(page)).filter((b) => String(b.messages[0]!.content).includes('STAY INSIDE THE FICTION.')).at(-1)!;
+    const sys = String(sent.messages[0]!.content);
+    const last = String(sent.messages.at(-1)!.content);
+    expect(sys).toContain('## CORE RULES');
+    expect(sys).toContain('World friction: high.');
+    expect(sys).toContain('romance and attraction are earned gradually');
+    expect(sys).toContain('never draft, rehearse or rewrite prose inside reasoning');
+    expect(sys).toContain('Promised to return the brass key.');
+    expect(last).toContain('[Fate roll · d20 =');
+    expect(last).toContain('[Temporary scene direction:');
+    await expect(page.locator('.turn-fate')).toContainText('Fate d20:');
+
+    // Switch Impersonate to Scene pivots tab.
+    await page.getByRole('button', { name: 'Impersonate', exact: true }).click();
+    await page.getByRole('tab', { name: 'Scene pivots' }).click();
+    await expect(page.locator('#impersonate-menu strong')).toHaveText('Scene pivots');
+    await page.getByRole('button', { name: /Close impersonate|Cancel impersonate/ }).click();
+    expect(errors).toEqual([]);
+  } finally {
+    await ctx.close();
+  }
+});

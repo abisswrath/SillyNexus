@@ -1,6 +1,6 @@
 import type { Character, ChatBody, ChatMessage, Settings, Story } from './types.ts';
 import type { RunRequest, Transport } from './runTurn.ts';
-import { defaultPlay } from './defaults.ts';
+import { SCENE_PIVOTS_PROMPT, defaultPlay } from './defaults.ts';
 import { cleanLanguage } from './playStyle.ts';
 import { visibleProseOnly, visibleTurnText } from './notes.ts';
 import { auxiliaryCast } from './contextSettings.ts';
@@ -11,6 +11,7 @@ import { requestUsd } from './spend.ts';
 export const IMPERSONATE_OPTION_COUNT = 3;
 /** Send only the most recent 3 turns so Impersonate stays fast, cheap, and focused on the immediate moment. */
 export const IMPERSONATE_RECENT_TURNS = 3;
+export type ImpersonateMode = 'protagonist' | 'pivots';
 
 export interface ImpersonateOption {
   label: string;
@@ -236,7 +237,7 @@ function formatProtagonistContext(c: Character): string {
   return lines.join('\n');
 }
 
-function buildImpersonateSystem(story: Story, instructions: string): string {
+function buildImpersonateSystem(story: Story, instructions: string, mode: ImpersonateMode = 'protagonist'): string {
   const sections: string[] = [instructions];
 
   const storyBits: string[] = [];
@@ -263,7 +264,12 @@ function buildImpersonateSystem(story: Story, instructions: string): string {
     sections.push(`## Other characters in scene\n${lines.join('\n')}`);
   }
 
-  if (story.sheets?.settings.enabled) {
+  if (mode === 'pivots') {
+    const openThreads = (story.threads ?? []).filter((t) => t.status === 'open').slice(-10);
+    if (openThreads.length) {
+      sections.push(`## Open threads\n${openThreads.map((t) => `- ${t.text}`).join('\n')}`);
+    }
+  } else if (story.sheets?.settings.enabled) {
     const heroSheet = story.sheets.list.find((sh) => sh.status === 'active' && sh.send !== 'never'
       && (!sh.castId || cast.some((c) => c.id === sh.castId)) && (sh.isProtagonist || sh.castId === player?.id));
     const text = heroSheet && sheetContextText(heroSheet, true, recentVisible);
@@ -282,15 +288,15 @@ function buildImpersonateSystem(story: Story, instructions: string): string {
 }
 
 /**
- * Builds a compact, dedicated chat request for Impersonate using only the protagonist/scene context
- * and the latest 3 turns — never the full story transcript, chapters, codex, or narrator system prompt.
+ * Builds a compact, dedicated chat request for Impersonate (protagonist actions or scene pivots) using only the
+ * protagonist/scene context and the latest 3 turns — never the full transcript, chapters, codex, or narrator system prompt.
  */
-export function buildImpersonateRequest(story: Story, settings: Settings): ImpersonateBuildResult {
+export function buildImpersonateRequest(story: Story, settings: Settings, mode: ImpersonateMode = 'protagonist'): ImpersonateBuildResult {
   if (!story.turns.length) return { ok: false, reason: 'Begin the story before using Impersonate.' };
-  const prompt = story.prompts.impersonate.trim();
+  const prompt = mode === 'pivots' ? SCENE_PIVOTS_PROMPT : story.prompts.impersonate.trim();
   if (!prompt) return { ok: false, reason: 'Set an Impersonate request in Custom prompts before using Impersonate.' };
 
-  const messages: ChatMessage[] = [{ role: 'system', content: buildImpersonateSystem(story, prompt) }];
+  const messages: ChatMessage[] = [{ role: 'system', content: buildImpersonateSystem(story, prompt, mode) }];
   const appendUser = (content: string) => {
     const prev = messages.at(-1);
     if (prev?.role === 'user') prev.content = `${prev.content}\n\n${content}`;
@@ -309,20 +315,24 @@ export function buildImpersonateRequest(story: Story, settings: Settings): Imper
     }
   }
 
-  appendUser('Generate 3 distinct <option label="...">...</option> suggestions for what the protagonist says or does next, responding directly to the latest moment above.');
+  appendUser(
+    mode === 'pivots'
+      ? 'Generate 3 distinct <option label="...">...</option> bracketed scene directions `[...]` offering genuinely different narrative pivots from the latest moment above.'
+      : 'Generate 3 distinct <option label="...">...</option> suggestions for what the protagonist says or does next, responding directly to the latest moment above.',
+  );
   return finalizeChatBody(story, settings, messages);
 }
 
 /**
- * Requests 3 editable protagonist action suggestions without mutating the story or executing tools.
+ * Requests 3 editable protagonist action suggestions or scene pivots without mutating the story or executing tools.
  */
 export async function runImpersonate(
   story: Story,
   settings: Settings,
   transport: Transport,
-  opts: { signal?: AbortSignal; onProgress?: (progress: ImpersonateProgress) => void } = {},
+  opts: { signal?: AbortSignal; mode?: ImpersonateMode; onProgress?: (progress: ImpersonateProgress) => void } = {},
 ): Promise<ImpersonateResult> {
-  const built = buildImpersonateRequest(story, settings);
+  const built = buildImpersonateRequest(story, settings, opts.mode ?? 'protagonist');
   if (!built.ok) return { ok: false, aborted: false, message: built.reason, requests: [] };
 
   let content = '';

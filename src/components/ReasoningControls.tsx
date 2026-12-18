@@ -110,6 +110,9 @@ export function ReasoningControls({ modelId, endpoint, model, preference: own, i
       </div>
       {error && <p className="warn" role="alert">{error}</p>}
       <p className="hint">Reasoning can increase output cost. If the API returns readable reasoning, it appears above the reply; the app never fabricates it or replays it in history.</p>
+      {/mimo|kimi|glm-?5|deepseek/i.test(modelId) && (
+        <p className="hint">Tip for {modelId}: if thinking runs too long or turns clinical, try Low reasoning (or Off with Director planning set to Before &amp; after) and enable Concise reasoning in Play style.</p>
+      )}
     </div>
   );
 }

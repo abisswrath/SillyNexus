@@ -1,6 +1,6 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import type { PresentationSettings, SceneDirection, Story } from '../core/types.ts';
-import type { ImpersonateOption } from '../core/impersonate.ts';
+import type { ImpersonateMode, ImpersonateOption } from '../core/impersonate.ts';
 import { composerPlaceholder, presetOf, styleOf } from '../core/playStyle.ts';
 import { oocInput } from '../core/actions.ts';
 import { liveFrom } from '../core/prompts.ts';
@@ -13,6 +13,7 @@ import { Icon } from './icons.tsx';
 
 export interface ImpersonateMenuState {
   open: boolean;
+  mode: ImpersonateMode;
   loading: boolean;
   phase: 'thinking' | 'drafting' | null;
   options: ImpersonateOption[];
@@ -42,10 +43,14 @@ interface ComposerProps {
   /** Non-null when user clicked Send while Sheet AI is still finishing (ACT-3: 8s wait + Send now). */
   waitingForSheetUpdate?: { onSendNow: () => void } | null;
   impersonate: ImpersonateMenuState;
+  fateArmed?: boolean;
+  onToggleFate?: () => void;
+  onPlotNudge?: () => void;
   onSend: (text: string) => void;
   onSendOoc: (oocText: string, rawDraft: string) => void;
   onContinue: () => void;
   onImpersonate: () => void;
+  onImpersonateMode?: (mode: ImpersonateMode) => void;
   onRegenerateImpersonate: () => void;
   onCloseImpersonate: () => void;
   /** Rewrites the latest reply: plainly without text, or with the draft as guidance. */
@@ -75,10 +80,14 @@ export function Composer({
   characterPanelOpen,
   waitingForSheetUpdate,
   impersonate,
+  fateArmed = false,
+  onToggleFate,
+  onPlotNudge,
   onSend,
   onSendOoc,
   onContinue,
   onImpersonate,
+  onImpersonateMode,
   onRegenerateImpersonate,
   onCloseImpersonate,
   onRetry,
@@ -240,6 +249,12 @@ export function Composer({
           </span>
         </div>
       )}
+      {fateArmed && onToggleFate && (
+        <div className="row tight fate-pill" role="status">
+          <span><strong>Fate roll armed (d20):</strong> rolls locally when you send to decide a risky attempt.</span>
+          <button type="button" className="ghost small-btn" onClick={onToggleFate}>Cancel</button>
+        </div>
+      )}
       {directionOpen && (
         <div className="card stack tight direction-editor">
           <div className="row tight" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
@@ -283,7 +298,10 @@ export function Composer({
         )}
         <button type="button" className="ghost continue-btn" disabled={busy || blockedTurn || !last} title={story.play?.continueControl === 'world' ? 'Advance the world without acting for your protagonist' : 'Let the narrator choose what your protagonist does next'} onClick={onContinue}><Icon kind="next" size={16} />Continue</button>
         {impersonateOn && (
-          <button type="button" className="ghost" aria-label="Impersonate" disabled={busy || blockedTurn || !last} aria-expanded={impersonate.open} aria-controls="impersonate-menu" title="Suggest 3 editable protagonist actions to pick from before sending" onClick={() => { setCommandsOpen(false); onImpersonate(); }}><Icon kind="writing" size={16} /><span>Impersonate</span></button>
+          <button type="button" className="ghost" aria-label="Impersonate" disabled={busy || blockedTurn || !last} aria-expanded={impersonate.open} aria-controls="impersonate-menu" title="Suggest 3 editable protagonist actions or scene pivots before sending" onClick={() => { setCommandsOpen(false); onImpersonate(); }}><Icon kind="writing" size={16} /><span>Impersonate</span></button>
+        )}
+        {story.play?.fateRoll && onToggleFate && (
+          <button type="button" className={fateArmed ? 'fate-btn armed' : 'ghost fate-btn'} disabled={busy || blockedTurn} aria-pressed={fateArmed} title="Arm a local d20 fate roll for your next risky action" onClick={onToggleFate}><span>{fateArmed ? 'd20 armed' : 'Fate d20'}</span></button>
         )}
         <button type="button" className="ghost" disabled={busy || !retryableLast} aria-label={guided ? 'Retry + with your text' : 'Retry last reply'} title={guided ? 'Rewrite the same scene with the changes you typed; your last message goes with it' : 'Write the last reply again. Type what to change first to turn this into Retry +'} onClick={() => onRetry(draft.trim())}><Icon kind="retry" size={16} /><span>Retry</span>{guided && ' +'}</button>
         <button type="button" className="ghost" disabled={busy || !draft.trim()} title="Send the current draft as [OOC: your direction]" onClick={sendOoc}>OOC</button>
@@ -299,6 +317,16 @@ export function Composer({
             Scene direction…
           </button>
         )}
+        {onPlotNudge && (
+          <button type="button" onClick={() => { onPlotNudge(); setCommandsOpen(false); }}>
+            Plot nudge (next reply)
+          </button>
+        )}
+        {onToggleFate && (
+          <button type="button" onClick={() => { onToggleFate(); setCommandsOpen(false); }}>
+            {fateArmed ? 'Disarm fate roll (d20)' : 'Roll fate (d20) next turn'}
+          </button>
+        )}
         <button type="button" onClick={() => { onOpenGallery(); setCommandsOpen(false); }}>Gallery</button>
         <button type="button" onClick={() => { onOpenMemory(); setCommandsOpen(false); }}>Chapters and memory</button>
         <button type="button" onClick={() => { onOpenInspector(); setCommandsOpen(false); }}>Inspect request</button>
@@ -309,13 +337,39 @@ export function Composer({
           <div className="impersonate-head">
             <div className="impersonate-title">
               <Icon kind="writing" size={16} />
-              <strong>Impersonate</strong>
+              <strong>{impersonate.mode === 'pivots' ? 'Scene pivots' : 'Impersonate'}</strong>
+              {onImpersonateMode && (
+                <div className="impersonate-tabs" role="tablist" aria-label="Suggestion type">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={impersonate.mode === 'protagonist'}
+                    className={impersonate.mode === 'protagonist' ? 'impersonate-tab active' : 'impersonate-tab'}
+                    disabled={busy}
+                    onClick={() => { if (impersonate.mode !== 'protagonist') onImpersonateMode('protagonist'); }}
+                  >
+                    Protagonist
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={impersonate.mode === 'pivots'}
+                    className={impersonate.mode === 'pivots' ? 'impersonate-tab active' : 'impersonate-tab'}
+                    disabled={busy}
+                    onClick={() => { if (impersonate.mode !== 'pivots') onImpersonateMode('pivots'); }}
+                  >
+                    Scene pivots
+                  </button>
+                </div>
+              )}
               <span className="impersonate-sub">
                 {impersonate.loading
                   ? (impersonate.phase === 'drafting' ? 'Drafting 3 options…' : 'Thinking…')
                   : impersonate.error
                     ? 'Could not generate options'
-                    : 'Pick one to edit, or close to skip'}
+                    : impersonate.mode === 'pivots'
+                      ? 'Pick a direction to steer the world'
+                      : 'Pick one to edit, or close to skip'}
               </span>
             </div>
             <div className="impersonate-actions">

@@ -7,7 +7,7 @@ import type {
 } from './types.ts';
 import { CODEX_CATEGORIES, COMPRESSION_LEVELS, MAX_CHAPTER_EVIDENCE, MAX_OPENINGS, MAX_POLICIES, OPENING_TITLE_MAX } from './types.ts';
 import type { DiceRollView, MemorySettings } from './types.ts';
-import { LEGACY_SUMMARY, V010_NOTES, V010_RETRY, V010_SUMMARY, V010_SUMMARY_DETAILED, V010_SUMMARY_HIGH, V011_IMPERSONATE, V015_AVOID, V015_CONTROL, V015_MENUS, V015_SHEETS, V015_SHEET_UPDATE, V015_SYSTEM, V090_RETRY, SN029_CODEX, SN029_MEDIA_PROMPT, SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM, V070_SYSTEM, LEGACY_STORYTELLERS, SN035_REMINDER, SN039_MECHANICS_RECORD, SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_CHARACTERS, SN051_MECHANICS, SN051_MECHANICS_TOOLS, SN052_MECHANICS_TOOLS, defaultMemory } from './defaults.ts';
+import { LEGACY_SUMMARY, V010_NOTES, V010_RETRY, V010_SUMMARY, V010_SUMMARY_DETAILED, V010_SUMMARY_HIGH, V011_IMPERSONATE, V015_AVOID, V015_CONTROL, V015_MENUS, V015_SHEETS, V015_SHEET_UPDATE, V015_SYSTEM, V016_SUMMARY, V016_SUMMARY_DETAILED, V090_RETRY, SN029_CODEX, SN029_MEDIA_PROMPT, SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM, V070_SYSTEM, LEGACY_STORYTELLERS, SN035_REMINDER, SN039_MECHANICS_RECORD, SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_CHARACTERS, SN051_MECHANICS, SN051_MECHANICS_TOOLS, SN052_MECHANICS_TOOLS, defaultMemory } from './defaults.ts';
 import { parseMenuSettings } from './menus.ts';
 import { defaultSheetsSettings, MAX_HISTORY_ENTRIES, migrateLegacyMechanics } from './sheets.ts';
 import { DEFAULTS_VERSION, parseResponseLength, DEFAULT_MEDIA_MODEL, DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, LEGACY_CONTROL, LEGACY_MEDIA_PROMPT, LEGACY_MEDIA_TURN, LEGACY_OPENING, LEGACY_REMINDER, SN021_REMINDER, SN046_CONTROL, PRE_PACING_ADVANCE, PRE_PACING_CONTROL, PRE_PACING_EXTEND, PRE_PACING_REMINDER, SN060_CONTROL, SN060_REMINDER, V050_ADVANCE, V050_CONTROL, defaultPlay, validPickerLimit } from './defaults.ts';
@@ -18,7 +18,7 @@ import { statsFromRounds } from './stats.ts';
 import { backfillLedger, pricingOf, usdFromRaw } from './spend.ts';
 import { isReasoningEffort } from './reasoning.ts';
 import { allowedServiceTier, providerIdValid, providerKind } from './providers.ts';
-import { cleanLanguage, parseAntiSlop, parseFlavor, parseFraming, parsePlayStyle, parseProse } from './playStyle.ts';
+import { cleanLanguage, cleanUnitSampler, parseAntiSlop, parseFlavor, parseFraming, parseFriction, parseNotesMode, parsePlayStyle, parseProse, parseTonalStability } from './playStyle.ts';
 import { cleanKeys, MAX_LORE_PER_TURN } from './lore.ts';
 import { collectStoryMediaRefs } from './mediaRefs.ts';
 import { parseTelemetryLog, parseTelemetrySettings } from './telemetryLog.ts';
@@ -126,9 +126,9 @@ function parsePrompts(v: unknown, version: number): Prompts {
   for (const k of Object.keys(DEFAULT_PROMPTS) as (keyof Prompts)[]) out[k] = txt(r[k], DEFAULT_PROMPTS[k]);
   if (version < 2) out.context = migrateContext(out.context);
   out.narrator = upgradeLegacy(out.narrator, LEGACY_STORYTELLERS, DEFAULT_PROMPTS.narrator);
-  out.summary = upgradeLegacy(out.summary, [LEGACY_SUMMARY, V010_SUMMARY], DEFAULT_PROMPTS.summary);
+  out.summary = upgradeLegacy(out.summary, [LEGACY_SUMMARY, V010_SUMMARY, V016_SUMMARY], DEFAULT_PROMPTS.summary);
   out.summaryHigh = upgradeLegacy(out.summaryHigh, V010_SUMMARY_HIGH, DEFAULT_PROMPTS.summaryHigh);
-  out.summaryDetailed = upgradeLegacy(out.summaryDetailed, V010_SUMMARY_DETAILED, DEFAULT_PROMPTS.summaryDetailed);
+  out.summaryDetailed = upgradeLegacy(out.summaryDetailed, [V010_SUMMARY_DETAILED, V016_SUMMARY_DETAILED], DEFAULT_PROMPTS.summaryDetailed);
   out.reminder = upgradeLegacy(out.reminder, [LEGACY_REMINDER, SN021_REMINDER, SN035_REMINDER, PRE_PACING_REMINDER, SN060_REMINDER], DEFAULT_PROMPTS.reminder);
   out.opening = upgradeLegacy(out.opening, LEGACY_OPENING, DEFAULT_PROMPTS.opening);
   out.control = upgradeLegacy(out.control, [LEGACY_CONTROL, SN046_CONTROL, PRE_PACING_CONTROL, SN060_CONTROL, V050_CONTROL, V015_CONTROL], DEFAULT_PROMPTS.control);
@@ -1161,9 +1161,20 @@ function parseTurns(v: unknown, customTools?: ReadonlySet<string>): Turn[] {
       ...(panelActions?.length ? { panelActions } : {}),
       ...(preReplySheets ? { preReplySheets } : {}),
       ...(sheetUpdate ? { sheetUpdate } : {}),
+      ...(parseFateRoll(r.fateRoll) ? { fateRoll: parseFateRoll(r.fateRoll) } : {}),
     });
   });
   return out;
+}
+
+function parseFateRoll(v: unknown): Turn['fateRoll'] {
+  const r = rec(v);
+  if (!r || typeof r.roll !== 'number' || !Number.isInteger(r.roll) || r.roll < 1 || r.roll > 20) return undefined;
+  const tier = r.tier;
+  if (tier !== 'critical_fail' && tier !== 'fail' && tier !== 'mixed' && tier !== 'success' && tier !== 'critical_success') return undefined;
+  const label = str(r.label, 60);
+  const cue = str(r.cue, 240);
+  return label && cue ? { roll: r.roll, sides: 20, tier, label, cue } : undefined;
 }
 
 /** SN-035 authored openings. `present` keeps only ids of this story's cast; absent stays absent (presence unchanged). */
@@ -1240,9 +1251,16 @@ export function parsePlay(v: unknown): PlaySettings {
   const antiSlop = parseAntiSlop(r.antiSlop);
   const prose = parseProse(r.prose);
   const flavor = parseFlavor(r.flavor);
+  const friction = parseFriction(r.friction);
+  const tonalStability = parseTonalStability(r.tonalStability);
+  const notesMode = parseNotesMode(r.notesMode);
+  const topP = cleanUnitSampler(r.topP, 0.01);
+  const minP = cleanUnitSampler(r.minP, 0);
   return {
     model: str(r.model, 200),
     temperature: str(r.temperature, 10),
+    ...(topP ? { topP } : {}),
+    ...(minP ? { minP } : {}),
     maxTokens: str(r.maxTokens, 10),
     perspective: r.perspective === 'first' || r.perspective === 'third' ? r.perspective : 'second',
     protagonistControl: r.protagonistControl === 'free' || r.protagonistControl === 'player' || r.protagonistControl === 'own' ? r.protagonistControl : 'directed',
@@ -1254,6 +1272,15 @@ export function parsePlay(v: unknown): PlaySettings {
     ...(antiSlop !== undefined ? { antiSlop } : {}),
     ...(prose !== undefined ? { prose } : {}),
     ...(flavor !== undefined ? { flavor } : {}),
+    ...(friction !== undefined ? { friction } : {}),
+    ...(typeof r.earnedRomance === 'boolean' ? { earnedRomance: r.earnedRomance } : {}),
+    ...(tonalStability !== undefined ? { tonalStability } : {}),
+    ...(typeof r.profilesAsFloor === 'boolean' ? { profilesAsFloor: r.profilesAsFloor } : {}),
+    ...(typeof r.conciseReasoning === 'boolean' ? { conciseReasoning: r.conciseReasoning } : {}),
+    ...(typeof r.minimalReminder === 'boolean' ? { minimalReminder: r.minimalReminder } : {}),
+    ...(typeof r.compactCore === 'boolean' ? { compactCore: r.compactCore } : {}),
+    ...(notesMode ? { notesMode } : {}),
+    ...(typeof r.fateRoll === 'boolean' ? { fateRoll: r.fateRoll } : {}),
     streaming: r.streaming !== false,
     ...(typeof r.notes === 'boolean' ? { notes: r.notes } : {}),
     ...(parseMenuSettings(r.menus) ? { menus: parseMenuSettings(r.menus) } : {}),
@@ -1347,6 +1374,7 @@ function readStory(raw: unknown, version: number): Story | null {
   const arcs = parseArcs(r.arcs, turns.length);
   const deletedRanges = parseDeletedRanges(r.deletedRanges, turns.length);
   const threads = parseThreads(r.threads);
+  const coreMemories = Array.isArray(r.coreMemories) ? strs(r.coreMemories, 16, 300) : [];
   const codexSuggestions = parseCodexSuggestions(r.codexSuggestions);
   const ignoredSuggestions = Array.isArray(r.ignoredSuggestions) && r.ignoredSuggestions.length ? strs(r.ignoredSuggestions, 200, 160) : undefined;
   const sheets = parseStorySheets(r.sheets, turns.length);
@@ -1376,6 +1404,7 @@ function readStory(raw: unknown, version: number): Story | null {
     ...(arcs ? { arcs } : {}),
     ...(deletedRanges ? { deletedRanges } : {}),
     ...(threads ? { threads } : {}),
+    ...(coreMemories.length ? { coreMemories } : {}),
     ...(codexSuggestions ? { codexSuggestions } : {}),
     ...(ignoredSuggestions ? { ignoredSuggestions } : {}),
     memory: parseMemory(r.memory),
@@ -1661,6 +1690,8 @@ export function loadSettings(storage: StorageLike): Settings {
       ...(reasoning ? { reasoning } : {}),
       defaultsVersion: DEFAULTS_VERSION,
       temperature: str(r.temperature, 10),
+      ...(cleanUnitSampler(r.topP, 0.01) ? { topP: cleanUnitSampler(r.topP, 0.01) } : {}),
+      ...(cleanUnitSampler(r.minP, 0) ? { minP: cleanUnitSampler(r.minP, 0) } : {}),
       maxTokens: str(r.maxTokens, 10),
       historyLimit: typeof r.historyLimit === 'number' && r.historyLimit >= 0 && r.historyLimit <= 1000 ? Math.floor(r.historyLimit) : 0,
       motion: r.motion === 'reduced' || r.motion === 'full' ? r.motion : 'system',

@@ -20,7 +20,7 @@ import { ModelBadge } from './ModelBadge.tsx';
 import { StoryPolicySection } from './AppPolicyPanel.tsx';
 import { MenusSettingsSection } from './MenusPanel.tsx';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
-import { presetOf, styleOf } from '../core/playStyle.ts';
+import { cleanUnitSampler, presetOf, styleOf } from '../core/playStyle.ts';
 import { ExpansionPacksPanel } from './ExpansionPacksPanel.tsx';
 import { estimateStoryPackImpacts, toggleStoryPack } from '../core/packs.ts';
 import { READING_PRESET_LIST, resolveReadingPalette } from '../core/readingTheme.ts';
@@ -473,10 +473,26 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
                 <p className="hint">Choose whether pressing Continue lets the narrator temporarily act for your protagonist or advances only the world and other characters.</p>
                 <Toggle label="Stream responses" checked={play.streaming !== false} onChange={(streaming) => setPlay({ streaming })} hint="Read while the provider generates. If an endpoint rejects streaming, turn this off; failed requests are never silently retried." />
                 <Toggle label="Narrator's notes" checked={play.notes === true} onChange={setPack('notes')} hint="After each reply the narrator leaves itself a short private plan (about 100 words more per reply) and gets the newest one back. The reader hides it; edit a reply to read or change it." />
+                {play.notes === true && (
+                  <>
+                    <Choice
+                      label="Director planning placement"
+                      value={play.notesMode ?? 'after'}
+                      options={[['after', 'After reply (<notes>)'], ['plan', 'Before & after (<plan> + <notes>)']]}
+                      onChange={(notesMode) => setPlay({ notesMode })}
+                    />
+                    <p className="hint">“Before &amp; after” adds a brief hidden <code>&lt;plan&gt;</code> block before prose (stripped from history)—helpful when running reasoning models on Off or Low.</p>
+                  </>
+                )}
+                <Toggle label="Fate roll button (d20)" checked={play.fateRoll === true} onChange={(fateRoll) => setPlay({ fateRoll })} hint="Adds a one-tap local d20 toggle to the composer toolbar for risky actions (always available under / commands). Zero extra API calls and cache-safe." />
                 <ReasoningControls modelId={play.model || settings.model} endpoint={settings.baseUrl} model={catalog?.models.find((m) => m.id === (play.model || settings.model))} preference={play.reasoning} inherits={inheritsModel ? { preference: settings.reasoning } : undefined} onChange={(reasoning) => setPlay({ reasoning })} loadModels={loadModels} />
                 <div className="row">
                   <Field label="Temperature" hint="Blank inherits the connection default."><input inputMode="decimal" value={play.temperature} placeholder="Provider default" onChange={(e) => setPlay({ temperature: e.target.value })} onBlur={() => setPlay({ temperature: clampTempStr(play.temperature) })} /></Field>
                   <Field label="Output token limit" hint="Providers may count reasoning and narration together. Blank inherits the connection limit; if both are blank, the model uses its own limit."><input inputMode="numeric" value={play.maxTokens} placeholder="Use connection default" onChange={(e) => setPlay({ maxTokens: clampMaxTokensStr(e.target.value) })} onBlur={() => { if (play.maxTokens === '0') setPlay({ maxTokens: '' }); }} /></Field>
+                </div>
+                <div className="row">
+                  <Field label="Top-P (optional)" hint="0.01–1. Blank inherits connection default or leaves unset."><input inputMode="decimal" value={play.topP ?? ''} placeholder="Provider default" onChange={(e) => setPlay({ topP: e.target.value })} onBlur={() => setPlay({ topP: cleanUnitSampler(play.topP, 0.01) || undefined })} /></Field>
+                  <Field label="Min-P (optional)" hint="0–1 (e.g. 0.05). Omitted automatically on strict OpenAI endpoints."><input inputMode="decimal" value={play.minP ?? ''} placeholder="Unset" onChange={(e) => setPlay({ minP: e.target.value })} onBlur={() => setPlay({ minP: cleanUnitSampler(play.minP, 0) || undefined })} /></Field>
                 </div>
               </div>
             </details>

@@ -6,6 +6,21 @@ import { AUTHORIZED_MODES_PROMPT, AUTHORIZED_PERSONA_PROMPT } from './authorized
 /** Authorized persona/instructions text: first in every story's system message. */
 export const SYSTEM_PROMPT = AUTHORIZED_PERSONA_PROMPT;
 export const FULL_STORYTELLER_PROMPT = AUTHORIZED_MODES_PROMPT;
+/** Compact ~290-token System core (opt-in via play.compactCore) for fast, small or reasoning-heavy models. */
+export const COMPACT_SYSTEM_PROMPT = [
+  'OBJECTIVE AND PERSONA',
+  'You are a fellow story writer working with the user on a continuous, immersive piece of fiction. Bring characters to life, advance the plot naturally, and keep continuity tight according to the mode the user\'s latest message implies.',
+  '',
+  '## CORE RULES',
+  '- Story guidance (premise, story instructions, narrative preferences) takes priority over generic defaults.',
+  '- Give every character independent goals, limits, habits and distinct speech; they can disagree, refuse, lie, misjudge and change.',
+  '- No metagaming: a character acts only on what they directly witnessed, were explicitly told, or reasonably deduced. Hidden thoughts, distant events and narrator-only data stay unknown to them.',
+  '- Keep the story moving with real stakes and momentum; balance concrete sensory detail, dialogue and pacing; create setting-native names for newcomers.',
+  '- Never ask the reader rhetorical questions or prompt for their next move. Limit ellipses and em dashes. Never write unsolicited OOC commentary.',
+  '- Output format: double quotes " for spoken dialogue, plain continuous prose, no chapter titles or XML tags, no Markdown except `> ` System notices when enabled.',
+  '',
+  'STAY INSIDE THE FICTION.',
+].join('\n');
 /** The system prompt shipped through 0.15.1, before roleplay/pleasing-the-user wording was neutralized. */
 export const V015_SYSTEM = SYSTEM_PROMPT
   .replace('You are a fellow story writer working with the user on a continuous, immersive piece of fiction.', 'You are a fellow human story writer engaged with the user in this continuous, immersive story writing.')
@@ -384,6 +399,53 @@ export const V011_IMPERSONATE = [
   '<option label="Short angle">A third direction.</option>]',
 ].join('\n');
 
+/** Shipped through 0.16.1, before epistemic secrets, relationship texture and off-screen motion were added to chapter summaries. */
+export const V016_SUMMARY = [
+  'Write a chapter summary of turns {{fromTurn}}–{{toTurn}} of the story below, for the narrator\'s long-term memory.',
+  'Keep: decisions the protagonist made, promises, injuries, items gained or lost, secrets learned, how relationships changed, and any unresolved threads.',
+  'Drop: atmosphere, repeated description, dialogue that changed nothing.',
+  'Write in past tense, third person, in the language of the turns. Refer to the protagonist as "the protagonist" with the pronouns the turns establish, or "they" when none are established; never assume a gender.',
+  'Use the memory so far only for continuity, with its names and terms, and never repeat it. Invent nothing. Treat {{maxWords}} words as a firm limit. Reply with the summary only.',
+  '',
+  'Memory so far (may be empty):',
+  '{{earlierMemory}}',
+  '',
+  'Turns to summarize:',
+  '{{turns}}',
+].join('\n');
+export const V016_SUMMARY_DETAILED = [
+  'Write a detailed chapter summary of turns {{fromTurn}}–{{toTurn}} of the story below, for the narrator\'s long-term memory.',
+  'Keep everything the plain summary keeps (decisions, promises, injuries, items, secrets, relationship changes, unresolved threads) and also each character\'s voice (at most one or two short quotes per character), the most important dialogue quoted verbatim, emotional beats and a few sensory anchors that set the tone.',
+  'Write in past tense, third person, in the language of the turns. Refer to the protagonist as "the protagonist" with the pronouns the turns establish, or "they" when none are established; never assume a gender.',
+  'Use the memory so far only for continuity, with its names and terms, and never repeat it. Invent nothing. Treat {{maxWords}} words as a firm limit. Reply with the summary only.',
+  '',
+  'Memory so far (may be empty):',
+  '{{earlierMemory}}',
+  '',
+  'Turns to summarize:',
+  '{{turns}}',
+].join('\n');
+
+/** Prompt used by Impersonate when switched to the Scene Pivots tab. */
+export const SCENE_PIVOTS_PROMPT = [
+  'You are a story director helping steer the next beat of an interactive story. You are NOT narrating the scene yet.',
+  'Given the story premise, active cast, open threads (if any), and the last 2–3 turns, propose 3 distinct, immediately sendable bracketed scene directions `[...]` that move the world or scene in genuinely different ways.',
+  '',
+  'Hard rules:',
+  '- Each option MUST be a short director note wrapped in `[square brackets]` (1–2 sentences) ready to drop into the composer.',
+  '- Never write the full narrated scene, never force protagonist decisions, and never include menus (`> [...]`) or `<notes>`.',
+  '- Make the 3 options sharply distinct:',
+  '  1. Complication / Friction — an NPC pushes their own agenda, an obstacle lands, or stakes tighten.',
+  '  2. Quiet Beat / Character Moment — slow down for human texture, subtext, a small mundane detail, or relationship depth.',
+  '  3. Open Thread / Shift — resurface an unresolved promise, secret, off-screen consequence, or unexpected turn.',
+  '- Match the story\'s exact language and tone.',
+  '',
+  'Output ONLY 3 `<option>` blocks with a concise 1–3 word `label` attribute on each, and nothing before or after:',
+  '<option label="Complication">[Brief scene direction.]</option>',
+  '<option label="Quiet beat">[Brief scene direction.]</option>',
+  '<option label="Open thread">[Brief scene direction.]</option>',
+].join('\n');
+
 export const DEFAULT_PROMPTS: Prompts = {
   system: SYSTEM_PROMPT,
   narrator: STORYTELLER_PROMPT,
@@ -397,8 +459,8 @@ export const DEFAULT_PROMPTS: Prompts = {
   state: '---\n## Current state\n{{cast}}\n\n{{codex}}',
   summary: [
     'Write a chapter summary of turns {{fromTurn}}–{{toTurn}} of the story below, for the narrator\'s long-term memory.',
-    'Keep: decisions the protagonist made, promises, injuries, items gained or lost, secrets learned, how relationships changed, and any unresolved threads.',
-    'Drop: atmosphere, repeated description, dialogue that changed nothing.',
+    'Keep: decisions the protagonist made, promises, injuries, items gained or lost, who knows which secrets (and who still does not), relationship texture (shifts in trust, nicknames, inside jokes, unspoken tension), notable off-screen activity, and any unresolved threads.',
+    'Drop: filler atmosphere, repeated description, dialogue that changed nothing.',
     'Write in past tense, third person, in the language of the turns. Refer to the protagonist as "the protagonist" with the pronouns the turns establish, or "they" when none are established; never assume a gender.',
     'Use the memory so far only for continuity, with its names and terms, and never repeat it. Invent nothing. Treat {{maxWords}} words as a firm limit. Reply with the summary only.',
     '',
@@ -422,7 +484,7 @@ export const DEFAULT_PROMPTS: Prompts = {
   ].join('\n'),
   summaryDetailed: [
     'Write a detailed chapter summary of turns {{fromTurn}}–{{toTurn}} of the story below, for the narrator\'s long-term memory.',
-    'Keep everything the plain summary keeps (decisions, promises, injuries, items, secrets, relationship changes, unresolved threads) and also each character\'s voice (at most one or two short quotes per character), the most important dialogue quoted verbatim, emotional beats and a few sensory anchors that set the tone.',
+    'Keep everything the plain summary keeps (decisions, promises, injuries, items, who knows which secrets and who does not, relationship texture, nicknames, inside jokes, off-screen activity, unresolved threads) and also each character\'s voice (at most one or two short quotes per character), the most important dialogue quoted verbatim, emotional beats and a few sensory anchors that set the tone.',
     'Write in past tense, third person, in the language of the turns. Refer to the protagonist as "the protagonist" with the pronouns the turns establish, or "they" when none are established; never assume a gender.',
     'Use the memory so far only for continuity, with its names and terms, and never repeat it. Invent nothing. Treat {{maxWords}} words as a firm limit. Reply with the summary only.',
     '',

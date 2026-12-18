@@ -5,7 +5,8 @@ import type { Catalog, ModelDescriptor } from './core/models.ts';
 import type { ProviderChoice } from './core/types.ts';
 import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, defaultPlay } from './core/defaults.ts';
 import { liveFrom, prefixHash } from './core/prompts.ts';
-import { runImpersonate } from './core/impersonate.ts';
+import { runImpersonate, type ImpersonateMode } from './core/impersonate.ts';
+import { pickPlotNudge, rollFate } from './core/fate.ts';
 import { buildMemoryText, freezeChapters, joinOldestFiveChapters, memoryEndTurn, memoryOf, nextChapterNumber, packageBlocks, planBlocks, restoreVerbatimRangeAsChapter, rewriteSummary } from './core/chapters.ts';
 import type { Block, RunResult as PackageResult } from './core/chapters.ts';
 import { defaultStorySheets, mergeManualEdits, undoSheetChange } from './core/sheets.ts';
@@ -150,6 +151,7 @@ const vault = patient(controller);
 
 const CLOSED_IMPERSONATE: ImpersonateMenuState = {
   open: false,
+  mode: 'protagonist',
   loading: false,
   phase: null,
   options: [],
@@ -345,6 +347,7 @@ export default function App() {
   const waitingForSheetRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [impersonate, setImpersonate] = useState<ImpersonateMenuState>(CLOSED_IMPERSONATE);
+  const [fateArmed, setFateArmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState('');
   const [lastSent, setLastSent] = useState<LastSent | null>(null);
@@ -425,6 +428,7 @@ export default function App() {
     impersonateAbortRef.current?.abort();
     impersonateAbortRef.current = null;
     setImpersonate(CLOSED_IMPERSONATE);
+    setFateArmed(false);
     packagingRef.current?.abort();
     packagingRef.current = null;
     sheetAbortRef.current?.abort();
@@ -977,8 +981,8 @@ export default function App() {
     setImpersonate(CLOSED_IMPERSONATE);
   }, []);
 
-  /** Generates 3 editable protagonist action suggestions into the floating Impersonate mini menu. */
-  const startImpersonate = async () => {
+  /** Generates 3 editable protagonist action suggestions or scene pivots into the floating Impersonate mini menu. */
+  const startImpersonate = async (mode: ImpersonateMode = 'protagonist') => {
     if (busyRef.current || !story.turns.length) return;
     const t = transportFor();
     if ('error' in t) { setError(t.error); return; }
@@ -990,13 +994,14 @@ export default function App() {
     const ac = new AbortController();
     impersonateAbortRef.current = ac;
     setError(null);
-    setImpersonate({ open: true, loading: true, phase: 'thinking', options: [], error: null, costUsd: null });
-    setStatus('Impersonate: thinking of 3 options…');
+    setImpersonate({ open: true, mode, loading: true, phase: 'thinking', options: [], error: null, costUsd: null });
+    setStatus(mode === 'pivots' ? 'Scene pivots: thinking of 3 directions…' : 'Impersonate: thinking of 3 options…');
     const started = Date.now();
     let res: Awaited<ReturnType<typeof runImpersonate>>;
     try {
       res = await runImpersonate(base, t.settings, t.transport, {
         signal: ac.signal,
+        mode,
         onProgress: (p) => {
           if (impersonateSeqRef.current !== runToken) return;
           setImpersonate((cur) => (cur.open ? { ...cur, phase: p.phase, options: p.options } : cur));
@@ -1006,7 +1011,7 @@ export default function App() {
       if (impersonateAbortRef.current === ac) impersonateAbortRef.current = null;
       if (impersonateSeqRef.current !== runToken) return;
       const msg = e instanceof Error ? e.message : String(e);
-      setImpersonate({ open: true, loading: false, phase: null, options: [], error: `Impersonate failed unexpectedly — ${msg}`, costUsd: null });
+      setImpersonate({ open: true, mode, loading: false, phase: null, options: [], error: `Impersonate failed unexpectedly — ${msg}`, costUsd: null });
       setStatus('Impersonate failed.');
       return;
     }
@@ -1023,24 +1028,24 @@ export default function App() {
       }
       if (res.requests.length && stillOpen(at)) {
         const tagged = res.requests.map((r) => ({ ...r, purpose: 'impersonate' as const }));
-        setLastSent({ label: 'Impersonate', requests: withoutPolicy(tagged, base.app_global_policy?.text) });
+        setLastSent({ label: mode === 'pivots' ? 'Scene pivots' : 'Impersonate', requests: withoutPolicy(tagged, base.app_global_policy?.text) });
         recordSpendOutside(at, res.requests, false, 'narration');
-        recordTelemetryFailure(base, at, 'Impersonate', 'impersonate', base.prompts.impersonate, tagged, started);
+        recordTelemetryFailure(base, at, mode === 'pivots' ? 'Scene pivots' : 'Impersonate', 'impersonate', base.prompts.impersonate, tagged, started);
       }
       if (impersonateSeqRef.current !== runToken) return;
-      setImpersonate({ open: true, loading: false, phase: null, options: [], error: res.message, costUsd: null });
+      setImpersonate({ open: true, mode, loading: false, phase: null, options: [], error: res.message, costUsd: null });
       setStatus('Impersonate failed.');
       return;
     }
 
     const reqs: RunRequest[] = [{ ...res.request, purpose: 'impersonate' }];
     if (stillOpen(at)) {
-      setLastSent({ label: 'Impersonate', requests: withoutPolicy(reqs, base.app_global_policy?.text) });
+      setLastSent({ label: mode === 'pivots' ? 'Scene pivots' : 'Impersonate', requests: withoutPolicy(reqs, base.app_global_policy?.text) });
       recordSpendOutside(at, reqs, false, 'narration');
       const cfg = telemetryOf(base);
       if (cfg.level !== 'off') {
         const entry = buildTelemetryEntry({
-          label: 'Impersonate',
+          label: mode === 'pivots' ? 'Scene pivots' : 'Impersonate',
           kind: 'impersonate',
           level: cfg.level,
           input: base.prompts.impersonate,
@@ -1062,8 +1067,8 @@ export default function App() {
       setImpersonate(CLOSED_IMPERSONATE);
       return;
     }
-    setImpersonate({ open: true, loading: false, phase: null, options: res.options, error: null, costUsd: res.costUsd });
-    setStatus(`Impersonate ready: ${res.options.length} ${res.options.length === 1 ? 'option' : 'options'}.`);
+    setImpersonate({ open: true, mode, loading: false, phase: null, options: res.options, error: null, costUsd: res.costUsd });
+    setStatus(`${mode === 'pivots' ? 'Scene pivots' : 'Impersonate'} ready: ${res.options.length} ${res.options.length === 1 ? 'option' : 'options'}.`);
   };
 
   /** Runs a turn on `base` (defaults to the current story). The story only changes if the turn completes. */
@@ -1129,11 +1134,13 @@ export default function App() {
         }
       }
 
+      const fate = kind === 'action' && label !== 'OOC' && fateArmed ? rollFate() : undefined;
+      if (fate) setFateArmed(false);
       preview = previewReply(turnBase, kind, input);
       started = Date.now();
       labTurnRef.current = preview.turnId;
       labNote(turnStartEvent(preview.turnId, kind === 'action' ? (label === 'OOC' ? 'ooc' : 'new') : kind, advance ? turnBase.prompts.advance : input));
-      setStatus('Waiting for the narrator…');
+      setStatus(fate ? `Fate d20: ${fate.roll} (${fate.label}) · waiting for the narrator…` : 'Waiting for the narrator…');
       const ac = new AbortController();
       abortRef.current = ac;
       res = await runTurn(turnBase, t.settings, input, t.transport, {
@@ -1147,6 +1154,7 @@ export default function App() {
         panelPills: panelPillsText,
         panelSummary: panelSummaryText,
         preReplySheets: postPanelSheets,
+        fateRoll: fate,
       });
     } catch (e) {
       if (preview) labNote(errorEvent(preview.turnId, `Unexpected failure: ${e instanceof Error ? e.message : String(e)}`));
@@ -2424,11 +2432,15 @@ export default function App() {
             characterPanelOpen={charPanelOpen && !!protagHit}
             waitingForSheetUpdate={waitingForSheetUpdate ? { onSendNow: () => sheetSkipWaitRef.current?.() } : null}
             impersonate={impersonate}
+            fateArmed={fateArmed}
+            onToggleFate={() => setFateArmed((v) => !v)}
+            onPlotNudge={() => updateStory((s) => ({ ...s, sceneDirection: { text: pickPlotNudge(s.sceneDirection?.text), scope: 'next_turn' } }))}
             onSend={(text) => void run(text)}
             onSendOoc={(oocText, rawDraft) => void run(oocText, story, 'OOC', rawDraft)}
             onContinue={() => void run('', story, 'Continue', null)}
-            onImpersonate={() => { if (impersonate.open) cancelImpersonate(); else void startImpersonate(); }}
-            onRegenerateImpersonate={() => void startImpersonate()}
+            onImpersonate={() => { if (impersonate.open) cancelImpersonate(); else void startImpersonate('protagonist'); }}
+            onImpersonateMode={(mode) => void startImpersonate(mode)}
+            onRegenerateImpersonate={() => void startImpersonate(impersonate.mode)}
             onCloseImpersonate={cancelImpersonate}
             onRetry={(guidance) => void actionsFor(story.turns.length - 1).retry(guidance).then((done) => { if (done && guidance) composerRef.current?.clearIfMatches(guidance); })}
             onEraseLast={() => actionsFor(story.turns.length - 1).deleteMessage()}

@@ -1,13 +1,28 @@
-import type { CastReference, ChatBody, ChatMessage, Character, CodexBaseEntry, CodexEntry, ProfileBase, ResponseLength, Settings, Story, Turn } from './types.ts';
-import { DEFAULT_PROMPTS, PARAGRAPH_BUDGET, POLICY_MAX_CHARS, V015_AVOID, paragraphBounds, paragraphRange, defaultPlay } from './defaults.ts';
+import type { CastReference, ChatBody, ChatMessage, Character, CodexBaseEntry, CodexEntry, FateRoll, ProfileBase, ResponseLength, Settings, Story, Turn } from './types.ts';
+import { COMPACT_SYSTEM_PROMPT, DEFAULT_PROMPTS, PARAGRAPH_BUDGET, POLICY_MAX_CHARS, V015_AVOID, paragraphBounds, paragraphRange, defaultPlay } from './defaults.ts';
 import { parseNarration } from './markdown.ts';
-import { latestNotes, notesOn, ongoingNotes, visibleProseOnly } from './notes.ts';
+import { latestNotes, notesOn, ongoingNotes, planOn, visibleProseOnly } from './notes.ts';
 import { narrationMenus } from './menus.ts';
 import { reasoningParameters } from './reasoning.ts';
 import { providerParameter } from './providers.ts';
 import { NARRATOR_SHEET_FORMAT, selectSceneSheets, type SceneSheetsSelection } from './sheets.ts';
 import { buildMemoryText, hasMemoryContent, memoryEndTurn } from './chapters.ts';
-import { antiSlopPromptText, cleanLanguage, effectiveAntiSlop, effectiveFraming, flavorOption, framingOption, proseOption } from './playStyle.ts';
+import {
+  CONCISE_REASONING_PROMPT,
+  EARNED_ROMANCE_PROMPT,
+  PROFILES_AS_FLOOR_PROMPT,
+  antiSlopPromptText,
+  cleanLanguage,
+  cleanUnitSampler,
+  effectiveAntiSlop,
+  effectiveFraming,
+  flavorOption,
+  framingOption,
+  frictionOption,
+  proseOption,
+  tonalStabilityOption,
+} from './playStyle.ts';
+import { formatFateCue } from './fate.ts';
 import { isOpenRouter } from './endpoint.ts';
 import { renderLore, resolveCodexUser, triggeredLoreEntries } from './lore.ts';
 import { isPackEnabled, resolveStoryPacks } from './packs.ts';
@@ -138,11 +153,17 @@ export function narrativePreferences(story: Story): string {
   const framing = framingOption(p.framing).prompt;
   const prose = proseOption(p.prose).prompt;
   const flavor = flavorOption(p.flavor).prompt;
+  const friction = frictionOption(p.friction).prompt;
+  const romance = p.earnedRomance ? EARNED_ROMANCE_PROMPT : '';
+  const tonal = tonalStabilityOption(p.tonalStability).prompt;
+  const floor = p.profilesAsFloor ? PROFILES_AS_FLOOR_PROMPT : '';
+  const reasoningDiscipline = p.conciseReasoning ? CONCISE_REASONING_PROMPT : '';
+  const nonEnglish = !!language && !/^english\b/i.test(language);
   const langLine = language
-    ? `Story language: write all narration, dialogue, System notices and OOC answers in ${language}, whatever language the user or these instructions use. Keep names as the story established them.`
+    ? `Story language: write all narration, dialogue, System notices and OOC answers in ${language}, whatever language the user or these instructions use. Keep names as the story established them.${nonEnglish ? ` Use native idioms, cadence, and dialogue punctuation for ${language}; never translate English phrasing or clichés literally.` : ''}`
     : '';
   // Part of the cached system message: changes only when the player changes writing settings.
-  return [preferences, framing, prose, flavor, langLine].filter(Boolean).join('\n\n');
+  return [preferences, framing, friction, romance, tonal, floor, prose, flavor, reasoningDiscipline, langLine].filter(Boolean).join('\n\n');
 }
 
 /** True when the user customized `prompts.avoid` (including clearing it manually), overriding the Anti-Slop slider. */
@@ -203,8 +224,24 @@ function localRules(story: Story, scan?: string): string {
   return rules.length ? `## Local rules\n${rules.map((r) => `${r.name}: ${r.text}`).join('\n')}` : '';
 }
 
+function preProsePlanSection(story: Story): string {
+  if (!planOn(story)) return '';
+  const fields = ['Intent (what each active NPC wants this beat)', 'Knowledge (what characters here actually know vs. do not)', 'Pacing (quiet beat, tension or turn handoff)'];
+  if (story.play?.menus?.enabled) fields.push('Menus (none, or which enabled card is justified)');
+  if (story.sheets?.settings.enabled) fields.push('Sheets (confirmed state changes to make clear in prose, or none)');
+  return [
+    '## Pre-prose scene plan',
+    'Before writing the first narration line, open each narrated reply with a brief private `<plan>...</plan>` block (hidden from the reader, stripped from history, not counted as length). Keep it to 3–5 single-line bullets with no blank lines covering only:',
+    fields.map((f) => `- ${f}`).join('\n'),
+    'Immediately after `</plan>`, write the complete narrated reply and close with `<notes>...</notes>`. Never stop after `<plan>` without writing the story. Skip `<plan>` on direct OOC answers.',
+  ].join('\n');
+}
+
 export function buildSystem(story: Story, cast?: CastPlan): string {
-  const parts: string[] = [story.prompts.system.trim(), notesOn(story) ? story.prompts.notes.trim() : '', story.prompts.narrator.trim(), resolveAvoidBlock(story)];
+  const systemBase = story.play?.compactCore && story.prompts.system === DEFAULT_PROMPTS.system
+    ? COMPACT_SYSTEM_PROMPT
+    : story.prompts.system.trim();
+  const parts: string[] = [systemBase, notesOn(story) ? story.prompts.notes.trim() : '', preProsePlanSection(story), story.prompts.narrator.trim(), resolveAvoidBlock(story)];
   parts.push(narrativePreferences(story));
   parts.push(narratorGuide(story), localRules(story));
   parts.push(menusSection(story));
@@ -272,6 +309,23 @@ function previousOverrun(story: Story, max: number): string {
 export function outputReminder(story: Story): string {
   const length = story.play?.responseLength ?? 'medium';
   const max = paragraphBounds(length)?.[1];
+  const framing = effectiveFraming(story.play);
+  const control = story.play?.protagonistControl ?? 'directed';
+  const safeguard = (framing === 'novel' || framing === 'simulation')
+    ? (control === 'own'
+      ? 'Write only the world and other characters; never write the protagonist.'
+      : control === 'player'
+        ? 'Write only the actions and lines the user stated for the protagonist, nothing extra.'
+        : '')
+    : '';
+  if (story.play?.minimalReminder) {
+    const minLine = max === undefined
+      ? 'Fit reply length to the moment.'
+      : max === 1
+        ? '1 short prose paragraph.'
+        : `${paragraphRange(length)} short prose paragraphs max.`;
+    return [minLine, safeguard].filter(Boolean).join(' ').trim();
+  }
   const budget = max === undefined ? 'as many short prose paragraphs as this moment needs, one or many. Do not pad it, and do not copy the length of earlier replies.'
     : max === 1 ? '1 short prose paragraph for this passage.' : PARAGRAPH_BUDGET;
   const template = story.prompts.reminder.replace(PARAGRAPH_BUDGET, () => budget);
@@ -279,13 +333,7 @@ export function outputReminder(story: Story): string {
     paragraphRange: paragraphRange(length) || 'as many as the moment needs', paragraphMax: max === undefined ? 'of your choice' : String(max),
     previousOverrun: max !== undefined && template.includes('{{previousOverrun}}') ? previousOverrun(story, max) : '',
   }).trim();
-  const framing = effectiveFraming(story.play);
-  const control = story.play?.protagonistControl ?? 'directed';
-  if (framing === 'novel' || framing === 'simulation') {
-    if (control === 'own') return `${base} Write only the world and other characters; never write the protagonist.`.trim();
-    if (control === 'player') return `${base} Write only the actions and lines the user stated for the protagonist, nothing extra.`.trim();
-  }
-  return base;
+  return [base, safeguard].filter(Boolean).join(' ').trim();
 }
 
 /** The narrator's own plan goes last, next to the request it should shape. Earlier sets are never resent. */
@@ -379,18 +427,22 @@ export function finalizeChatBody(
   }
   const temp = (story.play?.temperature || settings.temperature).trim();
   if (temp !== '' && Number.isFinite(Number(temp))) body.temperature = Number(temp);
+  const topP = cleanUnitSampler(story.play?.topP || settings.topP || '', 0.01);
+  if (topP !== '') body.top_p = Number(topP);
+  let isStrictOpenAi = false;
+  try {
+    isStrictOpenAi = new URL(settings.baseUrl).hostname.toLowerCase() === 'api.openai.com';
+  } catch { /* ignore invalid baseUrl */ }
+  const minP = cleanUnitSampler(story.play?.minP || settings.minP || '', 0);
+  if (minP !== '' && !isStrictOpenAi) body.min_p = Number(minP);
   const max = (story.play?.maxTokens || settings.maxTokens).trim();
   if (max !== '' && Number.isInteger(Number(max)) && Number(max) > 0) body.max_tokens = Number(max);
   if (settings.includeUsage) body.include_usage = true;
   if (story.id) {
     if (isOpenRouter(settings.baseUrl)) {
       body.session_id = `sn_${story.id}`.slice(0, 128);
-    } else {
-      try {
-        if (new URL(settings.baseUrl).hostname.toLowerCase() === 'api.openai.com') {
-          body.prompt_cache_key = `sn_${story.id}`.slice(0, 128);
-        }
-      } catch { /* ignore invalid baseUrl */ }
+    } else if (isStrictOpenAi) {
+      body.prompt_cache_key = `sn_${story.id}`.slice(0, 128);
     }
   }
   return { ok: true, body };
@@ -404,7 +456,7 @@ export function buildRequest(
   story: Story,
   settings: Settings,
   input: string | null,
-  options: { continue?: boolean; advance?: string; panelNote?: string } = {},
+  options: { continue?: boolean; advance?: string; panelNote?: string; fate?: FateRoll } = {},
 ): BuildResult {
   const model = (story.play?.model || settings.model).trim();
   if (!model) return { ok: false, reason: 'Set a model ID in Settings first.' };
@@ -427,7 +479,7 @@ export function buildRequest(
     ? triggeredLoreEntries(story.codex, history, scan, protagonistNameOf(story))
     : { blocks: [], ids: [] };
   const lore = triggered.blocks;
-  appendUser([renderLore(lore), newest, options.panelNote ?? '', castBlock(cast?.insert), castBlock(cast?.temporary),
+  appendUser([renderLore(lore), newest, options.panelNote ?? '', options.fate ? formatFateCue(options.fate) : '', castBlock(cast?.insert), castBlock(cast?.temporary),
     localRules(story, `${pending}\n${visibleProseOnly(history.at(-1)?.narration ?? '')}`), ...closingParts(story, sceneSheets)].filter(Boolean).join('\n\n'));
   const done = finalizeChatBody(story, settings, messages);
   if (!done.ok) return done;

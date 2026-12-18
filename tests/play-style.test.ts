@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { createSampleStory } from './fixtures.ts';
 import { buildRequest, buildSystem, describeCast, isCustomAvoid, narrativePreferences, outputReminder, prefixHash, resolveAvoidBlock } from '../src/core/prompts.ts';
-import { impersonateStyleCue } from '../src/core/impersonate.ts';
-import { loadSettings, parsePlay } from '../src/core/storage.ts';
+import { buildImpersonateRequest, impersonateStyleCue } from '../src/core/impersonate.ts';
+import { buildMemoryText, hasMemoryContent } from '../src/core/chapters.ts';
+import { formatFateCue, pickPlotNudge, rollFate } from '../src/core/fate.ts';
+import { isNotesOnlyReply, narratorNotes, narratorPlan, repairReplyMarkup, visibleNarration } from '../src/core/notes.ts';
+import { loadSettings, parsePlay, parseStory } from '../src/core/storage.ts';
 import { parseStoryImport } from '../src/core/storyImport.ts';
 import { DEFAULT_PLAY_STYLE, FLAVOR_OPTIONS, FRAMING_OPTIONS, PLAY_PRESETS, PROSE_OPTIONS, authoringLanguageOptions, cleanLanguage, composerPlaceholder, parsePlayStyle, presetOf, styleOf } from '../src/core/playStyle.ts';
-import { ANTI_SLOP_PROMPTS, DEFAULT_PROMPTS, DEFAULT_SETTINGS, parseResponseLength } from '../src/core/defaults.ts';
+import { ANTI_SLOP_PROMPTS, COMPACT_SYSTEM_PROMPT, DEFAULT_PROMPTS, DEFAULT_SETTINGS, V016_SUMMARY, V016_SUMMARY_DETAILED, parseResponseLength } from '../src/core/defaults.ts';
 import type { PlayStyle, Story } from '../src/core/types.ts';
 
 const withStyle = (style: Partial<PlayStyle>): Story => {
@@ -257,5 +260,151 @@ describe('narrative framing, anti-slop slider, prose clarity and narrative flavo
     }));
     expect(v2Rejected.ok).toBe(false);
     if (!v2Rejected.ok) expect(v2Rejected.errors.some((e) => e.includes('requires "version": 3'))).toBe(true);
+  });
+});
+
+describe('preset-inspired upgrades (Packages A, B & C)', () => {
+  it('applies world friction, earned romance, tonal stability, profiles as floor, concise reasoning, non-English idiom fidelity, minimal reminder and compact core', () => {
+    const base = createSampleStory();
+    expect(narrativePreferences(base)).not.toContain('World friction:');
+    expect(narrativePreferences(base)).not.toContain('Tonal stability:');
+
+    const s = withStyle({
+      friction: 2,
+      earnedRomance: true,
+      tonalStability: 'lighthearted',
+      profilesAsFloor: true,
+      conciseReasoning: true,
+      minimalReminder: true,
+      compactCore: true,
+      language: 'Spanish (Spain)',
+    });
+    const prefs = narrativePreferences(s);
+    expect(prefs).toContain('World friction: high.');
+    expect(prefs).toContain('romance and attraction are earned gradually');
+    expect(prefs).toContain('without forcing dark twists, trauma-dumping or melodrama');
+    expect(prefs).toContain('starting floor, not a ceiling');
+    expect(prefs).toContain('never draft, rehearse or rewrite prose inside reasoning');
+    expect(prefs).toContain('Use native idioms, cadence, and dialogue punctuation for Spanish (Spain)');
+    expect(narrativePreferences(withStyle({ language: 'English' }))).not.toContain('Use native idioms');
+
+    expect(outputReminder(s)).toBe('3–5 short prose paragraphs max.');
+    const compactSys = buildSystem(s);
+    expect(compactSys).toContain(COMPACT_SYSTEM_PROMPT);
+    expect(compactSys.length).toBeLessThan(buildSystem(base).length - 2000);
+    s.prompts.system = 'Custom system core.';
+    expect(buildSystem(s)).toContain('Custom system core.');
+    expect(buildSystem(s)).not.toContain(COMPACT_SYSTEM_PROMPT);
+  });
+
+  it('sends top_p and min_p only when configured and omits min_p on strict api.openai.com', () => {
+    const s = createSampleStory();
+    s.play = { ...s.play!, topP: '0.92', minP: '0.05' };
+    const nano = buildRequest(s, DEFAULT_SETTINGS, 'Step inside.');
+    expect(nano.ok && nano.body.top_p).toBe(0.92);
+    expect(nano.ok && nano.body.min_p).toBe(0.05);
+
+    const openai = buildRequest(s, { ...DEFAULT_SETTINGS, preset: 'custom', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1', reasoning: undefined, provider: undefined }, 'Step inside.');
+    expect(openai.ok && openai.body.top_p).toBe(0.92);
+    expect(openai.ok && 'min_p' in openai.body).toBe(false);
+  });
+
+  it('supports pre-prose <plan> blocks, self-repairing markup, core memories and upgraded chapter summary prompts', () => {
+    const s = createSampleStory();
+    s.play = { ...s.play!, notes: true, notesMode: 'plan', menus: { enabled: true } };
+    const sys = buildSystem(s);
+    expect(sys).toContain('## Pre-prose scene plan');
+    expect(sys).toContain('Menus (none, or which enabled card is justified)');
+    expect(sys).not.toContain('Sheets (confirmed state changes');
+
+    const raw = '<plan>\n- Intent: press the warden.\n</plan>\n\nThe lantern flickers.\n\n<notes>\nNow: midnight.\n</notes>';
+    expect(visibleNarration(raw)).toBe('The lantern flickers.');
+    expect(narratorPlan(raw)).toContain('Intent: press the warden.');
+    expect(narratorNotes(raw)).toBe('Now: midnight.');
+    expect(isNotesOnlyReply('<plan>Only a plan</plan>')).toBe(true);
+
+    expect(repairReplyMarkup('<notes><notes>\nNow: dusk')).toBe('<notes>\nNow: dusk\n</notes>');
+    expect(repairReplyMarkup('<t>Compact notice\n<notes>Now: dusk</notes>')).toBe('<t>Compact notice</t>\n<notes>Now: dusk</notes>');
+    expect(repairReplyMarkup('Plain prose stays untouched.')).toBe('Plain prose stays untouched.');
+
+    const memStory = { ...createSampleStory(), coreMemories: ['Swore never to reveal Mara’s true name.'] };
+    expect(hasMemoryContent(memStory)).toBe(true);
+    expect(buildMemoryText(memStory)).toContain('### Core memories\n- Swore never to reveal Mara’s true name.');
+
+    const legacy = JSON.parse(JSON.stringify(createSampleStory())) as Record<string, any>;
+    legacy.prompts.summary = V016_SUMMARY;
+    legacy.prompts.summaryDetailed = V016_SUMMARY_DETAILED;
+    const migrated = parseStory(legacy)!;
+    expect(migrated.prompts.summary).toBe(DEFAULT_PROMPTS.summary);
+    expect(migrated.prompts.summaryDetailed).toBe(DEFAULT_PROMPTS.summaryDetailed);
+    expect(DEFAULT_PROMPTS.summary).toContain('who knows which secrets');
+  });
+
+  it('runs local RNG Fate Rolls without breaking prompt cache, picks plot nudges, builds Scene Pivots and round-trips v3 imports', () => {
+    expect(rollFate(() => 0).tier).toBe('critical_fail');
+    expect(rollFate(() => 0.2).tier).toBe('fail');
+    expect(rollFate(() => 0.5).tier).toBe('mixed');
+    expect(rollFate(() => 0.8).tier).toBe('success');
+    expect(rollFate(() => 0.99).tier).toBe('critical_success');
+
+    const s = createSampleStory();
+    const fate = rollFate(() => 0.2);
+    const plain = buildRequest(s, DEFAULT_SETTINGS, 'Pick the lock.');
+    const rolled = buildRequest(s, DEFAULT_SETTINGS, 'Pick the lock.', { fate });
+    expect(plain.ok && rolled.ok && prefixHash(plain.body) === prefixHash(rolled.body)).toBe(true);
+    if (rolled.ok) expect(rolled.body.messages.at(-1)!.content).toContain(formatFateCue(fate));
+
+    const n1 = pickPlotNudge(undefined, () => 0);
+    const n2 = pickPlotNudge(n1, () => 0);
+    expect(n2).not.toBe(n1);
+
+    s.turns = [{ id: 't1', kind: 'opening', input: '', narration: 'Rain hammers the quay.', createdAt: 1, source: 'author', model: null, usage: null, toolEvents: [], exchange: [], snapshot: null, rounds: [], prefixHash: null, firstDiff: null }];
+    s.threads = [{ id: 'th1', num: 1, text: 'The ferryman owes a debt.', status: 'open', createdAt: 1 }];
+    const pivots = buildImpersonateRequest(s, DEFAULT_SETTINGS, 'pivots');
+    expect(pivots.ok).toBe(true);
+    if (pivots.ok) {
+      expect(pivots.body.messages[0]!.content).toContain('The ferryman owes a debt.');
+      expect(pivots.body.messages.at(-1)!.content).toContain('bracketed scene directions');
+    }
+
+    const v3 = parseStoryImport(JSON.stringify({
+      format: 'sillynexus.story',
+      version: 3,
+      story: {
+        title: 'T',
+        premise: 'P',
+        coreMemories: ['Never trust the harbormaster.'],
+        play: {
+          friction: 3,
+          earnedRomance: true,
+          tonalStability: 'steady',
+          profilesAsFloor: true,
+          conciseReasoning: true,
+          minimalReminder: true,
+          compactCore: true,
+          notesMode: 'plan',
+          fateRoll: true,
+          topP: '0.9',
+          minP: '0.05',
+        },
+      },
+    }));
+    expect(v3.ok).toBe(true);
+    if (v3.ok) {
+      expect(v3.stories[0]!.coreMemories).toEqual(['Never trust the harbormaster.']);
+      expect(v3.stories[0]!.play).toMatchObject({
+        friction: 3,
+        earnedRomance: true,
+        tonalStability: 'steady',
+        profilesAsFloor: true,
+        conciseReasoning: true,
+        minimalReminder: true,
+        compactCore: true,
+        notesMode: 'plan',
+        fateRoll: true,
+        topP: '0.9',
+        minP: '0.05',
+      });
+    }
   });
 });

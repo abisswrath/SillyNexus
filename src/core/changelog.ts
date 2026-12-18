@@ -27,11 +27,54 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.17.0',
+    headline: 'World friction, reasoning discipline, Core memories & Fate d20',
+    summary:
+      'Brings the strongest modular techniques from top community presets natively into SillyNexus—friction, anti-overthinking, compact core, pre-prose planning, self-repairing replies, Core memories, local Fate d20 rolls and Scene pivots—with zero cache breakage.',
+    status: 'current',
+    highlights: [
+      'World friction slider (Forgiving to Harsh), Tonal stability (anti-melodrama) and Earned romance / Profiles-as-floor switches',
+      'Concise reasoning, Minimal turn reminder, Compact system core (~290 tokens, saving ~790 cached tokens), native non-English idiom rules and Top-P / Min-P samplers',
+      'Pre-prose <plan> option in Notes, automatic self-repair of unclosed reply tags, pinned Core memories and secrets/texture-aware chapter summaries',
+      'Local RNG Fate d20 rolls, zero-LLM Plot nudge in /, and Scene pivots tab inside Impersonate',
+    ],
+    items: [
+      {
+        category: 'feature',
+        title: 'World friction, tonal stability & craft switches',
+        detail:
+          'Under Play style → Fine-tune, set World friction (0–3), Tonal stability (Adaptive, Lighthearted anti-melodrama, Steady tension), Earned romance & conditional intimacy, and Profiles as a starting floor. Non-English stories automatically request native idioms and dialogue punctuation.',
+        tags: ['Play Style', 'Narration'],
+      },
+      {
+        category: 'feature',
+        title: 'Reasoning discipline, Compact core & sampler hygiene',
+        detail:
+          'Enable Concise reasoning (keeps thinking bulleted and forbids drafting prose inside reasoning), Minimal turn reminder, or Compact system core (~290 tokens for untouched default System prompts). Configure optional Top-P and Min-P globally or per story, with Min-P automatically omitted on strict OpenAI endpoints.',
+        tags: ['Reasoning', 'Samplers'],
+      },
+      {
+        category: 'feature',
+        title: 'Pre-prose <plan>, self-repairing markup & Core memories',
+        detail:
+          'Switch Director planning placement to Before & after (<plan> + <notes>) so low-reasoning models plan each beat in a hidden block stripped from history. Replies self-repair unclosed <plan>, <notes>, <hidden> and <t> tags before saving. Pin up to 16 permanent Core memories in Memory, and upgraded chapter summary defaults keep who knows which secrets and relationship texture.',
+        tags: ['Memory', 'Notes'],
+      },
+      {
+        category: 'feature',
+        title: 'Local Fate d20 rolls, Plot nudge & Scene pivots',
+        detail:
+          'Arm a cache-safe local d20 Fate roll from / commands (or toggle the Fate d20 button in Chat settings) to decide risky actions without LLM-hallucinated luck. Trigger a zero-LLM Plot nudge from /, or switch Impersonate to the Scene pivots tab for 3 bracketed world-steering directions.',
+        tags: ['Composer', 'Impersonate'],
+      },
+    ],
+  },
+  {
     version: '0.16.1',
     headline: 'Authoring guide and importer alignment with runtime limits',
     summary:
       'Aligns SKILL.md, story.schema.json and package import warnings with SillyNexus’s exact runtime caps, sheet parser limits and {{user}} expansion scope.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Non-blocking import warnings for menu descriptions over 120 chars, sheet lines over 300 chars and section rules over 40 chars',
       'Documented every silent runtime cap (Codex 6/turn, <notes> 2,000 chars, Sheet AI WORLD/PROFILES/batch caps, Character Library 280-char preview)',
