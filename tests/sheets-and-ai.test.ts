@@ -164,14 +164,43 @@ describe('Menu and sheet formats', () => {
     expect(undo.ok && undo.sheets[0]).toMatchObject({ id: sheet.id, name: sheet.name, text: '' });
   });
 
-  it('rejects malformed edits as a batch, including new and empty sheet bodies, so a retry cannot double-apply them', () => {
+  it('keeps a narration with an imperfect card and applies independent valid sheet edits only once', async () => {
+    const story = createSampleStory(false);
+    story.play!.menus = { enabled: true };
+    story.sheets = { ...defaultStorySheets(true), list: [makeHeroSheet('Vitals:\nHP: 16/20\nInventory:\nMap x2')] };
+    const narration = 'Kael finds another map.\n\n> [status Kael\n> HP: unclear\n\nThe rain stops.';
+    let calls = 0;
+    const turn = await runTurn(story, settings, 'Search the desk.', async () => { calls++; return okReply(narration); });
+    if (!turn.ok) throw new Error('A menu must not block narration');
+    const result = await executeSheetUpdate(turn.story, 0, 1, settings.baseUrl, {
+      includeUsage: false, fallbackModel: settings.model,
+      generate: async () => {
+        calls++;
+        return okReply([
+          '## Kael', 'Inventory:', '+ Map', '> [status] Kael', '> HP 8/20',
+          'Vitals:', 'HP: unknown', '##', 'HP: 2/20', '## Unknown', 'HP: 5/10',
+          '## Ada (new)', 'Notes:', 'x'.repeat(301), '## Kael (new)', 'Inventory:', '- Map',
+          '## Kael', 'Money:', '+ Gold: 3',
+        ].join('\n'));
+      },
+    });
+    expect(calls).toBe(2);
+    expect(turn.story.turns[0]!.narration).toBe(narration);
+    expect(result.record.status).toBe('updated');
+    expect(result.record.sheets).toHaveLength(1);
+    expect(result.record.sheets![0]!.text).toBe('Vitals:\nHP: 16/20\nInventory:\nMap x3\nMoney:\nGold: 3');
+    expect(result.record.changes).toHaveLength(2);
+    expect(result.record.rejected.map((r) => r.line)).toEqual(expect.arrayContaining(['HP: unknown', '> [status] Kael', 'x'.repeat(301)]));
+  });
+
+  it('does not create blank sheets or overwrite values when no edits are usable', () => {
     const hero = makeHeroSheet('Vitals:\nHP: 16/20\nInventory:\nMap x2');
     for (const reply of [
       '', 'Here is what happened to the hero.', '{"name":"Kael","HP":3}',
-      '## Kael\nInventory:\n+ Map\n> [status] Kael\n> HP 8/20',
+      '## Kael\n> [status] Kael\n> HP 8/20',
       '## Kael\nHP: unknown', '## Kael\nVitals:\n+ HP: unknown', '## Kael\n- HP: 12/20',
-      '## Kael\nVitals:\nHP: 10/20\nThat is everything.', '## Kael\nAttributes:\nHP 5',
-      '## Kael\nHP: 10/20\n## Ada (new)\nNotes:\n' + 'x'.repeat(301),
+      '## Kael\nVitals:\nThat is everything.', '## Kael\nAttributes:\nHP 5',
+      '## Ada (new)\nNotes:\n' + 'x'.repeat(301),
       '## Ada (new)\nVitals:', '## Ada (new)\n> [status] Ada\n> HP 6/10', '## Kael (new)\nInventory:\n- Map',
     ]) {
       const result = applySheetUpdate(reply, [hero]);
@@ -183,6 +212,10 @@ describe('Menu and sheet formats', () => {
     }
     expect(applySheetUpdate('## Kael\nNotes:\n' + 'x'.repeat(301), [makeHeroSheet('')]).status).toBe('failed');
     expect(applySheetUpdate('No changes.', [hero]).status).toBe('no_changes');
+    const mixed = applySheetUpdate('## Kael\nVitals:\nHP: 10/20\nThat is everything.\n## Ada (new)\nNotes:\n' + 'x'.repeat(301), [hero]);
+    expect(mixed.sheets).toHaveLength(1);
+    expect(mixed.sheets[0]!.text).toBe('Vitals:\nHP: 10/20\nInventory:\nMap x2');
+    expect(mixed.rejected.map((r) => r.line)).toEqual(expect.arrayContaining(['That is everything.', 'x'.repeat(301)]));
   });
 
   it('does not treat filtered sheets as empty or allow a guessed field or an unshown sheet to be overwritten', async () => {

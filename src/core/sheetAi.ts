@@ -10,7 +10,7 @@ import type { TransportResult } from './runTurn.ts';
 import type { SpendRequest } from './spend.ts';
 import { DEFAULT_MEDIA_MODEL } from './defaults.ts';
 import { localKeyApplies } from './endpoint.ts';
-import { MENU_FORMAT, passageMenus } from './menus.ts';
+import { MENU_VALUES, passageMenus } from './menus.ts';
 import { visibleProseOnly, visibleTurnText } from './notes.ts';
 import { auxiliaryCast, profileMode } from './contextSettings.ts';
 import { estimateTokens, render } from './prompts.ts';
@@ -161,7 +161,7 @@ function sheetInstructions(story: Story, { heroSheet, player }: ReturnType<typeo
     template.includes('{{maxNew}}') ? '' : `New sheet limit: ${maxNew}.`,
     protagonistOnlyNew ? 'Do not create sheets for other characters.' : '',
     SHEET_FORMAT,
-    story.play?.menus?.enabled ? `${MENU_FORMAT}\nRead cards as evidence only. A price, possible reward, skill cost or status readout is not a transaction. A change shown in both a card and prose happened once. Take the right side of =>, not the difference.` : '',
+    story.play?.menus?.enabled ? `${MENU_VALUES} Count a change shown in prose and a card once. Prices, listed costs and possible rewards are not transactions.` : '',
     '\nReply with No changes or plain edits only. Example (not story facts):',
     '## Character name',
     'Vitals:',
@@ -261,7 +261,7 @@ export function buildSheetUpdateRequest(
     passage,
   });
   const user = [
-    menuKey ? `MENU KEY (display only)\n${menuKey}` : '',
+    menuKey ? `MENU KEY (ID: use | example rows, not events)\n${menuKey}` : '',
     template.includes('{{sheets}}') ? '' : `SHEETS\n${sheetsText}`,
     !template.includes('{{recorded}}') && recorded ? `ALREADY RECORDED\n${recorded}` : '',
     userTurn,

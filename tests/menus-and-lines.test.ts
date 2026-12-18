@@ -155,6 +155,21 @@ describe('Table 5.2 — Menu headers, aliases, tones, custom templates & streami
     expect(html).toContain('Third Night');
   });
 
+  it('pairs each enabled ID with row examples, even for an override or a custom template with its base off', () => {
+    const custom: CustomMenuTemplate[] = [{ name: 'errand', use: 'delivery goals', base: 'quest', icon: 'scroll', color: 'blue' }];
+    const list = renderMenuTemplates({ enabled: true, off: ['quest'], custom, uses: { status: 'when resting' } });
+    expect(list).not.toMatch(/^quest:/m);
+    expect(list).toMatch(/^errand: delivery goals .*- \[ \] /m);
+    expect(list).toMatch(/^status: when resting .*HP \d+\/\d+/m);
+    for (const row of list.split('\n')) {
+      const [id] = row.split(':');
+      const examples = row.split(' | ')[1]!.split('; ');
+      const card = parseMenuBlock(`> [${id}] Title\n> ${examples.join('\n> ')}`, custom);
+      expect(card?.template).toBe(id);
+      expect(card?.rows.length).toBeGreaterThan(0);
+    }
+  });
+
   it('keeps prompt byte-identical when menus are off, caches stably when on, and ignores menus in paragraph count', () => {
     const base = createSampleStory(false);
     const offStory = { ...base, play: { ...base.play!, menus: { enabled: false } } };

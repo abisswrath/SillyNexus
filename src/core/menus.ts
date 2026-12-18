@@ -334,10 +334,28 @@ export function partialMenuText(raw: string): string {
   return last.length > 48 ? raw : raw.slice(0, at);
 }
 
-export const MENU_FORMAT = [
-  `Menu cards are displays, not sheet edits. First line: > [id] Title or > [id tone] Title. Tones: ${MENU_TONES.join(', ')}.`,
-  'Every row starts with "> ". Examples: Name: value; HP 8/10; HP 8/10 => 6/10 (final value 6/10); Gold +5 (gain, not total); Rank: D => C; [Rare] Vial x2 - sealed; - [ ] pending; - [x] done. After A -> B, the following values belong to B.',
-].join('\n');
+export const MENU_VALUES = 'After A -> B, values refer to B. The right side of => is the final value; +5 is a gain.';
+
+// Short syntax examples, not the full fictional scenes from the template previews.
+const MENU_ROWS: Record<BuiltinMenuId, string> = {
+  attack: 'A -> B; Damage: 2; HP 8/10 => 6/10; Effect: dazed',
+  defense: 'A -> B; Blocked 3/5; MP -2',
+  enemy: 'Level 4; HP 8/10; Weak: ice',
+  skill: 'Rank: D => C; Cost: 2 MP',
+  effect: 'HP -2 per turn; Ends: rest',
+  status: 'HP 8/10; Status: tired',
+  stats: 'Agility 7 => 9; Critical 5%',
+  levelup: 'Level 2 => 3; Unspent points +2; Unlocks: skill',
+  item: 'Rarity: Rare; Damage: 4',
+  loot: '[Rare] Vial x2; Gold +5',
+  inventory: 'Equipped:; Spear x1; Carried:; Vial x2',
+  shop: 'Torch x1 - 2 gold',
+  quest: '- [ ] pending; - [x] done; Reward: 2 gold; Limit: dawn',
+  place: 'Danger: low; Exits: 2',
+  notice: 'Short announcement',
+  message: 'From: Name; Subject: Title; Body text',
+  generic: 'Label: value; Plain text',
+};
 
 /** The narrator gets the enabled catalogue. The updater only needs definitions for cards in this passage. */
 export function renderMenuTemplates(settings?: MenuSettings, used?: ReadonlySet<string>): string {
@@ -345,19 +363,22 @@ export function renderMenuTemplates(settings?: MenuSettings, used?: ReadonlySet<
   const uses = settings?.uses ?? {};
   const lines: string[] = [];
   const useText = (value: string) => value.trim().replace(/\s+/g, ' ').slice(0, MAX_TEMPLATE_USE_CHARS);
+  const included = (id: BuiltinMenuId) => !off.has(id) && (!used || used.has(id));
+  const builtin = (spec: BuiltinMenuSpec) => {
+    // Replace the built-in parenthetical field list with actual rows. Keep authored uses intact.
+    const use = uses[spec.id]?.trim() || spec.defaultUse.replace(/ \([^()]+\)$/, '');
+    return `${spec.id}: ${useText(use)} | ${MENU_ROWS[spec.id]}`;
+  };
   for (const spec of BUILTIN_MENUS) {
-    if (spec.id === 'generic' || off.has(spec.id) || (used && !used.has(spec.id))) continue;
-    lines.push(`${spec.id}: ${useText(uses[spec.id]?.trim() || spec.defaultUse)}`);
+    if (spec.id !== 'generic' && included(spec.id)) lines.push(builtin(spec));
   }
   for (const c of (settings?.custom ?? []).slice(0, MAX_CUSTOM_TEMPLATES)) {
     if (used && !used.has(c.name)) continue;
     const use = useText(c.use);
-    if (c.name && use) lines.push(`${c.name}: ${use} (${c.base} layout)`);
+    const rows = included(c.base) ? '' : ` | ${MENU_ROWS[c.base]}`;
+    if (c.name && use) lines.push(`${c.name}: ${use} (${c.base} layout)${rows}`);
   }
-  if (!used || used.has('generic')) {
-    const gen = BUILTIN_MENU_MAP.get('generic')!;
-    lines.push(`generic: ${useText(uses.generic?.trim() || gen.defaultUse)}`);
-  }
+  if (included('generic')) lines.push(builtin(BUILTIN_MENU_MAP.get('generic')!));
   return lines.join('\n');
 }
 
@@ -366,8 +387,10 @@ export function narrationMenus(prompt: string, settings: MenuSettings): string {
   return [
     prompt.replaceAll('{{templates}}', () => list).trim(),
     prompt.includes('{{templates}}') ? '' : `Enabled templates (ID: use):\n${list}`,
-    MENU_FORMAT,
-    'Use only the listed IDs, exactly as written, not the layout name. Write titles and rows in the story language. One fact per row, no fences or tables. Separate cards with a blank line. Example:',
+    `Start with > [id] Title or > [id tone] Title. Use a listed ID, not its layout. Tones: ${MENU_TONES.join(', ')}.`,
+    'After |: examples, not facts. Each semicolon starts a new > line. Write in the story language. No tables or fences. Separate cards with a blank line.',
+    MENU_VALUES,
+    'Example:',
     '> [generic] Health',
     '> HP 8/10 => 6/10',
   ].filter(Boolean).join('\n');

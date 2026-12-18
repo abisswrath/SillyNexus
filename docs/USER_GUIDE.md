@@ -224,7 +224,9 @@ Open **Systems → Character sheets**. Choose updates after every reply, every f
 
 Sheet AI reads that as one change, even if the prose also mentions it. It should write `HP: 6/10` under `Vitals:` on Ada's sheet, not paste the card or take two more points away. A shop price or a possible quest reward is not a completed transaction.
 
-Write one fact per line. Keep labels consistent and use `x2` for an item count. When updating totals the app keeps the existing headings, spacing, maximum, item tags and descriptions. If a reply mixes display markup with edits or replaces a number with unreadable text, the whole update is rejected. Use **Try again** below the reply; the narration stays in place.
+The narrator gets a short example for each enabled template. Custom templates use the layout of their base. A formatting mistake in a card does not cancel or regenerate the scene.
+
+Write one fact per line. Keep labels consistent and use `x2` for an item count. When updating totals the app keeps the existing headings, spacing, maximum, item tags and descriptions. Sheet AI skips malformed edits and keeps valid ones without repeating the update. If it cannot read any changes, **Try again** below the reply requests only a new sheet update.
 
 Open a sheet's **Sheet options → Sheet context**. **Auto** uses the protagonist, mentions in the current input or recent turns (default 2) and linked active characters. **Always** keeps a sheet available; **Never** hides it from the narrator and coach. **AI updates** is separate: switch it off too to exclude the sheet from Sheet AI. Archived sheets are omitted. Field rules filter the text sent without changing your saved values.
 

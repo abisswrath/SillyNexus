@@ -319,7 +319,7 @@ A **field rule** is `{ mode, enabled?, keywords?, negativeKeywords? }` with `mod
 
 Use stable labels, one fact per line. For example, `"sheet": "Vitals:\nHP: 8/10\nInventory:\n[Rare] Vial x2 - sealed\nEquipment:\nWeapon: Spear"`. Do not put `## Character name`, `> [status]`, change arrows or edit operators in that string.
 
-During play, Sheet AI answers `No changes` or starts each block with `## Exact name` (`## Name (new)` only to create a sheet). Under the existing `Section:` heading, a bare row sets the **final total**, `+` adds an entry or extra units and `- Name` removes an entry. Do not use `-` as a bullet in edits. Keep each edit within 300 characters. Only a genuinely empty or new sheet needs full initialization. Hidden fields are not blank slots to fill. An invalid update can be retried without regenerating the scene.
+During play, Sheet AI answers `No changes` or starts each block with `## Exact name` (`## Name (new)` only to create a sheet). Under `Section:`, a bare row sets the **final total**, `+` adds an entry or extra units and `- Name` removes an entry. Never use `-` as a bullet in edits. Limit each edit to 300 characters. Only initialize empty or new sheets. Skip hidden fields. Malformed edits do not discard valid ones or cancel narration.
 
 `sheetOptions` (version 3, requires a non-blank `sheet` on the same character) configures how that sheet behaves; nothing in it is silently dropped:
 

@@ -372,6 +372,11 @@ export function readSheetUpdate(
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line) continue;
+    // A broken heading must not redirect another character's edits into the previous block.
+    if (line.startsWith('#') && (line.length > MAX_UPDATE_LINE_CHARS || !/^#{1,6}\s+\S/.test(line))) {
+      open('', false);
+      continue;
+    }
     if (line.length > MAX_UPDATE_LINE_CHARS) {
       out.rejected.push({ line, why: 'too long' });
       continue;
@@ -433,10 +438,12 @@ export function readSheetUpdate(
       active.body.push(line);
     }
   }
-  for (const block of out.blocks) {
+  out.blocks = out.blocks.filter((block) => {
     if (!block.name || block.name.length > 120) out.rejected.push({ line: block.name, why: 'invalid sheet name' });
     else if (!block.ops.length) out.rejected.push({ line: block.name, why: 'missing sheet entries' });
-  }
+    else return true;
+    return false;
+  });
   return out;
 }
 
@@ -711,12 +718,8 @@ export function applySheetUpdate(
   const base = sheets.map((s) => ({ ...s, aliases: [...s.aliases] }));
   if (opts.cutOff) return { status: 'failed', why: 'cut off', sheets: base, proposed: base, changes: [], rejected: [] };
   const { blocks, rejected } = readSheetUpdate(answer, base, opts.scope?.customMenus);
-  const invalid = (why: string): ApplyUpdateResult => ({
-    status: 'failed', why: `Invalid sheet reply: ${why}. Nothing changed. Try again with plain entries under ## Character name.`,
-    sheets: base, proposed: base, changes: [], rejected,
-  });
-  if (rejected.length) return invalid(rejected[0]!.why);
-  if (!blocks.length) return { status: 'no_changes', sheets: base, proposed: base, changes: [], rejected };
+  let formatError = rejected[0]?.why;
+  if (!blocks.length && !formatError) return { status: 'no_changes', sheets: base, proposed: base, changes: [], rejected };
 
   const next = base.map((s) => ({ ...s, aliases: [...s.aliases] }));
   const changes: SheetChangeLog[] = [];
@@ -730,7 +733,8 @@ export function applySheetUpdate(
     if (at < 0) {
       if (!b.isNew) {
         rejected.push(...b.ops.map((o) => ({ line: o.line, why: 'unknown character' })));
-        return invalid('unknown character; use (new) to create a sheet');
+        formatError ??= 'unknown character; use (new) to create a sheet';
+        continue;
       }
       const castMatch = (opts.cast ?? []).find((c) => fold(c.name) === fold(b.name));
       if (castMatch && profileMode(castMatch) === 'dormant') {
@@ -778,7 +782,8 @@ export function applySheetUpdate(
     }
     if (b.isNew && cur.text.trim()) {
       rejected.push({ line: b.name, why: 'sheet already exists' });
-      return invalid('sheet already exists; send only changed lines');
+      formatError ??= 'sheet already exists; send only changed lines';
+      continue;
     }
     // Filling an empty sheet (FIC-17): treat body as full initial sheet if it was empty
     if (!cur.text.trim()) {
@@ -795,12 +800,12 @@ export function applySheetUpdate(
     const { text, log } = applySheetOps(cur.text, b.ops, sheetFieldFilter(cur, true, opts.scope?.scan ?? ''));
     const lost = log.filter((l) => l.result === 'removed').length;
     if (had >= 6 && lost > had / 2) review = true;
-    next[at] = { ...cur, text, firstReadDone: true, updatedAt: now };
+    if (text !== cur.text) next[at] = { ...cur, text, firstReadDone: true, updatedAt: now };
     for (const l of log) {
       if (l.result === 'not applied') {
         const why = l.why ?? 'invalid field';
         rejected.push({ line: l.after ?? b.name, why });
-        if (why !== 'field not included') return invalid(why);
+        if (why !== 'field not included') formatError ??= why;
         continue;
       }
       changes.push({
@@ -820,6 +825,13 @@ export function applySheetUpdate(
   }
 
   const real = changes.filter((c) => ['added', 'changed', 'removed', 'created'].includes(c.result));
+  // Retrying an already applied addition would count it twice. Only fail if nothing could be saved.
+  if (!real.length && formatError) {
+    return {
+      status: 'failed', why: `Invalid sheet reply: ${formatError}. Nothing changed. Try again with plain entries under ## Character name.`,
+      sheets: base, proposed: base, changes: [], rejected,
+    };
+  }
   return {
     status: review ? 'review' : real.length ? 'updated' : 'no_changes',
     sheets: review ? base : next,

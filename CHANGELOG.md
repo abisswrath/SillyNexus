@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Menu and sheet formats.** The narrator receives the enabled card templates and Sheet AI reads the relevant ones as evidence, not edits. Sheet updates preserve the original layout, respect hidden fields and locks, and reject malformed replies without applying partial changes. Edited prompt text is kept.
+- **Menu and sheet formats.** The narrator gets row examples for enabled templates. A malformed card never cancels a scene. Sheet AI keeps valid edits, skips unreadable ones and respects the sheet's layout, hidden fields and locks. Edited prompt text is kept.
 
 ## 0.15.0 — Dynamic Cast and story packages v3
 
