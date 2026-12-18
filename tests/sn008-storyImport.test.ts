@@ -176,7 +176,7 @@ describe('SN-008J story import', () => {
     fail('```json\n{}\n```');
     fail('[]');
     fail(JSON.stringify({ format: 'other', version: 1 }));
-    fail(JSON.stringify({ format: 'sillynexus.story', version: 3, story: minimal }));
+    fail(JSON.stringify({ format: 'sillynexus.story', version: 4, story: minimal }));
   });
 
   it('imports ordinary save backups through parseSave', () => {
@@ -195,6 +195,7 @@ describe('SN-008J story import', () => {
     expect(guide).toContain('sillynexus.story');
     expect(example().format).toBe('sillynexus.story');
     expect(schema.required).toEqual(expect.arrayContaining(['format', 'version', 'story']));
+    expect(schema.properties.version.enum).toEqual([2, 3]);
     expect(schema.definitions.story.required.sort()).toEqual(['premise', 'title']);
   });
 });

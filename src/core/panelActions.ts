@@ -1,5 +1,5 @@
 /**
- * Interactive Protagonist Panel actions (Entrega 3: PAN-1..21).
+ * Interactive Protagonist Panel actions (phase 3: PAN-1..21).
  * Stores base sheet + replayable PanelAction[] so Undo, net diff, and PAN-11 reconciliation
  * against background Sheet AI updates are deterministic and lossless.
  */

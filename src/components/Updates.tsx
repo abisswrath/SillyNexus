@@ -157,7 +157,7 @@ export function useReleaseCheck(enabled: boolean): ReleaseCheck {
   };
 }
 
-const when = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString() : '');
+const when = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString('en-US') : '');
 
 function InstallRow({ rc }: { rc: ReleaseCheck }) {
   const s = rc.status;

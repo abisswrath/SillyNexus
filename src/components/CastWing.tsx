@@ -5,10 +5,11 @@ import { fold } from '../core/lines.ts';
 import { defaultStorySheets, syncCastRenameInSheets } from '../core/sheets.ts';
 import { newId } from '../core/ids.ts';
 import { mediaUrl, putImage } from '../core/media.ts';
-import { characterLibrary, newLibraryCharacter, type LibraryCharacter } from '../core/characterLibrary.ts';
+import { characterLibrary, libraryBlurb, newLibraryCharacter, reusableSheet, type LibraryCharacter } from '../core/characterLibrary.ts';
 import { masterVault } from '../core/masterVault.ts';
 import { Thumb, UploadButton } from './common.tsx';
 import type { SheetDestination } from './SheetsPanel.tsx';
+import { CharacterContextControls } from './ContextControls.tsx';
 
 type Update = (f: (s: Story) => Story) => void;
 
@@ -86,7 +87,7 @@ export function CastWing({ story, update, onRemove, onSheet }: { story: Story; u
         const sid = await storeSlot(bg.media);
         if (sid) addedBg.push({ label: bg.label, media: sid });
       }
-      const notes = [lc.description, lc.notes].filter(Boolean).join('\n\n').slice(0, 6000);
+      const notes = [lc.description, lc.notes].filter(Boolean).join('\n\n');
       update((s) => {
         const hasPlayer = s.cast.some((x) => x.isPlayer);
         const isHero = lc.isPersona && !hasPlayer;
@@ -96,10 +97,11 @@ export function CastWing({ story, update, onRemove, onSheet }: { story: Story; u
           appearance: lc.appearance,
           personality: lc.personality,
           notes,
+          ...(lc.context ? { context: structuredClone(lc.context) } : {}),
           hue: lc.hue,
           portrait,
           isPlayer: isHero,
-          present: true,
+          present: isHero || !s.packs?.dynamicCast,
         });
         // IMP-8: Copy library character's optional sheet as waiting (or active if protagonist).
         let nextSheets = s.sheets;
@@ -117,6 +119,7 @@ export function CastWing({ story, update, onRemove, onSheet }: { story: Story; u
               status: isHero ? 'active' : 'waiting',
               send: 'auto',
               aiUpdates: true,
+              ...structuredClone(lc.sheetOptions ?? {}),
               origin: 'imported',
               updatedAt: Date.now(),
             }],
@@ -164,15 +167,16 @@ export function CastWing({ story, update, onRemove, onSheet }: { story: Story; u
       await characterLibrary.upsert(newLibraryCharacter({
         name: c.name || 'Unnamed character',
         role: c.role,
-        summary: c.role || c.personality.slice(0, 140),
+        summary: libraryBlurb(c),
         appearance: c.appearance,
         personality: c.personality,
         description: c.notes,
+        ...(c.context ? { context: structuredClone(c.context) } : {}),
         isPersona: c.isPlayer,
         hue: c.hue,
         cover,
         foregrounds,
-        ...(linkedSheet ? { sheet: linkedSheet.text } : {}),
+        ...(linkedSheet ? reusableSheet(linkedSheet) : {}),
       }));
       setLibNotice(`Saved “${c.name}” (+${foregrounds.length} sprites${linkedSheet ? ', with sheet' : ''}) to Character Library.`);
     } catch {
@@ -185,7 +189,9 @@ export function CastWing({ story, update, onRemove, onSheet }: { story: Story; u
   return (
     <aside className="wing" aria-label="Cast">
       <h2>Cast</h2>
-      <p className="hint">Character profiles are part of the story context. Use Gallery for foreground images, or link reusable characters from your Character Library.</p>
+      <p className="hint">{story.packs?.dynamicCast
+        ? 'Dynamic Cast is on. Choose what stays in the roster and what appears on a mention. Inspect request shows the next selection.'
+        : 'Dynamic Cast is off. Turn it on in Story settings → Packs to load details by name, alias or keyword.'}</p>
       {libNotice && <p className="note" role="status">{libNotice}</p>}
       {libSnap.unlocked && libSnap.characters.length > 0 && (
         <details className="sheet">
@@ -247,6 +253,11 @@ export function CastWing({ story, update, onRemove, onSheet }: { story: Story; u
                   }}
                 /> Protagonist (you)
               </label>
+              {story.packs?.dynamicCast && !story.turns.length && !c.isPlayer && (
+                <label className="check">
+                  <input type="checkbox" checked={c.present} onChange={(e) => patch(c.id, { present: e.target.checked })} /> Present in the opening
+                </label>
+              )}
             </div>
             {sheetsOn && !c.isPlayer && (
               <label className="check">
@@ -259,6 +270,7 @@ export function CastWing({ story, update, onRemove, onSheet }: { story: Story; u
             <label className="field"><span className="label">Appearance</span><textarea rows={2} value={c.appearance} onChange={(e) => patch(c.id, { appearance: e.target.value })} /></label>
             <label className="field"><span className="label">Personality</span><textarea rows={2} value={c.personality} onChange={(e) => patch(c.id, { personality: e.target.value })} /></label>
             <label className="field"><span className="label">Notes</span><textarea rows={2} value={c.notes} onChange={(e) => patch(c.id, { notes: e.target.value })} /></label>
+            <CharacterContextControls enabled={!!story.packs?.dynamicCast} name={c.name} isPlayer={c.isPlayer} context={c.context} onChange={(context) => patch(c.id, { context })} />
             <label className="field"><span className="label">Hue</span><input type="range" min={0} max={359} value={c.hue} onChange={(e) => patch(c.id, { hue: Number(e.target.value) })} /></label>
             <CoverEditor c={c} patch={(p) => patch(c.id, p)} />
             {libSnap.unlocked && (
@@ -288,7 +300,7 @@ export function CastWing({ story, update, onRemove, onSheet }: { story: Story; u
         onClick={() =>
           update((s) => ({
             ...s,
-            cast: [...s.cast, newCharacter({ name: 'New character', present: true, hue: Math.floor(Math.random() * 360), sheet: { stats: [], inventory: [], skills: [], custom: '' } })],
+            cast: [...s.cast, newCharacter({ name: 'New character', present: !s.packs?.dynamicCast, hue: Math.floor(Math.random() * 360) })],
           }))
         }
       >

@@ -1,13 +1,17 @@
 import type {
   AuthoredOpening,
+  CharacterContext,
   ChatBody,
   CodexCategory,
   CodexEntry,
+  DynamicCastSettings,
+  LocalRule,
   Mechanics,
   PlayStyle,
   Scenery,
   SceneTime,
   Settings,
+  SheetOptions,
   Story,
   StoryPacks,
 } from './types.ts';
@@ -19,6 +23,7 @@ import { DEFAULT_PLAY_STYLE } from './playStyle.ts';
 import { defaultStorySheets, migrateLegacyMechanics } from './sheets.ts';
 import { toggleStoryPack } from './packs.ts';
 import { providerParameter } from './providers.ts';
+import { parseCharacterOptions, parseStoryContext } from './storage.ts';
 
 export type StudioMechanicsPack = 'none' | 'sheets_only' | 'rpg_affinity' | 'investigation';
 
@@ -40,7 +45,10 @@ export interface StudioCharacterDraft {
   appearance: string;
   personality: string;
   notes: string;
+  present?: boolean;
+  context?: CharacterContext;
   sheet?: string;
+  sheetOptions?: SheetOptions;
   isPlayer: boolean;
   hue: number;
   /** Present when linked from Character Library so unlinking never deletes a manually authored character with the same name. */
@@ -79,6 +87,9 @@ export interface StudioDraft {
   menusEnabled?: boolean;
   /** Optional per-story Expansion Pack toggles chosen during creation. */
   packs?: StoryPacks;
+  dynamicCast?: DynamicCastSettings;
+  narratorGuide?: boolean;
+  localRules?: LocalRule[];
   /** Optional legacy custom mechanics object (automatically converted to text sheets when creating). */
   customMechanics?: Mechanics;
   cast: StudioCharacterDraft[];
@@ -249,11 +260,11 @@ export function buildStudioRequest(concept: StudioConcept, settings: Settings): 
     '{',
     '  "title": "Short evocative title (max 80 chars)",',
     '  "premise": "Rich persistent setup: setting, protagonist hook, stakes, tone (2-4 paragraphs)",',
-    '  "narratorPrompt": "Optional short style guidance for the narrator (empty string to use default)",',
+    '  "narratorPrompt": "Optional voice, tone and pacing only. Do not repeat play mode, field selection, menus, sheet or function instructions; the app supplies them.",',
     '  "scenery": "harbor | woods | rooftops | hall",',
     '  "time": "dusk | night | dawn | storm",',
     '  "cast": [',
-    '    { "name": "string", "role": "string", "appearance": "vivid visual traits", "personality": "voice, flaws, motives", "notes": "secrets/relationships", "isPlayer": true/false, "hue": 0..359 }',
+    '    { "name": "string", "role": "short public role", "appearance": "vivid visual traits", "personality": "voice, flaws, motives", "notes": "relationships", "context": { "summary": "short public identity", "aliases": [], "keywords": [], "fields": [{ "label": "Dialogue example", "text": "voice sample, not an event", "mode": "active" }] }, "sheet": "optional starting sheet as text", "isPlayer": true/false, "hue": 0..359 }',
     '  ],',
     '  "codex": [',
     '    { "title": "string", "category": "lore|character|location|faction|item|event|rule|quest|creature|ability", "description": "short summary", "content": "concise factual entry", "pinned": true/false, "keywords": ["word1", "word2"] }',
@@ -268,6 +279,7 @@ export function buildStudioRequest(concept: StudioConcept, settings: Settings): 
     '  }',
     '}',
     'Rules: include exactly 1 cast member with isPlayer=true and 2-4 distinct NPCs. Pin only 1-2 essential codex entries and put keywords on the rest so they activate dynamically. Write all story content in the requested language.',
+    'Dynamic Cast defaults to permanent for the protagonist and auto for others. Names, aliases and keywords in visible text can load details. Keep secrets out of the permanent identity and do not duplicate profiles in pinned lore. Put current values in sheet, never in profile fields.',
   ].join('\n');
 
   const user = [
@@ -335,10 +347,13 @@ export function parseStudioDraft(raw: string, concept: StudioConcept): { ok: tru
       const hue = typeof rawC.hue === 'number' && Number.isFinite(rawC.hue) ? ((Math.round(rawC.hue) % 360) + 360) % 360 : (cast.length * 73 + 25) % 360;
       cast.push({
         name,
+        ...(typeof rawC.present === 'boolean' ? { present: rawC.present } : {}),
+        ...parseCharacterOptions(rawC),
         role: txt(rawC.role, 200),
         appearance: txt(rawC.appearance, 2000),
         personality: txt(rawC.personality, 2000),
         notes: txt(rawC.notes, 4000),
+        ...(typeof rawC.sheet === 'string' && rawC.sheet.trim() ? { sheet: rawC.sheet.trim() } : {}),
         isPlayer,
         hue,
       });
@@ -398,6 +413,7 @@ export function parseStudioDraft(raw: string, concept: StudioConcept): { ok: tru
       mechanicsPack: concept.mechanicsPack,
       ...(concept.sheetsEnabled !== undefined ? { sheetsEnabled: concept.sheetsEnabled } : {}),
       ...(concept.menusEnabled !== undefined ? { menusEnabled: concept.menusEnabled } : {}),
+      ...parseStoryContext(parsed),
       cast,
       codex,
       openings,
@@ -424,8 +440,9 @@ export function buildStoryFromStudio(
     appearance: c.appearance.trim(),
     personality: c.personality.trim(),
     notes: c.notes.trim(),
+    ...(c.context ? { context: structuredClone(c.context) } : {}),
     isPlayer: c.isPlayer,
-    present: true,
+    present: c.present ?? (c.isPlayer || draft.packs?.dynamicCast === false),
     hue: c.hue,
   }));
 
@@ -459,12 +476,12 @@ export function buildStoryFromStudio(
   const backgrounds = (media?.backgrounds ?? []).map((b) => ({ label: b.label, media: b.id }));
   const foregrounds = (media?.foregrounds ?? []).map((f) => ({ label: f.label, media: f.id, ...(f.character ? { character: f.character } : {}) }));
 
-  const wantSheets = draft.sheetsEnabled !== false && (
+  const wantSheets = draft.packs?.sheets ?? (draft.sheetsEnabled !== false && (
     draft.sheetsEnabled === true
     || draft.mechanicsPack !== 'none'
     || draft.cast.some((c) => !!c.sheet?.trim())
     || !!draft.customMechanics
-  );
+  ));
 
   let baseStory: Story = {
     id: newId('s'),
@@ -475,6 +492,10 @@ export function buildStoryFromStudio(
       ...DEFAULT_PROMPTS,
       ...(draft.narratorPrompt.trim() ? { narrator: `${DEFAULT_PROMPTS.narrator}\n\n${draft.narratorPrompt.trim()}` } : {}),
     },
+    packs: { dynamicCast: draft.packs?.dynamicCast ?? true },
+    narratorGuide: draft.narratorGuide ?? true,
+    ...(draft.dynamicCast ? { dynamicCast: { ...draft.dynamicCast } } : {}),
+    ...(draft.localRules ? { localRules: structuredClone(draft.localRules) } : {}),
     scene: {
       time: draft.time,
       scenery: draft.scenery,
@@ -501,33 +522,38 @@ export function buildStoryFromStudio(
     updatedAt: now,
   };
 
-  if (draft.customMechanics && draft.sheetsEnabled !== false) {
+  if (draft.customMechanics) {
     baseStory = migrateLegacyMechanics({ ...baseStory, mechanics: structuredClone(draft.customMechanics) }, opts.endpoint);
     baseStory.mechanics = undefined;
-  } else if (wantSheets) {
-    const st = defaultStorySheets(true, opts.endpoint);
-    st.list = cast
-      .map((c, idx) => {
-        const authoredSheet = draft.cast[idx]?.sheet?.trim() ?? '';
-        if (!authoredSheet && !c.isPlayer && draft.mechanicsPack === 'none') return null;
-        const starterText = authoredSheet || (c.isPlayer
-          ? 'Vitals:\nHP: 20/20\n\nMoney:\nGold: 15\n\nInventory:\n- Pack'
-          : 'Vitals:\nHP: 15/15');
-        return {
-          id: newId('sh'),
-          name: c.name,
-          aliases: [],
-          castId: c.id,
-          ...(c.isPlayer ? { isProtagonist: true } : {}),
-          text: starterText,
-          status: (c.isPlayer || c.present ? 'active' : 'waiting') as 'active' | 'waiting',
-          send: 'auto' as const,
-          aiUpdates: true,
-          origin: authoredSheet ? ('imported' as const) : ('user' as const),
-          updatedAt: now,
-        };
-      })
-      .filter((x): x is NonNullable<typeof x> => x !== null);
+  }
+  if (baseStory.sheets || wantSheets || draft.cast.some((c) => c.sheet?.trim())) {
+    const st = baseStory.sheets ?? defaultStorySheets(wantSheets, opts.endpoint);
+    if (draft.sheetsEnabled === false) st.settings.enabled = false;
+    cast.forEach((c, idx) => {
+      const authoredSheet = draft.cast[idx]?.sheet?.trim();
+      const options = structuredClone(draft.cast[idx]?.sheetOptions ?? {});
+      const converted = st.list.find((sh) => sh.castId === c.id);
+      if (converted) {
+        Object.assign(converted, options);
+        if (authoredSheet) converted.text = authoredSheet;
+        return;
+      }
+      if (!authoredSheet && (draft.customMechanics || !wantSheets || (!c.isPlayer && draft.mechanicsPack === 'none'))) return;
+      st.list.push({
+        id: newId('sh'),
+        name: c.name,
+        aliases: [],
+        castId: c.id,
+        ...(c.isPlayer ? { isProtagonist: true } : {}),
+        text: authoredSheet || (c.isPlayer ? 'Vitals:\nHP: 20/20\n\nMoney:\nGold: 15\n\nInventory:\n- Pack' : 'Vitals:\nHP: 15/15'),
+        status: c.isPlayer || c.present ? 'active' : 'waiting',
+        send: 'auto',
+        aiUpdates: true,
+        ...options,
+        origin: authoredSheet ? 'imported' : 'user',
+        updatedAt: now,
+      });
+    });
     baseStory.sheets = st;
   }
 

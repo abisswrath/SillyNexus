@@ -21,15 +21,16 @@
 
 ## What's inside
 
-- **Per-story Expansion Packs:** activate or disable **Memory & Chapters**, **Codex & Lorebook**, **Character Sheets**, **Game Menus**, **Visual Scene & Media Picker**, **Director Notes**, **Local Rules/Functions**, and **Impersonate** per story (or start from 4 one-click presets: *Pure Story*, *Visual Novel*, *RPG / Isekai*, *Romance & Social*) with live token/call estimates and zero data loss when turned off.
+- **Per-story Expansion Packs:** choose **Memory & Chapters**, **Codex & Lorebook**, **Dynamic Cast**, **Character Sheets**, **Game Menus**, **Visual Scene & Media Picker**, **Director Notes**, **Local Rules/Functions** and **Impersonate** per story, or start from one of four presets. Switching a pack off keeps its saved data.
+- **[Dynamic Cast](docs/USER_GUIDE.md#dynamic-cast):** keep a short roster, bring in voice and backstory by mention or alias, and let private notes prepare a likely arrival without placing anyone on stage. Control delivery by character, profile field, sheet section or line. The Inspector explains each selection and separates estimated context from actual provider usage.
 - **Sheer immersive reader & live customization:** translucent narration backdrop over full artwork, bottom-right **Hold-to-Peek Scene** button, optional **Clear stage while generating**, transparent **Reasoning** tabs, customizable **Reading Colors** presets with live preview, and a per-turn **Usage Details** modal breaking down Narration, Media Picker and Sheet AI tokens/cache.
 - **Codex v2 lorebook & living ledgers:** category tabs, discovery counter, per-entry token badges, **Author edit / Player view**, negative keywords, one-shot (`Read once`) events, unlockable (`???`) discoveries, AI-only hidden notes, spoiler shields, locked-row teaser hints and `{{user}}` resolution.
 - **Roleplay controls:** choose whether **Continue** acts for your protagonist, set a direction for the next reply or until cleared, and **Branch story from here** at any retained turn snapshot without a model call. Branches of encrypted stories use a new password or the original story's unlocked Master Vault.
 - **Workspace navigation:** switch between **Library**, **Characters**, **Create Storyline**, **Models**, **Settings** and the searchable **Changelog** on the left on desktop or along the bottom on a phone.
 - **AI Story Architect, MCP Hub & Internal Browser:** inside **Create Storyline**, chat with a streaming, reasoning-aware Story Architect agent that drafts premise, cast, keyword lorebook, openings and custom mechanics in a single batch call, imports reusable characters + sprites from your **Character Library**, searches the web and grabs art via an SSRF-protected internal browser, and connects to local (`stdio`) or remote (Streamable HTTP) **MCP servers** — or scaffolds new local MCP servers behind an explicit code-review prompt.
-- **Character Library & Story Packages:** store reusable NPCs, player personas and named expression sprites; import and export stories as `.zip` packages, `.json` files, or SillyTavern character cards (`.png`/`.json`, V1–V3).
+- **Character Library & Story Packages:** reuse NPCs, personas, portraits, sprites and context rules. Import `.zip` or `.json` stories and SillyTavern cards (`.png`/`.json`, V1–V3). The [v3 authoring guide](public/story-authoring/SKILL.md) covers all nine packs, text sheets and optional System/Storyteller changes that you can review before saving. Existing stories and v1/v2 packages keep their previous defaults.
 - **Game-style system menus:** 17 built-in RPG/system templates (`[status]`, `[quest]`, `[inventory]`, `[combat]`, `[message]`, `[shop]`, `[relationship]`, `[craft]`, `[level]`, `[loot]`, `[diary]`, `[calendar]`, `[lore]`, `[map]`, `[dialogue]`, `[system]`, `[stats]`), 4 tone modifiers, and custom user templates rendered cleanly inline.
-- **Free-text character sheets & interactive Protagonist Panel:** optional plain-text character sheets kept up to date by a cheap background Sheet AI so narration stays a single, fast, 95%+ KV-cacheable request with zero tool-calling overhead. Manage points, gear and inventory directly from the collapsible Protagonist Side Panel with undoable pending actions.
+- **Free-text character sheets & interactive Protagonist Panel:** a separate Sheet AI can update sheets after narration. Only selected current values travel in the newest message. Manage points, gear and inventory in the Character panel and undo a reply's sheet changes with one action.
 - **Multi-level chapter memory:** automatic or manual chapter summaries that fold every 10 loose chapters into 5-chapter Parts (Arcs), track numbered **Open Threads**, and propose unpinned keyword **Codex** entries at zero extra requests.
 - **A model browser:** search models by price, context size, reasoning and creator, keep favorites and compare provider routes.
 - **Updates itself:** the app tells you when a release is out, lets you browse the full **Changelog** inside the app, and installs updates with one click (Windows launcher).
@@ -100,7 +101,7 @@ The browser tests use synthetic content and a local mock provider. They never re
 
 ## Limitations
 
-- Not a full RPG engine: sheets and dice are optional helpers for the narrator.
+- Not a full RPG engine: local rules are text guidance, not executable scripts or guaranteed transactions.
 - Only OpenAI-compatible chat APIs. Native Anthropic and Gemini APIs are not supported (use them through NanoGPT or OpenRouter).
 - Costs and token counts are shown only when the provider reports them; the app never estimates a bill. A stopped request may still be billed.
 - Encryption protects stories at rest. It does not protect an unlocked story on a compromised device.

@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CodexCategory, PlayStyle, Scenery, SceneTime, Settings, Story } from '../core/types.ts';
+import { CharacterContextControls, StartingSheetControls, setOpt } from './ContextControls.tsx';
 import { CODEX_CATEGORIES } from '../core/types.ts';
 import { SCENERIES, TIMES } from '../core/scene.ts';
-import { DEFAULT_PLAY_STYLE } from '../core/playStyle.ts';
+import { authoringLanguageOptions, DEFAULT_PLAY_STYLE } from '../core/playStyle.ts';
+import { authoredOpening, MAX_CAST } from '../core/factory.ts';
+import { buildRequest, estimateTokens } from '../core/prompts.ts';
 import {
   STUDIO_BLUEPRINTS,
   buildStoryFromStudio,
@@ -63,8 +66,6 @@ export interface StorylineCreatorProps {
   onCancel?: () => void;
 }
 
-const LANGUAGES = ['English', 'Español', '日本語', 'Français', 'Deutsch', 'Português', '한국어', '中文'];
-
 function randomHex32(): string {
   const b = new Uint8Array(16);
   crypto.getRandomValues(b);
@@ -102,7 +103,49 @@ function emptyDraft(playStyle: PlayStyle): StudioDraft {
   };
 }
 
-const estTokens = (text: string) => (text.trim() ? Math.ceil(text.trim().length / 4) : 0);
+function linkedCharacter(lc: LibraryCharacter): StudioDraft['cast'][number] {
+  return {
+    name: lc.name, role: lc.role, appearance: lc.appearance, personality: lc.personality,
+    notes: [lc.description, lc.notes].filter(Boolean).join('\n\n'),
+    ...(lc.context ? { context: structuredClone(lc.context) } : {}),
+    ...(lc.sheet ? { sheet: lc.sheet, sheetOptions: structuredClone(lc.sheetOptions) } : {}),
+    isPlayer: lc.isPersona, hue: lc.hue, sourceCharId: lc.id,
+  };
+}
+
+function reviewedDraft(draft: StudioDraft): StudioDraft {
+  return {
+    ...draft,
+    openings: draft.openings.filter((o) => o.narration.trim().length > 0),
+    // An entry without trigger words is pinned, or it would never reach the narrator.
+    codex: draft.codex.map((e) => (e.keywords?.length ? e : { ...e, pinned: true })),
+  };
+}
+
+function OpeningContext({ draft, settings, opening }: { draft: StudioDraft; settings: Settings; opening: string }) {
+  const preview = useMemo(() => {
+    const story = buildStoryFromStudio(reviewedDraft(draft), { endpoint: settings.baseUrl });
+    if (opening.trim()) story.turns = [authoredOpening(opening.trim())];
+    return buildRequest(story, settings, story.turns.length ? '' : null);
+  }, [draft, settings, opening]);
+  if (!preview.ok) return <p className="hint">Cannot preview the opening request: {preview.reason}</p>;
+  const counts = preview.body.messages.map((m) => estimateTokens(m.content ?? ''));
+  const cast = preview.castReport;
+  return (
+    <>
+      <p className="hint">Estimated message text {opening.trim() ? 'after the selected opening, before your first action' : 'for a generated opening'}. Includes app instructions, not output or cache discounts.</p>
+      <table className="sc-token-table">
+        <tbody>
+          <tr><td>System and fixed story context</td><td>{counts[0]!.toLocaleString()} tokens</td></tr>
+          <tr><td>Opening history</td><td>{counts.slice(1, -1).reduce((sum, n) => sum + n, 0).toLocaleString()} tokens</td></tr>
+          <tr><td>Next message and current details</td><td>{counts.at(-1)!.toLocaleString()} tokens</td></tr>
+          <tr className="total"><td><strong>Estimated Opening Context</strong></td><td><strong>~{counts.reduce((sum, n) => sum + n, 0).toLocaleString()} tokens</strong></td></tr>
+        </tbody>
+      </table>
+      {cast && cast.rows.length > 0 && <p className="hint">Of this, Dynamic Cast selects ~{(cast.fixedTokens + cast.newTokens + cast.temporaryTokens).toLocaleString()} of ~{cast.fullTokens.toLocaleString()} profile tokens for {cast.rows.length} {cast.rows.length === 1 ? 'character' : 'characters'}.</p>}
+    </>
+  );
+}
 
 export function StorylineCreator({
   settings,
@@ -120,6 +163,7 @@ export function StorylineCreator({
   onCancel,
 }: StorylineCreatorProps) {
   const [tab, setTab] = useState<CreatorTab>('story');
+  const [editingCast, setEditingCast] = useState<number | null>(null);
   const [draft, setDraft] = useState<StudioDraft>(() => emptyDraft(defaultPlayStyle ?? DEFAULT_PLAY_STYLE));
   const [language, setLanguage] = useState(() => defaultPlayStyle?.language || 'English');
   const [advancedStoryMode, setAdvancedStoryMode] = useState(false);
@@ -147,7 +191,7 @@ export function StorylineCreator({
   const [cover, setCover] = useState<StagedAsset | null>(null);
   const [backgrounds, setBackgrounds] = useState<StagedAsset[]>([]);
   const [foregrounds, setForegrounds] = useState<StagedAsset[]>([]);
-  const [mediaPickerOn, setMediaPickerOn] = useState(true);
+  const mediaPickerOn = draft.packs?.theatre ?? true;
   const [artError, setArtError] = useState<string | null>(null);
   const [imgModel, setImgModel] = useState('');
   const [imgBusy, setImgBusy] = useState<string | null>(null);
@@ -200,8 +244,7 @@ export function StorylineCreator({
 
   const loadBlueprint = (bp: (typeof STUDIO_BLUEPRINTS)[number]) => {
     setDraft(structuredClone(bp.draft));
-    const bpLang = bp.draft.playStyle.language;
-    setLanguage(bpLang && LANGUAGES.includes(bpLang) ? bpLang : 'English');
+    setLanguage(bp.draft.playStyle.language || 'English');
     setOpeningIdx(0);
     setGenError(null);
     setAiOpen(false);
@@ -311,21 +354,11 @@ export function StorylineCreator({
     const nextIds = [...linkedIdsRef.current, lc.id];
     linkedIdsRef.current = nextIds;
     setLinkedCharIds(nextIds);
-    const notes = [lc.description, lc.notes].filter(Boolean).join('\n\n').slice(0, 4000);
     setDraft((d) => ({
       ...d,
       cast: [
         ...(lc.isPersona ? d.cast.map((x) => ({ ...x, isPlayer: false })) : d.cast),
-        {
-          name: lc.name,
-          role: lc.role,
-          appearance: lc.appearance,
-          personality: lc.personality,
-          notes,
-          isPlayer: lc.isPersona,
-          hue: lc.hue,
-          sourceCharId: lc.id,
-        },
+        linkedCharacter(lc),
       ],
     }));
 
@@ -395,20 +428,9 @@ export function StorylineCreator({
       setDraft((d) => {
         let cast = [...d.cast];
         for (const lc of toLink) {
-          const notes = [lc.description, lc.notes].filter(Boolean).join('\n\n').slice(0, 4000);
           if (lc.isPersona) cast = cast.map((x) => ({ ...x, isPlayer: false }));
           const idx = cast.findIndex((x) => x.name.trim().toLowerCase() === lc.name.trim().toLowerCase());
-          const entry = {
-            name: lc.name,
-            role: lc.role,
-            appearance: lc.appearance,
-            personality: lc.personality,
-            notes,
-            ...(lc.sheet ? { sheet: lc.sheet } : {}),
-            isPlayer: lc.isPersona,
-            hue: lc.hue,
-            sourceCharId: lc.id,
-          };
+          const entry = linkedCharacter(lc);
           if (idx >= 0) cast[idx] = entry;
           else cast.push(entry);
         }
@@ -451,13 +473,7 @@ export function StorylineCreator({
         backgrounds: backgrounds.map((b) => ({ label: b.label, id: b.id, type: b.type, bytes: b.bytes })),
         foregrounds: foregrounds.map((f) => ({ label: f.label, character: f.character, id: f.id, type: f.type, bytes: f.bytes })),
       };
-      const cleanedDraft: StudioDraft = {
-        ...draft,
-        openings: draft.openings.filter((o) => o.narration.trim().length > 0),
-        // "Leave blank for always-on": an entry without keywords is pinned, or it would never reach the narrator.
-        codex: draft.codex.map((e) => (e.keywords?.length ? e : { ...e, pinned: true })),
-      };
-      let story = buildStoryFromStudio(cleanedDraft, {
+      let story = buildStoryFromStudio(reviewedDraft(draft), {
         endpoint: settings.baseUrl,
         mediaPicker: mediaPickerOn && (backgrounds.length > 0 || foregrounds.length > 0),
         media: mediaBundle,
@@ -494,14 +510,6 @@ export function StorylineCreator({
   const npcLib = libSnap.characters.filter((c) => !c.isPersona);
   const personaLib = libSnap.characters.filter((c) => c.isPersona);
 
-  // Live Token Summary
-  const tPremise = estTokens(draft.premise);
-  const tSystem = estTokens(draft.narratorPrompt);
-  const tCast = estTokens(draft.cast.map((c) => `${c.name} ${c.role} ${c.appearance} ${c.personality} ${c.notes}`).join('\n'));
-  const tCodexAlways = estTokens(draft.codex.filter((e) => e.pinned || !e.keywords?.length).map((e) => `${e.title} ${e.content}`).join('\n'));
-  const tOpening = estTokens(curOpening.narration);
-  const totalTokens = tPremise + tSystem + tCast + tCodexAlways + tOpening;
-
   const readinessChecks = [
     { label: 'Title & Premise written', done: !!draft.title.trim() && !!draft.premise.trim() },
     { label: `At least 1 opening message (${draft.openings.filter((o) => o.narration.trim()).length})`, done: draft.openings.some((o) => o.narration.trim()) },
@@ -510,7 +518,7 @@ export function StorylineCreator({
     { label: `Foreground sprites (${foregrounds.length})`, done: foregrounds.length > 0 },
   ];
   const readinessPct = Math.round((readinessChecks.filter((x) => x.done).length / readinessChecks.length) * 100);
-  const canCreate = !disabled && !creating && !!draft.title.trim() && !!draft.premise.trim()
+  const canCreate = !disabled && !creating && !!draft.title.trim() && !!draft.premise.trim() && draft.cast.length <= MAX_CAST
     && protectionReady(protectionMode, masterUnlocked, secret) && policyChoiceReady(policy);
 
   const tabs: { id: CreatorTab; label: string; icon: 'story' | 'scene' | 'users' | 'settings' | 'studio'; complete?: boolean }[] = [
@@ -670,7 +678,7 @@ export function StorylineCreator({
                     setDraft((d) => ({ ...d, playStyle: { ...d.playStyle, language: lang } }));
                   }}
                 >
-                  {LANGUAGES.map((l) => <option key={l} value={l}>{l}</option>)}
+                  {authoringLanguageOptions(language).map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
                 </select>
               </Field>
             </div>
@@ -679,7 +687,7 @@ export function StorylineCreator({
               value={draft.playStyle}
               onChange={(playStyle) => {
                 setDraft({ ...draft, playStyle });
-                if (playStyle.language && LANGUAGES.includes(playStyle.language)) setLanguage(playStyle.language);
+                if (playStyle.language) setLanguage(playStyle.language);
               }}
             />
             <div className="iz-row-head">
@@ -704,7 +712,7 @@ export function StorylineCreator({
             )}
             <div className="row tight" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
               <button type="button" className="iz-token-chip" onClick={() => setDraft((d) => ({ ...d, premise: `${d.premise}${d.premise && !d.premise.endsWith(' ') ? ' ' : ''}{{user}}` }))}>{'{{user}}'}</button>
-              <span className="hint">~{tPremise} tokens</span>
+              <span className="hint">~{estimateTokens(draft.premise.trim())} tokens</span>
             </div>
 
             <div className="iz-row-head" style={{ paddingTop: 6, borderTop: '1px solid var(--line)' }}>
@@ -717,8 +725,8 @@ export function StorylineCreator({
               </label>
             </div>
             {advancedStoryMode && (
-              <Field label="Storyteller Style / Extra System Instructions" hint="Appended to this story's narrator system prompt.">
-                <textarea rows={4} placeholder="Write atmospheric prose, vivid dialogue, never speak for {{user}}…" value={draft.narratorPrompt} onChange={(e) => setDraft({ ...draft, narratorPrompt: e.target.value })} />
+              <Field label="Storyteller style" hint="Adds voice and pacing to the Storyteller prompt. Play mode, character control and pack instructions are handled separately.">
+                <textarea rows={4} placeholder="Keep the prose atmospheric and the dialogue understated…" value={draft.narratorPrompt} onChange={(e) => setDraft({ ...draft, narratorPrompt: e.target.value })} />
               </Field>
             )}
           </div>
@@ -804,7 +812,7 @@ export function StorylineCreator({
               >
                 {'{{user}}'}
               </button>
-              <span className="hint">~{tOpening} tokens</span>
+              <span className="hint">~{estimateTokens(curOpening.narration.trim())} tokens</span>
             </div>
           </div>
         </div>
@@ -916,7 +924,7 @@ export function StorylineCreator({
                 <p className="hint">Automatically selects the best 1 background + 1 foreground sprite after each reply.</p>
               </div>
               <label className="switch">
-                <input type="checkbox" checked={mediaPickerOn} onChange={(e) => setMediaPickerOn(e.target.checked)} />
+                <input type="checkbox" checked={mediaPickerOn} onChange={(e) => setDraft({ ...draft, packs: { ...draft.packs, theatre: e.target.checked } })} />
               </label>
             </div>
             <div className="sc-media-summary">
@@ -1002,17 +1010,25 @@ export function StorylineCreator({
               <button
                 type="button"
                 className="ghost"
-                onClick={() => setDraft({
-                  ...draft,
-                  cast: [...draft.cast, { name: '', role: '', appearance: '', personality: '', notes: '', isPlayer: false, hue: Math.floor(Math.random() * 360) }],
-                })}
+                disabled={draft.cast.length >= MAX_CAST}
+                onClick={() => {
+                  setEditingCast(draft.cast.length);
+                  setDraft({
+                    ...draft,
+                    cast: [...draft.cast, { name: '', role: '', appearance: '', personality: '', notes: '', isPlayer: false, hue: Math.floor(Math.random() * 360) }],
+                  });
+                }}
               >
                 + Add custom character
               </button>
             </div>
             {draft.cast.length === 0 && <p className="hint">No cast members yet. Link characters above or add a story-specific character.</p>}
             {draft.cast.map((c, i) => (
-              <details key={i} className="sheet" open={!c.name}>
+              <details key={i} className="sheet" open={editingCast === i} onToggle={(e) => {
+                if (e.target !== e.currentTarget) return;
+                const open = e.currentTarget.open;
+                setEditingCast((prev) => open ? i : prev === i ? null : prev);
+              }}>
                 <summary>
                   <span className="swatch" style={{ background: `hsl(${c.hue} 75% 60%)` }} aria-hidden="true" />
                   <strong>{c.name || 'Unnamed character'}</strong>
@@ -1028,6 +1044,12 @@ export function StorylineCreator({
                     />
                     Protagonist (you)
                   </label>
+                  {!c.isPlayer && draft.packs?.dynamicCast !== false && (
+                    <label className="check">
+                      <input type="checkbox" checked={c.present === true} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => idx === i ? { ...x, present: e.target.checked } : x) })} />
+                      Present in the opening
+                    </label>
+                  )}
                   <div className="studio-grid-2">
                     <Field label="Name"><input value={c.name} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, name: e.target.value } : x)) })} /></Field>
                     <Field label="Role"><input value={c.role} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, role: e.target.value } : x)) })} /></Field>
@@ -1037,9 +1059,20 @@ export function StorylineCreator({
                     <Field label="Personality"><textarea rows={2} value={c.personality} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, personality: e.target.value } : x)) })} /></Field>
                   </div>
                   <Field label="Backstory & AI Notes"><textarea rows={2} value={c.notes} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, notes: e.target.value } : x)) })} /></Field>
-                  <Field label="Character Sheet (optional)" hint="Plain-text stats, equipment or inventory (turns on Character Sheets automatically).">
+                  <Field label="Character Sheet (optional)" hint="Plain-text stats, equipment or inventory. Sheets turn on automatically unless disabled under Advanced.">
                     <textarea rows={3} placeholder={'Vitals:\nHP: 20/20'} value={c.sheet ?? ''} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, sheet: e.target.value || undefined } : x)) })} />
                   </Field>
+                  <CharacterContextControls
+                    name={c.name}
+                    isPlayer={c.isPlayer}
+                    enabled={draft.packs?.dynamicCast !== false}
+                    context={c.context}
+                    onChange={(context) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? setOpt(x, 'context', context) : x)) })}
+                  />
+                  {!!c.sheet?.trim() && (
+                    <StartingSheetControls text={c.sheet} options={c.sheetOptions}
+                      onChange={(value) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => idx === i ? setOpt(x, 'sheetOptions', value) : x) })} />
+                  )}
                   <button type="button" className="ghost small-btn danger-text" onClick={() => setDraft({ ...draft, cast: draft.cast.filter((_, idx) => idx !== i) })}>Remove from storyline</button>
                 </div>
               </details>
@@ -1059,20 +1092,24 @@ export function StorylineCreator({
                 codex: draft.packs?.codex ?? true,
                 sheets: draft.packs?.sheets ?? (draft.sheetsEnabled !== false && (draft.sheetsEnabled === true || draft.mechanicsPack !== 'none' || draft.cast.some((c) => !!c.sheet?.trim()))),
                 menus: draft.packs?.menus ?? (draft.menusEnabled !== false),
-                theatre: draft.packs?.theatre ?? mediaPickerOn,
+                theatre: mediaPickerOn,
                 notes: draft.packs?.notes ?? true,
+                dynamicCast: draft.packs?.dynamicCast ?? true,
                 functions: draft.packs?.functions ?? false,
                 impersonate: draft.packs?.impersonate ?? true,
               }}
+              dynamicCast={draft.dynamicCast}
+              narratorGuide={draft.narratorGuide}
+              localRules={draft.localRules}
+              onDynamicCast={(dynamicCast) => setDraft({ ...draft, dynamicCast })}
+              onNarratorGuide={(narratorGuide) => setDraft({ ...draft, narratorGuide })}
+              onLocalRules={(rules) => setDraft(setOpt(draft, 'localRules', rules))}
               onChange={(next) => {
-                setMediaPickerOn(next.theatre);
                 setDraft({
                   ...draft,
                   packs: next,
                   sheetsEnabled: next.sheets,
                   menusEnabled: next.menus,
-                  mechanicsPack: next.sheets ? 'sheets_only' : 'none',
-                  customMechanics: undefined,
                 });
               }}
             />
@@ -1130,17 +1167,8 @@ export function StorylineCreator({
         <div className="stack sc-tab-panel is-active">
           <div className="iz-card">
             <h3>Token Summary</h3>
-            <p className="hint">Estimated initial prompt context size per turn (keyword-gated lorebook entries stay at 0 tokens until triggered).</p>
-            <table className="sc-token-table">
-              <tbody>
-                <tr><td>Premise &amp; World</td><td>{tPremise.toLocaleString()} tokens</td></tr>
-                <tr><td>System / Style Instructions</td><td>{tSystem.toLocaleString()} tokens</td></tr>
-                <tr><td>Cast Profiles ({draft.cast.length})</td><td>{tCast.toLocaleString()} tokens</td></tr>
-                <tr><td>Always-on Lorebook</td><td>{tCodexAlways.toLocaleString()} tokens</td></tr>
-                <tr><td>First Message</td><td>{tOpening.toLocaleString()} tokens</td></tr>
-                <tr className="total"><td><strong>Estimated Opening Context</strong></td><td><strong>~{totalTokens.toLocaleString()} tokens</strong></td></tr>
-              </tbody>
-            </table>
+            <OpeningContext draft={draft} settings={settings} opening={curOpening.narration} />
+            {draft.cast.length > MAX_CAST && <p className="warn" role="alert">Choose at most {MAX_CAST} characters in Casts before saving.</p>}
           </div>
 
           <div className="iz-card">

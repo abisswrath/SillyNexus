@@ -3,7 +3,7 @@ import { createSampleStory } from './fixtures.ts';
 import { describeCast, narrativePreferences } from '../src/core/prompts.ts';
 import { loadSettings, parsePlay } from '../src/core/storage.ts';
 import { parseStoryImport } from '../src/core/storyImport.ts';
-import { DEFAULT_PLAY_STYLE, PLAY_PRESETS, cleanLanguage, composerPlaceholder, parsePlayStyle, presetOf, styleOf } from '../src/core/playStyle.ts';
+import { DEFAULT_PLAY_STYLE, PLAY_PRESETS, authoringLanguageOptions, cleanLanguage, composerPlaceholder, parsePlayStyle, presetOf, styleOf } from '../src/core/playStyle.ts';
 import { parseResponseLength } from '../src/core/defaults.ts';
 import type { PlayStyle, Story } from '../src/core/types.ts';
 
@@ -117,6 +117,12 @@ describe('play style on import', () => {
 });
 
 describe('story language', () => {
+  it('offers English labels without replacing the language in an existing draft or library card', () => {
+    expect(authoringLanguageOptions('Español').filter((l) => l.label === 'Spanish')).toEqual([{ value: 'Español', label: 'Spanish' }]);
+    expect(authoringLanguageOptions('English')).toContainEqual({ value: 'Spanish', label: 'Spanish' });
+    expect(authoringLanguageOptions('Spanish (Spain)')).toContainEqual({ value: 'Spanish (Spain)', label: 'Spanish (Spain)' });
+  });
+
   it('asks for the chosen language in the cached system part, and says nothing when unset', () => {
     const s = withStyle({ language: 'Spanish (Spain)' });
     expect(narrativePreferences(s)).toContain('Story language: write all narration, dialogue, System notices and OOC answers in Spanish (Spain)');

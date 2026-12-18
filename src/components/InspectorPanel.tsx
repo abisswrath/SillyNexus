@@ -1,7 +1,8 @@
 import { visibleNarration } from '../core/notes.ts';
 import { useEffect, useState } from 'react';
 import type { ChatBody, ChatMessage, MechReceipt, RoundMechanics, Settings, SpendBucket, Story, ToolCall, Turn, Usage } from '../core/types.ts';
-import { formatPerM, type Catalog } from '../core/models.ts';
+import { formatPerM, type Catalog, type ModelDescriptor } from '../core/models.ts';
+import type { CastReport, CastRow } from '../core/castContext.ts';
 import { providerSelectionApplies, type ProviderDiscovery, type ProviderResult } from '../core/providers.ts';
 import { estimateNextSheetUpdate, resolveSheetAiPricing, sheetAiModel } from '../core/sheetAi.ts';
 import { MechanicalOutcomes } from './MechanicalOutcomes.tsx';
@@ -86,6 +87,55 @@ function Totals({ story }: { story: Story }) {
         <tr><th>Model turns</th><td>{used.length}</td></tr>
       </tbody>
     </table>
+  );
+}
+
+const PLACEMENT: Record<CastRow['placement'], string> = {
+  identity: 'Identity only', permanent: 'Always sent', history: 'In history', insert: 'New reference',
+  temporary: 'Temporary', prepared: 'Prepared', dormant: 'Dormant',
+};
+
+function CastInspector({ report, model }: { report: CastReport; model?: ModelDescriptor }) {
+  const { fixedTokens, historyTokens, newTokens, temporaryTokens, fullTokens } = report;
+  const total = fixedTokens + historyTokens + newTokens + temporaryTokens;
+  const delta = fullTokens - total;
+  const input = model?.inputPerM;
+  const read = model?.cacheReadPerM;
+  return (
+    <section className="stack tight cast-inspector" aria-label="Character context">
+      <h3>Character context</h3>
+      <p className="hint">Estimated character text only. A profile in history still takes space. Only the provider can confirm cache hits.</p>
+      <div className="kv small">
+        <span>Full / selected</span><span>~{show(fullTokens)} / {show(total)} tokens</span>
+        <span>{delta < 0 ? 'Extra context' : 'Space saved'}</span><span>~{show(Math.abs(delta))} tokens</span>
+        <span>Fixed / in history</span><span>{show(fixedTokens)} / {show(historyTokens)}</span>
+        <span>New / temporary</span><span>{show(newTokens)} / {show(temporaryTokens)}</span>
+      </div>
+      {input != null ? (
+        <p className="hint">
+          Catalogue estimates, full → selected: {fmtUsd(fullTokens * input / 1e6)} → {fmtUsd(total * input / 1e6)} without cache.
+          {read != null
+            ? ` With all fixed and historical text cached: ${fmtUsd(fullTokens * read / 1e6)} → ${fmtUsd(((fixedTokens + historyTokens) * read + (newTokens + temporaryTokens) * input) / 1e6)}.`
+            : ' Cache price not reported.'}
+          {' '}Excludes route differences, cache writes and output. Not an invoice.
+        </p>
+      ) : <p className="hint">Input price unavailable. Browse Models to load catalogue prices. Token savings are not a billing estimate.</p>}
+      <details className="prompt-block">
+        <summary>Why these profiles? ({report.rows.length})</summary>
+        <p className="hint">Mentions count matching turns in the last {report.turns} visible turns. New details can be reused while their turn stays in history.</p>
+        <ul className="cast-context-list">
+          {report.rows.map((row, i) => (
+            <li key={i}>
+              <strong>{row.name || 'Unnamed'}</strong> · {PLACEMENT[row.placement]} · {row.reason}
+              <div className="hint">{show(row.fixedTokens)} fixed + {show(row.sentTokens)} detail tokens · {row.mentions} matching turns</div>
+              {input != null && read != null && row.detailTokens > 0 && (
+                <div className="hint">Full details per use: {fmtUsd(row.detailTokens * read / 1e6)} cached · {fmtUsd(row.detailTokens * input / 1e6)} uncached</div>
+              )}
+            </li>
+          ))}
+        </ul>
+      </details>
+    </section>
   );
 }
 
@@ -353,7 +403,7 @@ export function InspectorPanel({
   loadProviders?: (model: string, signal: AbortSignal) => Promise<ProviderResult>;
 }) {
   const ep = validateEndpoint(settings.baseUrl);
-  const built = buildRequest(story, settings, draft.trim() || '(your next director input)');
+  const built = buildRequest(story, settings, draft.trim());
   // What is shown, never what is sent: the app global policy appears as a placeholder.
   const shown = built.ok ? hidePolicy(built.body, story.app_global_policy?.text) : null;
   const sheetsOn = story.sheets?.settings.enabled === true;
@@ -407,6 +457,7 @@ export function InspectorPanel({
                 </>
               )}
             </div>
+            {built.castReport && <CastInspector report={built.castReport} model={catalog?.models.find((m) => m.id === built.body.model)} />}
             <Messages body={shown} />
             <details><summary>Full JSON body</summary><pre>{JSON.stringify(shown, null, 2)}</pre></details>
           </>

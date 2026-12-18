@@ -148,7 +148,7 @@ interface CodexDoc { title: string; content: string; category: string; pinned: b
 
 /**
  * The story document for a card. `avatar` says whether the card's picture is available at CARD_AVATAR.
- * Text that does not fit a field moves to a pinned codex entry rather than being cut.
+ * Long descriptions and dialogue samples travel with the profile, not a second permanent Codex copy.
  */
 export function cardToStoryDocument(card: CharacterCard, avatar: boolean): { doc: Rec; warnings: string[] } {
   const name = cut(card.name, 120);
@@ -157,23 +157,15 @@ export function cardToStoryDocument(card: CharacterCard, avatar: boolean): { doc
   const codex: CodexDoc[] = [];
   const description = m(card.description);
   const personality = m(card.personality);
-  let notes = description;
-  let traits = personality;
-  if (description.length > 4000) {
-    codex.push({ title: name, content: cut(description, 20000), category: 'character', pinned: true });
-    notes = `The full description of ${name} is the pinned codex entry “${name}”.`;
-  }
-  if (personality.length > 2000) {
-    codex.push({ title: `${name}: personality`, content: cut(personality, 20000), category: 'character', pinned: true });
-    traits = `See the pinned codex entry “${name}: personality”.`;
-  }
+  const fields: { label: string; text: string; mode: 'active' }[] = [];
+  const addField = (label: string, text: string) => {
+    if (text.length > 20000) warnings.push(`${label} was shortened to 20,000 characters.`);
+    fields.push({ label, text: cut(text, 20000), mode: 'active' });
+  };
+  if (description.length > 4000) addField('Description', description);
+  if (personality.length > 2000) addField('Personality', personality);
   const examples = m(card.exampleMessages.replace(/<START>/gi, '---'));
-  if (examples) {
-    codex.push({
-      title: `How ${name} speaks`, category: 'character', pinned: true,
-      content: cut(`Example exchanges showing ${name}'s voice and manner. They are a style reference, not events of this story.\n\n${examples}`, 20000),
-    });
-  }
+  if (examples) addField('Dialogue examples', `Style reference, not events of this story.\n\n${examples}`);
   const instructions = [m(card.systemPrompt), m(card.postHistory)].filter(Boolean).join('\n\n');
   if (instructions) codex.push({ title: 'Card instructions', content: cut(instructions, 20000), category: 'rule', pinned: true });
   card.book.forEach((e, i) => {
@@ -189,7 +181,7 @@ export function cardToStoryDocument(card: CharacterCard, avatar: boolean): { doc
 
   const greetings = [card.firstMessage, ...card.alternateGreetings].map(m).filter(Boolean).slice(0, 20);
   if (card.alternateGreetings.length + 1 > 20) warnings.push('Only the first 20 greetings were imported.');
-  const leftover = [name, ...greetings, ...codex.map((c) => c.content)].join('\n').match(/\{\{[^{}]{1,40}\}\}/g);
+  const leftover = [name, description, personality, examples, ...greetings, ...codex.map((c) => c.content)].join('\n').match(/\{\{[^{}]{1,40}\}\}/g);
   if (leftover) warnings.push(`Card macros SillyNexus does not run were kept as text: ${[...new Set(leftover)].slice(0, 5).join(', ')}.`);
 
   const premise = m(card.scenario) || `A story with ${name}.`;
@@ -198,8 +190,9 @@ export function cardToStoryDocument(card: CharacterCard, avatar: boolean): { doc
     premise: cut(premise, 20000),
     cast: [{
       name, role: 'Main character',
-      ...(traits ? { personality: cut(traits, 2000) } : {}),
-      ...(notes ? { notes: cut(notes, 4000) } : {}),
+      ...(personality && personality.length <= 2000 ? { personality } : {}),
+      ...(description && description.length <= 4000 ? { notes: description } : {}),
+      context: { mode: 'permanent', fields },
       present: true,
       ...(avatar ? { cover: CARD_AVATAR } : {}),
     }],
@@ -209,5 +202,5 @@ export function cardToStoryDocument(card: CharacterCard, avatar: boolean): { doc
   if (greetings.length === 1) story.opening = cut(greetings[0]!, 100000);
   else if (greetings.length > 1) story.openings = greetings.map((g, i) => ({ title: i === 0 ? 'First message' : `Alternative greeting ${i}`, narration: cut(g, 100000) }));
   if (premise.length > 20000) warnings.push('The scenario was shortened to 20,000 characters.');
-  return { doc: { format: 'sillynexus.story', version: 2, story }, warnings };
+  return { doc: { format: 'sillynexus.story', version: 3, story }, warnings };
 }

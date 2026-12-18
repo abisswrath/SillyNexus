@@ -1,5 +1,5 @@
 /**
- * Background Sheet AI updater (Entrega 2: ACT-1..30).
+ * Background Sheet AI updater (phase 2: ACT-1..30).
  * Reads the newest passage (up to 5 turns / 40,000 chars per request) with a cheap model
  * and applies free-text diffs cleanly without blocking reading or touching narration.
  */
@@ -10,7 +10,8 @@ import type { TransportResult } from './runTurn.ts';
 import type { SpendRequest } from './spend.ts';
 import { DEFAULT_MEDIA_MODEL } from './defaults.ts';
 import { localKeyApplies } from './endpoint.ts';
-import { visibleNarration } from './notes.ts';
+import { visibleProseOnly, visibleTurnText } from './notes.ts';
+import { auxiliaryCast, profileMode } from './contextSettings.ts';
 import { estimateTokens, render } from './prompts.ts';
 import { providerParameter } from './providers.ts';
 import { reasoningParameters } from './reasoning.ts';
@@ -18,7 +19,9 @@ import { normalizeUsage } from './usage.ts';
 import {
   applySheetUpdate,
   findSheetByName,
-  isSheetMentioned,
+  mentionedCast,
+  sheetContextText,
+  sheetTriggered,
   mergeManualEdits,
   SHEET_SECTIONS,
   type ApplyUpdateResult,
@@ -59,7 +62,7 @@ export function formatPassageTurn(turn: Turn, oneBasedIndex: number, extensionOn
   } else if (turn.kind === 'action' && turn.input.trim()) {
     lines.push(`Player: ${turn.input.trim()}`);
   }
-  const narr = visibleNarration(extensionOnly ?? turn.narration).trim();
+  const narr = visibleProseOnly(extensionOnly ?? turn.narration).trim();
   if (narr) lines.push(`${extensionOnly !== undefined ? 'Narration (continued)' : 'Narration'}: ${narr}`);
   return lines.join('\n');
 }
@@ -129,8 +132,23 @@ function stripEmptySections(rendered: string): string {
 }
 
 export type SheetBuildResult =
-  | { ok: true; body: ChatBody; maxNew: number; protagonistOnlyNew: boolean }
+  | { ok: true; body: ChatBody; maxNew: number; protagonistOnlyNew: boolean; sheetsIncluded: number }
   | { ok: false; reason: string };
+
+function sheetAiContext(story: Story, passage: string) {
+  const list = story.sheets?.list ?? [];
+  const cast = auxiliaryCast(story, passage);
+  const hidden = new Set(story.cast.filter((c) => profileMode(c) === 'dormant').map((c) => c.id));
+  const available = list.filter((s) => !s.castId || !hidden.has(s.castId));
+  const player = cast.find((c) => c.isPlayer);
+  const heroSheet = available.find((s) => s.isProtagonist) ?? (player ? available.find((s) => s.castId === player.id) : undefined);
+  const allNames = [...new Set([...story.cast.map((c) => c.name), ...list.map((s) => s.name)])];
+  const mentioned = mentionedCast(story, passage);
+  const linked = story.packs?.dynamicCast ? mentioned : undefined;
+  const mentionedSheets = available.filter((s) =>
+    s.status !== 'archived' && s.aiUpdates && (s === heroSheet || sheetTriggered(s, allNames, passage, linked)));
+  return { cast, player, heroSheet, mentioned, mentionedSheets };
+}
 
 export function buildSheetUpdateRequest(
   story: Story,
@@ -159,8 +177,8 @@ export function buildSheetUpdateRequest(
     .map((t, i) => formatPassageTurn(t, fromTurn + i + 1, i === turns.length - 1 ? opts.extensionOnly : undefined))
     .join('\n\n');
 
-  const player = story.cast.find((c) => c.isPlayer);
-  const heroSheet = st.list.find((s) => s.isProtagonist) ?? (player ? st.list.find((s) => s.castId === player.id) : undefined);
+  const visible = turns.map((t, i) => visibleTurnText(t, i === turns.length - 1 ? opts.extensionOnly : undefined)).join('\n');
+  const { cast, player, heroSheet, mentioned, mentionedSheets } = sheetAiContext(story, visible);
   const heroName = heroSheet?.name.trim() || player?.name.trim() || 'the protagonist';
   const needHero = !heroSheet;
 
@@ -171,31 +189,27 @@ export function buildSheetUpdateRequest(
     protagonistOnlyNew = true;
   }
 
-  const allNames = [...new Set([...story.cast.map((c) => c.name), ...st.list.map((s) => s.name)])];
-  const mentionedSheets = st.list
-    .filter((s) => s.status !== 'archived' && s.aiUpdates && (s === heroSheet || isSheetMentioned(s, allNames, passage)));
-
   const sheetsText = mentionedSheets.length
-    ? mentionedSheets.map((s) => `## ${s.name}\n${s.text.trim() || '(empty)'}`).join('\n\n')
+    ? mentionedSheets.map((s) => `## ${s.name}\n${sheetContextText(s, true, visible) || '(empty)'}`).join('\n\n')
     : 'None yet';
 
   // WORLD: only when creating the protagonist sheet or building from story (7.2)
   let world = '';
   if (needHero || opts.buildFromStory) {
-    const ruleEntries = story.codex.filter((e) => e.pinned && e.category === 'rule').map((e) => `### ${e.title}\n${e.content.trim()}`);
+    const ruleEntries = story.packs?.codex === false ? [] : story.codex.filter((e) => e.pinned && e.category === 'rule').map((e) => `### ${e.title}\n${e.content.trim()}`);
     world = [story.premise.trim(), ...ruleEntries].filter(Boolean).join('\n\n').slice(0, MAX_WORLD_CHARS);
   }
 
   // PROFILES: characters mentioned in passage without a sheet (and not excluded), or receiving their first read (FIC-17)
   const excludedSet = new Set(st.excluded.map((x) => fold(x)));
   const profileLines: string[] = [];
-  for (const c of story.cast) {
+  for (const c of cast) {
     if (profileLines.length >= MAX_PROFILES) break;
     const existing = st.list.find((s) => s.castId === c.id) ?? findSheetByName(st.list, c.name);
     if (!existing && !st.settings.others && !c.isPlayer) continue;
     const needsProfile = existing
-      ? (!existing.firstReadDone && (mentionedSheets.includes(existing) || opts.buildFromStory))
-      : (!excludedSet.has(fold(c.name)) && !excludedSet.has(fold(c.id)) && (c.isPlayer || opts.buildFromStory || isSheetMentioned({ name: c.name, aliases: [] }, allNames, passage)));
+      ? (existing.aiUpdates && existing.status !== 'archived' && !existing.firstReadDone && (mentionedSheets.includes(existing) || opts.buildFromStory))
+      : (!excludedSet.has(fold(c.name)) && !excludedSet.has(fold(c.id)) && (c.isPlayer || opts.buildFromStory || mentioned.has(c.id)));
     if (!needsProfile) continue;
     const parts = [c.appearance.trim(), c.personality.trim(), c.notes.trim()].filter(Boolean).join('; ');
     const line = `${c.name}${c.role.trim() ? ` (${c.role.trim()})` : ''}${parts ? `: ${parts}` : ''}`.slice(0, MAX_PROFILE_CHARS);
@@ -244,7 +258,7 @@ export function buildSheetUpdateRequest(
     ...(includeUsage ? { include_usage: true } : {}),
   };
 
-  return { ok: true, body, maxNew, protagonistOnlyNew };
+  return { ok: true, body, maxNew, protagonistOnlyNew, sheetsIncluded: mentionedSheets.length };
 }
 
 export interface SheetAiPricing {
@@ -387,9 +401,7 @@ export function estimateNextSheetUpdate(
       turnsCovered = plan.toTurn - plan.fromTurn;
       systemTokens = estimateTokens(built.body.messages[0]?.content ?? '');
       userTokens = estimateTokens(built.body.messages[1]?.content ?? '');
-      const passage = story.turns.slice(plan.fromTurn, plan.toTurn).map((t, i) => formatPassageTurn(t, plan.fromTurn + i + 1)).join('\n\n');
-      const allNames = [...new Set([...story.cast.map((c) => c.name), ...st.list.map((s) => s.name)])];
-      sheetsIncluded = st.list.filter((s) => s.status !== 'archived' && s.aiUpdates && (s === heroSheet || isSheetMentioned(s, allNames, passage))).length;
+      sheetsIncluded = built.sheetsIncluded;
     }
   }
 
@@ -398,14 +410,11 @@ export function estimateNextSheetUpdate(
     const avgTurnChars = recent.length > 0
       ? Math.round(recent.reduce((sum, t, i) => sum + formatPassageTurn(t, story.turns.length - recent.length + i + 1).length, 0) / recent.length)
       : TYPICAL_TURN_CHARS;
-    const recentText = recent.map((t) => `${t.input}\n${visibleNarration(t.narration)}`).join('\n');
-    const allNames = [...new Set([...story.cast.map((c) => c.name), ...(st?.list ?? []).map((s) => s.name)])];
-    const projectedSheets = (st?.list ?? []).filter(
-      (s) => s.status !== 'archived' && s.aiUpdates && (s === heroSheet || s.send === 'always' || isSheetMentioned(s, allNames, recentText)),
-    );
+    const recentText = recent.map((t) => visibleTurnText(t)).join('\n');
+    const projectedSheets = sheetAiContext(story, recentText).mentionedSheets;
     sheetsIncluded = projectedSheets.length;
-    const sheetsChars = projectedSheets.reduce((sum, s) => sum + s.name.length + s.text.length + 6, 0);
-    const ruleChars = needHero ? story.codex.filter((e) => e.pinned && e.category === 'rule').reduce((n, e) => n + e.title.length + e.content.length + 6, 0) : 0;
+    const sheetsChars = projectedSheets.reduce((sum, s) => sum + s.name.length + sheetContextText(s, true, recentText).length + 6, 0);
+    const ruleChars = needHero && story.packs?.codex !== false ? story.codex.filter((e) => e.pinned && e.category === 'rule').reduce((n, e) => n + e.title.length + e.content.length + 6, 0) : 0;
     const worldChars = needHero ? Math.min(MAX_WORLD_CHARS, story.premise.length + ruleChars) : 0;
     const passageChars = Math.min(MAX_BATCH_CHARS, avgTurnChars * turnsCovered);
     const overheadChars = 140; // section headers (SHEETS, PASSAGE, etc.)

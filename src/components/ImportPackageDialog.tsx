@@ -1,5 +1,8 @@
 import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import { attachPolicy, resolvePolicy } from '../core/appPolicy.ts';
+import { DEFAULT_PROMPTS, PROMPT_LABELS } from '../core/defaults.ts';
+import { EXPANSION_PACKS, resolveStoryPacks } from '../core/packs.ts';
+import { Field } from './common.tsx';
 import type { PlayStyle, Story } from '../core/types.ts';
 import type { MediaExport } from '../core/storage.ts';
 import type { PackageProgress, PackageResult } from '../core/storyPackage.ts';
@@ -38,6 +41,38 @@ const size = (n: number) => (n >= 1073741824 ? `${+(n / 1073741824).toFixed(1)} 
 
 export interface PreparedImport { stories: Story[]; media: MediaExport[]; warnings: string[] }
 
+type WritingEdits = Partial<Pick<Story['prompts'], 'system' | 'narrator'>>;
+
+function ImportWriting({ story, edits, change }: { story: Story; edits?: WritingEdits; change: (next: WritingEdits) => void }) {
+  const [open, setOpen] = useState(false);
+  const packs = resolveStoryPacks(story);
+  const active = EXPANSION_PACKS.filter((pack) => packs[pack.id]);
+  const custom = (edits?.system ?? story.prompts.system) !== DEFAULT_PROMPTS.system || (edits?.narrator ?? story.prompts.narrator) !== DEFAULT_PROMPTS.narrator;
+  const otherOverrides = (Object.keys(DEFAULT_PROMPTS) as (keyof Story['prompts'])[])
+    .filter((k) => k !== 'system' && k !== 'narrator' && story.prompts[k] !== DEFAULT_PROMPTS[k]);
+  return (
+    <details className="settings-section import-writing" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary><span>Writing &amp; packs · {story.title}</span><span className="section-detail">{custom ? 'Custom prompts' : `${active.length} packs`}</span></summary>
+      {open && (
+        <div className="settings-section-body stack">
+          <p className="hint">Enabled: {active.map((p) => p.shortName).join(', ') || 'No packs'}. The narrator guide is {(story.narratorGuide ?? packs.dynamicCast) ? 'on' : 'off'}.</p>
+          <p className="hint">Only the two writing blocks below will change. Perspective, player control, notes, menus, sheet rules and tool availability stay separate.</p>
+          {!!otherOverrides.length && <p className="hint">Other custom templates kept from the package: {otherOverrides.map((k) => PROMPT_LABELS[k].label).join(', ')}. Review these after import in Writing → Custom prompts.</p>}
+          {(['system', 'narrator'] as const).map((key) => (
+            <Field key={key} label={key === 'system' ? 'System prompt' : 'Storyteller prompt'} hint={key === 'system' ? 'General storytelling principles, not play mode or application instructions.' : 'Voice, atmosphere and pacing. Avoid repeating pack instructions.'}>
+              <textarea className="mono" rows={5} value={edits?.[key] ?? story.prompts[key]} onChange={(e) => change({ ...edits, [key]: e.target.value })} />
+            </Field>
+          ))}
+          <div className="row tight wrap">
+            <button type="button" className="ghost" onClick={() => change({})}>Reset to package</button>
+            <button type="button" className="ghost" onClick={() => change({ system: DEFAULT_PROMPTS.system, narrator: DEFAULT_PROMPTS.narrator })}>Use app defaults</button>
+          </div>
+        </div>
+      )}
+    </details>
+  );
+}
+
 interface Props {
   endpoint: string;
   /** The player's default play style, for package fields that leave it out. */
@@ -74,6 +109,7 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
   const charLibReady = masterUnlocked || characterLibrary.getSnapshot().unlocked;
   const [importCastToLib, setImportCastToLib] = useState(charLibReady && !lab);
   const [importedCharsCount, setImportedCharsCount] = useState(0);
+  const [writing, setWriting] = useState<Record<string, WritingEdits>>({});
   const [secret, setSecret] = useState({ ...emptySecret });
   const [policy, setPolicy] = useState<PolicyChoice>(noPolicy);
   const [protagonist, setProtagonist] = useState<ProtagonistChoice>(noProtagonist);
@@ -222,7 +258,7 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
     const baseSteps = newRun(!prepared, lab || useLocal);
     setRun((s) => ({ ...baseSteps, steps: baseSteps.steps.map((x) => s.steps.find((o) => o.id === x.id && ['open', 'manifest', 'validate', 'images', 'link'].includes(x.id)) ?? x) }));
     setStage('import');
-    let stories = result.stories;
+    let stories = result.stories.map((s) => writing[s.id] ? { ...s, prompts: { ...s.prompts, ...writing[s.id] } } : s);
     if (policy.on && !lab) {
       try {
         const text = await resolvePolicy(policy.password);
@@ -387,6 +423,9 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
               </dl>
               {result.warnings.length > 0 && <ul id={`${id}-warn`}>{result.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
             </div>
+            {result.stories.map((s) => (
+              <ImportWriting key={s.id} story={s} edits={writing[s.id]} change={(next) => setWriting((prev) => ({ ...prev, [s.id]: next }))} />
+            ))}
             {!lab && <PolicyOption value={policy} onChange={setPolicy} unencrypted={protectionMode === 'local' && !!importLocal} />}
             {!lab && <ProtagonistOption value={protagonist} onChange={setProtagonist} many={result.stories.length > 1} />}
             {hasProtagonistConflict && protagonist.on && (
@@ -556,10 +595,13 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
               />
             )}
             {!lab && charLibReady && result.stories.some((s) => s.cast.length > 0) && (
-              <label className="switch">
-                <input type="checkbox" checked={importCastToLib} onChange={(e) => setImportCastToLib(e.target.checked)} />
-                <span>Also save cast ({result.stories.reduce((n, s) => n + s.cast.length, 0)}) &amp; linked sprites to Character Library</span>
-              </label>
+              <div className="stack tight">
+                <label className="switch">
+                  <input type="checkbox" checked={importCastToLib} onChange={(e) => setImportCastToLib(e.target.checked)} />
+                  <span>Also save cast ({result.stories.reduce((n, s) => n + s.cast.length, 0)}) &amp; linked sprites to Character Library</span>
+                </label>
+                {importCastToLib && <p className="hint">If two profiles share a name and both have context rules, the library keeps its own profile. The story keeps the imported one.</p>}
+              </div>
             )}
             {error && <p className="warn" role="alert">{error}</p>}
             <div className="row tight wrap vault-actions">

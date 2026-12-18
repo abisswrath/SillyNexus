@@ -1,4 +1,5 @@
 import { authoredOpening, clone, takeSnapshot } from './factory.ts';
+import { visibleProseOnly } from './notes.ts';
 import { wakeWaitingSheets } from './sheets.ts';
 import type { AuthoredOpening, Story, Swipe, Turn } from './types.ts';
 
@@ -31,12 +32,9 @@ export function openingTurn(story: Story, openingId: string, at = Date.now()): {
     if (present) {
       for (const c of after.cast) c.present = present.has(c.id);
     }
-    if (after.sheets) {
+    if (after.sheets && story.sheets?.settings.enabled) {
       // FIC-16 & IMP-5: characters marked present or named in the opening wake immediately.
-      const woken = wakeWaitingSheets(after.sheets, allNames, resolvedNarration).sheets.map((s) =>
-        s.status === 'waiting' && present && s.castId && present.has(s.castId) ? { ...s, status: 'active' as const } : s,
-      );
-      after.sheets = woken;
+      after.sheets = wakeWaitingSheets(after.sheets, allNames, visibleProseOnly(resolvedNarration), story, present).sheets;
     }
     return {
       narration: resolvedNarration, source: 'author', openingId: o.id, createdAt: at,
@@ -48,7 +46,7 @@ export function openingTurn(story: Story, openingId: string, at = Date.now()): {
   return {
     story: {
       ...story,
-      cast: clone(chosen.after.cast),
+      cast: clone(story.cast).map((c, i) => ({ ...c, present: chosen.after.cast[i]!.present })),
       scene: clone(chosen.after.scene),
       ...(story.sheets && chosen.after.sheets ? { sheets: { ...story.sheets, list: clone(chosen.after.sheets) } } : {}),
       turns: [turn],

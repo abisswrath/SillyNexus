@@ -1,28 +1,28 @@
 ---
 name: sillynexus-story-authoring
-description: Authors importable SillyNexus v2 stories from the user's material, including first messages, cast, codex, prompts, visual packages and a separate handoff for optional live mechanics.
+description: Authors importable SillyNexus v3 stories (v2 still accepted) from the user's material, including the nine Expansion Packs, Dynamic Cast, field-level context, text sheets, local rules, Codex, writing prompts, openings and artwork.
 ---
 
 # SillyNexus Story Authoring Skill
 
-Use this guide to deliver a playable SillyNexus story in the language the user wants. Download the matching **JSON schema**, **Example story** and **Example package** from *Library → Writing resources → Write a story with another AI*. The schema lists the fields you can author; the importer also checks references and combinations. `example.story.json` shows a story with prior history; `example-package.zip` supplies its referenced artwork. For a first message or a choice of first messages instead, use the complete examples in section 9.
+Use this guide to deliver a playable SillyNexus story in the language the user wants. Download the matching **JSON schema**, **Example story** and **Example package** from *Library → Writing resources → Write a story with another AI*. The schema lists the fields you can author; the importer also checks references and combinations. `example.story.json` shows a version 3 story with prior history, configured packs, Dynamic Cast profiles, text sheets and local rules; `example-package.zip` supplies its referenced artwork. For a first message or a choice of first messages instead, use the complete examples in section 9.
 
-**Deliverable:** use an ordinary ZIP (stored or deflated entries, no encryption or multi-volume, UTF-8 names). Put `story.json` (format `sillynexus.story`, numeric `version: 2`) at the root or inside one top-level folder, with all referenced image files relative to it. For example: `zip -r story.zip story.json images/`. If the story needs **no images**, a single `.json` file is also importable. A JSON file that references images needs its ZIP. Neither format is an encrypted save or a way to install code.
+**Deliverable:** use an ordinary ZIP (stored or deflated entries, no encryption or multi-volume, UTF-8 names). Put `story.json` (format `sillynexus.story`, numeric `version: 3`; version 2 files are still imported with their earlier behavior) at the root or inside one top-level folder, with all referenced image files relative to it. For example: `zip -r story.zip story.json images/`. If the story needs **no images**, a single `.json` file is also importable. A JSON file that references images needs its ZIP. Neither format is an encrypted save or a way to install code.
 
 ## 1. Purpose
 
-SillyNexus is a roleplay theatre: the user directs a protagonist and a narrator model writes the story, with character profiles and reference text. You produce a creator template with `format: "sillynexus.story"` from material the user gave you; the user imports it, protects it with a password and plays it. It is not an encrypted backup. The app's interface is English; write the story itself in the language the user wants.
+SillyNexus is a roleplay theatre: the user directs a protagonist and a narrator model writes the story, with character profiles and reference text. You produce a creator template with `format: "sillynexus.story"` from material the user gave you; the user reviews it, chooses storage protection and plays it. It is not an encrypted backup. The app's interface is English; write the story itself in the language the user wants.
 
 **Prefer the lightweight architecture.** A good package is mostly:
 
 - the story **premise**, and optionally a fixed first message (`opening`), selectable first messages (`openings`), or imported history (`turns`);
 - **character profiles** with covers;
-- rules, starting resources and spell descriptions written as text in the premise, profiles or codex; optionally give the player a separate setup note for live character sheets after import;
+- rules and abilities as text; optional starting values in text character sheets (`cast[].sheet`);
 - **codex** entries for lore and rules;
 - character and scene **images**;
-- narrative **prompts** and **play** preferences that match the source's tone.
+- narrative **prompts**, **play** preferences and, in version 3, **Expansion Pack** switches, **Dynamic Cast** settings, per-character **context** and **local rules**.
 
-**What travels with the story:** prose, openings, profiles, codex, art, the listed prompts and play preferences. **What the player sets in the app:** active character sheets, dice, DM functions, the optional quest journal, model routing/reasoning and chapter memory. A codex entry about a quest or an inventory is reference text, not journal or inventory state. Do not add a clock, flags, relationship meters or other trackers to `story.json`. The retired `world`, `relationships`, `scene.situation`, `scene.location` and legacy tools configuration are ignored on import with a warning.
+**What travels with the story:** prose, openings, profiles, codex, art, the listed prompts, play preferences, and (version 3) pack switches, Dynamic Cast settings, character context, text sheets and their sending rules, local rules and writing customization. **What stays with the player:** credentials, model routing/reasoning, storage protection, app global policy, history limits, presentation and chapter contents. A codex entry about a quest or an inventory is reference text, not live state. Do not invent top-level clocks, flags or relationship meters. The retired `world`, `relationships`, `scene.situation`, `scene.location` and legacy tools configuration are ignored on import with a warning.
 
 ## 2. Rules of engagement
 
@@ -34,11 +34,11 @@ SillyNexus is a roleplay theatre: the user directs a protagonist and a narrator 
 ## 3. Workflow
 
 1. Read the source. Identify the premise, protagonist, cast, setting, tone, rules, stats, history and any prompts the user wants kept.
-2. Choose one starting format (section 9) and decide whether the source calls for plain narration or optional mechanical play. For mechanical play, keep the setup instructions outside the JSON or in a reference entry, not in `rpg`, `tools`, or `cast[].sheet`.
-3. Build the minimal document, then add only sections the source supports, keeping in mind what each costs per reply.
-4. Include every referenced image (section 10); for a new v2 story each non-player cast member needs a real cover.
+2. Choose one starting format (section 9). Put stable facts in the premise or Codex, voice and motivation in profiles, current values in `cast[].sheet` text (section 8), and writing style in `writing`. Never use the retired `rpg` or `tools`.
+3. Build the minimal document, then add only sections the source supports, keeping in mind what each costs per reply. Decide the packs (section 6) and whether characters need Dynamic Cast context (section 8).
+4. Include every referenced image (section 10); for a new story each non-player cast member needs a real cover.
 5. Run the checklist (section 13). Deliver the ZIP, or the standalone JSON for an image-free story.
-6. In chat, give the user the import steps (section 12), your inventions, and anything you could not carry over.
+6. In chat, give the user the import steps (section 12), your inventions, anything you could not carry over and a short handoff: packs enabled, custom writing blocks, models that might incur extra calls, one trigger to try, and the fields intentionally kept out of context.
 
 ### Faithful conversion
 
@@ -52,10 +52,12 @@ Preserve the source: characters, personalities, setting, narrative tone, plot an
 ## 4. Document shape and limits
 
 ```json
-{ "format": "sillynexus.story", "version": 2, "story": { "title": "…", "premise": "…" } }
+{ "format": "sillynexus.story", "version": 3, "story": { "title": "…", "premise": "…" } }
 ```
 
-The outer object requires `format`, `version` and `story`; its optional `$schema` string (≤200) is for editors. Inside `story`, only `title` and `premise` are required. Unknown fields are rejected except for specifically retired inputs. Use `story.schema.json` (JSON Schema draft 2020-12) for exact types and limits. Do **not** include endpoints, API keys, passwords, runtime IDs, usage, costs, snapshots, alternatives from a save, chapters, reasoning settings or function code. Write new stories as v2; legacy v1 text imports are a compatibility path, not a way to use old image placeholders.
+The outer object requires `format`, `version` and `story`; its optional `$schema` string (≤200) is for editors. Inside `story`, only `title` and `premise` are required. Unknown fields are rejected except for specifically retired inputs. Use `story.schema.json` (JSON Schema draft 2020-12) for exact types and limits. Do **not** include endpoints, API keys, passwords, runtime IDs, usage, costs, snapshots, alternatives from a save, chapters, reasoning or provider settings, or function code. Write new stories as **version 3**. The schema accepts versions 2 and 3; a version 2 document keeps its earlier behavior (no Expansion Pack switches, Dynamic Cast, narrator guide or other fields marked *version 3* below, which are **rejected** in version 2). Legacy v1 text imports are a compatibility path, not a way to use old image placeholders. Any other `version` is rejected.
+
+**Version 3 defaults.** A new version 3 story has **Dynamic Cast on** and `narratorGuide` **true** unless it opts out (`packs.dynamicCast: false`, `narratorGuide: false`). Version 1 and 2 stories behave as before when those fields are absent. Settings you omit take the app defaults listed here.
 
 | Field | Contents and limits |
 |---|---|
@@ -63,54 +65,59 @@ The outer object requires `format`, `version` and `story`; its optional `$schema
 | `opening` | string ≤100000; the first narration, shown immediately. Use only one of `opening`, `openings` or `turns` (section 9). |
 | `openings` | 1..20 starting scenarios to choose from. Each has a `title` (1..80), a `narration` (1..100000), and optionally `scene` and `present` (section 9). |
 | `prompts` | Only the package-editable templates in section 6; each is a string ≤20000. Do not put runtime mechanics templates here. |
+| `writing` | *Version 3.* `{ system?, storyteller? }`, each `{ mode: "append"\|"replace", text: 1..20000 }`. Customizes only the System and Storyteller prompts (section 6). |
+| `packs` | *Version 3.* Optional partial map of the nine Expansion Pack switches: `memory`, `codex`, `dynamicCast`, `sheets`, `menus`, `theatre`, `notes`, `functions`, `impersonate` (booleans; section 6). |
+| `dynamicCast` | *Version 3.* `matchNames`, `reinject`, `prepare` (booleans, default true), `keepTurns` (0..20, default 3), `maxPrepare` (0..5, default 2), `budgetTokens` (0..64000, default 0 = unlimited, counted per new request), `delivery` (`history` default or `temporary`) (section 8). |
+| `narratorGuide` | *Version 3.* Boolean, default true: whether the narrator receives the app's short built-in guide on using the cast, sheets and notes. It is separate from the Storyteller prompt; do not restate it there (section 6). |
+| `localRules` | *Version 3.* ≤32 `{ name 1..100, text 1..4000, keywords?, negativeKeywords? }`: narrative rules, never code (section 6). |
 | `scene` | `time`: `dusk`/`night`/`dawn`/`storm`; `scenery`: `harbor`/`woods`/`rooftops`/`hall`. Unknown sky words (≤40) warn and fall back. `background` (≤80) and `foreground` (≤120) must resolve to labels in their own galleries (labels themselves ≤80), not paths or cast names; omit for no selected image. This is visual setup, not narration context: put plot-relevant details in the prose. |
-| `cast` | ≤40 characters (sections 7 and 8). Each cast entry may include an optional plain-text `sheet` (no length limit) for free-text character sheets. |
+| `cast` | ≤40 characters (sections 7 and 8). Each cast entry may include a free-text `sheet` (no length limit), `sheetOptions` and `context` (version 3). |
 | `turns` | 1..2000 history items `{kind?: "opening"\|"action", input?: ≤20000, narration: 1..100000}`; omit rather than sending `[]`. No runtime `continue` kind in a package (section 9). |
-| `codex` | ≤500 `{slug ≤60, title ≤200, description ≤300, content ≤20000, category, writable, origin author/ai, pinned, revealed, keywords ≤20×60}`; categories: lore, character, location, faction, item, event, rule, record, quest, creature, ability (section 8) |
-| `play` | model ≤200, temperature ≤10 chars, maxTokens ≤10 chars, perspective first/second/third, tense present/past, language ≤60 chars, protagonistControl directed/own/free/player, responseLength auto/short/medium/long or a number/range such as `4` or `3-6`, streaming, `notes`, `menus` (`enabled`, `custom` entries with `name`, `look`, `tone`, `hint`), `sheets` (`enabled`, `updates`, `every`, `others`, `narrate`), `media` `{enabled, model ≤200, prompt ≤20000, turnTemplate ≤10000}` (section 11) |
-| `memory` | Optional chapter summary preferences: `auto` (automatic background chapters, default true on new imports), `chapterTurns` (5..100), `reservedTurns` (5..100 newest turns kept word-for-word, default 20), `compression` (`high` / `medium` / `detailed`), `customMaxWords` (optional 100..6000 chapter word budget override), `suggestCodex` (propose up to 3 unpinned codex entries per chapter). |
+| `codex` | ≤500 `{slug ≤60, title ≤200, description ≤300, content ≤20000, category, writable, origin author/ai, pinned, revealed, keywords ≤20×60}` plus the version 3 flags in section 8; categories: lore, character, location, faction, item, event, rule, record, quest, creature, ability, and (version 3) achievement |
+| `play` | model ≤200, temperature ≤10 chars, maxTokens ≤10 chars, perspective first/second/third, tense present/past, language ≤60 chars, protagonistControl directed/own/free/player, `continueControl` (version 3: protagonist/world), responseLength auto/short/medium/long or a number/range such as `4` or `3-6`, streaming, `notes`, `menus` (`enabled`, `off`, `uses`, `custom`), `sheets` (`enabled`, `updates`, `every`, `others`, `narrate`; version 3 adds `model`, `temperature`, `maxTokens`), `media` `{enabled, model ≤200, prompt ≤20000, turnTemplate ≤10000, maxOutputTokens (version 3)}` (section 11) |
+| `memory` | Optional chapter summary preferences: `auto` (automatic background chapters, default true on new imports), `chapterTurns` (5..100), `reservedTurns` (5..100 newest turns kept word-for-word, default 20), `compression` (`high` / `medium` / `detailed`), `customMaxWords` (optional 100..6000 chapter word budget override), `suggestCodex` (propose up to 3 unpinned codex entries per chapter); version 3 adds `model` (≤200) and `maxTokens` (string ≤10) for the summary requests. |
 | `cover`, `coverPrompt` | Optional story cover file path (1..240); optional art prompt (≤2000) documents how it was made but is not saved. |
 | `backgrounds` | ≤200 `{label ≤80, image path, prompt? ≤2000}` (section 10) |
 | `foregrounds` | ≤200 `{label ≤80, image path, character? ≤120, prompt? ≤2000}` (section 10) |
 
-Each `cast` member has `name` (required, ≤120), `role` (≤200), `appearance` and `personality` (≤2000 each), `notes` (≤4000), `present` and `isPlayer` (booleans), `hue` (number 0..360), `cover` (image path 1..240) and `coverPrompt` (≤2000). A cover is required for every non-player character and optional for the protagonist. Do **not** generate `sheet`, `expressions`, inventory or spell arrays inside a cast member. Use a codex rule or setup note for starting values; live sheets can be created after import, manually or by the narrator when DM functions are enabled.
+Each `cast` member has `name` (required, ≤120), `role` (≤200), `appearance` and `personality` (≤2000 each), `notes` (≤4000), `present` and `isPlayer` (booleans), `hue` (number 0..360), `cover` (image path 1..240) and `coverPrompt` (≤2000). A cover is required for every non-player character and optional for the protagonist. Optional `sheet` is **free text** (the character's starting text sheet, section 8), `sheetOptions` configures it and `context` configures Dynamic Cast (both version 3). Do **not** generate `expressions`, or inventory or spell arrays or objects inside a cast member: an object `sheet` is the retired format and is ignored with a warning. Use `sheet` text or a codex rule for starting values.
 
 Limits are enforced: oversized values cause an import error, never silent truncation. Text limits count UTF-16 code units (an emoji counts as 2). Split or shorten long text yourself, keeping the most important facts.
 
 ## 5. What reaches the model, and what it costs
 
-In default play an action makes **one narration request without functions**. Picking an authored opening needs **zero** requests. With DM functions on, a generated turn can need several narration requests; the optional image picker is separate. The narration request is arranged so a provider can reuse its stable prefix:
+Each generated passage makes **one narration request without functions**. Picking an authored opening needs **zero** requests to supply the prose. Dynamic Cast, field rules and notes preparation are local selections, not extra calls. Sheet AI, visual selection, chapter summaries and requested action suggestions can make separate requests. The narrator receives:
 
 1. **Stable prefix (system message):**
-   1. `prompts.system`: universal principles. Leave it alone.
-   2. `prompts.narrator`: the **Storyteller prompt** in the app, your story's voice and style.
-   3. `prompts.control`: narrative preferences filled from `play`.
-   4. The story context (`prompts.context`: title and premise).
-   5. Every character's profile (`prompts.characters`).
+   1. `prompts.system`: universal principles. When notes are on, `prompts.notes` follows.
+   2. `prompts.narrator`: the **Storyteller prompt** in the app, your story's voice and style, followed by `prompts.avoid`.
+   3. `prompts.control`: narrative preferences filled from `play`, then (when on) the app's **narrator guide** and the always-applicable **local rules** (section 6).
+   4. Menu instructions if enabled, then the story context (`prompts.context`: title and premise).
+   5. Character profiles (`prompts.characters`). With Dynamic Cast on, only the fields each character's `context` selects are sent, and later details join the newest messages as the scene calls for them (section 8); with it off, every non-private base profile is sent as before.
    6. The pinned codex entries (section 8).
-   7. When sheets are on: game rules and, only in DM-function mode, the function instructions. Available function schemas are a separate part of the request, not text to paste into a prompt.
-   8. Frozen chapters (`prompts.memory`, made after import). A mechanical chapter can also carry a bounded record of confirmed results and conflicting accounts.
+   7. When sheets are on: instructions for reading them, not their changing values.
+   8. Frozen chapters (`prompts.memory`, created during play). The player's optional global policy comes last and is never authored in the package.
 
    Identical prefixes may qualify for caching; actual hits, prices and thresholds depend on the provider. Changing prompts, tools or chapter memory can break reuse from the first changed part.
-2. **History:** the player's input wrapped in `prompts.turn`, an opening request, or the saved Continue direction, followed by that turn's selected narration (section 9). With sheets enabled, history can include a plain-text mechanical record, not executable calls or the model's previous reasoning.
-3. **Newest message:** current action, opening, Continue or Extend request; then pinned-codex changes, current sheets and journal if enabled, any player rolls attached to this action, and `prompts.reminder`. Full function replies are returned to the model within the same turn.
+2. **History:** the player's input wrapped in `prompts.turn`, an opening request, or the saved Continue direction, followed by that turn's selected visible narration (section 9). A keyword Codex entry or on-demand character reference can travel with that turn. Previous reasoning, private plans and old copies of sheet values do not.
+3. **Newest message:** current input and any newly triggered references, panel actions, conditional local rules, pinned-codex changes, the selected **current** sheet values, temporary scene direction, `prompts.reminder` and, if enabled, the narrator's latest private plan.
 
-Editing a character profile or the Storyteller prompt replaces its old version in the next request, including in previously created stories. Do not paste the old version into another field as a correction. Past narration, authored openings and chapter summaries are historical text, not prompt versions; they are not rewritten. A changed prefix may lose cache reuse after the edit; subsequent requests can reuse the new text. The Inspector shows the actual request.
+Editing a profile invalidates its old reference. Past narration, authored openings and chapter summaries are historical text, not prompt versions; they are not rewritten. A cached profile still occupies context. A shorter request can cost **more** if new details replace cheap cache reads. **Inspect request → Character context** compares approximate character tokens and catalogue scenarios, not guaranteed savings. Actual usage depends on the model, route, cache reads and writes.
 
 ### Where each kind of information lives
 
 | Source of truth | Holds |
 |---|---|
-| Narration (history) | What was said and done in the scene. When a mechanical claim disagrees with a confirmed receipt, use the receipt. |
+| Narration (history) | What was actually said and done, not the narrator's future plans. |
 | Codex | Lore, rules and reference you pin. |
-| Profiles | Persistent personality, appearance, background, and rules or numbers that matter. |
-| Live sheets, dice and journal (in the app) | Current tracked values, stock, resources, abilities, conditions and campaign progress. A number printed by the narrator does not change them. |
+| Profiles | Personality, appearance, background and dialogue samples. Do not repeat these in the premise. |
+| Text sheets | Current tracked values, stock, resources, abilities, conditions and campaign progress. Start with `cast[].sheet`; a number printed by the narrator does not itself change the sheet. |
 
 ## 6. Prompts you can put in the package
 
 Omit `prompts`, or individual keys, to keep the app defaults. An authored override replaces the template, not just its last paragraph. Keep its placeholders: missing required content prompts warnings; `turn` without `{{input}}` is rejected. An intentionally empty override generally omits that instruction; an empty `advance` prevents Continue. Never paste other platforms' proprietary prompts. App-only mechanics templates are listed separately in section 7.
 
-**Which to override.** Leave `prompts.system` alone unless asked. New stories use the compact Storyteller preset by default; the full and compact presets are available in the app. Put permanent facts in the premise or codex. Override `prompts.narrator` only when you mean to supply the story's writing style in place of its default.
+**Which to override.** Leave `prompts.system` alone unless asked. New stories use the compact Storyteller preset by default; the full and compact presets are available in the app. Put permanent facts in the premise or codex. Override `prompts.narrator` only when you mean to supply the story's writing style in place of its default; in version 3, prefer `writing` (below) to add a short style note or to replace only the System or Storyteller prompt.
 
 | Key | Sent | Placeholders |
 |---|---|---|
@@ -119,7 +126,7 @@ Omit `prompts`, or individual keys, to keep the app defaults. An authored overri
 | `avoid` | System, after `narrator`: phrases, words and habits the narrator avoids. Leave it out to keep the app's list; an empty string sends nothing. | — |
 | `control` | System: viewpoint, protagonist control, prose length, tone, System notices and the pace of player-led scenes. | `{{perspective}}` `{{protagonistControl}}` `{{responseLength}}` (text chosen by `play`) |
 | `context` | System: story context. | `{{title}}` `{{premise}}` |
-| `characters` | System: each current character profile, without an edit history. | `{{profiles}}` |
+| `characters` | System: fixed identities and fields, or the ordinary base profiles with Dynamic Cast off. The app inserts on-demand details separately. | `{{profiles}}` |
 | `turn` | Wraps every user input, in history and in the newest message. | `{{input}}` (**required**) |
 | `opening` | When the user asks the narrator to open a story. It also stays in the history before the opening narration, so every later request repeats it. | — |
 | `codex` | System, when entries are pinned. | `{{pinned}}` |
@@ -132,7 +139,7 @@ Omit `prompts`, or individual keys, to keep the app defaults. An authored overri
 | `summaryExtras` | Appended to chapter summary requests to return title, open threads and codex suggestions in the same call. | `{{threads}}`, `{{maxLore}}`, `{{knownLore}}` |
 | `summaryArc` | Folds 5 loose chapters into one Part summary (turns `{{fromTurn}}`–`{{toTurn}}`). | `{{fromTurn}}`, `{{toTurn}}`, `{{maxWords}}`, `{{chapters}}` |
 | `summaryGuidance` | Appended when the user rewrites a chapter or Part with direction. | `{{guidance}}` |
-| `advance` | Composer **Continue**: a separate turn in which the narrator plays the protagonist. This instruction, not the editor draft, stays with the turn in history and Retry. | — |
+| `advance` | Composer **Continue**: a separate turn governed by `play.continueControl`. This instruction, not the editor draft, stays with the turn in history and Retry. | — |
 | `impersonate` | Composer **Impersonate**: dedicated protagonist-coach system instructions asking for 3 editable suggestions using only the protagonist/scene context and the last 3 turns, without adding a turn. | — |
 | `continue` | Inline **Extend**: append to the current reply without starting another turn. Existing packages keep their extension instruction. | — |
 | `retry` | **Retry+**: sent right after the reply it rewrites, so the scene stays and only the user's guidance changes it. | `{{guidance}}` |
@@ -140,7 +147,7 @@ Omit `prompts`, or individual keys, to keep the app defaults. An authored overri
 | `notesTurn` | Newest message only, carrying the previous turn's private note back to the narrator. | `{{notes}}` |
 | `menus` | System, when game-style menus are on: lists available `[template]` cards (`[status]`, `[quest]`, `[inventory]`, etc.). | `{{templates}}` |
 | `sheets` | System, when free-text character sheets are on: explains how the narrator reads them. | — |
-| `sheetsTurn` | Newest message only, carrying in-scene character sheets (protagonist first, others budgeted). | `{{sheets}}` |
+| `sheetsTurn` | Newest message only, carrying selected sections and lines (protagonist first). No aggregate text cap. | `{{sheets}}` |
 | `panelNarrated` | Appended to the user message when protagonist panel changes should be narrated. | `{{name}}`, `{{changes}}` |
 | `panelSettled` | Appended to the user message when protagonist panel changes are already settled off-screen. | `{{name}}`, `{{changes}}` |
 | `sheetUpdate` | System prompt for the cheap background Sheet AI that updates free-text sheets after narration. | `{{sections}}`, `{{name}}`, `{{maxNew}}` |
@@ -149,6 +156,47 @@ Omit `prompts`, or individual keys, to keep the app defaults. An authored overri
 **Narrator's notes** (`play.notes`, default on for new imports) ask the narrator to close each reply with `<notes>…</notes>` including a `Now:` line; the reader hides it, and `prompts.notesTurn` feeds only the newest one back (`{{notes}}`). Do not write prompts that ask for notes, hidden blocks or plans of their own.
 
 The image picker has its own prompts (section 10).
+
+### Expansion Packs (`packs`, version 3)
+
+`story.packs` is an optional partial map of nine on/off switches; omit a key to keep the app's default for it (for a version 3 story that is **on for `dynamicCast`** and, for the rest, the state implied by the story's own settings). It holds only booleans: no credentials, runtime IDs or executable content. The importer applies each authored switch with the same function as the in-app Expansion Packs panel, so the underlying setting follows it and turning a pack **off keeps its stored data and settings**.
+
+| Pack | When on | Setting it follows |
+|---|---|---|
+| `memory` | Chapter summaries (section 5). | `memory.auto`. An authored `memory.auto: false` (manual schedule) is kept when `memory` is true. |
+| `codex` | Pinned and keyword-triggered codex entries reach the narrator (section 8). | — |
+| `dynamicCast` | Context-aware character profiles (section 8). | `dynamicCast`, `cast[].context` |
+| `sheets` | Text character sheets are tracked and sent (section 8). | `play.sheets.enabled` |
+| `menus` | Game-style menus (`prompts.menus`). | `play.menus.enabled`; menu choices are kept when off |
+| `theatre` | The AI background and foreground picker (section 10). | `play.media.enabled` |
+| `notes` | The narrator's private notes. Dynamic Cast preparation needs them (section 8). | `play.notes` |
+| `functions` | Text-only local rules (below). Does not grant the narrator tools, dice or database access. | — |
+| `impersonate` | Composer **Impersonate** suggestions. | — |
+
+If a switch disagrees with the setting it controls (for example `packs.menus: false` with `play.menus.enabled: true`), the switch wins and the importer warns. Keep the two consistent.
+
+**Defaults on a new v3 import:** Memory is automatic unless configured otherwise. Codex, Dynamic Cast, notes, menus, the picker and Impersonate start on; Sheets starts on when supplied with text sheets unless explicitly disabled. Functions starts off. For an image-free story set `packs.theatre` to `false`. For an exact setup include all nine switches, as in the example. The in-app presets are starting points, not extra package fields.
+
+### Local rules (`localRules`, version 3)
+
+Up to 32 narrative rules `{ name 1..100, text 1..4000, keywords?, negativeKeywords? }` (up to 32 words of ≤120 characters each; names unique, case-insensitively). They are plain text guidance, never executable and never callable by the narrator, and are sent **only while the `functions` pack is on**; the importer warns when rules are saved with it off. A rule without keywords always applies. A rule with keywords applies to the newest message when a keyword matches the pending player input or the latest visible narration, and any matching `negativeKeywords` blocks it. Legacy `tools` and `rpg` stay inert and are not a way to write rules.
+
+### Customizing the System or Storyteller (`writing`, version 3)
+
+Use `story.writing` to add to, or replace, **only** the System prompt (`system`) or the Storyteller prompt (`storyteller`), without writing a whole `prompts` template. Each part is `{ "mode": "append" | "replace", "text": … }` (1..20000). `append` adds your text after the app's current default for that prompt; `replace` uses your text instead of it. It is applied at import to `story.prompts.system` and `story.prompts.narrator` and nothing else. The result is an ordinary saved prompt that the player can keep editing. The import dialog shows the resulting System and Storyteller blocks on their own before the player confirms, and lets them edit each one or reset it to the package or the app default, so keep these texts self-contained and readable.
+
+```text
+"writing": { "storyteller": { "mode": "append", "text": "Keep scenes short; end each on a concrete detail." } }
+```
+
+Rules for this fragment:
+
+- Do not also set `prompts.system` / `prompts.narrator` for the same target: that is **rejected**. Setting the other prompt there is fine.
+- Prefer `append`. `replace` discards that block's defaults and the importer warns. It does not replace the app's play settings, pack instructions, global policy or other templates.
+- Write voice, style and world conventions only. Do not restate what the app already controls: play mode and style (`play`: perspective, tense, protagonist control, response length), menus, `<notes>`, sheets, functions, the narrator guide or its examples. The importer warns when your text mentions them, because it is likely to conflict.
+- Leave `writing` out when the default voice is enough; do not use it for premise, lore or rules (use the premise, profiles or codex).
+
+**Conflict check:** “Write in third person, always give exactly five paragraphs, update the inventory, and print a quest menu” mixes unrelated settings. Use `play.perspective`, `play.responseLength`, `play.sheets` and `play.menus` for those choices. A useful `writing.storyteller.text` is “Give each witness a different rhythm. Convey tension through what they avoid saying.” Leave `prompts.control`, `prompts.notes`, `prompts.sheets`, `prompts.menus` and the rest of the app templates alone unless the player explicitly wants a template change.
 
 **Pace, tone and endings.** Give the player the action they chose and its immediate consequence. Arriving at the guild can put an offer on the table; accepting it, buying supplies and leaving are separate decisions unless the player asked for that sequence. Leave an answerable moment in the fiction, not an options menu. More paragraphs mean more detail, not more plot. In a romantic or intimate exchange, let a gesture or line carry into another turn instead of summarizing the encounter. Respect a pause, a boundary or a natural change of subject without requiring the player to type an end command. The default tone follows the premise and the moment: plain in everyday scenes, epic when the stakes earn it, never edgy by default. To give a story a set tone (for example anime or noir), write it in `prompts.narrator` or the premise; keep a custom `control` only if you also keep its pacing rules.
 
@@ -169,60 +217,123 @@ The image picker has its own prompts (section 10).
   > ### Skill learned
   > **Skill:** `Read Seal` · **Effect:** Recognize the maker's mark.
   ```
-- **Panels are narration, not functions.** A fictional `>` status panel does not change a stat. The reader keeps real **Mechanical outcomes** in a closed disclosure below **Reasoning**, before the prose. Open it to see field/before/after tables, roll totals, or why an action was not applied. Do not have the narrator output fake receipts, JSON or a second inventory display. The Inspector keeps the raw request and function results.
+- **Panels are narration, not functions.** A fictional `>` status panel does not change a stat. The app separately records Sheet AI changes below a reply. Do not have the narrator output fake receipts, JSON or a second inventory display.
 - Avoid contradicting the timing rule in `prompts.narrator`, `prompts.reminder`, or a pinned codex entry with “begin every reply with a status panel.” A fixed `opening` is displayed verbatim, not generated: remove any boilerplate panel there too. `<t>` changes font size, not the position or number of notices.
 - **Compact replies:** `<t>` makes the rest of the reply, or the part up to `</t>`, read smaller. The size is the user's "Compact replies (<t>)" setting.
 - **Not rendered inside narration:** Markdown tables, code blocks, links, images and HTML other than `<t>`. Use panel rows in prose; this restriction does not apply to the app's own result tables.
 
-## 7. Plain roleplay, optional mechanics and old packages
+## 7. Plain roleplay, optional tracking and old packages
 
-After import the player chooses **Story settings → Overview → Sheets & dice**. This choice belongs to the story in the app; the package cannot make it for them.
+For pure prose leave Sheets and Functions off. To track changing values, put *“Lamp oil costs 5 Marks”* in a rule, give the hero a `sheet` with `Resources:\nMarks: 6` and put stock on the merchant's sheet. Use **Story settings → Systems → Character sheets** to review the update schedule. A separate Sheet AI reads the visible passage and proposes edits. It is not a transaction engine: do not promise that a payment, transfer, spell or reward will be verified or applied exactly once. The player can edit the sheet, request an update or undo a change.
 
-| Mode | What happens in play |
-|---|---|
-| **Off** (default) | One ordinary narration request for a generated reply, no sheet block or functions. A written price, injury or spell is prose. |
-| **Sheets only** | Current sheets and rules reach the narrator. The player edits sheets and can attach app-rolled dice if enabled; the narrator cannot change a sheet or roll through a function. |
-| **Sheets + DM functions** | The narrator may request a roll or an edit, receive the exact result, then narrate. The app stages the changes until the turn finishes. Dice and journal settings determine which functions are available. |
+**Turn boundaries:** **Extend** adds prose to the same reply. **Continue** starts a new turn without sending the draft. **Retry/Retry+** regenerate a version from the pre-turn state. Only the selected version supplies visible history, profile references and the latest private plan. The narrator gets current sheet values, never a series of old inventories.
 
-**Preparing a mechanical story.** Supply the starting facts, not a fictional tool transcript. For example, put *“Lamp oil costs 5 Marks; Sounding Light costs 2 Mana and reveals an echo”* in a pinned rule. In your handoff, tell the player to set **Currency stat** to `Marks`, create a protagonist sheet with `Marks: 6` and `Mana: 4/4`, add Sounding Light as an **ability**, and give the shopkeeper a sheet with one oil and `Marks: 8`. This makes the first purchase playable instead of merely promising it. A package cannot preload these sheets, toggle functions or execute a setup turn. Do not prescribe this setup for a purely narrative story.
+**Legacy reference only.** Older documentation described “Sheets only” and “Sheets + DM functions”. Do not instruct the player to find those modes. The current storyteller does **not** receive `roll_dice`, `create_sheet`, `edit_sheets`, `read_sheet` or `update_journal` as tools. `packs.functions` enables narrative local rules, not those calls. The following historical prompt names and placeholders are **not valid keys in an authored package's `prompts`**:
 
-- **Sheets:** protagonist, companion, NPC, monster and temporary creature; aliases, status and notes. Stats can be counters, bounded gauges or short text. Inventory tracks quantity, equipment and notes. Skills, attacks and spells are **abilities** with text; conditions are separate. A spell description is not executable: record a resource cost and condition together with `edit_sheets` when they actually happen. In **Sheets + DM functions**, `create_sheet` can give a character their first sheet even if they are already in the cast. For a protagonist sheet the player must already have designated that character in **Protagonist & cast**; the DM cannot choose a different protagonist or replace their sheet. For example, after import the player can ask “Create my protagonist’s sheet with 6 Marks and 4/4 Mana.” For an existing sheet, use `edit_sheets`, or `read_sheet` to retrieve omitted details.
-- **Exchanges and new items:** use **one** `buy` with `from` the seller **or** one `sell` with `to` the buyer. It transfers existing stock and settles **both** balances for the total price. Do not add a mirror sale, a separate payment or a compensating item. Use `give` for an owned gift or other unpaid transfer. Use `add_item` only for an unowned acquisition, with `source` of `loot`, `gift` (untracked donor) or `crafted`. An item absent from a seller's stock is not a reason to create it.
-- **Results:** a malformed request has no fictional outcome. The narrator must correct it without making the merchant refuse, changing the price or losing the opportunity. A correctly requested purchase that fails for lack of money or stock can be narrated from that unchanged state. An unresolved technical error discards the provisional turn, not the player's previous state. A narrow check catches some explicit English payments without a receipt; it is not a judge of every line of dialogue. Don't promise success in an opening or prompt in lieu of a confirmed result.
-- **Dice and journal:** when offered, `roll_dice` resolves a declared check, dice and optional target in the app. Dice can be off, at the DM's discretion, governed by campaign rules, or player-directed. The player can set success to **at least** or **at most** the target. The optional `update_journal` maintains the situation, objectives and quests; it does not edit the codex. The catalogue has at most five functions, not one function per spell or item.
-- **Turn boundaries:** a resend of an edit or roll does not apply it twice; an intentional second identical one in that version uses `actionOrdinal: 2`. **Extend** adds prose/receipts to the same turn; **Continue** starts a fresh turn and lets the narrator control the protagonist for that turn only, without sending the draft. **Retry/Retry+** rebuild from the turn's pre-state; selecting a saved alternative restores its own results. At 64 receipts in a version, send a new action or use Continue rather than Extend.
-- **Long campaigns:** a frozen mechanical chapter can retain a separate, bounded record beside the summary. Confirmed changes, real constraints, request errors and detected contradictions remain distinct on reopening. The live sheet still determines current stock. This does not turn every statement in prose into verified state.
-
-**App-only templates.** The player can edit these in the app's Prompts tab. The following are **not valid keys in an authored package's `prompts`**:
-
-| Key | Sent | Placeholders |
+| Retired key | Former purpose | Legacy placeholders |
 |---|---|---|
-| `mechanics` | System, when sheets are on. | `{{rules}}` (the campaign rules from the story's Mechanics settings) |
-| `mechanicsTools` | System, when DM functions are on. | `{{dice}}` (the text of the selected dice mode) |
-| `diceDm`, `diceRules`, `dicePlayer` | Inserted as `{{dice}}` for the selected dice mode. | — |
-| `mechanicsState` | Newest message only, between the state and the reminder. | `{{sheets}}` `{{others}}` `{{journal}}` |
-| `mechanicsFinal` | Requests final prose at the function limit when narration can still be committed. An unresolved request stops the turn instead. | — |
-| `mechanicsRolls` | Newest message only, after the input, when the user rolled dice in the app for it. | `{{rolls}}` |
-| `mechanicsRecord` | Selected turn's public results in live history and chapter-summary input (not raw calls). | `{{applied}}` `{{rejected}}` |
+| `mechanics` | Campaign rules | `{{rules}}` |
+| `mechanicsTools`, `diceDm`, `diceRules`, `dicePlayer` | Dice instructions | `{{dice}}` |
+| `mechanicsState` | Legacy state | `{{sheets}}` `{{others}}` `{{journal}}` |
+| `mechanicsFinal` | Function limit | — |
+| `mechanicsRolls` | Player rolls | `{{rolls}}` |
+| `mechanicsRecord` | Historical results | `{{applied}}` `{{rejected}}` |
 
-To ship game rules with a package, write them in a codex entry or in `prompts.narrator`; the user can copy them into the Mechanics rules.
-
-Older packages may carry `rpg`, `tools`, `cast[].sheet`, `prompts.rpg`, `prompts.functionsFirst` or `prompts.finalRound`. These are **ignored with a warning** and retained only as inert legacy data. They do not initialize live sheets. New unrecognized fields such as `story.mechanics` are **rejected**, not quietly imported. Neither mechanism is an authoring shortcut.
+Older packages may carry `rpg`, `tools`, an object-valued `cast[].sheet`, `prompts.rpg`, `prompts.functionsFirst` or `prompts.finalRound`. These are **ignored with a warning** and retained only as inert legacy data. They do not initialize live sheets. A `sheet` written as **text** is the current format (section 8) and is not retired. New unrecognized fields such as `story.mechanics` are **rejected**, not quietly imported. Neither mechanism is an authoring shortcut.
 
 Packages cannot install custom functions, scripts, plugins, regex scripts, macros, vector memory, group-chat engines, image-generation backends or connection profiles.
 
 ## 8. Cast and codex
 
-**Cast:** `cast` can be omitted. If you include it, mark one character `isPlayer: true`; no player or several players in a nonempty cast produces a warning. Cast names must be distinct even after trimming and ignoring case. With default `play`, the user directs the protagonist and the narrator writes in second person. A protagonist can have a portrait, but cannot be the character link for a foreground. `present` sets initial presence; it does not hide a profile from the narrator. Write character knowledge and important relationships in the relevant profiles or codex, not in a nonexistent relationship field.
+**Cast:** `cast` can be omitted. If you include it, mark one character `isPlayer: true`; no player or several players in a nonempty cast produces a warning. Cast names must be distinct even after trimming and ignoring case. With default `play`, the user directs the protagonist and the narrator writes in second person. A protagonist can have a portrait, but cannot be the character link for a foreground. `present` sets initial presence (with Dynamic Cast it also selects the opening cast); it does not hide a profile from the narrator. Write character knowledge and important relationships in the relevant profiles or codex, not in a nonexistent relationship field.
 
 **Player-supplied protagonist:** the player can keep one password-protected profile in **Stories → Saved protagonist**, then opt in to **Use my saved protagonist** when creating or importing a protected story. It supplies name, role, appearance, personality and notes; it adds a protagonist if none exists or replaces the designated player's profile without rewriting first messages, codex or artwork. For a story intended to work with different protagonists, prefer “you” to a fixed name in authored passages. This is a private choice in the app, not a JSON field. Never ask for the profile password or add it to a package.
+
+### Dynamic Cast and character context (version 3)
+
+With the `dynamicCast` pack on (the default for a new version 3 story), the app sends each character in layers instead of pasting every full profile into every request: a short identity line always (the name plus `context.summary`), `always` fields in that line, and the remaining details only when the scene calls for them. Without it, the cast is sent as before: all base fields (`role`, `appearance`, `personality`, `notes`) of every character, except that a `never` rule, a `dormant` mode and a `manual` character that is not switched on keep their privacy; extra `context.fields` stay dormant.
+
+`story.dynamicCast` sets story-wide defaults. Omit any key to keep its default:
+
+| Key | Default | Behavior |
+|---|---|---|
+| `matchNames` | `true` | Match full names, unambiguous first names and aliases, including aliases on linked, non-archived sheets when Sheets is enabled. If false, explicit keywords can still trigger profiles. |
+| `keepTurns` | `3` | Look back 0..20 visible turns for mentions. Zero uses current input only for automatic matching. This is **not** a deletion timer. |
+| `delivery` | `history` | Attach ordinary active details once to the triggering turn. Reuse them while that turn is sent. `temporary` sends relevant details at the end of each request instead, so they can disappear sooner. Conditional fields, manually activated profiles and preparations are temporary. |
+| `reinject` | `true` | Once an anchor has left the actual history (e.g. a summary or shorter history window), a new mention can load it again. False permits the first insertion only for that unchanged profile. Does not limit temporary delivery. |
+| `prepare` / `maxPrepare` | `true` / `2` | Allow the last private plan to request 0..5 possible next arrivals. Zero disables preparation. |
+| `budgetTokens` | `0` | 0..64000 approximate new detail tokens per request; zero means unlimited. Direct matches and manually active profiles come first, then conditional fields, recent matches and finally preparations. A block that does not fit is skipped, not truncated. Identities, permanent fields, history and sheets are not limited by this budget. |
+
+Each `cast[].context` is a `CharacterContext`:
+
+| Key | Meaning |
+|---|---|
+| `summary` | ≤600 chars; always sent with the character's name. Keep it to one useful line. |
+| `mode` | `permanent` (default for the protagonist; ordinary active details join the fixed roster), `auto` (default for others; use opening presence or mentions), `chapter` (match anywhere in the current live history window), `manual` (details only when `manualActive` is true) or `dormant` (omit the entire profile and linked sheet). |
+| `manualActive` | Boolean, for `manual` characters. |
+| `preload` | Boolean, default true: lets a `Prepare:` request from the narrator's notes (below) pre-load this character. `false` opts out. |
+| `delivery` | `history` or `temporary`; overrides the story default for this character. |
+| `keepTurns` | 0..20; overrides the story default. |
+| `aliases` | ≤20 names of ≤80 characters (nicknames, titles) that count as a mention. |
+| `keywords`, `negativeKeywords` | ≤32 words of ≤120 characters each. A keyword counts as a mention; a negative keyword blocks activation while it appears. |
+| `rules` | `{ role?, appearance?, personality?, notes? }`: one rule per base profile field (below). |
+| `fields` | ≤32 extra profile fields `{ label ≤80, text ≤20000, mode, enabled?, keywords?, negativeKeywords? }`; labels unique per character. |
+
+A **field rule** is `{ mode, enabled?, keywords?, negativeKeywords? }` with `mode` one of `always` (in the fixed identity), `active` (with an active profile), `keyword` (on a keyword in the current input or latest visible reply, even without the character's name), `manual` (only when `enabled` is true) or `never`. `role` defaults to `always`; `appearance`, `personality` and `notes` default to `active`. `negativeKeywords` can suppress active or keyword fields. A character's blocking word prevents new matches, not a reference already in history. Use `never` or manual-off for secrets. Do not also put the secret in the public identity, premise, dialogue, pinned Codex or an already written summary. A context rule filters a source, not every occurrence of the same words.
+
+**Activation** uses the pending player input and visible turns, never a private thought or a past reference block. **Preparation** is optional and needs the `notes` pack: the narrator may end its `<notes>` with one line `Prepare: Name; Other Name` (up to `maxPrepare` unambiguous full names or aliases). A preparation loads eligible `auto` or `chapter` details for the **next** request only. It does not set presence, leave a history anchor, wake a sheet, unlock a secret or trigger a Codex entry. The app removes the instruction from the ongoing plan. Do not write `Prepare:` lines into authored turns or prompts: `narratorGuide` supplies the explanation when enabled. Disabling the guide removes that explanation, not the separate preparation setting.
+
+**Example character fragment** (supply the portrait in the ZIP):
+
+```json
+{
+  "name": "Ada Vale", "role": "Ferrymaster", "cover": "images/ada.png",
+  "personality": "Speaks in questions when nervous.",
+  "context": {
+    "mode": "auto", "summary": "Runs the night crossing.", "aliases": ["the ferrymaster"],
+    "keywords": ["night ferry"], "negativeKeywords": ["model boat"],
+    "rules": { "appearance": { "mode": "active" }, "notes": { "mode": "never" } },
+    "fields": [
+      { "label": "Voice sample", "text": "Missed the tide again, have we?", "mode": "active" },
+      { "label": "Trade", "text": "Accepts a silver token.", "mode": "keyword", "keywords": ["fare"] }
+    ]
+  },
+  "sheet": "Resources:\nTokens: 3\nNotes:\nRoute: east pier",
+  "sheetOptions": {
+    "send": "auto", "status": "active", "aiUpdates": true,
+    "context": { "rules": [
+      { "section": "Notes", "mode": "never" },
+      { "section": "Notes", "field": "Route", "mode": "keyword", "keywords": ["pier"] }
+    ] }
+  }
+}
+```
+
+“I take the night ferry” requests Ada's profile and current resources. “I ask the ferrymaster about the fare at the pier” also requests the trade field and the Route line. A later chapter does not need to repeat Ada's biography: her short identity stays, and a new mention can request the current details again.
+
+### Text sheets (`cast[].sheet`, `cast[].sheetOptions`)
+
+`sheet` is the character's starting **free-text sheet**: sections written as a heading line ending in `:` (for example `Vitals:`, `Resources:`, `Inventory:`, `Skills:`, `Conditions:`, `Notes:`) followed by lines such as `Marks: 6` or `Health: 8/8`; a leading `!` locks a heading or line against automatic edits. It has no length limit but costs tokens whenever it is sent, so keep it short. Text sheets are imported with the Sheets pack and appear to the narrator on the **newest message only** (their dynamic values are never repeated in old history). An object-valued `sheet` is the retired format and is ignored with a warning.
+
+`sheetOptions` (version 3, requires a non-blank `sheet` on the same character) configures how that sheet behaves; nothing in it is silently dropped:
+
+| Key | Meaning |
+|---|---|
+| `aliases` | ≤20 names of ≤80 characters that count as a mention of this sheet. |
+| `status` | `active` (sent when relevant), `waiting` or `archived`. Default: `active` for the protagonist and for characters with `present: true`, otherwise `waiting`. |
+| `send` | `auto` (default: protagonist, current mentions, last two visible turns or an active linked character), `always` (even while waiting) or `never` (no narrator or coach delivery). Archived sheets are omitted. |
+| `aiUpdates` | Boolean, default true: **separate** permission for the background Sheet AI. Set false as well as `send: "never"` to keep a sheet out of both flows. A line's `!` lock prevents automatic edits, not reading. |
+| `context` | `{ keywords?, negativeKeywords?, keepTurns? (0..20), rules? }`. `keywords` and `negativeKeywords` (≤32×120) decide mentions; `rules` (≤64) each `{ section ≤120, field? ≤120, mode, enabled?, keywords?, negativeKeywords? }` with the same modes as field rules. A specific line overrides its section, which overrides the sheet default. Use a label such as `Health`, not its value. Do not duplicate a target. An `always` line in an active automatic sheet can travel without the rest. |
+
+`play.sheets` configures the Sheets pack as a whole: `enabled`, `updates` (`every` turn by default, `interval` or `manual`), `every` (2..5, default 3), `others` (also track other characters) and `narrate` (narrate panel changes), both true by default. Version 3 also accepts `model` (ID ≤200, empty to follow the narrator), `temperature` (0..2, default 0.2) and `maxTokens` (1..1000000, default 4096) for the separate Sheet AI. These are strings, e.g. `"0.2"` and `"4096"`. The same field filters apply to Sheet AI's visible passage; its task is tracking changes, not copying the entire cast.
 
 **Codex:** lore and rules you want kept as reference. Each entry has a `title` (required), an optional `slug` (derived from the title, unique), a short `description`, `content` and a `category`, plus these flags:
 
 - `pinned` (default false): the narrator receives pinned content with every request. Reserve pinning for what it needs to know throughout play.
 - `keywords` (optional, up to 20 trigger words of at most 60 characters): an unpinned entry with keywords is sent once, with the message whose text (the player's input or the latest reply) mentions one of them as a whole word, any capitalisation. It then stays in that turn's history and is sent again only after that turn leaves the context. Use keywords for places, factions, people and items that matter only when they come up.
-- `revealed` (default true): `false` marks a secret entry. It reaches the model only while pinned; keywords never send it.
+- `revealed` (default true): `false` alone marks an undisclosed entry. A pinned entry always reaches the model; `unlockable` or `hiddenFromPlayer` also permit keyword activation. Neither a spoiler cover nor hiding from the player is a way to hide data from the model.
 - `writable` and `origin` are kept as legacy data; the narrator never edits the codex.
+- *Version 3 flags* (optional): `negativeKeywords` (≤20×60; a match blocks the keyword trigger), `autoExpand` (shown as an expanded reveal card when triggered), `readOnce` (triggers only the first time), `unlockable` (locked as "???" in the player's codex browser until discovered), `hiddenFromPlayer` (AI-only: the player sees only the title and optional hint), `spoiler` (content behind a tap-to-reveal warning) and `lockedHint` (≤240: a one-line riddle for locked or hidden rows, never sent to the model). `consumed` is runtime state and is rejected. The extra category `achievement` is available too.
 
 Only pinned entries and entries whose keywords were mentioned reach the model, so a large codex stays cheap. A SillyTavern lorebook or a card's `character_book` maps to unpinned entries with `keywords`; constant entries map to pinned ones.
 
@@ -235,15 +346,16 @@ Only pinned entries and entries whose keywords were mentioned reach the model, s
 | An ongoing story that already has dialogue/actions | `story.turns`: its history, oldest first | None for imported turns |
 | A newly written opening on demand | Omit all three; optionally set `story.prompts.opening` | Yes, when the player requests generation |
 
-Never combine `opening`, `openings` and `turns`. **`opening` is a passage; `prompts.opening` is an instruction.** Put words the reader should see verbatim in a passage. Keep the instruction short: it also represents the opening request in later model history. Each example below is a complete image-free v2 file you can import as written.
+Never combine `opening`, `openings` and `turns`. **`opening` is a passage; `prompts.opening` is an instruction.** Put words the reader should see verbatim in a passage. Keep the instruction short: it also represents the opening request in later model history. Each example below is a complete image-free version 3 file you can import as written.
 
 **A. Fixed first message.** Use this for one canonical beginning. It creates the first authored turn immediately.
 
 ```json
 {
-  "format": "sillynexus.story", "version": 2,
+  "format": "sillynexus.story", "version": 3,
   "story": {
     "title": "The Last Collection", "premise": "You sort letters at the town's last night post office.",
+    "packs": { "theatre": false },
     "opening": "A rain-soaked envelope slides under the shutter. The return address is your own."
   }
 }
@@ -253,9 +365,10 @@ Never combine `opening`, `openings` and `turns`. **`opening` is a passage; `prom
 
 ```json
 {
-  "format": "sillynexus.story", "version": 2,
+  "format": "sillynexus.story", "version": 3,
   "story": {
     "title": "After the Last Bell", "premise": "Rowan sorts undelivered letters on the night shift.",
+    "packs": { "theatre": false },
     "cast": [{ "name": "Rowan", "isPlayer": true, "present": true }],
     "scene": { "time": "night", "scenery": "hall" },
     "openings": [
@@ -273,9 +386,10 @@ Omitting a scenario's `scene` keeps the starting scene. Supplying it **replaces*
 
 ```json
 {
-  "format": "sillynexus.story", "version": 2,
+  "format": "sillynexus.story", "version": 3,
   "story": {
     "title": "The Return Address", "premise": "A night clerk has found a letter the town cannot deliver.",
+    "packs": { "theatre": false },
     "turns": [
       { "kind": "opening", "narration": "One envelope remains in the sorting tray." },
       { "kind": "action", "input": "I turn it over.", "narration": "The wax is still warm. A single blue thread runs beneath the seal." }
@@ -288,15 +402,16 @@ Omitting a scenario's `scene` keeps the starting scene. Supplying it **replaces*
 
 ```json
 {
-  "format": "sillynexus.story", "version": 2,
+  "format": "sillynexus.story", "version": 3,
   "story": {
     "title": "Night Delivery", "premise": "The night clerk finds one letter in a locked postbox every dawn.",
+    "packs": { "theatre": false },
     "prompts": { "opening": "Open at the postbox just before dawn. Let a detail on today's envelope break the routine." }
   }
 }
 ```
 
-For long source material import only the turns needed to establish voice and continuity. Put older events in the premise or a pinned “Story so far” entry. During play the user can limit **History sent per request**, or manually package full chapters outside the most recent 20 turns. The chapter summary enters model context instead of those verbatim turns; reducing the history limit alone does not write a summary. Do not author `chapters` in a creator package.
+For long source material import only the turns needed to establish voice and continuity. Put older events in the premise or a pinned “Story so far” entry. During play the user can limit **History sent per request**, or package chapters automatically or manually outside the reserved turns (default 20). The chapter summary enters model context instead of those verbatim turns; reducing the history limit alone does not write a summary. Do not author `chapters` in a creator package.
 
 ## 10. Visuals and images
 
@@ -327,7 +442,7 @@ Images are files inside the package, referenced by a relative path (1..240 chara
 - `turnTemplate`: uses `{{currentForeground}}`, `{{currentBackground}}` and `{{narration}}`.
 - Ask for exactly this reply: `{"foreground":"a foreground key, none or unlisted","background":"a background key","name":"short name for unlisted, otherwise empty"}`. If a custom template omits the catalogues, current keys, passage or response example, the app supplies the missing data in the request, without rewriting the saved template.
 
-**Picker budget (app setting, not a package field):** **Story settings → Visuals → Picker output limit** defaults to **4096 output tokens**. A reasoning model can spend tokens before it emits the short JSON object. The player can choose 512–8192 independently of the narrator. More headroom can allow more spend; it does not trigger a retry. If the provider stops at its limit, only a complete, valid selection is applied. An incomplete selection leaves the previous art in place.
+**Picker budget:** **Story settings → Visuals → Picker output limit** defaults to **4096 output tokens**; a version 3 package can set it with `play.media.maxOutputTokens`. A reasoning model can spend tokens before it emits the short JSON object. The player can choose 512–8192 independently of the narrator. More headroom can allow more spend; it does not trigger a retry. If the provider stops at its limit, only a complete, valid selection is applied. An incomplete selection leaves the previous art in place.
 
 ## 11. Play settings
 
@@ -343,32 +458,50 @@ Images are files inside the package, referenced by a relative path (1..240 chara
   - `player`: the narrator writes only what the user requested for the protagonist.
 - Set `perspective`, `tense` and `protagonistControl` only when the story needs them (for example, openings written in second person). Leave them out to let each player use the play style they chose in the app (by default second person, present tense, `directed`).
 - `responseLength`: `short` (1–2 paragraphs), `medium` (default, 3–5), `long` (6–8), `auto` (the narrator fits each reply to the moment) or a range of your own such as `"3-6"` (1 to 99). A range asks for short prose paragraphs within that range; dialogue separated into paragraphs counts too. Extend counts only the new passage. A direct OOC answer, reasoning, a System panel or a fixed authored opening is not subject to the prose budget. The app does not cut a paid reply or make another call to shorten it.
-- `streaming` (default true): replies appear as the provider sends them, including when DM functions are on. The reader can show function activity and provider-returned reasoning during a turn. Text from intermediate rounds is a preview, not part of the saved narration.
-- `media`: the image picker (section 10).
+- `streaming` (default true): replies appear as the provider sends them. The reader can display provider-returned reasoning separately from the narration.
+- `notes` (default true) and `menus.enabled` (default true) can also be set through `packs`. Do not include contradictory values.
+- `continueControl` (version 3): who acts when the player presses **Continue**: `protagonist` (default; the narrator plays the protagonist for that turn) or `world` (only the world and other characters act). It is independent of `protagonistControl`.
+- `media`: the image picker (section 10); version 3 adds `maxOutputTokens` (one of 512, 1024, 2048, 4096, 8192; default 4096), the output cap for the picker request only.
+- `sheets`: the text-sheet settings (section 8), including the version 3 `model`, `temperature` and `maxTokens` for the Sheet AI. `memory` (section 4) can set `model` and `maxTokens` for chapter summaries in version 3.
 
-Reasoning (“thinking”), endpoint, provider selection, credentials, history limit, presentation and chapter settings are **not package fields**. Leave them to the player. A model ID in `play` does not pin an endpoint or guarantee function support.
+**Menu templates (`play.menus`).** Use `off` to exclude built-in IDs and `uses` to give individual templates new use instructions (≤200 characters each). IDs: `attack`, `defense`, `enemy`, `skill`, `effect`, `status`, `stats`, `levelup`, `item`, `loot`, `inventory`, `shop`, `quest`, `place`, `notice`, `message`, `generic` (fallback, cannot be switched off individually). `custom` accepts up to 20 templates. Give each a unique `name` of 2..20 lowercase letters, digits or hyphens, a nonblank `use` (≤200), and optional `base`, `icon` and `color` from the schema. Do not reuse built-in names or tones. Legacy `look`, `tone` and `hint` are compatibility fields; prefer `use` and `base` in new packages.
+
+```json
+{
+  "enabled": true,
+  "off": ["shop"],
+  "uses": { "quest": "Only when a delivery has been accepted." },
+  "custom": [
+    { "name": "dispatch", "use": "An incoming sealed letter.", "base": "message", "icon": "envelope", "color": "teal" }
+  ]
+}
+```
+
+Reasoning (“thinking”), endpoint, provider selection, credentials, history limit, presentation and chapter contents are **not package fields**; neither are API keys, arbitrary tools, private device settings, provider routing or protected data. Leave them to the player. Omit model IDs unless the player has chosen them. A model ID in `play`, `play.media`, `play.sheets` or `memory` does not pin an endpoint or guarantee availability.
 
 ## 12. Importing into SillyNexus (tell the user)
 
 1. Open SillyNexus over HTTPS (for example its Tailscale address), or at `localhost` on the server computer. On a plain `http://` network address, protected stories cannot be created or opened.
 2. Library → **Import a story…** → choose the `.zip` package (or image-free `.json`).
 3. SillyNexus checks the whole package, with progress and a summary of images and sizes, before anything is created. If it is rejected, the report lists each problem by field and package path; it never repeats your text. Fix those and import again. Warnings do not block the import: for example a landscape background, unused files, a scene word without a painted sky, prompts missing placeholders, or retired fields that were ignored.
-4. Choose a password of at least 12 characters and confirm it. Optionally tick *Also create a recovery key*. Then press **Import and protect**. The story is added as a new encrypted copy with all its images. A forgotten password cannot be reset without the recovery key. Never give the password to an AI.
-5. Open the story with its password. The starting passage, chooser, history or empty start should match section 9. Included covers and gallery images are already in place.
-6. Review Story settings, Codex and prompts. If the story needs live rules, follow the separate sheets/dice setup in section 7 before the first mechanical action. **Test lab** is a different, deliberately readable destination with request and narration logs: use only synthetic or explicitly shareable stories there, not the protected import flow.
+4. Expand **Writing & packs** for each story. Review active packs and the resulting System and Storyteller prompts. **Reset to package** discards manual changes. **Use app defaults** restores just those two writing prompts. Neither button changes `play`, other templates, enabled features or the source file.
+5. Choose **No password** and **Import story**, or use an unlocked Master Vault or **Story password** and **Import and protect**. For a story password use at least 12 characters, confirm it and keep the optional recovery key separately. Never give the password to an AI. The starting passage, chooser, history or empty start should match section 9.
+6. Open **Story settings → Packs** to review the switches. Type a character alias in the composer, then use **Overview → Inspect request → Character context** to see why details will travel. Clear the draft to compare before sending. Review current sheet lines in the newest message. **Test lab** is deliberately readable and logs requests and narration; use only shareable material there.
 
 ## 13. Checklist
 
 - Escape `"` as `\"`, backslash as `\\`, line breaks as `\n`; no raw tabs or control characters.
 - Don't use keys named `__proto__`, `constructor` or `prototype` anywhere.
-- `format` is exactly `sillynexus.story`; `version` is the number `2`.
+- `format` is exactly `sillynexus.story`; `version` is the number `3` (or `2` for a deliberately earlier-format file).
 - `title` and `premise` present; every field name matches `story.schema.json`; no unknown fields; every limit respected.
 - No retired fields: nothing about a world, relationship tracker, scene situation or location.
 - If there is a cast, designate one protagonist with `isPlayer: true`. Character names, background labels and foreground labels are unique in their lists. Every non-player character has a `cover`.
 - `scene.background` is one of the `backgrounds` labels; `scene.foreground`, if set, is one of the `foregrounds` labels.
 - Exactly the intended start: **at most one** of `opening`, `openings`, `turns`; none for a generated start. Each selectable first message has its own title, actual prose and valid optional scene/presence references.
-- Overridden prompts keep their placeholders; `prompts.turn` contains `{{input}}`; no prompt is an empty string; `prompts.system` left alone unless the user asked.
-- No `rpg`, `tools`, `cast[].sheet`, `mechanics`, live receipts or runtime-only prompt keys in new stories. Keep the post-import mechanical setup distinct from the fiction. The image picker is a deliberate choice (`play.media.enabled`).
+- Overridden prompts keep their placeholders; `prompts.turn` contains `{{input}}`; no prompt is an empty string; `prompts.system` left alone unless the user asked. Customize only the System or Storyteller prompt through `writing`, never both `writing` and `prompts` for the same one.
+- Version 3 fields are used only with `version: 3`; `packs` agree with the settings they control; character `sheetOptions` always have a `sheet`; `context.fields` labels and `localRules` names are unique; `localRules` have the `functions` pack on; no `Prepare:` lines, keys, endpoints or provider settings.
+- No `rpg`, `tools`, object-valued `cast[].sheet`, `mechanics`, live receipts or runtime-only prompt keys in new stories. Never promise automated dice, transactions or custom function execution. The image picker is a deliberate choice (`play.media.enabled`).
+- For a large cast, test one quiet turn, one alias, a negative match and a return after a chapter. Check which fields remain public and which values belong only to the current sheet. Do not use made-up past dialogue to force activation.
 - Hidden codex entries (`revealed: false`) are pinned only when the narrator must know them.
 - The reply format uses `>` panels and lists, not tables or code blocks.
 - Every image path resolves to a real PNG/JPEG/WebP/GIF file (target ≤8 MiB, no placeholders). Prefer **2:3** for story covers and backgrounds and **3:4** for character portraits. Keep foreground sprites at their **original ratio and transparency**, square or tall; never crop them to match a frame.

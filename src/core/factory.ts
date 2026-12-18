@@ -66,7 +66,8 @@ export function clone<T>(v: T): T {
 export function takeSnapshot(s: Story): Snapshot {
   const activeLegacyMech = !s.sheets && !!s.mechanics;
   return clone({
-    cast: s.cast,
+    // Retain visibility rules if a deleted character is restored, not a copy of every long custom field per turn.
+    cast: s.cast.map((c) => c.context?.fields ? { ...c, context: { ...c.context, fields: undefined } } : c),
     ...(activeLegacyMech ? { codex: s.codex } : {}),
     scene: s.scene,
     ...(s.sheets ? { sheets: s.sheets.list } : {}),

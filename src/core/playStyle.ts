@@ -63,6 +63,19 @@ export const LANGUAGE_SUGGESTIONS = [
   'Dutch', 'Polish', 'Russian', 'Ukrainian', 'Turkish', 'Japanese', 'Korean', 'Chinese (Simplified)', 'Chinese (Traditional)', 'Indonesian', 'Vietnamese',
 ] as const;
 
+const AUTHORING_LANGUAGES = new Map([
+  ['English', 'English'], ['Español', 'Spanish'], ['日本語', 'Japanese'], ['Français', 'French'],
+  ['Deutsch', 'German'], ['Português', 'Portuguese'], ['한국어', 'Korean'], ['中文', 'Chinese'],
+]);
+
+/** Keep the stored language, including custom names, while displaying the built-in choices in English. */
+export function authoringLanguageOptions(current: string) {
+  const selected = AUTHORING_LANGUAGES.get(current) ?? current;
+  const labels = [...AUTHORING_LANGUAGES.values()];
+  if (selected && !labels.includes(selected)) labels.push(selected);
+  return labels.map((label) => ({ label, value: label === selected ? current : label }));
+}
+
 /** A language name as typed: one line, no control characters, at most 60 characters; empty means "the model decides". */
 export function cleanLanguage(v: unknown): string {
   return typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) : '';

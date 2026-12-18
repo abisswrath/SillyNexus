@@ -213,6 +213,13 @@ details > summary { cursor: pointer; }
 /* Panels */
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; }
 .kv > :nth-child(odd) { color: var(--dim); }
+.cast-inspector { min-width: 0; overflow-wrap: anywhere; }
+.import-writing > summary > span { min-width: 0; overflow-wrap: anywhere; }
+.import-writing .section-detail { flex: none; max-width: 38%; }
+.import-writing .field { min-width: 0; }
+.cast-inspector .kv { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); }
+.cast-context-list { list-style: none; padding: 0; margin: 0; }
+.cast-context-list li { padding-block: 8px; border-bottom: 1px solid var(--line); }
 .msg-list { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: 4px; }
 .msg-list li { padding: 3px 8px; border: 1px solid var(--ink4); border-radius: 6px; background: var(--ink2); }
 .msg-system { border-color: color-mix(in srgb, var(--copper) 50%, var(--ink4)) !important; }
@@ -554,6 +561,7 @@ html[data-motion="reduced"] .fn-card, html[data-motion="reduced"] .toast, html[d
 .turn-metrics > summary:hover { color: var(--paper); }
 .turn-metrics[open] { flex-basis: 100%; }
 .turn-metrics .turn-stats { padding: 8px 0; }
+.turn-metrics .sheet-undo { margin-inline-start: auto; min-height: 36px; }
 .reader .turn-actions { flex: none; margin: 0; gap: 4px; }
 .reader .turn-actions button { min-height: 36px; font-size: 12px; padding: 5px 9px; }
 .reader .turn-actions .icon-btn { width: 36px; padding: 0; }
@@ -795,7 +803,7 @@ html[data-motion="reduced"] .fn-card, html[data-motion="reduced"] .toast, html[d
 }
 
 @media (max-width: 899px), (pointer: coarse) {
-  .composer-toolbar > button.ghost, .reader .send-button, .format-button { min-width: 44px; min-height: 44px; }
+  .composer-toolbar > button.ghost, .reader .send-button, .format-button, .turn-metrics .sheet-undo { min-width: 44px; min-height: 44px; }
 }
 @media (max-height: 560px) {
   .story-settings .settings-cover { display: none; }

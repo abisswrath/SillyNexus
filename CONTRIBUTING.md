@@ -51,7 +51,10 @@ tests/             Vitest unit and server tests.
 tests/browser/     Playwright end-to-end tests (desktop and phone).
 public/story-authoring/  Authoring kit: guide, JSON schema and example package.
 scripts/           Build helpers and the parallel browser test runner.
+docs/research/v0.12.1/  Historical product, cost and interface studies, not current setup instructions.
 ```
+
+The [v0.12.1 product audit](docs/research/v0.12.1/product-audit.md) links to the original measurements, comparison and source inventory. For the current behavior, use the [user guide](docs/USER_GUIDE.md).
 
 ## ✅ Before you open a PR
 
@@ -73,11 +76,13 @@ Set `SN_BROWSER_CHANNEL=chrome` to run the browser tests with Chrome instead of 
 - **Don't hand-edit generated files.** `src/core/authorizedPrompts.ts` comes from `scripts/build-authorized-prompts.mjs`, and the story validator comes from `scripts/build-story-validator.mjs`.
 - **Security-sensitive areas need extra care:** `server/auth.ts`, the vault (`src/core/vault*`), `server/mcp.ts`, `server/webBrowser.ts` and `server/update.ts`. One example: requests forwarded by `tailscale serve` arrive from `127.0.0.1`, so use `isDirectLocal()` instead of checking only for a loopback address.
 - **Write for humans.** UI text should be short, plain and friendly. Error messages should say what to do next.
+- **Keep the interface and documentation in English.** Preserve the player's chosen story language, multilingual input support and the test cases that cover them.
 
 ## 📬 Commits and pull requests
 
 - Keep each PR to one topic. Small PRs get reviewed quickly; giant ones wait.
 - Write the commit subject in the imperative: "Keep the reading position after scene mode", not "fixed stuff".
+- Check the author and any `Co-authored-by` lines in the final commit message before merging. GitHub uses these credits in the repository's contributor list.
 - In the PR description, say **what** changed, **why**, and **how you tested it**. For UI changes, add a screenshot.
 - If the change affects users, add a line to `CHANGELOG.md` under `## Unreleased` at the top. The maintainer fills in the in-app changelog when releasing.
 

@@ -1,4 +1,4 @@
-// Reads a complete story package: an ISO/IEC 21320 ZIP holding story.json (format version 2) and every image it names.
+// Reads a complete story package: an ISO/IEC 21320 ZIP holding story.json (format version 2 or 3) and every image it names.
 // Nothing is created here; the result is handed to the vault in one operation, or discarded.
 import { browserCodec, optimizeImage, optimizeUploadsEnabled, type ImageCodec } from './imageOptimize.ts';
 import { artworkAspectWarning, type ArtworkRole } from './artwork.ts';

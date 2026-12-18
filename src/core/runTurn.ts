@@ -5,7 +5,7 @@ import { normalizeUsage } from './usage.ts';
 import { newId } from './ids.ts';
 import { statsFromRounds } from './stats.ts';
 import { DEFAULT_PROMPTS } from './defaults.ts';
-import { visibleNarration } from './notes.ts';
+import { visibleProseOnly } from './notes.ts';
 import { applyCodexTriggers } from './lore.ts';
 import { wakeWaitingSheets } from './sheets.ts';
 import { applyMediaResponse, buildMediaRequest, mediaFailureMessage } from './mediaPicker.ts';
@@ -227,9 +227,9 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
   progress(true);
 
   // FIC-16: Wake any waiting sheets mentioned in the completed reply (zero AI).
-  if (work.sheets?.list.length) {
+  if (work.sheets?.settings.enabled && work.sheets.list.some((s) => s.status === 'waiting')) {
     const allNames = [...new Set([...work.cast.map((c) => c.name), ...work.sheets.list.map((s) => s.name)])];
-    const woken = wakeWaitingSheets(work.sheets.list, allNames, visibleNarration(narration));
+    const woken = wakeWaitingSheets(work.sheets.list, allNames, visibleProseOnly(narration), work);
     if (woken.woken.length) work.sheets = { ...work.sheets, list: woken.sheets };
   }
 
@@ -242,7 +242,7 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
     media = { status: 'error', message: `${mediaFixed.reason} Your previous visuals were kept.` };
   }
   const mediaBody = mediaFixed.ok
-    ? buildMediaRequest(work, [opts.mediaPrefix, visibleNarration(narration)].filter(Boolean).join('\n\n'), first.model, first.include_usage === true)
+    ? buildMediaRequest(work, [opts.mediaPrefix, visibleProseOnly(narration)].filter(Boolean).join('\n\n'), first.model, first.include_usage === true)
     : null;
   if (mediaBody && mediaFixed.ok) Object.assign(mediaBody, mediaFixed.params);
   if (mediaBody) {
@@ -274,6 +274,18 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
   return { ok: true, work, narration, reasoning: joinReasoning(rounds), rounds, model, requests, lastBody: first, media, receipts: [] };
 }
 
+/** Rewind values and scene activation, but never roll back the author's current sharing choices. */
+export function restoredSheets(current: readonly TextSheet[], saved: readonly TextSheet[]): TextSheet[] {
+  const byId = new Map(current.map((sh) => [sh.id, sh]));
+  return saved.map((sh) => {
+    const live = byId.get(sh.id);
+    if (!live) return clone(sh);
+    const { context, aliases, send, aiUpdates } = live;
+    const status = live.status === 'archived' || sh.status === 'archived' ? live.status : sh.status;
+    return { ...sh, status, context, aliases, send, aiUpdates };
+  });
+}
+
 export function restoreSnapshot(story: Story, snapshot: Snapshot): void {
   const s = clone(snapshot);
   // Rewind the scene and its sheets, not a player's edits to the writing instructions of a returning character.
@@ -281,13 +293,13 @@ export function restoreSnapshot(story: Story, snapshot: Snapshot): void {
   story.cast = s.cast.map(c => {
     const profile = current.get(c.id);
     if (!profile) return c;
-    const { name, role, appearance, personality, notes } = profile;
-    return { ...c, name, role, appearance, personality, notes };
+    const { name, role, appearance, personality, notes, context } = profile;
+    return { ...c, name, role, appearance, personality, notes, context };
   });
   if (s.codex && !story.sheets) story.codex = s.codex;
   story.scene = s.scene;
   if (s.sheets && story.sheets) {
-    story.sheets = { ...story.sheets, list: s.sheets };
+    story.sheets = { ...story.sheets, list: restoredSheets(story.sheets.list, s.sheets) };
   }
   if (!story.sheets) {
     if (s.mechanics) story.mechanics = s.mechanics;
@@ -304,6 +316,7 @@ export function swipeOf(turn: Turn, guidance: string, after: Snapshot | null, cr
     ...(turn.receipts ? { receipts: turn.receipts } : {}),
     ...(turn.sheetUpdate ? { sheetUpdate: turn.sheetUpdate } : {}),
     ...(turn.lore ? { lore: turn.lore } : {}),
+    ...(turn.castRefs?.length ? { castRefs: turn.castRefs } : {}),
   };
 }
 
@@ -317,9 +330,9 @@ export async function runTurn(story: Story, settings: Settings, input: string | 
   // FIC-16: Wake waiting sheets mentioned by the player so they join THIS request immediately.
   let prepared = story;
   let sheetsWoken = false;
-  if (story.sheets?.list.length && input) {
+  if (story.sheets?.settings.enabled && input && story.sheets.list.some((s) => s.status === 'waiting')) {
     const allNames = [...new Set([...story.cast.map((c) => c.name), ...story.sheets.list.map((s) => s.name)])];
-    const woken = wakeWaitingSheets(story.sheets.list, allNames, input);
+    const woken = wakeWaitingSheets(story.sheets.list, allNames, input, story);
     if (woken.woken.length) {
       prepared = { ...story, sheets: { ...story.sheets, list: woken.sheets } };
       sheetsWoken = true;
@@ -354,6 +367,7 @@ export async function runTurn(story: Story, settings: Settings, input: string | 
     stats: statsFromRounds(r.rounds),
     media: r.media,
     ...(built.lore ? { lore: built.lore } : {}),
+    ...(built.castRefs ? { castRefs: built.castRefs } : {}),
     ...(opts.panelNote ? { panelNote: opts.panelNote } : {}),
     ...(opts.panelSummary ? { panelSummary: opts.panelSummary } : {}),
     ...(opts.panelPills ? { panelPills: opts.panelPills } : {}),

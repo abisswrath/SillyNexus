@@ -28,6 +28,7 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Strips combining diacritics from Latin letters so e.g. "Jose" matches "José" without distorting non-Latin scripts. */
 function foldLatin(s: string): string {
+  if (!/[^\x00-\x7f]/.test(s)) return s;
   return s.replace(/\p{Script=Latin}\p{Mn}*/gu, (seg) => seg.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
 }
 
@@ -37,17 +38,26 @@ function keyPattern(key: string): RegExp {
   return new RegExp(`${start}${escape(key)}${end}`, 'iu');
 }
 
+/** Reuse a passage's normalized text across the roster, never across requests. */
+export function mentionFinder(text: string) {
+  let folded: string | undefined;
+  return (keywords?: readonly string[]): number => {
+    let best = -1;
+    for (const rawKey of keywords ?? []) {
+      const key = foldLatin(rawKey);
+      if (!key) continue;
+      folded ??= foldLatin(text);
+      const at = folded.search(keyPattern(key));
+      if (at === 0) return at;
+      if (at > 0 && (best < 0 || at < best)) best = at;
+    }
+    return best;
+  };
+}
+
 /** Position of the first mention of any of the entry's keys in the text, or -1. */
 export function firstMention(entry: Pick<CodexEntry, 'keywords'>, text: string): number {
-  const foldedText = foldLatin(text);
-  let best = -1;
-  for (const rawKey of entry.keywords ?? []) {
-    const key = foldLatin(rawKey);
-    if (!key) continue;
-    const at = foldedText.search(keyPattern(key));
-    if (at >= 0 && (best < 0 || at < best)) best = at;
-  }
-  return best;
+  return mentionFinder(text)(entry.keywords);
 }
 
 /** Replaces `{{user}}` with the protagonist's name when rendering codex entries for the AI. */

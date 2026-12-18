@@ -27,11 +27,68 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.15.0',
+    headline: 'Dynamic Cast and story packages v3',
+    summary:
+      'Give supporting characters more depth without sending every biography on every turn. New stories start with Dynamic Cast on. To try it in an existing story, open Story settings → Packs.',
+    status: 'current',
+    highlights: [
+      'A short roster with voice, motives and dialogue examples available on demand',
+      'Field rules for character profiles, sheet sections and individual lines',
+      'A preview of which characters will reach the narrator and why',
+      'Story packages with all nine packs and separate System and Storyteller edits',
+    ],
+    items: [
+      {
+        category: 'feature',
+        title: 'Choose when a character’s details travel',
+        detail:
+          'In Protagonist & cast, open Context for the narrator. Keep a profile fixed, load it on a name, alias or keyword, keep it for a chapter, switch it manually or make it dormant. Details can stay with a turn or travel only while relevant. A new mention can bring a profile back after a summary.',
+        tags: ['Dynamic Cast', 'Expansion Packs'],
+      },
+      {
+        category: 'feature',
+        title: 'Prepare a possible arrival without putting anyone on stage',
+        detail:
+          'Private notes can request profiles for the next reply without an extra model call. Choose up to five characters per turn or opt individual characters out. A plan does not mark anyone present, activate a sheet or discover Codex entries.',
+        tags: ['Narrator notes', 'Dynamic Cast'],
+      },
+      {
+        category: 'improvement',
+        title: 'Send selected fields and current sheet values',
+        detail:
+          'Give a profile extra fields such as voice samples. Choose when each field, sheet section or individual line is sent. The newest message carries current sheet values. Reuse these settings in the Character Library and Create Storyline.',
+        tags: ['Character Library', 'Sheets', 'Creator'],
+      },
+      {
+        category: 'improvement',
+        title: 'See why each profile was selected',
+        detail:
+          'Type a message and choose Overview → Inspect request → Character context. Compare fixed, historical, new and temporary details. Token and price estimates are separate from the usage your provider reports.',
+        tags: ['Request inspector', 'Prompt cache'],
+      },
+      {
+        category: 'feature',
+        title: 'Create and review v3 story packages',
+        detail:
+          'Writing resources has an updated guide, schema and example for working with another AI. Configure all nine packs, local narrative rules and starting sheets. Review System and Storyteller prompts before importing without changing play style. The optional narrator guide explains active packs separately.',
+        tags: ['Story packages', 'Story Architect', 'Writing'],
+      },
+      {
+        category: 'improvement',
+        title: 'Undo a reply’s sheet changes in one step',
+        detail:
+          'Choose Undo or Undo all below a reply, or open All sheets → Changes to undo a single line. If Sheet AI fails, Try again updates sheets without rewriting the narration.',
+        tags: ['Reader', 'Sheet AI'],
+      },
+    ],
+  },
+  {
     version: '0.14.0',
     headline: 'A redesigned reader, library and story settings',
     summary:
       'Keep your character, the current scene and your next move in view. The new library and story settings put related actions together, and new branches keep the protection of the original story.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Full-height character sheet, aligned narration and input, and room for the complete illustration',
       'A cover library with Continue reading, title search and navigation within reach on phones',

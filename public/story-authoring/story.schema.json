@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://sillynexus.local/story-authoring/story.schema.json",
-  "title": "SillyNexus authored story (sillynexus.story v2)",
-  "description": "Creator template for importing a story into SillyNexus. Only title and premise are required. Images are never embedded: every cover, background and foreground is a relative path to an image file inside the .zip story package (ISO/IEC 21320). A story.json that references images only imports from its package. Do not add endpoints, keys, usage, snapshots or code. SKILL.md explains what each field does, what reaches the model and how to import.",
+  "title": "SillyNexus authored story (sillynexus.story v2 and v3)",
+  "description": "Creator template for importing a story into SillyNexus. Only title and premise are required. Version 3 is the current authoring format; version 2 stays importable. Fields marked 'Version 3' are rejected in a version 2 document by the importer. Images are never embedded: every cover, background and foreground is a relative path to an image file inside the .zip story package (ISO/IEC 21320). A story.json that references images only imports from its package. Do not add endpoints, keys, usage, snapshots or code. SKILL.md explains what each field does, what reaches the model and how to import.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -19,7 +19,7 @@
       "const": "sillynexus.story"
     },
     "version": {
-      "const": 2
+      "enum": [2, 3]
     },
     "story": {
       "$ref": "#/definitions/story"
@@ -44,6 +44,169 @@
     "prompt": {
       "type": "string",
       "maxLength": 2000
+    },
+    "triggerWords": {
+      "type": "array",
+      "maxItems": 32,
+      "items": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "\\S" }
+    },
+    "contextMode": {
+      "enum": ["always", "active", "keyword", "manual", "never"]
+    },
+    "profileRule": {
+      "description": "Version 3. When a profile field is sent: always, active (character is in the scene or recently mentioned), keyword (a keyword matches and no negative keyword does), manual (only when enabled is true) or never.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode"],
+      "properties": {
+        "mode": { "$ref": "#/definitions/contextMode" },
+        "enabled": { "type": "boolean" },
+        "keywords": { "$ref": "#/definitions/triggerWords" },
+        "negativeKeywords": { "$ref": "#/definitions/triggerWords" }
+      }
+    },
+    "profileField": {
+      "description": "Version 3. An extra profile field with its own sending rule. Without Dynamic Cast it stays dormant.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "text", "mode"],
+      "properties": {
+        "label": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "\\S" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 20000, "pattern": "\\S" },
+        "mode": { "$ref": "#/definitions/contextMode" },
+        "enabled": { "type": "boolean" },
+        "keywords": { "$ref": "#/definitions/triggerWords" },
+        "negativeKeywords": { "$ref": "#/definitions/triggerWords" }
+      }
+    },
+    "castContext": {
+      "description": "Version 3. Short public identity plus optional details. rules controls the four base fields, fields adds custom ones. The protagonist defaults to permanent and others to auto. Dormant excludes the whole profile.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "summary": { "type": "string", "maxLength": 600 },
+        "mode": { "enum": ["permanent", "auto", "chapter", "manual", "dormant"] },
+        "manualActive": { "type": "boolean" },
+        "preload": { "type": "boolean" },
+        "delivery": { "enum": ["history", "temporary"] },
+        "keepTurns": { "type": "integer", "minimum": 0, "maximum": 20 },
+        "aliases": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "\\S" }
+        },
+        "keywords": { "$ref": "#/definitions/triggerWords" },
+        "negativeKeywords": { "$ref": "#/definitions/triggerWords" },
+        "rules": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "role": { "$ref": "#/definitions/profileRule" },
+            "appearance": { "$ref": "#/definitions/profileRule" },
+            "personality": { "$ref": "#/definitions/profileRule" },
+            "notes": { "$ref": "#/definitions/profileRule" }
+          }
+        },
+        "fields": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "#/definitions/profileField" }
+        }
+      }
+    },
+    "recordRule": {
+      "description": "Version 3. Sending rule for a section of a character's text sheet, or for one line of it when field is given. The most specific rule wins.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["section", "mode"],
+      "properties": {
+        "section": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "\\S" },
+        "field": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "\\S" },
+        "mode": { "$ref": "#/definitions/contextMode" },
+        "enabled": { "type": "boolean" },
+        "keywords": { "$ref": "#/definitions/triggerWords" },
+        "negativeKeywords": { "$ref": "#/definitions/triggerWords" }
+      }
+    },
+    "recordOptions": {
+      "description": "Version 3. Requires non-blank sheet text. send controls narration; aiUpdates controls the separate Sheet AI. The same field filters protect both requests.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "aliases": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "\\S" }
+        },
+        "status": { "enum": ["active", "waiting", "archived"] },
+        "send": { "enum": ["auto", "always", "never"] },
+        "aiUpdates": { "type": "boolean" },
+        "context": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "keywords": { "$ref": "#/definitions/triggerWords" },
+            "negativeKeywords": { "$ref": "#/definitions/triggerWords" },
+            "keepTurns": { "type": "integer", "minimum": 0, "maximum": 20 },
+            "rules": {
+              "type": "array",
+              "maxItems": 64,
+              "items": { "$ref": "#/definitions/recordRule" }
+            }
+          }
+        }
+      }
+    },
+    "packs": {
+      "description": "Version 3. Expansion Pack switches; omit a key to keep the app's default for it. Only on/off choices, never credentials or code.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "memory": { "type": "boolean" },
+        "codex": { "type": "boolean" },
+        "dynamicCast": { "type": "boolean" },
+        "sheets": { "type": "boolean" },
+        "menus": { "type": "boolean" },
+        "theatre": { "type": "boolean" },
+        "notes": { "type": "boolean" },
+        "functions": { "type": "boolean" },
+        "impersonate": { "type": "boolean" }
+      }
+    },
+    "dynamicCast": {
+      "description": "Version 3. Dynamic Cast settings. Defaults: matchNames, reinject and prepare true; keepTurns 3; maxPrepare 2; budgetTokens 0 (no limit); delivery history.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "matchNames": { "type": "boolean" },
+        "reinject": { "type": "boolean" },
+        "prepare": { "type": "boolean" },
+        "keepTurns": { "type": "integer", "minimum": 0, "maximum": 20 },
+        "maxPrepare": { "type": "integer", "minimum": 0, "maximum": 5 },
+        "budgetTokens": { "type": "integer", "minimum": 0, "maximum": 64000 },
+        "delivery": { "enum": ["history", "temporary"] }
+      }
+    },
+    "localRule": {
+      "description": "Version 3. Narrative rule text for the narrator (not code). Sent only while the Functions pack is on: always without keywords, otherwise when a keyword matches the visible context and no negative keyword does.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "text"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "\\S" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 4000, "pattern": "\\S" },
+        "keywords": { "$ref": "#/definitions/triggerWords" },
+        "negativeKeywords": { "$ref": "#/definitions/triggerWords" }
+      }
+    },
+    "writingPart": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "text"],
+      "properties": {
+        "mode": { "enum": ["append", "replace"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 20000, "pattern": "\\S" }
+      }
     },
     "story": {
       "type": "object",
@@ -119,7 +282,35 @@
             "reservedTurns": { "type": "integer", "minimum": 5, "maximum": 100 },
             "compression": { "enum": ["high", "medium", "detailed"] },
             "customMaxWords": { "type": "integer", "minimum": 100, "maximum": 6000 },
-            "suggestCodex": { "type": "boolean" }
+            "suggestCodex": { "type": "boolean" },
+            "model": { "type": "string", "maxLength": 200 },
+            "maxTokens": { "type": "string", "maxLength": 10, "pattern": "^(?:[1-9][0-9]*)?$" }
+          }
+        },
+        "packs": {
+          "$ref": "#/definitions/packs"
+        },
+        "dynamicCast": {
+          "$ref": "#/definitions/dynamicCast"
+        },
+        "narratorGuide": {
+          "description": "Version 3. Give the narrator a short description of the active packs, including how to prepare characters in private notes. Independent of System and Storyteller text. Default true.",
+          "type": "boolean"
+        },
+        "localRules": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/definitions/localRule"
+          }
+        },
+        "writing": {
+          "description": "Version 3. Appends to or replaces only the System prompt and the Storyteller prompt. Do not combine with prompts.system or prompts.narrator.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "system": { "$ref": "#/definitions/writingPart" },
+            "storyteller": { "$ref": "#/definitions/writingPart" }
           }
         },
         "cover": {
@@ -360,7 +551,14 @@
           "maxLength": 4000
         },
         "sheet": {
+          "description": "Free-text character sheet. Starts the character's text sheet; see sheetOptions (version 3) for aliases, status, sending and update rules.",
           "type": "string"
+        },
+        "sheetOptions": {
+          "$ref": "#/definitions/recordOptions"
+        },
+        "context": {
+          "$ref": "#/definitions/castContext"
         },
         "present": {
           "type": "boolean"
@@ -441,6 +639,7 @@
             "rule",
             "record",
             "quest",
+            "achievement",
             "creature",
             "ability"
           ]
@@ -459,6 +658,21 @@
         },
         "revealed": {
           "type": "boolean"
+        },
+        "autoExpand": { "type": "boolean" },
+        "readOnce": { "type": "boolean" },
+        "unlockable": { "type": "boolean" },
+        "hiddenFromPlayer": { "type": "boolean" },
+        "spoiler": { "type": "boolean" },
+        "lockedHint": { "type": "string", "maxLength": 240 },
+        "negativeKeywords": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "maxLength": 60,
+            "pattern": "\\S"
+          }
         },
         "keywords": {
           "type": "array",
@@ -501,6 +715,10 @@
             "player",
             "own"
           ]
+        },
+        "continueControl": {
+          "description": "Version 3. Who acts on Continue: protagonist (default) or world.",
+          "enum": ["protagonist", "world"]
         },
         "tense": {
           "enum": [
@@ -576,6 +794,9 @@
             "enabled": { "type": "boolean" },
             "updates": { "enum": ["every", "interval", "manual"] },
             "every": { "type": "integer", "minimum": 2, "maximum": 5 },
+            "model": { "type": "string", "maxLength": 200 },
+            "temperature": { "type": "string", "maxLength": 10, "pattern": "^(?:[01](?:\\.[0-9]+)?|2(?:\\.0+)?|\\.[0-9]+)?$" },
+            "maxTokens": { "type": "string", "maxLength": 10, "pattern": "^(?:[1-9][0-9]{0,5}|1000000)?$" },
             "others": { "type": "boolean" },
             "narrate": { "type": "boolean" }
           }
@@ -598,6 +819,10 @@
             "turnTemplate": {
               "type": "string",
               "maxLength": 10000
+            },
+            "maxOutputTokens": {
+              "description": "Version 3. Output-token cap for the picker request only.",
+              "enum": [512, 1024, 2048, 4096, 8192]
             }
           }
         }

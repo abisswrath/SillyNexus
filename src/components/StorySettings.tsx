@@ -384,7 +384,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
   const setView = (patch: Partial<PresentationSettings>) => setSettings({ ...settings, presentation: { ...view, ...patch } });
   const request = buildRequest(story, settings, '');
   const context = request.ok ? estimateTokens(JSON.stringify(request.body)) : null;
-  const packSummary = estimateStoryPackImpacts(story);
+  const packSummary = estimateStoryPackImpacts(story, request);
   const readingPalette = resolveReadingPalette(view.readingColors);
   const setReadingColors = (patch: Partial<NonNullable<PresentationSettings['readingColors']>>) => {
     const base = view.readingColors ?? { preset: 'classic' as const };
@@ -502,7 +502,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
           </div>
         )}
         {tab === 'packs' && (
-          <ExpansionPacksPanel mode="story" story={story} endpoint={settings.baseUrl} onUpdate={update} />
+          <ExpansionPacksPanel mode="story" story={story} impacts={packSummary} endpoint={settings.baseUrl} onUpdate={update} />
         )}
         {tab === 'visuals' && (
           <div className="stack visuals-settings">

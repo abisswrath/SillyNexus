@@ -59,7 +59,7 @@ export function openRouterBalanceTitle(s: OpenRouterBalanceState): string {
   const lines = ['OpenRouter account balance (USD).'];
   if (s.data) {
     lines.push(`Remaining: ${fmtUsd(s.data.remaining)}`, `Total credits: ${fmtUsd(s.data.totalCredits)}`, `Total usage: ${fmtUsd(s.data.totalUsage)}`);
-    if (s.at !== null) lines.push(`Checked at ${new Date(s.at).toLocaleTimeString()}.`);
+    if (s.at !== null) lines.push(`Checked at ${new Date(s.at).toLocaleTimeString('en-US')}.`);
   }
   if (s.error) lines.push(`${s.data ? 'The latest check failed; showing the last known value' : 'Not available'}: ${s.error}`);
   else if (!s.data && s.loading) lines.push('Checking…');
@@ -73,7 +73,7 @@ export function balanceTitle(s: BalanceState): string {
     lines.push(`Balance: ${fmtUsd(s.data.usd)}`);
     if (s.data.usdSpendable !== null) lines.push(`Spendable: ${fmtUsd(s.data.usdSpendable)}`);
     if (s.data.usdPending !== null) lines.push(`Pending usage: ${fmtUsd(s.data.usdPending)}`);
-    if (s.at !== null) lines.push(`Checked at ${new Date(s.at).toLocaleTimeString()}.`);
+    if (s.at !== null) lines.push(`Checked at ${new Date(s.at).toLocaleTimeString('en-US')}.`);
   }
   if (s.error) lines.push(`${s.data ? 'The latest check failed' : 'Not available'}: ${s.error}`);
   else if (!s.data && s.loading) lines.push('Checking…');

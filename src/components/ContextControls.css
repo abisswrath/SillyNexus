@@ -1,0 +1,30 @@
+.cc-settings, .cc-details, .cc-body, .cc-body .field { min-width: 0; overflow-wrap: anywhere; }
+.packs-list .cc-settings { margin-bottom: 16px; }
+.cc-settings .switch { justify-content: space-between; gap: 14px; min-height: 44px; }
+.settings-section.cc-details > summary { min-height: 44px; padding: 12px; }
+.cc-body { padding: 2px 12px 14px; }
+.cc-body.stack { gap: 14px; }
+.cc-body .cc-details { background: none; border: 0; border-top: 1px solid var(--line-strong); border-radius: 0; }
+.cc-body .cc-details > summary { padding-inline: 0 6px; }
+.cc-body .cc-body { padding: 0; }
+.cc-rule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin: 0;
+  padding: 6px 0 0;
+  min-width: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.cc-details .cc-rule > legend { padding-inline-end: 10px; color: var(--amber2); font-weight: 600; }
+.cc-body :is(input, textarea, select, button) { max-width: 100%; box-sizing: border-box; }
+.cc-body :is(.check, .field > input, select) { min-height: 44px; }
+.cc-body .hint, .cc-settings > .hint { line-height: 1.5; }
+.cc-body .check input { flex: none; }
+@media (max-width: 640px) {
+  .cc-body :is(input, textarea, select) { font-size: 1rem; }
+  .cc-body button { min-height: 44px; }
+  .cc-details > summary .section-detail { max-width: 42%; }
+  .cc-body { padding-inline: 10px; }
+}

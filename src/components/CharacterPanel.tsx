@@ -1,7 +1,7 @@
-import { useRef, useState, type CSSProperties } from 'react';
+import { useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { PanelAction, Story, TextSheet } from '../core/types.ts';
 import { barColor, fold, iconForLabel, parseLine, pctOf } from '../core/lines.ts';
-import { isSheetMentioned, labelOf, parseSheet, qtyOf, WARN_SHEET_CHARS } from '../core/sheets.ts';
+import { labelOf, parseSheet, qtyOf, sceneRoster, WARN_SHEET_CHARS } from '../core/sheets.ts';
 import {
   buildPanelPromptNote,
   computeNetPanelDiff,
@@ -14,7 +14,6 @@ import {
   undoPanelPill,
   UNSPENT_POINTS_RE,
 } from '../core/panelActions.ts';
-import { visibleNarration } from '../core/notes.ts';
 import { estimateTokens } from '../core/prompts.ts';
 import { newId } from '../core/ids.ts';
 import { Thumb, useFocusTrap } from './common.tsx';
@@ -185,9 +184,7 @@ export function CharacterPanel({
   const customSections = sections.filter((s) => !knownKeys.has(s.key) && s.lines.length > 0);
   const noteLines = sec('Notes')?.lines ?? [];
 
-  const allNames = [...new Set([...story.cast.map((c) => c.name), ...(st?.list.map((s) => s.name) ?? [])])];
-  const recentText = story.turns.slice(-2).map((t) => `${t.input}\n${visibleNarration(t.narration)}`).join('\n');
-  const sceneOthers = (st?.list ?? []).filter((s) => s.id !== hero?.id && s.status === 'active' && (s.send === 'always' || isSheetMentioned(s, allNames, recentText)));
+  const sceneOthers = useMemo(() => sceneRoster(story).filter((s) => s.id !== hero?.id), [story, hero?.id]);
 
   const roleText = playerCast?.role?.trim() || '';
   const showGearTab = equipLines.length > 0 || invLines.length > 0 || moneyLines.length > 0 || resourceLines.length > 0;

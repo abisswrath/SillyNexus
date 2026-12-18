@@ -19,6 +19,7 @@ export function PromptsPanel({ story, update }: { story: Story; update: Update }
   return (
     <div className="stack">
       <p className="note">The next request uses your current storyteller and character profiles, not their edit history. Editing them can change the cached prefix. Earlier dialogue and chapter summaries are not rewritten. The Inspector shows the exact request.</p>
+      <p className="hint">The System and Storyteller prompts can be replaced. Keep them to your story's voice and style: the app already adds its play rules and each Expansion Pack's instructions, so repeating them only costs tokens. Put characters in Cast and the narrator guide switch in Packs.</p>
       <Field label="Title"><input value={story.title} maxLength={200} onChange={(e) => update((s) => ({ ...s, title: e.target.value }))} /></Field>
       <Field label="Premise" hint="Who the protagonist is, the setting, and where the story starts. Sent with every request (cached)."><textarea rows={5} value={story.premise} onChange={(e) => update((s) => ({ ...s, premise: e.target.value }))} /></Field>
 

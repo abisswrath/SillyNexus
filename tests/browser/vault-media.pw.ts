@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Page, Request } from '@playwright/test';
 import { statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createVaultV1 } from '../../src/core/vaultCrypto.ts';
@@ -19,14 +19,14 @@ function bigPng(seed: number): Buffer {
   return Buffer.concat([png(seed), pad]);
 }
 
-interface Call { method: string; url: string; bytes: number }
+interface Call { method: string; url: string; bytes: number; request: Request }
 function captureLibrary(page: Page): Call[] {
   const calls: Call[] = [];
   page.on('request', (r) => {
     const u = new URL(r.url());
     if (!u.pathname.startsWith('/api/library') || r.method() === 'GET') return;
     const body = r.postDataBuffer();
-    calls.push({ method: r.method(), url: u.pathname, bytes: body ? body.length : Number(r.headers()['content-length'] ?? 0) });
+    calls.push({ method: r.method(), url: u.pathname, bytes: body ? body.length : Number(r.headers()['content-length'] ?? 0), request: r });
   });
   return calls;
 }
@@ -61,13 +61,16 @@ test('desktop to mobile: a 60 MB gallery syncs once, a later turn uploads only t
       await expect(tiles).toHaveCount(Math.min(i + 10, COUNT), { timeout: 120_000 });
     }
     const addMs = Date.now() - t0;
-    await expect.poll(() => decodedImages(tiles)).toBe(COUNT);
+    await expect.poll(() => decodedImages(tiles), { timeout: 120_000 }).toBe(COUNT);
     await pa.getByRole('button', { name: /^Close/ }).first().click();
     await expectSaved(pa);
     const saveMs = Date.now() - t0;
 
     // First sync uploads every blob and then the envelope.
     await expect.poll(async () => { await syncNow(pa); return calls.filter(isMediaPut).length; }, { timeout: 240_000 }).toBe(COUNT);
+    // A request event means the upload started, not that the server has stored the blob.
+    const uploads = await Promise.all(calls.filter(isMediaPut).map((c) => c.request.response()));
+    expect(uploads.filter((res) => res?.ok())).toHaveLength(COUNT);
     await expect.poll(async () => { await syncNow(pa); return calls.filter(isStoryPut).length; }, { timeout: 60_000 }).toBeGreaterThan(0);
     const firstUpload = calls.reduce((n, c) => n + c.bytes, 0);
     expect(firstUpload).toBeGreaterThan(COUNT * IMAGE_BYTES);
@@ -119,6 +122,7 @@ test('desktop to mobile: a 60 MB gallery syncs once, a later turn uploads only t
     await (await storyAction(storyCard(pa, title), 'Delete…')).click();
     const confirm = pa.getByRole('dialog', { name: `Delete “${title}”?`, exact: true });
     await confirm.getByRole('button', { name: 'Delete story', exact: true }).click();
+    await expect(confirm).toHaveCount(0, { timeout: 60_000 });
     await expect(storyCard(pa, title)).toHaveCount(0);
     await pa.locator('[data-testid="import-drop"] input[type="file"][accept*=".json"]').setInputFiles(bundle);
     await expect(pa.locator('.import-report')).toContainText(`Imported “${title}”`, { timeout: 120_000 });

@@ -1,6 +1,6 @@
 /**
  * Multi-level chapter memory, 5-chapter Arcs (Parts), uncompressed Open Threads,
- * and zero-extra-request Codex suggestions (Entrega 4: RES-1..34, LOR-1..7).
+ * and zero-extra-request Codex suggestions (phase 4: RES-1..34, LOR-1..7).
  */
 import type {
   Chapter,
@@ -18,7 +18,7 @@ import type {
 import { COMPRESSION_LABELS, CUSTOM_WORDS_MAX, CUSTOM_WORDS_MIN, DEFAULT_SUMMARY_MODEL, PROMPT_FOR_LEVEL, RESERVED_TURNS, RESERVED_TURNS_MAX, RESERVED_TURNS_MIN, defaultMemory } from './defaults.ts';
 import { localKeyApplies } from './endpoint.ts';
 import { codexOf, render, stableCodex, summaryTurnsText } from './prompts.ts';
-import { visibleNarration } from './notes.ts';
+import { visibleProseOnly } from './notes.ts';
 import { fold } from './lines.ts';
 import { cleanKeys } from './lore.ts';
 import type { TransportResult } from './runTurn.ts';
@@ -181,7 +181,7 @@ export function formatVerbatimRange(story: Story, fromTurn: number, toTurn: numb
     .map((t, i) => {
       const lines = [`[Turn ${fromTurn + i + 1}]`];
       if (t.kind === 'action' && t.input.trim()) lines.push(`Player: ${t.input.trim()}`);
-      const narr = visibleNarration(t.narration).trim();
+      const narr = visibleProseOnly(t.narration).trim();
       if (narr) lines.push(`Narration: ${narr}`);
       return lines.join('\n');
     })
@@ -392,12 +392,12 @@ export function buildChapterRequest(
   if (opts.includeExtras !== false) {
     const openThreads = (opts.threads ?? story.threads ?? []).filter((t) => t.status === 'open').slice(-MAX_OPEN_THREADS_SENT);
     const threadsList = openThreads.length ? openThreads.map((t) => `T${t.num}: ${t.text}`).join('\n') : '(none)';
-    const suggestLore = m.suggestCodex !== false;
+    const suggestLore = m.suggestCodex !== false && story.packs?.codex !== false;
     let extrasTemplate = story.prompts.summaryExtras;
     if (!suggestLore) {
       extrasTemplate = extrasTemplate.replace(/\n+##\s+Lore[\s\S]*$/i, '').trimEnd();
     }
-    const known = knownLoreTitles(story);
+    const known = suggestLore ? knownLoreTitles(story) : [];
     const extras = render(extrasTemplate, {
       threads: threadsList,
       maxLore: String(MAX_LORE_SUGGESTIONS),
@@ -688,7 +688,7 @@ function applyChapterAndExtras(story: Story, chapter: Chapter, extras: ParsedSum
   const known = new Set(knownLoreTitles(story).map(fold));
   const suggestions: CodexSuggestion[] = [...(story.codexSuggestions ?? [])];
   const chLabel = `Chapter ${chapter.number ?? story.chapters.length + 1}`;
-  for (const item of extras.lore) {
+  for (const item of story.packs?.codex === false ? [] : extras.lore) {
     if (known.has(fold(item.title))) continue;
     known.add(fold(item.title));
     suggestions.push({

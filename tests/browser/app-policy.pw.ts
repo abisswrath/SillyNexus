@@ -201,7 +201,7 @@ test('app global policy: Create Storyline, story without a password and an old c
     await page.getByLabel('Storyline Title *').fill('Policy from the creator');
     await page.getByPlaceholder(/Describe where \{\{user\}\} begins/).fill(PREMISE);
     await page.locator('.iz-row-head').filter({ hasText: 'Advanced Mode' }).locator('.switch').click();
-    await page.getByPlaceholder(/Write atmospheric prose/).fill('An older copy of my text.');
+    await page.getByRole('textbox', { name: /^Storyteller style/ }).fill('An older copy of my text.');
     await page.getByRole('tab', { name: 'Save', exact: true }).click();
     await page.getByLabel('Attach my app global policy').check();
     await expect(page.getByLabel('Policy password')).toHaveCount(0);

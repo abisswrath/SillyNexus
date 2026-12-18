@@ -12,6 +12,9 @@ import { writeEnvKeys } from '../server/envfile.ts';
 import { DEFAULT_PLAY_STYLE } from '../src/core/playStyle.ts';
 import { DEFAULT_SETTINGS } from '../src/core/defaults.ts';
 import { STUDIO_BLUEPRINTS, buildStoryFromStudio, buildStudioRequest, parseStudioDraft } from '../src/core/storyStudio.ts';
+import { applyDraftBatchEdits } from '../src/core/storyArchitect.ts';
+import { buildRequest } from '../src/core/prompts.ts';
+import { hydrateStory } from '../src/core/storage.ts';
 
 let dir = '';
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'sn-st-')); });
@@ -73,6 +76,48 @@ describe('Story Studio core', () => {
       expect(story.openings?.length).toBeGreaterThanOrEqual(2);
       expect(story.cast.some((c) => c.isPlayer)).toBe(true);
     }
+  });
+
+  it('keeps the same profile and sheet rules from a Studio draft through partial Architect edits and play', () => {
+    const concept = { idea: 'Quay', genre: '', tone: '', language: 'English', openingCount: 1 as const, playStyle: DEFAULT_PLAY_STYLE, mechanicsPack: 'none' as const };
+    const input = {
+      title: 'Quay', premise: 'A quiet night.', packs: { dynamicCast: true, notes: true },
+      dynamicCast: { budgetTokens: 800, maxPrepare: 1 },
+      cast: [
+        { name: 'Wren', isPlayer: true },
+        {
+          name: 'Captain Ana', personality: 'CAPTAIN_MANNER', notes: 'PRIVATE_NOTE',
+          context: { rules: { notes: { mode: 'never' } }, fields: [{ label: 'Voice', text: 'VOICE_EXAMPLE', mode: 'active' }] },
+          sheet: 'Vitals:\nHP: 12\nSecret: PRIVATE_NUMBER',
+          sheetOptions: { context: { rules: [{ section: 'Vitals', field: 'Secret', mode: 'never' }] } },
+        },
+      ],
+    };
+    const parsed = parseStudioDraft(JSON.stringify(input), concept);
+    if (!parsed.ok) throw new Error(parsed.message);
+    const { next } = applyDraftBatchEdits(parsed.draft, {
+      core: {
+        packs: { functions: true, sheets: true }, dynamicCast: { delivery: 'temporary' }, narratorGuide: true,
+        localRules: [{ name: 'Fog', text: 'FOG_RULE', keywords: ['captain'] }], narratorPrompt: 'Terse prose.',
+      },
+      cast: [{ name: 'Captain Ana', context: { aliases: ['the skipper'], rules: { role: { mode: 'always' } } }, sheetOptions: { aiUpdates: false } }],
+    });
+    const story = hydrateStory(buildStoryFromStudio(next))!;
+    expect(story.dynamicCast).toMatchObject({ delivery: 'temporary', maxPrepare: 1, budgetTokens: 800 });
+    expect(story.sheets!.list.find((s) => s.name === 'Captain Ana')).toMatchObject({ aiUpdates: false, status: 'waiting' });
+    const cold = buildRequest(story, DEFAULT_SETTINGS, null);
+    const active = buildRequest(story, DEFAULT_SETTINGS, 'Ask the skipper, our captain.');
+    if (!cold.ok || !active.ok) throw new Error('Expected a playable draft');
+    expect(JSON.stringify(cold.body)).not.toMatch(/CAPTAIN_MANNER|VOICE_EXAMPLE|FOG_RULE|HP: 12/);
+    expect(active.body.messages[0]!.content).toContain('Terse prose.');
+    expect(active.body.messages[0]!.content).toContain('## Narrator guide');
+    const tail = active.body.messages.at(-1)!.content;
+    expect(tail).toContain('CAPTAIN_MANNER');
+    expect(tail).toContain('VOICE_EXAMPLE');
+    expect(tail).toContain('FOG_RULE');
+    expect(tail).toContain('HP: 12');
+    expect(JSON.stringify(active.body)).not.toMatch(/PRIVATE_NOTE|PRIVATE_NUMBER/);
+    expect(active.castRefs).toBeUndefined();
   });
 });
 

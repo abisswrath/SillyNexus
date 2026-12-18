@@ -198,9 +198,9 @@ function ProviderMenu({ label, model, endpoint, choice, inherits, onChange, onDi
             <RouteRow key={`${p.id}:${p.serviceTier ?? ''}`} p={p} model={model} limits={limits} selected={false} readOnly />)}</ul>
         </>}
       </>}
-      {supported && <div className="pp-freshness"><span className="hint">{checked ? `Checked ${new Date(checked).toLocaleTimeString()}. ` : ''}
+      {supported && <div className="pp-freshness"><span className="hint">{checked ? `Checked ${new Date(checked).toLocaleTimeString('en-US')}. ` : ''}
         {kind === 'openrouter' ? '30-minute endpoint statistics; latency and throughput may need a regular OpenRouter key.' :
-          venice ? `Speed and median first token: last hour. ${data?.measuredAt ? `Source updated ${new Date(data.measuredAt).toLocaleString()}.` : ''}` : 'Recent provider measurements.'}
+          venice ? `Speed and median first token: last hour. ${data?.measuredAt ? `Source updated ${new Date(data.measuredAt).toLocaleString('en-US')}.` : ''}` : 'Recent provider measurements.'}
         {' '}— means not reported. Refreshes while open.</span>
         <button type="button" className="ghost" disabled={loading} onClick={() => setRefresh(n => n + 1)}>{loading ? 'Refreshing…' : 'Refresh route data'}</button></div>}
     </div>}

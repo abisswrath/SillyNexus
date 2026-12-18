@@ -10,7 +10,7 @@
  *   so unlocking the Master Vault unlocks both your stories and your entire Character Library in one step,
  *   and locking wipes every key, profile and object URL from RAM immediately.
  */
-import type { Background, Character, Foreground, Story } from './types.ts';
+import type { Background, Character, CharacterContext, Foreground, SheetOptions, Story, TextSheet } from './types.ts';
 import type { MediaExport, StorageLike } from './storage.ts';
 import * as api from '../api.ts';
 import {
@@ -36,7 +36,7 @@ import { newCharacter } from './factory.ts';
 import { newId } from './ids.ts';
 import { openZip } from './zipReader.ts';
 import { pathProblem } from './storyPackage.ts';
-import { MAX_IMPORT_BYTES } from './storage.ts';
+import { MAX_IMPORT_BYTES, parseCharacterOptions } from './storage.ts';
 import { MAX_MEDIA_COUNT_V2 } from './vaultEnvelope.ts';
 import { generateStorySecret, masterVault, type MasterVaultController } from './masterVault.ts';
 
@@ -63,6 +63,8 @@ export interface LibraryCharacter {
   description: string;
   /** Optional free-text character sheet (IMP-7). Copied into a story as waiting (or active if protagonist). */
   sheet?: string;
+  context?: CharacterContext;
+  sheetOptions?: SheetOptions;
   language: string;
   isPersona: boolean;
   hue: number;
@@ -277,6 +279,7 @@ function parseCharacters(text: string): LibraryCharacter[] {
       personality: str(item.personality, 2000),
       notes: str(item.notes, 4000),
       description: str(item.description, 8000),
+      ...parseCharacterOptions(item),
       ...(typeof item.sheet === 'string' && item.sheet.trim() ? { sheet: item.sheet } : {}),
       language: str(item.language, 40) || 'English',
       isPersona: item.isPersona === true,
@@ -301,6 +304,16 @@ function collectCharMediaIds(chars: readonly LibraryCharacter[]): Set<string> {
     for (const s of c.illustrations) ids.add(s.media);
   }
   return ids;
+}
+
+export function reusableSheet(sh: TextSheet) {
+  const { aliases, aiUpdates, send, status, context } = sh;
+  return { sheet: sh.text, sheetOptions: structuredClone({ aliases, aiUpdates, send, status, context }) };
+}
+
+export function libraryBlurb(c: Pick<Character, 'context' | 'role'>): string {
+  const role = c.context?.rules?.role;
+  return c.context?.summary?.trim().slice(0, 280) || (!role || role.mode === 'always' ? c.role.slice(0, 200) : '');
 }
 
 export function newLibraryCharacter(partial: Partial<LibraryCharacter> = {}): LibraryCharacter {
@@ -350,13 +363,14 @@ export function buildStoryLinkFromCharacter(
     return mediaId;
   };
   const portraitId = take(char.cover ?? char.illustrations[0]?.media ?? char.foregrounds[0]?.media);
-  const combinedNotes = [char.notes.trim(), char.description.trim()].filter(Boolean).join('\n\n').slice(0, 4000);
+  const combinedNotes = [char.description.trim(), char.notes.trim()].filter(Boolean).join('\n\n');
   const cast = newCharacter({
     name: char.name.trim() || 'Unnamed',
-    role: char.role.trim() || char.summary.trim().slice(0, 200),
+    role: char.role.trim(),
     appearance: char.appearance.trim(),
     personality: char.personality.trim(),
     notes: combinedNotes,
+    ...(char.context ? { context: structuredClone(char.context) } : {}),
     isPlayer: asPlayer,
     present: true,
     hue: char.hue,
@@ -976,16 +990,23 @@ export function createCharacterLibrary(opts: {
             const stored = await storeBytes(raw.bytes);
             if (stored.ok) fgs.push({ label: fg.label, media: stored.id });
           }
-          const sheetText = story.sheets?.list.find((sh) => sh.castId === c.id || sh.name.trim().toLowerCase() === c.name.trim().toLowerCase())?.text?.trim();
+          const sheet = story.sheets?.list.find((sh) => sh.castId === c.id)
+            ?? story.sheets?.list.find((sh) => !sh.castId && sh.name.trim().toLowerCase() === c.name.trim().toLowerCase());
+          const options = c.context ? { context: structuredClone(c.context) } : {};
           const ts = now();
           if (existing) {
+            // Never put imported text under a different character's visibility rules just because the names match.
+            const keepProfile = existing.context && c.context;
             const merged: LibraryCharacter = {
               ...existing,
-              role: existing.role || c.role,
-              appearance: existing.appearance || c.appearance,
-              personality: existing.personality || c.personality,
-              notes: existing.notes || c.notes,
-              ...(existing.sheet ? {} : sheetText ? { sheet: sheetText } : {}),
+              ...(!keepProfile ? {
+                role: existing.role || c.role,
+                appearance: existing.appearance || c.appearance,
+                personality: existing.personality || c.personality,
+                notes: existing.notes || c.notes,
+                ...options,
+              } : {}),
+              ...(!existing.sheet && sheet?.text.trim() && !(keepProfile && c.context?.mode === 'dormant') ? reusableSheet(sheet) : {}),
               ...(coverId ? { cover: coverId } : {}),
               foregrounds: fgs,
               updatedAt: ts,
@@ -996,12 +1017,13 @@ export function createCharacterLibrary(opts: {
             characters = [
               newLibraryCharacter({
                 name: c.name,
-                summary: c.role.slice(0, 200),
+                summary: libraryBlurb(c),
                 role: c.role,
                 appearance: c.appearance,
                 personality: c.personality,
                 notes: c.notes,
-                ...(sheetText ? { sheet: sheetText } : {}),
+                ...options,
+                ...(sheet?.text.trim() ? reusableSheet(sheet) : {}),
                 isPersona: c.isPlayer,
                 hue: c.hue,
                 ...(coverId ? { cover: coverId } : {}),
@@ -1117,6 +1139,7 @@ export function createCharacterLibrary(opts: {
             personality: str(rawChar.personality, 2000),
             notes: str(rawChar.notes, 4000),
             description: str(rawChar.description, 8000),
+            ...parseCharacterOptions(rawChar),
             ...(typeof rawChar.sheet === 'string' && rawChar.sheet.trim() ? { sheet: rawChar.sheet.trim() } : {}),
             language: str(rawChar.language, 40) || 'English',
             isPersona: rawChar.isPersona === true,

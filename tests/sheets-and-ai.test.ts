@@ -59,7 +59,7 @@ function makeHeroSheet(text: string): TextSheet {
   };
 }
 
-describe('Entrega 2 — Text sheet parsing and Table 7.4 operations', () => {
+describe('Phase 2 — Text sheet parsing and Table 7.4 operations', () => {
   it('applies set, arrow syntax, + quantity/currency math, - partial/full removal, and ! lock protection', () => {
     const base = [
       'Vitals:',

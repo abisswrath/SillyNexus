@@ -5,16 +5,16 @@ import { newId } from '../core/ids.ts';
 import { barColor, fold, iconForLabel, parseLine, pctOf } from '../core/lines.ts';
 import {
   defaultStorySheets,
-  isSheetMentioned,
   parseSheet,
   printSheet,
+  sceneRoster,
   undoSheetChange,
   WARN_SHEET_CHARS,
 } from '../core/sheets.ts';
 import { estimateTokens } from '../core/prompts.ts';
-import { visibleNarration } from '../core/notes.ts';
 import { Field } from './common.tsx';
 import { MenuRow } from './MenuCard.tsx';
+import { SheetAliases, SheetContextControls, setOpt } from './ContextControls.tsx';
 import { GameIcon } from './MenuIcons.tsx';
 import './SheetsPanel.css';
 
@@ -244,13 +244,11 @@ export function SheetsPanel({
   };
 
   // Grouping for roster view (FIC-35)
-  const allNames = [...new Set([...story.cast.map((c) => c.name), ...list.map((s) => s.name)])];
-  const recentText = story.turns.slice(-2).map((t) => `${t.input}\n${visibleNarration(t.narration)}`).join('\n');
   const q = search.trim().toLowerCase();
   const filtered = list.filter((s) => !q || [s.name, ...s.aliases].some((n) => n.toLowerCase().includes(q)));
 
-  const inScene = filtered.filter((s) => s.status === 'active' && (s.isProtagonist || s.send === 'always' || isSheetMentioned(s, allNames, recentText)));
-  const inSceneIds = new Set(inScene.map((s) => s.id));
+  const inSceneIds = new Set(sceneRoster(story).map((s) => s.id));
+  const inScene = filtered.filter((s) => inSceneIds.has(s.id));
   const others = filtered.filter((s) => s.status === 'active' && !inSceneIds.has(s.id));
   const waiting = filtered.filter((s) => s.status === 'waiting');
   const archived = filtered.filter((s) => s.status === 'archived');
@@ -368,7 +366,7 @@ export function SheetsPanel({
                 {selected.status === 'waiting' && (
                   <button type="button" className="ghost" onClick={() => updateSheetOne(selected.id, { status: 'active' })}>Activate now</button>
                 )}
-                {!selected.isProtagonist && (
+                {(!selected.isProtagonist || selected.status === 'archived') && (
                   <button type="button" className="ghost" onClick={() => updateSheetOne(selected.id, { status: selected.status === 'archived' ? 'active' : 'archived' })}>
                     {selected.status === 'archived' ? 'Restore from archive' : 'Archive'}
                   </button>
@@ -384,19 +382,22 @@ export function SheetsPanel({
                     <input type="checkbox" role="switch" checked={selected.aiUpdates} onChange={(e) => updateSheetOne(selected.id, { aiUpdates: e.target.checked })} />
                   </label>
                   <Field label="Send to the narrator">
-                    <select value={selected.send} disabled={selected.isProtagonist} onChange={(e) => updateSheetOne(selected.id, { send: e.target.value as SheetSendMode })}>
+                    <select value={selected.send} onChange={(e) => updateSheetOne(selected.id, { send: e.target.value as SheetSendMode })}>
                       <option value="auto">Auto (when in scene)</option>
                       <option value="always">Always</option>
                       <option value="never">Never</option>
                     </select>
                   </Field>
-                  <Field label="Also called (one alias per line)">
-                    <textarea
-                      rows={2}
-                      value={selected.aliases.join('\n')}
-                      onChange={(e) => updateSheetOne(selected.id, { aliases: e.target.value.split(/\r?\n/).map((a) => a.trim()).filter(Boolean) })}
-                    />
-                  </Field>
+                  <p className="hint">Never hides the sheet from the narrator and coach. Turn off AI updates as well to keep it out of Sheet AI requests.</p>
+                  <SheetAliases value={selected.aliases} onChange={(aliases) => updateSheetOne(selected.id, { aliases })} />
+                  <SheetContextControls
+                    sections={parseSheet(selected.text).filter((sec) => sec.lines.length).map((sec) => sec.title)}
+                    context={selected.context}
+                    onChange={(context) => setSheets((cur) => ({
+                      ...cur,
+                      list: cur.list.map((sh) => (sh.id === selected.id ? { ...setOpt(sh, 'context', context), updatedAt: Date.now() } : sh)),
+                    }))}
+                  />
                   {!selected.castId && (
                     <div className="stack tight">
                       <p className="hint">This sheet is not linked to a cast profile.</p>

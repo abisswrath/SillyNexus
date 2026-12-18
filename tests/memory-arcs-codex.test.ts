@@ -65,7 +65,7 @@ const makeChapter = (num: number, fromTurn: number, toTurn: number): Chapter => 
   frozenAt: num * 100,
 });
 
-describe('Entrega 4 — Multi-level memory, 5-chapter Arcs, Open Threads & Codex suggestions', () => {
+describe('Phase 4 — Multi-level memory, 5-chapter Arcs, Open Threads & Codex suggestions', () => {
   it('parses structured summary responses (## Title, ## Threads, ## Lore) cleanly', () => {
     const raw = [
       'The harbor bell rang three times while Kael struck a deal with the lantern smugglers.',
