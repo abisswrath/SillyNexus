@@ -132,7 +132,7 @@ const PROMPT_VARS: Record<string, PromptVarSpec[]> = {
   panelNarrated: ['name', 'changes'],
   panelSettled: ['name', 'changes'],
   sheetUpdate: ['sections', 'name', 'maxNew'],
-  sheetUpdateTurn: ['passage'],
+  sheetUpdateTurn: ['passage', 'sheets', 'recorded'],
 };
 const MEDIA_VARS: Record<string, PromptVarSpec[]> = {
   prompt: ['foregroundOptions', 'backgroundOptions'],
@@ -141,11 +141,19 @@ const MEDIA_VARS: Record<string, PromptVarSpec[]> = {
 
 function checkTemplate(where: string, template: unknown, vars: PromptVarSpec[], warnings: string[]): void {
   if (typeof template !== 'string') return;
+  if (where === 'story.prompts.sheetUpdateTurn' && !template.includes('{{passage}}')) {
+    return void warnings.push(`${where} needs {{passage}} before Sheet AI can run.`);
+  }
+  const sheetOrMenu = ['story.prompts.menus', 'story.prompts.sheets', 'story.prompts.sheetUpdate', 'story.prompts.sheetUpdateTurn'].includes(where);
+  if (!template.trim() && sheetOrMenu) return void warnings.push(`${where} is empty. Only the built-in format guidance remains; omit it to keep the default instructions.`);
   if (template.trim() === '') return void warnings.push(`${where} is empty, so nothing is sent for it; omit it to keep the default.`);
   const miss = vars
     .filter((v) => (typeof v === 'string' ? !template.includes(`{{${v}}}`) : !v.some((alt) => template.includes(`{{${alt}}}`))))
     .map((v) => `{{${typeof v === 'string' ? v : v[0]}}}`);
-  if (miss.length) warnings.push(`${where} has no ${miss.join(', ')}; that content will not reach the model.`);
+  if (miss.length) {
+    const fallback = sheetOrMenu || where === 'story.prompts.sheetsTurn';
+    warnings.push(`${where} has no ${miss.join(', ')}; ${fallback ? 'the app supplies the missing data separately when available' : 'that content will not reach the model'}.`);
+  }
 }
 
 function sameName(list: string[], wanted: string): string | undefined {

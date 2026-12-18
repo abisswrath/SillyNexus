@@ -20,6 +20,8 @@ import {
   shouldAutoRunSheetAi,
 } from '../src/core/sheetAi.ts';
 import { DEFAULT_SETTINGS } from '../src/core/defaults.ts';
+import { authoredOpening } from '../src/core/factory.ts';
+import { parseMenuBlock } from '../src/core/menus.ts';
 import { parseStoryImport } from '../src/core/storyImport.ts';
 import { hydrateStory } from '../src/core/storage.ts';
 import { buildRequest, prefixHash } from '../src/core/prompts.ts';
@@ -58,6 +60,188 @@ function makeHeroSheet(text: string): TextSheet {
     updatedAt: 1,
   };
 }
+
+describe('Menu and sheet formats', () => {
+  it('gives the narrator valid, enabled cards and the updater only the template meanings in the visible passage', () => {
+    const story = createSampleStory(false);
+    story.narratorGuide = false;
+    story.play!.menus = {
+      enabled: true, off: ['attack'],
+      custom: [
+        { name: 'tide-log', base: 'stats', use: 'changes to the tide gauge', icon: 'bars', color: 'blue' },
+        { name: 'oracle', base: 'message', use: 'possible futures', icon: 'eye', color: 'grey' },
+      ],
+    };
+    story.sheets = { ...defaultStorySheets(true), list: [makeHeroSheet('Vitals:\nTide: 11/17')] };
+    story.turns = [authoredOpening('> [tide-log quiet] Kael\n> Tide 14/17 => 11/17\n<notes>> [oracle] Tomorrow</notes>')];
+    const narration = buildRequest(story, settings, 'Wait.');
+    const update = buildSheetUpdateRequest(story, 0, 1, settings.baseUrl, false, settings.model);
+    if (!narration.ok || !update.ok) throw new Error('Missing requests');
+    const narrator = narration.body.messages[0]!.content;
+    const updater = update.body.messages.map((m) => m.content).join('\n');
+    expect(narrator).not.toContain('[attack]');
+    expect(narrator).toContain('oracle:');
+    const example = narrator.match(/^> \[generic\].*(?:\n> .*)+/m)?.[0];
+    expect(parseMenuBlock(example ?? '')?.rows).toContainEqual(expect.objectContaining({ kind: 'change' }));
+    for (const prompt of [narrator, updater]) {
+      expect(prompt).toMatch(/tide-log: .*changes to the tide gauge.*stats/);
+      expect(prompt).toContain('A -> B');
+      expect(prompt).not.toContain('attack:');
+    }
+    expect(updater).not.toMatch(/oracle:|possible futures|Tomorrow/);
+    expect(updater).toContain('No changes');
+    expect(narrator).not.toContain('Tide: 11/17');
+    expect(narration.body.messages.at(-1)!.content).toContain('Tide: 11/17');
+    story.play!.menus.enabled = false;
+    const off = buildSheetUpdateRequest(story, 0, 1, settings.baseUrl, false, settings.model);
+    expect(off.ok && off.body.messages.map((m) => m.content).join('\n')).not.toContain('changes to the tide gauge');
+  });
+
+  it('keeps custom instructions but supplies missing format and data slots once, without leaking filtered fields', () => {
+    const story = createSampleStory(false);
+    story.turns = [{ ...authoredOpening('The storm passes.'), panelSummary: 'Already spent one coin.' }];
+    story.play!.menus = { enabled: true, uses: { quest: 'Show mission objectives' } };
+    story.prompts = {
+      ...story.prompts, menus: 'Aim for brevity.', sheets: 'Stay in character.', sheetsTurn: 'Current facts:',
+      sheetUpdate: 'Track scars.', sheetUpdateTurn: 'Read this: {{passage}}',
+    };
+    const original = { ...story.prompts };
+    const hero = makeHeroSheet('Vitals:\nFocus: 17/21\nHidden: PRIVATE');
+    hero.context = { rules: [{ section: 'Vitals', field: 'Hidden', mode: 'never' }] };
+    story.sheets = { ...defaultStorySheets(true), list: [hero] };
+    const narration = buildRequest(story, settings, 'Wait.');
+    const update = buildSheetUpdateRequest(story, 0, 1, settings.baseUrl, false, settings.model);
+    if (!narration.ok || !update.ok) throw new Error('Missing requests');
+    const [sys, turn] = update.body.messages;
+    expect(narration.body.messages[0]!.content).toContain('Aim for brevity.');
+    expect(narration.body.messages[0]!.content).toContain('quest: Show mission objectives');
+    expect(sys!.content).toContain('Track scars.');
+    expect(sys!.content).toContain('## Character name');
+    expect(sys!.content).toContain('No changes');
+    expect(turn!.content).toContain('Already spent one coin.');
+    for (const request of [narration, update]) {
+      const text = request.body.messages.map((m) => m.content).join('\n');
+      expect(text.match(/Focus: 17\/21/g)).toHaveLength(1);
+      expect(text).not.toContain('PRIVATE');
+    }
+    expect(story.prompts).toEqual(original);
+  });
+
+  it('updates totals in place without reformatting the rest of an authored sheet', () => {
+    const original = '  **Vitals**\r\n  HP: 20/25 (base)\r\n! MP: 8/8\r\n\r\n## Money\r\nGold: 30\r\n\r\nInventory:\r\n- [Rare] Vial (x3) - sealed\r\n';
+    const result = applySheetUpdate('## Kael\nHP 14\nGold 25\nVial x2', [makeHeroSheet(original)]);
+    expect(result.status).toBe('updated');
+    expect(result.sheets[0]!.text).toBe(original.replace('20/25', '14/25').replace('30', '25').replace('x3', 'x2'));
+    expect(result.changes.map((c) => c.after)).toEqual(['HP: 14/25 (base)', 'Gold: 25', '- [Rare] Vial (x2) - sealed']);
+    let sheets = result.sheets;
+    for (const entry of result.changes) {
+      const undo = undoSheetChange(sheets, result.changes, entry.id);
+      if (!undo.ok) throw new Error(undo.reason);
+      sheets = undo.sheets;
+    }
+    expect(sheets[0]!.text).toBe(original);
+    const annotated = applySheetUpdate('## Kael\nHP: 14/25 (rested)\n[Common] Vial x1 - open\nNotes:\nMood: Afraid', [
+      makeHeroSheet(`${original}Notes:\r\n- Mood: Calm`),
+    ]);
+    expect(annotated.sheets[0]!.text).toContain('HP: 14/25 (rested)');
+    expect(annotated.sheets[0]!.text).toContain('- [Common] Vial (x1) - open\r\nNotes:\r\n- Mood: Afraid');
+  });
+
+  it('keeps concurrent formatting, locks and deletions while merging independent AI totals', () => {
+    const started = makeHeroSheet('Vitals:\nHP: 20/25\nMP: 10/10\n\nMoney:\nGold: 30');
+    const current = makeHeroSheet('**Vitals**\n  HP: 20/25\n\n! Money:\nGold: 30\n');
+    const proposed = applySheetUpdate('## Kael\nHP: 14/25\nMP: 5/10\nGold: 25', [started]);
+    expect(mergeManualEdits([started], [current], proposed.sheets)[0]!.text).toBe(current.text.replace('20/25', '14/25'));
+    const locked = makeHeroSheet('! Inventory:\nSpear x2\nEquipment:\nWeapon: Stick');
+    expect(applySheetUpdate('## Kael\nEquipment:\nWeapon: Spear', [locked]).sheets[0]!.text).toBe(locked.text);
+  });
+
+  it('initializes empty sheets from validated totals, then restores the original sheet on undo', () => {
+    const sheet = makeHeroSheet('');
+    const initial = applySheetUpdate('## Kael\nVitals:\nHP: 7/10 => 4/10\n+ Inventory: Vial x2', [sheet]);
+    expect(initial.sheets[0]!.text).toBe('Vitals:\nHP: 4/10\nInventory:\nVial x2');
+    const undo = undoSheetChange(initial.sheets, initial.changes, initial.changes[0]!.id);
+    expect(undo.ok && undo.sheets[0]).toMatchObject({ id: sheet.id, name: sheet.name, text: '' });
+  });
+
+  it('keeps a narration with an imperfect card and applies independent valid sheet edits only once', async () => {
+    const story = createSampleStory(false);
+    story.play!.menus = { enabled: true };
+    story.sheets = { ...defaultStorySheets(true), list: [makeHeroSheet('Vitals:\nHP: 16/20\nInventory:\nMap x2')] };
+    const narration = 'Kael finds another map.\n\n> [status Kael\n> HP: unclear\n\nThe rain stops.';
+    let calls = 0;
+    const turn = await runTurn(story, settings, 'Search the desk.', async () => { calls++; return okReply(narration); });
+    if (!turn.ok) throw new Error('A menu must not block narration');
+    const result = await executeSheetUpdate(turn.story, 0, 1, settings.baseUrl, {
+      includeUsage: false, fallbackModel: settings.model,
+      generate: async () => {
+        calls++;
+        return okReply([
+          '## Kael', 'Inventory:', '+ Map', '> [status] Kael', '> HP 8/20',
+          'Vitals:', 'HP: unknown', '##', 'HP: 2/20', '## Unknown', 'HP: 5/10',
+          '## Ada (new)', 'Notes:', 'x'.repeat(301), '## Kael (new)', 'Inventory:', '- Map',
+          '## Kael', 'Money:', '+ Gold: 3',
+        ].join('\n'));
+      },
+    });
+    expect(calls).toBe(2);
+    expect(turn.story.turns[0]!.narration).toBe(narration);
+    expect(result.record.status).toBe('updated');
+    expect(result.record.sheets).toHaveLength(1);
+    expect(result.record.sheets![0]!.text).toBe('Vitals:\nHP: 16/20\nInventory:\nMap x3\nMoney:\nGold: 3');
+    expect(result.record.changes).toHaveLength(2);
+    expect(result.record.rejected.map((r) => r.line)).toEqual(expect.arrayContaining(['HP: unknown', '> [status] Kael', 'x'.repeat(301)]));
+  });
+
+  it('does not create blank sheets or overwrite values when no edits are usable', () => {
+    const hero = makeHeroSheet('Vitals:\nHP: 16/20\nInventory:\nMap x2');
+    for (const reply of [
+      '', 'Here is what happened to the hero.', '{"name":"Kael","HP":3}',
+      '## Kael\n> [status] Kael\n> HP 8/20',
+      '## Kael\nHP: unknown', '## Kael\nVitals:\n+ HP: unknown', '## Kael\n- HP: 12/20',
+      '## Kael\nVitals:\nThat is everything.', '## Kael\nAttributes:\nHP 5',
+      '## Ada (new)\nNotes:\n' + 'x'.repeat(301),
+      '## Ada (new)\nVitals:', '## Ada (new)\n> [status] Ada\n> HP 6/10', '## Kael (new)\nInventory:\n- Map',
+    ]) {
+      const result = applySheetUpdate(reply, [hero]);
+      expect(result.status, reply).toBe('failed');
+      expect(result.sheets).toEqual([hero]);
+      expect(result.proposed).toEqual([hero]);
+      expect(result.changes).toEqual([]);
+      expect(result.rejected.length).toBeGreaterThan(0);
+    }
+    expect(applySheetUpdate('## Kael\nNotes:\n' + 'x'.repeat(301), [makeHeroSheet('')]).status).toBe('failed');
+    expect(applySheetUpdate('No changes.', [hero]).status).toBe('no_changes');
+    const mixed = applySheetUpdate('## Kael\nVitals:\nHP: 10/20\nThat is everything.\n## Ada (new)\nNotes:\n' + 'x'.repeat(301), [hero]);
+    expect(mixed.sheets).toHaveLength(1);
+    expect(mixed.sheets[0]!.text).toBe('Vitals:\nHP: 10/20\nInventory:\nMap x2');
+    expect(mixed.rejected.map((r) => r.line)).toEqual(expect.arrayContaining(['That is everything.', 'x'.repeat(301)]));
+  });
+
+  it('does not treat filtered sheets as empty or allow a guessed field or an unshown sheet to be overwritten', async () => {
+    const story = createSampleStory(false);
+    const hero = makeHeroSheet('Vitals:\nSecret: 8/10');
+    hero.context = { rules: [{ section: 'Vitals', mode: 'never' }] };
+    const other = { ...makeHeroSheet('Vitals:\nHP: 40/40'), id: 'away', name: 'Scout', isProtagonist: false };
+    story.sheets = { ...defaultStorySheets(true), list: [hero, other] };
+    story.turns = [authoredOpening('Kael rests.')];
+    const out = await executeSheetUpdate(story, 0, 1, settings.baseUrl, {
+      includeUsage: false, fallbackModel: settings.model,
+      generate: async () => okReply('## Kael\nVitals:\nSecret: 1/10\n## Scout\nHP: 1/40'),
+    });
+    expect(out.body?.messages[1]?.content).not.toMatch(/Secret|Scout|\(empty\)/);
+    expect(out.applied?.sheets.map((s) => s.text)).toEqual([hero.text, other.text]);
+    expect(out.record.changes).toEqual([]);
+    hero.text += '\nMoney:\nGold: 10';
+    const mixed = await executeSheetUpdate(story, 0, 1, settings.baseUrl, {
+      includeUsage: false, fallbackModel: settings.model,
+      generate: async () => okReply('## Kael\nVitals:\nSecret: 1/10\nMoney:\nGold: 7'),
+    });
+    expect(mixed.record.sheets?.[0]?.text).toBe('Vitals:\nSecret: 8/10\nMoney:\nGold: 7');
+    expect(mixed.record.changes).toHaveLength(1);
+    expect(mixed.record.rejected).toHaveLength(1);
+  });
+});
 
 describe('Phase 2 — Text sheet parsing and Table 7.4 operations', () => {
   it('applies set, arrow syntax, + quantity/currency math, - partial/full removal, and ! lock protection', () => {

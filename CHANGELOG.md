@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.1 — Menu templates and sheet updates
+
+- **Menu templates.** The narrator gets short row examples for enabled templates. Custom cards use their own ID and the layout of their base. An imperfect card does not cancel or regenerate the scene.
+- **Sheet AI.** The updater receives only the relevant menu definitions. It keeps valid edits even if another line is unreadable. If no edits can be read, **Try again** updates the sheets without rewriting the narration.
+- **Sheet formatting.** Changing a total preserves the surrounding layout, gauge maximum, item tags and notes unless explicitly changed. Hidden fields, locks and concurrent manual edits are respected.
+
+No new model calls are required. Existing stories keep edited prompts; only unchanged defaults are upgraded. See [Character sheets](docs/USER_GUIDE.md#character-sheets) for a worked example.
+
 ## 0.15.0 — Dynamic Cast and story packages v3
 
 - **Dynamic Cast.** Keep a short roster and load details by name, alias, keyword, manual choice or the narrator's next-scene plan. Control delivery, reinjection and new-detail budgets per story. Inspect why a profile was selected before sending.

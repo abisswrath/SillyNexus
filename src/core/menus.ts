@@ -334,25 +334,76 @@ export function partialMenuText(raw: string): string {
   return last.length > 48 ? raw : raw.slice(0, at);
 }
 
-/** Builds the `{{templates}}` variable for `prompts.menus` (MEN-11, MEN-25..26). */
-export function renderMenuTemplates(settings?: MenuSettings): string {
+export const MENU_VALUES = 'After A -> B, values refer to B. The right side of => is the final value; +5 is a gain.';
+
+// Short syntax examples, not the full fictional scenes from the template previews.
+const MENU_ROWS: Record<BuiltinMenuId, string> = {
+  attack: 'A -> B; Damage: 2; HP 8/10 => 6/10; Effect: dazed',
+  defense: 'A -> B; Blocked 3/5; MP -2',
+  enemy: 'Level 4; HP 8/10; Weak: ice',
+  skill: 'Rank: D => C; Cost: 2 MP',
+  effect: 'HP -2 per turn; Ends: rest',
+  status: 'HP 8/10; Status: tired',
+  stats: 'Agility 7 => 9; Critical 5%',
+  levelup: 'Level 2 => 3; Unspent points +2; Unlocks: skill',
+  item: 'Rarity: Rare; Damage: 4',
+  loot: '[Rare] Vial x2; Gold +5',
+  inventory: 'Equipped:; Spear x1; Carried:; Vial x2',
+  shop: 'Torch x1 - 2 gold',
+  quest: '- [ ] pending; - [x] done; Reward: 2 gold; Limit: dawn',
+  place: 'Danger: low; Exits: 2',
+  notice: 'Short announcement',
+  message: 'From: Name; Subject: Title; Body text',
+  generic: 'Label: value; Plain text',
+};
+
+/** The narrator gets the enabled catalogue. The updater only needs definitions for cards in this passage. */
+export function renderMenuTemplates(settings?: MenuSettings, used?: ReadonlySet<string>): string {
   const off = new Set<BuiltinMenuId>((settings?.off ?? []).filter((id) => id !== 'generic'));
   const uses = settings?.uses ?? {};
   const lines: string[] = [];
+  const useText = (value: string) => value.trim().replace(/\s+/g, ' ').slice(0, MAX_TEMPLATE_USE_CHARS);
+  const included = (id: BuiltinMenuId) => !off.has(id) && (!used || used.has(id));
+  const builtin = (spec: BuiltinMenuSpec) => {
+    // Replace the built-in parenthetical field list with actual rows. Keep authored uses intact.
+    const use = uses[spec.id]?.trim() || spec.defaultUse.replace(/ \([^()]+\)$/, '');
+    return `${spec.id}: ${useText(use)} | ${MENU_ROWS[spec.id]}`;
+  };
   for (const spec of BUILTIN_MENUS) {
-    if (spec.id === 'generic') continue;
-    if (off.has(spec.id)) continue;
-    const use = (uses[spec.id]?.trim() || spec.defaultUse).slice(0, MAX_TEMPLATE_USE_CHARS);
-    lines.push(`${spec.id}: ${use}`);
+    if (spec.id !== 'generic' && included(spec.id)) lines.push(builtin(spec));
   }
   for (const c of (settings?.custom ?? []).slice(0, MAX_CUSTOM_TEMPLATES)) {
-    const use = c.use.trim().slice(0, MAX_TEMPLATE_USE_CHARS);
-    if (c.name && use) lines.push(`${c.name}: ${use}`);
+    if (used && !used.has(c.name)) continue;
+    const use = useText(c.use);
+    const rows = included(c.base) ? '' : ` | ${MENU_ROWS[c.base]}`;
+    if (c.name && use) lines.push(`${c.name}: ${use} (${c.base} layout)${rows}`);
   }
-  const gen = BUILTIN_MENU_MAP.get('generic')!;
-  const genUse = (uses.generic?.trim() || gen.defaultUse).slice(0, MAX_TEMPLATE_USE_CHARS);
-  lines.push(`generic: ${genUse}`);
+  if (included('generic')) lines.push(builtin(BUILTIN_MENU_MAP.get('generic')!));
   return lines.join('\n');
+}
+
+export function narrationMenus(prompt: string, settings: MenuSettings): string {
+  const list = renderMenuTemplates(settings);
+  return [
+    prompt.replaceAll('{{templates}}', () => list).trim(),
+    prompt.includes('{{templates}}') ? '' : `Enabled templates (ID: use):\n${list}`,
+    `Start with > [id] Title or > [id tone] Title. Use a listed ID, not its layout. Tones: ${MENU_TONES.join(', ')}.`,
+    'After |: examples, not facts. Each semicolon starts a new > line. Write in the story language. No tables or fences. Separate cards with a blank line.',
+    MENU_VALUES,
+    'Example:',
+    '> [generic] Health',
+    '> HP 8/10 => 6/10',
+  ].filter(Boolean).join('\n');
+}
+
+export function passageMenus(settings: MenuSettings | undefined, passage: string): string {
+  if (!settings?.enabled) return '';
+  const used = new Set<string>();
+  for (const line of passage.split('\n')) {
+    const header = parseMenuHeader(line.replace(/^\s*>\s?/, ''), settings.custom);
+    if (header && !header.unknown) used.add(header.template);
+  }
+  return used.size ? renderMenuTemplates(settings, used) : '';
 }
 
 /** Sanitizes persisted MenuSettings (used by storage.ts and storyImport.ts). */
