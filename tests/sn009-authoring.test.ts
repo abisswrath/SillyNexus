@@ -99,7 +99,7 @@ describe('SN-009 example story', () => {
 
   it('guide names exactly the placeholders the app fills, and foregrounds by label', () => {
     const vars = (s: string) => [...s.matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]!);
-    const filled = new Set([...Object.values(DEFAULT_PROMPTS).flatMap(vars), ...vars(DEFAULT_MEDIA_PROMPT), ...vars(DEFAULT_MEDIA_TURN)]);
+    const filled = new Set([...Object.values(DEFAULT_PROMPTS).flatMap(vars), ...vars(DEFAULT_MEDIA_PROMPT), ...vars(DEFAULT_MEDIA_TURN), 'user']);
     const documented = new Set(vars(guide));
     expect([...documented].filter((v) => !filled.has(v)), 'documented but never filled').toEqual([]);
     expect([...filled].filter((v) => !documented.has(v)), 'filled but undocumented').toEqual([]);

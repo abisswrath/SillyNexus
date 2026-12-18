@@ -8,9 +8,9 @@ import type { MediaExport } from './storage.ts';
 import { EXPANSION_PACK_IDS } from './types.ts';
 import type { PlayStyle, Story, StoryPacks } from './types.ts';
 import { parseStoryPacks, toggleStoryPack } from './packs.ts';
-import { sheetRuleKey } from './sheets.ts';
+import { MAX_UPDATE_LINE_CHARS, sheetRuleKey } from './sheets.ts';
 import { SCENERIES, TIMES } from './scene.ts';
-import { BUILTIN_MENU_MAP, parseMenuHeader, type BuiltinMenuId } from './menus.ts';
+import { BUILTIN_MENU_MAP, MAX_TEMPLATE_USE_CHARS, parseMenuHeader, type BuiltinMenuId } from './menus.ts';
 import { CARD_AVATAR, cardToStoryDocument, parseCard } from './characterCard.ts';
 
 export const STORY_FORMAT = 'sillynexus.story';
@@ -231,6 +231,10 @@ function versionThreeChecks(story: Record<string, unknown>, errors: string[], wa
       recordList(c.sheetOptions.context.rules).forEach((rule, j) => {
         const at = `story.cast.${i}.sheetOptions.context.rules.${j}`;
         checkRule(at, rule);
+        const section = String(rule.section).trim().replace(/:+$/, '').trim();
+        if (section.length > 40) {
+          warnings.push(`${at}.section: exceeds 40 characters; free-text sheet "Heading:" lines are recognized only up to 40 characters before ":".`);
+        }
         const key = sheetRuleKey(String(rule.section), String(rule.field ?? ''));
         if (seen.has(key)) errors.push(`${at}: duplicate rule for the same section or line`);
         seen.add(key);
@@ -320,6 +324,21 @@ function semanticChecks(story: Record<string, unknown>, requireCovers: boolean, 
   const play = isRecord(story.play) ? story.play : {};
   const media = isRecord(play.media) ? play.media : {};
   for (const [key, vars] of Object.entries(MEDIA_VARS)) checkTemplate(`story.play.media.${key}`, media[key], vars, warnings);
+  const menus = isRecord(play.menus) ? play.menus : {};
+  if (isRecord(menus.uses)) {
+    for (const [id, text] of Object.entries(menus.uses)) {
+      if (typeof text === 'string' && text.trim().length > MAX_TEMPLATE_USE_CHARS) {
+        warnings.push(`story.play.menus.uses.${id}: exceeds ${MAX_TEMPLATE_USE_CHARS} characters; shortened to ${MAX_TEMPLATE_USE_CHARS} characters at runtime.`);
+      }
+    }
+  }
+  if (Array.isArray(menus.custom)) {
+    menus.custom.forEach((item, i) => {
+      if (isRecord(item) && typeof item.use === 'string' && item.use.trim().length > MAX_TEMPLATE_USE_CHARS) {
+        warnings.push(`story.play.menus.custom.${i}.use: exceeds ${MAX_TEMPLATE_USE_CHARS} characters; shortened to ${MAX_TEMPLATE_USE_CHARS} characters at runtime.`);
+      }
+    });
+  }
   if (story.opening !== undefined && story.turns !== undefined) {
     errors.push('story: use either "opening" or "turns", not both (put the opening as the first turn with kind "opening")');
   }
@@ -327,6 +346,13 @@ function semanticChecks(story: Record<string, unknown>, requireCovers: boolean, 
     errors.push('story.openings: choose only one of "openings", "opening" or "turns".');
   }
   const cast = Array.isArray(story.cast) ? (story.cast as Record<string, unknown>[]) : [];
+  cast.forEach((c, i) => {
+    if (typeof c.sheet !== 'string' || !c.sheet.trim()) return;
+    const aiUpdates = isRecord(c.sheetOptions) ? c.sheetOptions.aiUpdates !== false : true;
+    if (aiUpdates && c.sheet.split(/\r?\n/).some((line) => line.trim().length > MAX_UPDATE_LINE_CHARS)) {
+      warnings.push(`story.cast.${i}.sheet: has a line longer than ${MAX_UPDATE_LINE_CHARS} characters; Sheet AI rejects edits over ${MAX_UPDATE_LINE_CHARS} characters and cannot update that line.`);
+    }
+  });
   const castNames = cast.map((c) => String(c.name));
   if (dupes(castNames)) errors.push('story.cast: duplicate character names (case-insensitive)');
   const backgrounds = Array.isArray(story.backgrounds) ? (story.backgrounds as Record<string, unknown>[]) : [];
