@@ -188,7 +188,7 @@ test('story settings separate writing, systems and logging without losing a draf
   await commands.press('Enter');
   await expect(page.getByRole('button', { name: 'Scene direction…' })).toBeFocused();
   await page.keyboard.press('Tab');
-  await expect(page.getByRole('button', { name: 'Gallery', exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Plot nudge (next reply)', exact: true })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(commands).toBeFocused();
   await openSettings(page);
