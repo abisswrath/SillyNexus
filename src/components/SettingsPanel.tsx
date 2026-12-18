@@ -463,7 +463,7 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
     <section className="card stack" aria-labelledby="play-style-heading">
       <h3 id="play-style-heading">How you like to play</h3>
       <p className="hint">The play style for new stories, and for story packages that leave it out. Each story can change it later in Story settings → Writing → Play style.</p>
-      <PlayStyleEditor label="Default play style" value={settings.playStyle ?? DEFAULT_PLAY_STYLE} onChange={(playStyle) => change({ playStyle })} />
+      <PlayStyleEditor label="Default play style" value={settings.playStyle ?? DEFAULT_PLAY_STYLE} onChange={(playStyle) => change({ playStyle })} detailsOpen />
     </section>
   );
 

@@ -24,6 +24,10 @@ People roleplay in different ways, so each story has a **play style**. Pick one 
 - **Tense:** present or past.
 - **Who writes your character:** *You direct, the AI writes it*; *You write your character* (your text stays as you wrote it and is shown as part of the story); *Only what you state*; or *The AI plays your character too* (it acts, speaks and makes everyday choices in keeping with who your character is, and stops where an important decision comes up: accepting a commitment, choosing a side, trusting or falling for someone, anything hard to undo).
 - **Narration length:** short, medium, long, **AI decides** (each reply is as long as the moment needs) or **Own range**, where you type the paragraphs you want, such as `3-6` or `2-8`.
+- **Narrative framing:** chooses how the narrator frames the session in the cached system prompt — **Uncensored collaborative fiction** (default; equal narrative authority without helpful-assistant deference), **World simulation** (causal world-running and strong friction against positivity bias), **Serialized novel**, **Classic roleplay** or **Unframed (minimal)**.
+- **Anti-slop slider (`0`–`3`):** **Off** (0 tokens), **Light · Positive craft** (no blacklist, avoids the "pink elephant" effect on smaller models), **Balanced** (default; curated ban on top LLM habits) or **Strict** (full list). Editing **Custom prompts → Writing to avoid** overrides the slider until you click **Use slider**.
+- **Prose clarity & vocabulary slider (`0`–`3`):** **Easy & plain** (simple everyday words and clear sentences), **Direct & grounded**, **Natural · Model default** or **Literary & vivid**, each previewed with a real public-domain prose excerpt.
+- **Narrative flavor:** **Story-led** (default), **Expressive / Light Novel**, **Cinematic & punchy** or **Gritty & restrained**, also previewed with real public-domain excerpts.
 - **Story language:** the language the narrator writes in, whatever language you type in. Pick one or type any other.
 
 Set your usual style in **Settings → Play Style → How you like to play**. New stories start with it, and so do imported story packages that do not choose a style themselves. Each story can change its own style at any time in **Story settings → Writing → Play style**; the change applies from the next reply.
@@ -132,7 +136,7 @@ Open **Settings** inside a story. Choose a section in the side menu on desktop, 
 
 ### Writing
 
-- **Play style:** choose a [preset](#play-styles), perspective, tense, language, who writes your character and narration length.
+- **Play style:** choose a [preset](#play-styles), perspective, tense, language, who writes your character, narration length, narrative framing, the Anti-slop slider, prose clarity and narrative flavor.
 - **App global policy:** attach, update or detach the [policy saved in the library](#saved-protagonist-and-app-global-policy). This option is not available for lab stories.
 - **Custom prompts:** edit the narrator's rules, writing to avoid and reminders, including the instructions used by **Continue**.
 - **Chat settings:** control **Continue behavior**, streaming, reasoning, temperature, output limit and **Narrator's notes**. Notes are the narrator's private plan. Only the latest plan goes into the next request. Use **Edit** on a reply to read or change its `<notes>` block. Notes add to the billed output.

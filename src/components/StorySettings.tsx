@@ -2,12 +2,12 @@ import { Suspense, useEffect, useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import { formatPerM, type Catalog, type CatalogResult } from '../core/models.ts';
 import type { ExpansionPackId, PlaySettings, PresentationSettings, Settings, Story, TextSheetsSettings } from '../core/types.ts';
-import { DEFAULT_MEDIA_MODEL, DEFAULT_PICKER_OUTPUT_LIMIT, DEFAULT_PRESENTATION, PICKER_OUTPUT_LIMITS, defaultPlay, pickerOutputLimit } from '../core/defaults.ts';
+import { DEFAULT_MEDIA_MODEL, DEFAULT_PICKER_OUTPUT_LIMIT, DEFAULT_PRESENTATION, DEFAULT_PROMPTS, PICKER_OUTPUT_LIMITS, defaultPlay, pickerOutputLimit } from '../core/defaults.ts';
 import { isOpenRouter } from '../core/endpoint.ts';
 import { defaultStorySheets } from '../core/sheets.ts';
 import { estimateNextSheetUpdate, resolveSheetAiPricing, sheetAiModel } from '../core/sheetAi.ts';
 import { summaryModelCost } from '../core/chapters.ts';
-import { buildRequest, estimateTokens } from '../core/prompts.ts';
+import { buildRequest, estimateTokens, isCustomAvoid } from '../core/prompts.ts';
 import { fmtUsd } from '../core/spend.ts';
 import { TIMES } from '../core/scene.ts';
 import { Field, handleTablistKeyDown, Thumb } from './common.tsx';
@@ -448,7 +448,14 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
             <details className="settings-section">
               <summary><span>Play style</span><span className="section-detail">{presetOf(styleOf(play))?.label ?? 'Custom'}</span></summary>
               <div className="settings-section-body stack">
-                <PlayStyleEditor label="Start from a style" value={styleOf(play)} onChange={(style) => setPlay(style)} detailsOpen />
+                <PlayStyleEditor
+                  label="Start from a style"
+                  value={styleOf(play)}
+                  onChange={(style) => setPlay(style)}
+                  detailsOpen
+                  avoidCustomized={isCustomAvoid(story)}
+                  onResetAvoid={() => update((s) => ({ ...s, prompts: { ...s.prompts, avoid: DEFAULT_PROMPTS.avoid } }))}
+                />
                 <p className="hint">Applies from the next reply. Earlier replies keep the style they were written in.</p>
               </div>
             </details>

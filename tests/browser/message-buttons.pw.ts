@@ -18,7 +18,7 @@ const settled = async (page: Page) => {
   await expect.poll(async () => { const now = await page.locator('.narrative').evaluate((el) => el.scrollTop); const same = now === last; last = now; return same; }, { intervals: [250] }).toBe(true);
 };
 /** Requests that asked for narration, without the image picker's. */
-const narrations = async (page: Page) => (await requests(page)).filter((b) => String(b.messages[0]!.content).includes('DO NOT BREAK CHARACTER.'));
+const narrations = async (page: Page) => (await requests(page)).filter((b) => String(b.messages[0]!.content).includes('STAY INSIDE THE FICTION.'));
 /** Clicks Erase, answers its confirmation and returns the question it asked. */
 async function erase(page: Page, accept = true): Promise<string> {
   let asked = '';

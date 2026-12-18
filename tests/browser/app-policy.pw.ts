@@ -37,7 +37,7 @@ async function fillStory(page: Page, title: string) {
 /** The system messages of the latest narration request; the media picker's own requests must never carry the policy. */
 async function lastSystem(page: Page) {
   const systems = (await requests(page)).map((b) => b.messages.filter((m) => m.role === 'system').map((m) => String(m.content)));
-  const narration = (s: string[]) => s.some((x) => x.includes('DO NOT BREAK CHARACTER.'));
+  const narration = (s: string[]) => s.some((x) => x.includes('STAY INSIDE THE FICTION.'));
   for (const s of systems.filter((x) => !narration(x))) expect(s.join()).not.toMatch(/Always mention|Now mention/);
   return systems.filter(narration).at(-1)!;
 }

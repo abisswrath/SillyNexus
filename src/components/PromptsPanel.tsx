@@ -1,6 +1,7 @@
 import type { Prompts, Story } from '../core/types.ts';
 import { DEFAULT_PROMPTS, FULL_STORYTELLER_PROMPT, PROMPT_LABELS } from '../core/defaults.ts';
-import { estimateTokens } from '../core/prompts.ts';
+import { antiSlopOption } from '../core/playStyle.ts';
+import { estimateTokens, isCustomAvoid, resolveAvoidBlock } from '../core/prompts.ts';
 import { Field } from './common.tsx';
 
 type Update = (f: (s: Story) => Story) => void;
@@ -29,22 +30,37 @@ export function PromptsPanel({ story, update }: { story: Story; update: Update }
       </fieldset>
 
       {ORDER.map((key) => {
-        const changed = story.prompts[key] !== DEFAULT_PROMPTS[key];
+        const isAvoid = key === 'avoid';
+        const customAvoid = isAvoid && isCustomAvoid(story);
+        const value = isAvoid ? (customAvoid ? story.prompts.avoid : resolveAvoidBlock(story)) : story.prompts[key];
+        const changed = isAvoid ? customAvoid : story.prompts[key] !== DEFAULT_PROMPTS[key];
         const full = key === 'narrator' && story.prompts.narrator === FULL_STORYTELLER_PROMPT;
-        const suffix = full ? ' · full preset' : changed ? ' · edited' : '';
+        const suffix = full
+          ? ' · full preset'
+          : isAvoid && !customAvoid
+            ? ` · slider (${antiSlopOption(story.play?.antiSlop).shortLabel})`
+            : changed
+              ? (isAvoid ? ' · edited (overrides slider)' : ' · edited')
+              : '';
         return (
           <details key={key} className="prompt-block" open={key === 'narrator' || undefined}>
             <summary>{PROMPT_LABELS[key].label}{suffix}</summary>
             <div className="stack">
             <Field label={PROMPT_LABELS[key].label} hint={PROMPT_LABELS[key].hint}>
-              <textarea className="mono" rows={ROWS[key] ?? 3} value={story.prompts[key]} onChange={(e) => update((s) => ({ ...s, prompts: { ...s.prompts, [key]: e.target.value } }))} />
+              <textarea
+                className="mono"
+                rows={ROWS[key] ?? 3}
+                value={value}
+                placeholder={isAvoid && !value ? 'Anti-slop slider is set to Off. Type here to use a custom list instead.' : undefined}
+                onChange={(e) => update((s) => ({ ...s, prompts: { ...s.prompts, [key]: e.target.value } }))}
+              />
             </Field>
             {key === 'turn' && !story.prompts.turn.includes('{{input}}') && <p className="warn" role="alert">The turn template needs {'{{input}}'}; sending is blocked until it is added.</p>}
             <div className="row tight">
-              <span className="hint">≈ {estimateTokens(story.prompts[key]).toLocaleString()} tokens{suffix}</span>
+              <span className="hint">≈ {estimateTokens(value).toLocaleString()} tokens{suffix}</span>
               {key === 'narrator' && !changed
                 ? <button type="button" className="ghost small-btn" onClick={() => update((s) => ({ ...s, prompts: { ...s.prompts, narrator: FULL_STORYTELLER_PROMPT } }))}>Use full writing modes</button>
-                : <button type="button" className="ghost small-btn" disabled={!changed} onClick={() => update((s) => ({ ...s, prompts: { ...s.prompts, [key]: DEFAULT_PROMPTS[key] } }))}>{full ? 'Use compact writing modes' : 'Reset to default'}</button>}
+                : <button type="button" className="ghost small-btn" disabled={!changed} onClick={() => update((s) => ({ ...s, prompts: { ...s.prompts, [key]: DEFAULT_PROMPTS[key] } }))}>{full ? 'Use compact writing modes' : isAvoid ? 'Use Anti-Slop slider' : 'Reset to default'}</button>}
             </div>
             </div>
           </details>

@@ -768,6 +768,14 @@ export interface ProviderChoice {
 
 /** Paragraphs per reply: a preset, "auto" (the model fits each reply to the moment) or the user's own range ("3-6"). */
 export type ResponseLength = 'auto' | 'short' | 'medium' | 'long' | `${number}-${number}`;
+/** How the narrator frames the creative task (affects assistant bias, friction, and register). */
+export type NarrativeFraming = 'fiction' | 'simulation' | 'novel' | 'roleplay' | 'unframed';
+/** Anti-slop strength: 0 (off), 1 (light positive craft), 2 (balanced), 3 (strict). */
+export type AntiSlopLevel = 0 | 1 | 2 | 3;
+/** Prose vocabulary and sentence complexity: 0 (easy & plain), 1 (direct & grounded), 2 (natural/model default), 3 (literary & vivid). */
+export type ProseClarity = 0 | 1 | 2 | 3;
+/** Narrative delivery flavor layered on top of prose clarity. */
+export type NarrativeFlavor = 'neutral' | 'expressive' | 'cinematic' | 'gritty';
 
 export interface PlaySettings {
   model: string;
@@ -782,6 +790,14 @@ export interface PlaySettings {
   responseLength: ResponseLength;
   /** Language the story is written in ("Spanish (Spain)"); absent or empty leaves it to the model. */
   language?: string;
+  /** Narrative framing for the system prompt; absent defaults to 'fiction' (uncensored collaborative fiction). */
+  framing?: NarrativeFraming;
+  /** Anti-slop slider level (0–3); absent defaults to 2 (balanced) unless prompts.avoid is customized. */
+  antiSlop?: AntiSlopLevel;
+  /** Prose clarity / vocabulary level (0–3); absent defaults to 2 (natural / model default). */
+  prose?: ProseClarity;
+  /** Narrative flavor; absent defaults to 'neutral' (premise-led). */
+  flavor?: NarrativeFlavor;
   media: MediaPickerSettings;
   streaming?: boolean;
   /** The narrator keeps private notes between replies. Absent (stories from before notes) means off. */
@@ -1337,8 +1353,11 @@ export interface Settings {
   encryptByDefault?: boolean;
 }
 
-/** The part of PlaySettings that describes how the user likes to roleplay. */
-export type PlayStyle = Pick<PlaySettings, 'perspective' | 'protagonistControl' | 'responseLength' | 'language'> & { tense: 'present' | 'past' };
+/** The part of PlaySettings that describes how the user likes to narrate and play. */
+export type PlayStyle = Pick<
+  PlaySettings,
+  'perspective' | 'protagonistControl' | 'responseLength' | 'language' | 'framing' | 'antiSlop' | 'prose' | 'flavor'
+> & { tense: 'present' | 'past' };
 
 export interface ToolCall {
   id: string;

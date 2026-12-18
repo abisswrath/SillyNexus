@@ -1,4 +1,4 @@
-import type { CompressionLevel, MemorySettings, PlaySettings, PresentationSettings, Prompts, ResponseLength, ProviderChoice, ReasoningPreference, Settings } from './types.ts';
+import type { AntiSlopLevel, CompressionLevel, MemorySettings, PlaySettings, PresentationSettings, Prompts, ResponseLength, ProviderChoice, ReasoningPreference, Settings } from './types.ts';
 import { localKeyApplies, NANOGPT_BASE_URL, validateEndpoint } from './endpoint.ts';
 import { providerChoice } from './providers.ts';
 import { AUTHORIZED_MODES_PROMPT, AUTHORIZED_PERSONA_PROMPT } from './authorizedPrompts.ts';
@@ -6,8 +6,14 @@ import { AUTHORIZED_MODES_PROMPT, AUTHORIZED_PERSONA_PROMPT } from './authorized
 /** Authorized persona/instructions text: first in every story's system message. */
 export const SYSTEM_PROMPT = AUTHORIZED_PERSONA_PROMPT;
 export const FULL_STORYTELLER_PROMPT = AUTHORIZED_MODES_PROMPT;
+/** The system prompt shipped through 0.15.1, before roleplay/pleasing-the-user wording was neutralized. */
+export const V015_SYSTEM = SYSTEM_PROMPT
+  .replace('You are a fellow story writer working with the user on a continuous, immersive piece of fiction.', 'You are a fellow human story writer engaged with the user in this continuous, immersive story writing.')
+  .replace('Your task is to continue the narrative by bringing characters to life,', 'Your task is to continue the narrative by role-playing characters,')
+  .replace('8. Do not end the story randomly; keep the narrative compelling, forward-moving, and alive with real stakes and momentum.', '8. Do not end the story randomly, keep it going keep the user engaged and interested like your life depends on it.')
+  .replace('STAY INSIDE THE FICTION.', 'DO NOT BREAK CHARACTER.');
 /** The system prompt up to 0.7.0, before the OOC, Markdown and mode-tag contradictions were fixed. */
-export const V070_SYSTEM = SYSTEM_PROMPT
+export const V070_SYSTEM = V015_SYSTEM
   .replace("1. **Instruction**: What is the user's latest message asking for this turn? What do", '1. **Mode & Instruction**: What mode is set? What do')
   .replace('not story related, except an OOC answer, which is not a scene.', 'not story related.')
   .replace('- NO Markdown, with one exception: the `> ` blockquotes of System notices, when the narrative preferences call for them\n', '')
@@ -292,8 +298,27 @@ export const PRE_PACING_EXTEND = '[Writing mode: CONTINUE. Progress the story au
 
 const SYSTEM_NOTICES = 'System notices: use a short Markdown blockquote (> on each line) where a change is confirmed, not before the action. Open with one only if the first beat needs it. Group related effects (XP and the level it unlocks); a separate later event gets another notice in the same reply, such as a new skill. Otherwise omit notices unless the user requests a readout. State known gains and values in the notice; narrate actions and reactions without repeating the numbers.';
 
-/** Phrases and habits LLM fiction overuses (community slop lists for SillyTavern and the antislop sampler). Editable per story. */
+/** Full anti-slop list (Strict, level 3). Kept as AVOID_PROMPT / V015_AVOID for migration and compatibility. */
 export const AVOID_PROMPT = "## Worn-out writing to avoid\nThese phrases and habits mark prose as machine-written. Do not use them, close variants or their equivalents in the story's language; write the specific, concrete thing instead. A character may still use a cliché when they would really say it, in their own voice.\n- Stock phrases: \"barely above a whisper\", \"shivers down her spine\", \"a testament to\", \"a tapestry of\", \"a dance of\", \"the air was thick with\", \"hung heavy in the air\", \"couldn't help but\", \"maybe, just maybe\", \"for now, that was enough\", \"little did they know\", \"torn between\", \"like a moth to a flame\", \"with practiced ease\", \"a smile that didn't reach her eyes\", \"eyes sparkling with mischief\", \"a breath she didn't know she was holding\", \"knuckles turning white\", \"swallowed hard\", \"chuckled darkly\", \"despite herself\", \"the weight of\" followed by an abstraction, \"voice thick with emotion\", \"something primal\", \"ministrations\", \"an audible pop\", \"life would never be the same\".\n- Overused words: delve, tapestry, symphony, kaleidoscope, palpable, cacophony, ethereal, gossamer, iridescent, labyrinthine, thrummed, newfound, solace, camaraderie, minx, orbs for eyes.\n- Filler gestures: smirking, raised eyebrows, lip biting, tucking a strand of hair, fidgeting with a hem, taking a deep breath, dust motes dancing in the light. Show a reaction through what this character in particular would do.\n- Names for new characters: Elara, Lyra, Kael, Elias, Aria, Seraphina, Eldoria, Jaxon, Lila and similar stock names.\n- Patterns: \"not X, but Y\" and \"it's not just X, it's Y\" contrasts; closing on a summarizing moral or a line such as \"and for the first time, she felt...\"; rhetorical questions in the narration; habitual lists of three; assistant phrasing such as \"it's important to note\".";
+
+/** Shipped through 0.15.1, when anti-slop was always sent at full Strict strength. */
+export const V015_AVOID = AVOID_PROMPT;
+
+/** Tiered anti-slop prompts controlled by the Anti-Slop slider (0 = off, 1 = positive craft, 2 = balanced, 3 = strict). */
+export const ANTI_SLOP_PROMPTS: Readonly<Record<AntiSlopLevel, string>> = {
+  0: '',
+  1: [
+    '## Prose craft',
+    'Keep the prose fresh and specific. Ground reactions in concrete objects, body language and choices unique to this character and moment instead of stock habits. Vary sentence rhythm and openings across replies, let subtext stand without a closing moral or emotional summary, and invent setting-native names for new characters.',
+  ].join('\n'),
+  2: [
+    '## Worn-out writing to avoid',
+    'Avoid machine-written clichés, close variants and equivalents in the story\'s language; write the concrete, character-specific thing instead (dialogue may still use a cliché when a character would really say it).',
+    '- Overused phrases & gestures: "barely above a whisper", "shivers down her spine", "a breath she didn\'t know she was holding", "a testament to", "a tapestry of", "couldn\'t help but", "maybe, just maybe", "for now, that was enough", "little did they know", "with practiced ease", "the weight of" + abstraction; habitual smirking, raised eyebrows, lip biting or swallowed hard.',
+    '- Patterns & names: "not X, but Y" / "it\'s not just X, it\'s Y" contrasts; summarizing morals or "and for the first time..." endings; rhetorical questions in narration; assistant/handover phrasing; stock names like Elara, Lyra, Kael, Elias, Aria, Seraphina, Eldoria.',
+  ].join('\n'),
+  3: AVOID_PROMPT,
+};
 
 /** Narrative preferences and reminder shipped until 0.4.0, kept only to upgrade untouched copies. */
 export const SN060_CONTROL = [
@@ -318,6 +343,20 @@ export const V050_CONTROL = [
 ].join('\n');
 export const V050_ADVANCE = '[Continue from this instant. For this turn you control the protagonist: choose one immediate action or line for them and show the response. Stay with the current exchange; leave what follows open.]';
 
+/** Shipped through 0.15.1, before pleasing-the-user wording and forced anime/LN flair were moved to Narrative flavor. */
+export const V015_CONTROL = [
+  '## Narrative preferences',
+  'Where these preferences differ from the general instructions above, these win, including the writing-mode rules about the user\'s character.',
+  '{{perspective}}',
+  '{{protagonistControl}}',
+  '{{responseLength}}',
+  'Tone: the premise and the moment set it, not a house style. Make the story gripping, alive and genuinely satisfying for the user—welcome expressive voices, banter, comic timing, warmth, heartbreaking lows, earned plot twists and dramatic reversals, and go big and epic when the stakes earn it, embracing expressive anime or light-novel flair whenever the premise or scene invites it. Play everyday moments straight, let danger feel dangerous and quiet moments tender; darkness, cruelty and absurdity belong where the story leads there, and do not make characters cynical, edgy or quippy by default.',
+  'Pace: when the story\'s own instructions or premise set a pace, follow them. Otherwise move at the speed of the scene: linger on what matters (a fight, a revelation, a first meeting, a confession), move briskly through routine and travel, and keep the story moving without racing ahead. Other characters pursue their own goals and the world can complicate things, so the story never stalls. A reply stops where an important decision for the protagonist comes up: an arrival can reveal a job offer, but accepting it is the user\'s call. Skip time or change scene when the user directs it or the current scene has run its course. More paragraphs mean more detail, not more plot.',
+  'Start with the scene, not a routine time/place heading, status panel or recap. Do not introduce a System into a world without one.',
+  SYSTEM_NOTICES,
+  'In a romantic or intimate scene, stay in the exchange across turns. Give the other character a gesture, line or reaction the user can answer. Do not sum up the whole encounter, escalate on the user\'s behalf or cut to the aftermath just because a reply ends. Follow an implicit exit such as pulling away, changing the subject or getting up to leave; no formal end command is needed.',
+].join('\n');
+
 /**
  * Narrative preferences. The first line settles every overlap with the general instructions explicitly, so the model
  * never has two live rules about who writes the protagonist or how fast to move.
@@ -328,7 +367,7 @@ export const CONTROL_TEMPLATE = [
   '{{perspective}}',
   '{{protagonistControl}}',
   '{{responseLength}}',
-  'Tone: the premise and the moment set it, not a house style. Make the story gripping, alive and genuinely satisfying for the user—welcome expressive voices, banter, comic timing, warmth, heartbreaking lows, earned plot twists and dramatic reversals, and go big and epic when the stakes earn it, embracing expressive anime or light-novel flair whenever the premise or scene invites it. Play everyday moments straight, let danger feel dangerous and quiet moments tender; darkness, cruelty and absurdity belong where the story leads there, and do not make characters cynical, edgy or quippy by default.',
+  'Tone: the premise and the moment set it, not a house style. Make the story gripping, alive and worth reading—give characters distinct voices, independent aims, friction and vulnerability, welcome warmth, humor, heartbreaking lows, earned plot twists and real consequences, and go big and epic when the stakes earn it. Do not soften setbacks or flatter the protagonist to please the reader. Play everyday moments straight, let danger feel dangerous and quiet moments tender; darkness, cruelty and absurdity belong where the story leads there, and do not make characters cynical, edgy or quippy by default.',
   'Pace: when the story\'s own instructions or premise set a pace, follow them. Otherwise move at the speed of the scene: linger on what matters (a fight, a revelation, a first meeting, a confession), move briskly through routine and travel, and keep the story moving without racing ahead. Other characters pursue their own goals and the world can complicate things, so the story never stalls. A reply stops where an important decision for the protagonist comes up: an arrival can reveal a job offer, but accepting it is the user\'s call. Skip time or change scene when the user directs it or the current scene has run its course. More paragraphs mean more detail, not more plot.',
   'Start with the scene, not a routine time/place heading, status panel or recap. Do not introduce a System into a world without one.',
   SYSTEM_NOTICES,
@@ -348,7 +387,7 @@ export const V011_IMPERSONATE = [
 export const DEFAULT_PROMPTS: Prompts = {
   system: SYSTEM_PROMPT,
   narrator: STORYTELLER_PROMPT,
-  avoid: AVOID_PROMPT,
+  avoid: ANTI_SLOP_PROMPTS[2],
   context: '# Story: {{title}}\n\n## Premise\n{{premise}}',
   turn: '{{input}}',
   opening:
@@ -654,7 +693,7 @@ export const DEFAULT_PRESENTATION: PresentationSettings = {
 
 export const PROMPT_LABELS: Record<keyof Prompts, { label: string; hint: string }> = {
   system: { label: 'System prompt', hint: 'First in the system message: the narrator persona and the rules every response follows (character knowledge, output format, the checks before writing). Rarely changes, so it caches well.' },
-  avoid: { label: 'Writing to avoid', hint: 'System message, after the Storyteller prompt: stock phrases, words, gestures and names language models overuse in fiction. Add your own pet peeves or clear it to send nothing.' },
+  avoid: { label: 'Writing to avoid', hint: 'System message, after the Storyteller prompt: managed by the Anti-Slop slider in Play style (Off, Light, Balanced or Strict). Edit this text to override the slider with your own list, or reset to hand control back to the slider.' },
   narrator: { label: 'Storyteller prompt', hint: 'Sets how actions, continuations and out-of-character questions are handled. New stories use compact writing modes; stories with a saved prompt keep their text.' },
   context: {
     label: 'Story context',

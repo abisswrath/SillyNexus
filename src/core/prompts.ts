@@ -1,5 +1,5 @@
 import type { CastReference, ChatBody, ChatMessage, Character, CodexBaseEntry, CodexEntry, ProfileBase, ResponseLength, Settings, Story, Turn } from './types.ts';
-import { PARAGRAPH_BUDGET, POLICY_MAX_CHARS, paragraphBounds, paragraphRange, defaultPlay } from './defaults.ts';
+import { DEFAULT_PROMPTS, PARAGRAPH_BUDGET, POLICY_MAX_CHARS, V015_AVOID, paragraphBounds, paragraphRange, defaultPlay } from './defaults.ts';
 import { parseNarration } from './markdown.ts';
 import { latestNotes, notesOn, ongoingNotes, visibleProseOnly } from './notes.ts';
 import { narrationMenus } from './menus.ts';
@@ -7,7 +7,7 @@ import { reasoningParameters } from './reasoning.ts';
 import { providerParameter } from './providers.ts';
 import { NARRATOR_SHEET_FORMAT, selectSceneSheets, type SceneSheetsSelection } from './sheets.ts';
 import { buildMemoryText, hasMemoryContent, memoryEndTurn } from './chapters.ts';
-import { cleanLanguage } from './playStyle.ts';
+import { antiSlopPromptText, cleanLanguage, effectiveAntiSlop, effectiveFraming, flavorOption, framingOption, proseOption } from './playStyle.ts';
 import { isOpenRouter } from './endpoint.ts';
 import { renderLore, resolveCodexUser, triggeredLoreEntries } from './lore.ts';
 import { isPackEnabled, resolveStoryPacks } from './packs.ts';
@@ -135,12 +135,25 @@ export function narrativePreferences(story: Story): string {
     protagonistControl: controls[p.protagonistControl],
     responseLength: narrationLength(p.responseLength),
   }).trim();
-  // Part of the cached system message: it changes only when the player changes the language.
-  return language
-    ? `${preferences}
+  const framing = framingOption(p.framing).prompt;
+  const prose = proseOption(p.prose).prompt;
+  const flavor = flavorOption(p.flavor).prompt;
+  const langLine = language
+    ? `Story language: write all narration, dialogue, System notices and OOC answers in ${language}, whatever language the user or these instructions use. Keep names as the story established them.`
+    : '';
+  // Part of the cached system message: changes only when the player changes writing settings.
+  return [preferences, framing, prose, flavor, langLine].filter(Boolean).join('\n\n');
+}
 
-Story language: write all narration, dialogue, System notices and OOC answers in ${language}, whatever language the user or these instructions use. Keep names as the story established them.`
-    : preferences;
+/** True when the user customized `prompts.avoid` (including clearing it manually), overriding the Anti-Slop slider. */
+export function isCustomAvoid(story: Story): boolean {
+  return story.prompts.avoid !== DEFAULT_PROMPTS.avoid && story.prompts.avoid !== V015_AVOID;
+}
+
+/** Effective anti-slop block sent in the cached system message: custom text if edited, otherwise the Anti-Slop slider tier. */
+export function resolveAvoidBlock(story: Story): string {
+  if (isCustomAvoid(story)) return story.prompts.avoid.trim();
+  return antiSlopPromptText(effectiveAntiSlop(story.play)).trim();
 }
 
 /**
@@ -191,7 +204,7 @@ function localRules(story: Story, scan?: string): string {
 }
 
 export function buildSystem(story: Story, cast?: CastPlan): string {
-  const parts: string[] = [story.prompts.system.trim(), notesOn(story) ? story.prompts.notes.trim() : '', story.prompts.narrator.trim(), story.prompts.avoid.trim()];
+  const parts: string[] = [story.prompts.system.trim(), notesOn(story) ? story.prompts.notes.trim() : '', story.prompts.narrator.trim(), resolveAvoidBlock(story)];
   parts.push(narrativePreferences(story));
   parts.push(narratorGuide(story), localRules(story));
   parts.push(menusSection(story));
@@ -262,10 +275,17 @@ export function outputReminder(story: Story): string {
   const budget = max === undefined ? 'as many short prose paragraphs as this moment needs, one or many. Do not pad it, and do not copy the length of earlier replies.'
     : max === 1 ? '1 short prose paragraph for this passage.' : PARAGRAPH_BUDGET;
   const template = story.prompts.reminder.replace(PARAGRAPH_BUDGET, () => budget);
-  return render(template, {
+  const base = render(template, {
     paragraphRange: paragraphRange(length) || 'as many as the moment needs', paragraphMax: max === undefined ? 'of your choice' : String(max),
     previousOverrun: max !== undefined && template.includes('{{previousOverrun}}') ? previousOverrun(story, max) : '',
   }).trim();
+  const framing = effectiveFraming(story.play);
+  const control = story.play?.protagonistControl ?? 'directed';
+  if (framing === 'novel' || framing === 'simulation') {
+    if (control === 'own') return `${base} Write only the world and other characters; never write the protagonist.`.trim();
+    if (control === 'player') return `${base} Write only the actions and lines the user stated for the protagonist, nothing extra.`.trim();
+  }
+  return base;
 }
 
 /** The narrator's own plan goes last, next to the request it should shape. Earlier sets are never resent. */

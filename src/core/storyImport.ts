@@ -171,7 +171,7 @@ function versionThreeFields(story: Record<string, unknown>): string[] {
   within('story', story, ['packs', 'dynamicCast', 'narratorGuide', 'localRules', 'writing']);
   within('story.memory', story.memory, ['model', 'maxTokens']);
   const play = isRecord(story.play) ? story.play : {};
-  within('story.play', play, ['continueControl']);
+  within('story.play', play, ['continueControl', 'framing', 'antiSlop', 'prose', 'flavor']);
   within('story.play.sheets', play.sheets, ['model', 'temperature', 'maxTokens']);
   within('story.play.media', play.media, ['maxOutputTokens']);
   if (Array.isArray(story.cast)) story.cast.forEach((c, i) => within(`story.cast.${i}`, c, ['context', 'sheetOptions']));

@@ -60,7 +60,8 @@ describe('notes in the request', () => {
   it('asks for them right after the System prompt and at the very end, only when they are on', () => {
     const on = request(story());
     const system = text(on, 0);
-    expect(system.indexOf('## Your notes')).toBeGreaterThan(system.indexOf('DO NOT BREAK CHARACTER.'));
+    expect(system.indexOf('STAY INSIDE THE FICTION.')).toBeGreaterThanOrEqual(0);
+    expect(system.indexOf('## Your notes')).toBeGreaterThan(system.indexOf('STAY INSIDE THE FICTION.'));
     expect(system.indexOf('## Your notes')).toBeLessThan(system.indexOf('## Writing modes'));
     expect(text(on, -1)).toContain('(none yet)');
     expect(text(on, -1).endsWith('between <notes> and </notes>.')).toBe(true);

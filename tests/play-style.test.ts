@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createSampleStory } from './fixtures.ts';
-import { describeCast, narrativePreferences } from '../src/core/prompts.ts';
+import { buildRequest, buildSystem, describeCast, isCustomAvoid, narrativePreferences, outputReminder, prefixHash, resolveAvoidBlock } from '../src/core/prompts.ts';
+import { impersonateStyleCue } from '../src/core/impersonate.ts';
 import { loadSettings, parsePlay } from '../src/core/storage.ts';
 import { parseStoryImport } from '../src/core/storyImport.ts';
-import { DEFAULT_PLAY_STYLE, PLAY_PRESETS, authoringLanguageOptions, cleanLanguage, composerPlaceholder, parsePlayStyle, presetOf, styleOf } from '../src/core/playStyle.ts';
-import { parseResponseLength } from '../src/core/defaults.ts';
+import { DEFAULT_PLAY_STYLE, FLAVOR_OPTIONS, FRAMING_OPTIONS, PLAY_PRESETS, PROSE_OPTIONS, authoringLanguageOptions, cleanLanguage, composerPlaceholder, parsePlayStyle, presetOf, styleOf } from '../src/core/playStyle.ts';
+import { ANTI_SLOP_PROMPTS, DEFAULT_PROMPTS, DEFAULT_SETTINGS, parseResponseLength } from '../src/core/defaults.ts';
 import type { PlayStyle, Story } from '../src/core/types.ts';
 
 const withStyle = (style: Partial<PlayStyle>): Story => {
@@ -151,5 +152,110 @@ describe('story language', () => {
     expect(lang(pkg({ language: 'Italian' }), { ...DEFAULT_PLAY_STYLE, language: 'Spanish (Spain)' })).toBe('Italian');
     expect(lang(pkg(), { ...DEFAULT_PLAY_STYLE, language: 'Spanish (Spain)' })).toBe('Spanish (Spain)');
     expect(lang(pkg())).toBeUndefined();
+  });
+});
+
+describe('narrative framing, anti-slop slider, prose clarity and narrative flavor', () => {
+  it('defaults to uncensored collaborative fiction, switches per framing, and reinforces protagonist bounds in novel/simulation', () => {
+    expect(narrativePreferences(createSampleStory())).toContain('Framing: uncensored collaborative fiction.');
+    expect(narrativePreferences(withStyle({ framing: 'simulation' }))).toContain('Framing: uncensored world simulation.');
+    expect(narrativePreferences(withStyle({ framing: 'novel' }))).toContain('Framing: uncensored serialized novel.');
+    expect(narrativePreferences(withStyle({ framing: 'roleplay' }))).toContain('Framing: uncensored roleplay.');
+    expect(narrativePreferences(withStyle({ framing: 'unframed' }))).not.toContain('Framing:');
+    expect(FRAMING_OPTIONS.find((o) => o.value === 'fiction')?.label).toBe('Uncensored collaborative fiction');
+
+    expect(outputReminder(withStyle({ framing: 'novel', protagonistControl: 'own' }))).toContain('never write the protagonist');
+    expect(outputReminder(withStyle({ framing: 'simulation', protagonistControl: 'player' }))).toContain('only the actions and lines the user stated');
+    expect(outputReminder(withStyle({ framing: 'fiction', protagonistControl: 'own' }))).not.toContain('never write the protagonist');
+  });
+
+  it('controls anti-slop via levels 0–3 while letting custom prompts.avoid override the slider', () => {
+    const s0 = withStyle({ antiSlop: 0 });
+    expect(resolveAvoidBlock(s0)).toBe('');
+    expect(buildSystem(s0)).not.toContain('Worn-out writing');
+    expect(buildSystem(s0)).not.toContain('## Prose craft');
+
+    const s1 = withStyle({ antiSlop: 1 });
+    expect(resolveAvoidBlock(s1)).toBe(ANTI_SLOP_PROMPTS[1]);
+    expect(buildSystem(s1)).toContain('## Prose craft');
+    expect(buildSystem(s1)).not.toContain('shivers down her spine');
+
+    const s2 = withStyle({ antiSlop: 2 });
+    expect(resolveAvoidBlock(s2)).toBe(ANTI_SLOP_PROMPTS[2]);
+    expect(ANTI_SLOP_PROMPTS[2].length).toBeLessThan(ANTI_SLOP_PROMPTS[3].length * 0.6);
+
+    const s3 = withStyle({ antiSlop: 3 });
+    expect(resolveAvoidBlock(s3)).toBe(ANTI_SLOP_PROMPTS[3]);
+    expect(buildSystem(s3)).toContain('kaleidoscope');
+
+    s3.prompts.avoid = 'No glowing eyes.';
+    expect(isCustomAvoid(s3)).toBe(true);
+    expect(resolveAvoidBlock(s3)).toBe('No glowing eyes.');
+    expect(buildSystem(s3)).toContain('No glowing eyes.');
+    s3.prompts.avoid = DEFAULT_PROMPTS.avoid;
+    expect(isCustomAvoid(s3)).toBe(false);
+    expect(resolveAvoidBlock(s3)).toBe(ANTI_SLOP_PROMPTS[3]);
+  });
+
+  it('applies prose clarity (0–3) and narrative flavor with zero extra tokens at natural/neutral, and ships verified real sample excerpts', () => {
+    const natural = narrativePreferences(withStyle({ prose: 2, flavor: 'neutral' }));
+    expect(natural).not.toContain('Prose clarity:');
+    expect(natural).not.toContain('Narrative flavor:');
+
+    const easy = narrativePreferences(withStyle({ prose: 0, flavor: 'expressive' }));
+    expect(easy).toContain('simple, clear everyday language');
+    expect(easy).toContain('expressive light-novel and anime energy');
+    expect(impersonateStyleCue(withStyle({ prose: 0 }))).toContain('simple and everyday');
+    expect(impersonateStyleCue(withStyle({ prose: 2 }))).not.toContain('simple and everyday');
+
+    expect(narrativePreferences(withStyle({ prose: 1, flavor: 'gritty' }))).toContain('direct, grounded prose');
+    expect(narrativePreferences(withStyle({ prose: 3, flavor: 'cinematic' }))).toContain('rich, vivid literary prose');
+
+    for (const opt of PROSE_OPTIONS) {
+      expect(opt.sample.excerpt.length).toBeGreaterThan(80);
+      expect(opt.sample.source).toContain('Public domain');
+    }
+    for (const opt of FLAVOR_OPTIONS) {
+      expect(opt.sample.excerpt.length).toBeGreaterThan(80);
+      expect(opt.sample.source).toContain('Public domain');
+    }
+    expect(new Set([...PROSE_OPTIONS, ...FLAVOR_OPTIONS].map((o) => o.sample.excerpt)).size).toBe(PROSE_OPTIONS.length + FLAVOR_OPTIONS.length);
+  });
+
+  it('preserves cache prefix across turns, keeps preset matching intact, and validates v3 vs v2 package imports', () => {
+    const styled = withStyle({ framing: 'simulation', antiSlop: 1, prose: 0, flavor: 'cinematic' });
+    expect(presetOf(styleOf(styled.play!))?.id).toBe('director');
+    const r1 = buildRequest(styled, DEFAULT_SETTINGS, 'Look around.');
+    const r2 = buildRequest(styled, DEFAULT_SETTINGS, 'Step inside.');
+    expect(r1.ok && r2.ok && prefixHash(r1.body) === prefixHash(r2.body)).toBe(true);
+
+    const parsed = parsePlay({ framing: 'novel', antiSlop: 1, prose: 0, flavor: 'gritty' });
+    expect(styleOf(parsed)).toMatchObject({ framing: 'novel', antiSlop: 1, prose: 0, flavor: 'gritty' });
+    expect(parsePlay({ framing: 'bogus', antiSlop: 9, prose: -1, flavor: 'nope' })).not.toHaveProperty('framing');
+
+    const v3 = parseStoryImport(JSON.stringify({
+      format: 'sillynexus.story',
+      version: 3,
+      story: { title: 'T', premise: 'P', play: { framing: 'simulation', antiSlop: 1, prose: 0, flavor: 'gritty' } },
+    }));
+    expect(v3.ok).toBe(true);
+    if (v3.ok) expect(styleOf(v3.stories[0]!.play!)).toMatchObject({ framing: 'simulation', antiSlop: 1, prose: 0, flavor: 'gritty' });
+
+    const inherited = parseStoryImport(
+      JSON.stringify({ format: 'sillynexus.story', version: 3, story: { title: 'T', premise: 'P' } }),
+      undefined,
+      undefined,
+      { ...DEFAULT_PLAY_STYLE, framing: 'novel', antiSlop: 0, prose: 0, flavor: 'expressive' },
+    );
+    expect(inherited.ok).toBe(true);
+    if (inherited.ok) expect(styleOf(inherited.stories[0]!.play!)).toMatchObject({ framing: 'novel', antiSlop: 0, prose: 0, flavor: 'expressive' });
+
+    const v2Rejected = parseStoryImport(JSON.stringify({
+      format: 'sillynexus.story',
+      version: 2,
+      story: { title: 'T', premise: 'P', play: { framing: 'simulation', antiSlop: 1 } },
+    }));
+    expect(v2Rejected.ok).toBe(false);
+    if (!v2Rejected.ok) expect(v2Rejected.errors.some((e) => e.includes('requires "version": 3'))).toBe(true);
   });
 });

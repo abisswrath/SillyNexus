@@ -5,7 +5,7 @@ import { APP, PROVIDER, closeSettings, expectSaved, finishReply, openSettings, r
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const say = (page: Page, text: string) => page.request.post(`${PROVIDER}/__test/say`, { data: text, headers: { 'content-type': 'text/plain' } });
 const last = async (page: Page) => {
-  const body = (await requests(page)).filter((b) => String(b.messages[0]!.content).includes('DO NOT BREAK CHARACTER.')).at(-1)!;
+  const body = (await requests(page)).filter((b) => String(b.messages[0]!.content).includes('STAY INSIDE THE FICTION.')).at(-1)!;
   return { all: JSON.stringify(body), system: String(body.messages[0]!.content), newest: String(body.messages.at(-1)!.content) };
 };
 async function send(page: Page, text: string) {
