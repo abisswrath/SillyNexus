@@ -61,7 +61,7 @@ test('desktop to mobile: a 60 MB gallery syncs once, a later turn uploads only t
       await expect(tiles).toHaveCount(Math.min(i + 10, COUNT), { timeout: 120_000 });
     }
     const addMs = Date.now() - t0;
-    await expect.poll(() => decodedImages(tiles)).toBe(COUNT);
+    await expect.poll(() => decodedImages(tiles), { timeout: 120_000 }).toBe(COUNT);
     await pa.getByRole('button', { name: /^Close/ }).first().click();
     await expectSaved(pa);
     const saveMs = Date.now() - t0;

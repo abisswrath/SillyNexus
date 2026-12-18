@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import {
-  NEW_PASSWORD, PASSWORD, PREMISE, bodyHits, captureAppBodies, decodedImages, expectSaved, finishReply, lockStory, openGallery, openLibrary, png, requests,
+  NEW_PASSWORD, PASSWORD, PREMISE, bodyHits, captureAppBodies, decodedImages, expectSaved, expectStoryUploaded, finishReply, lockStory, openGallery, openLibrary, png, requests,
   reloadAndUnlock, scanBrowser, scanServer, setup, signIn, storyAction, storyCard, syncNow, uniqueMarker, unlockStory, openNewStory, APP, PROVIDER } from './support.ts';
 
 const viewports = [
@@ -45,10 +45,10 @@ for (const [name, viewport] of viewports) {
       const local = await scanBrowser(page, needles, [image]);
       expect(local.hits).toEqual([]);
       expect(Object.entries(local.records).some(([k, n]) => k.startsWith('idb:sillynexus-vault/') && n > 0)).toBe(true);
-      await expect.poll(async () => { await syncNow(page); return (await scanServer(page, [title])).found.needle0?.length ?? 0; }, { timeout: 30_000 }).toBeGreaterThan(0);
-      const server = await scanServer(page, needles, [image]);
+      await expectStoryUploaded(page, title);
+      const server = await scanServer(page, [title, ...needles], [image]);
       expect(server.files.length).toBeGreaterThan(0);
-      expect(server.found).toEqual({});
+      expect(server.found).toEqual({ needle0: expect.any(Array) });
 
       await lockStory(page, title);
       const card = storyCard(page, title);
@@ -189,7 +189,7 @@ test('clear this browser: settings and local copies go, synced stories return lo
   try {
     const { title } = await setup(page, 'clear browser', { opening: 'A synthetic opening that must survive on the server.' });
     await expectSaved(page);
-    await expect.poll(async () => { await syncNow(page); return (await scanServer(page, [title])).found.needle0?.length ?? 0; }, { timeout: 30_000 }).toBeGreaterThan(0);
+    await expectStoryUploaded(page, title);
     await lockStory(page, title);
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await page.getByRole('tab', { name: 'Sync & Devices', exact: true }).click();

@@ -1,6 +1,7 @@
 import { errors, expect } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { deflateSync } from 'node:zlib';
+import type { RemoteMeta } from '../../src/api.ts';
 import type { ChatBody } from '../../src/core/types.ts';
 
 function crc32(buf: Buffer): number {
@@ -83,6 +84,23 @@ export const NEW_PASSWORD = 'another synthetic password 2026';
 export const PREMISE = 'You arrive at an observatory with star charts. Rowan is waiting for you. This is a synthetic browser test story.';
 export const APP = `http://127.0.0.1:${process.env.SN_TEST_PORT ?? '5193'}`;
 export const PROVIDER = `http://127.0.0.1:${process.env.SN_TEST_PROVIDER_PORT ?? '5194'}`;
+
+/** The server's own listing, as the app sees it (titles are clear metadata by design; story text never is). */
+export async function library(page: Page, title: string) {
+  const res = await page.request.get('/api/library', { headers: { origin: APP } });
+  expect(res.ok()).toBe(true);
+  const body = await res.json() as { stories: RemoteMeta[]; conflicts: string[] };
+  const story = body.stories.find((s) => s.title === title);
+  return { story, copies: story ? body.conflicts.filter((n) => n.startsWith(`${story.id}.conflict-`)) : [] };
+}
+
+export async function expectStoryUploaded(page: Page, title: string) {
+  // Poll the index, not scanServer: scanning every blob blocks the fixture's pending uploads.
+  await expect.poll(async () => {
+    await syncNow(page);
+    return (await library(page, title)).story?.encrypted;
+  }, { timeout: 30_000, message: `Waiting for the protected server copy of “${title}”` }).toBe(true);
+}
 
 export const uniqueMarker = (tag: string) => `SNMARK${tag}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`.toUpperCase();
 

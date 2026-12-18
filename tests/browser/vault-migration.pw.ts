@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  PASSWORD, decodedImages, expectSaved, lockStory, openGallery, png, scanBrowser, scanServer, signIn, storyCard, syncNow, uniqueMarker, unlockStory, APP } from './support.ts';
+  PASSWORD, decodedImages, expectSaved, expectStoryUploaded, lockStory, openGallery, png, scanBrowser, scanServer, signIn, storyCard, uniqueMarker, unlockStory, APP } from './support.ts';
 
 for (const [name, viewport] of [
   ['desktop', { width: 1440, height: 900 }],
@@ -103,8 +103,9 @@ for (const [name, viewport] of [
       await expect.poll(() => decodedImages(page.locator('section[aria-labelledby="g-bg"] .bg-tile'))).toBe(1);
       await page.getByRole('button', { name: /^Close/ }).first().click();
       await expectSaved(page);
-      await expect.poll(async () => { await syncNow(page); return (await scanServer(page, [titleA])).found.needle0?.length ?? 0; }, { timeout: 30_000 }).toBeGreaterThan(0);
-      expect((await scanServer(page, [markerA, markerB, imageMarker], [image])).found).toEqual({});
+      await expectStoryUploaded(page, titleA);
+      const server = await scanServer(page, [titleA, markerA, markerB, imageMarker], [image]);
+      expect(server.found).toEqual({ needle0: expect.any(Array) });
       await lockStory(page, titleA);
       expect(errors).toEqual([]);
     } finally {

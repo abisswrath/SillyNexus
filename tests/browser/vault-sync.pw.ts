@@ -1,18 +1,9 @@
 import { test, expect } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
-import { PASSWORD, expectSaved, finishReply, lockStory, openLibrary, scanServer, setup, signIn, storyAction, storyCard, syncNow, unlockStory, APP, PROVIDER } from './support.ts';
+import { PASSWORD, expectSaved, expectStoryUploaded, finishReply, library, lockStory, openLibrary, setup, signIn, storyAction, storyCard, syncNow, unlockStory, APP, PROVIDER } from './support.ts';
 
 const fixture = (page: Page, action: string) => page.request.post(`${PROVIDER}/__test/${action}`);
 const EDITED = 'Edited on the second synthetic device. You hear the dome turning.';
-
-/** The server's own listing, as the app sees it (titles are clear metadata by design; story text never is). */
-async function library(page: Page, title: string) {
-  const res = await page.request.get('/api/library', { headers: { origin: APP } });
-  expect(res.ok()).toBe(true);
-  const body = await res.json() as { stories: Array<{ id: string; title: string; updatedAt: number }>; conflicts: string[] };
-  const story = body.stories.find((s) => s.title === title);
-  return { story, copies: story ? body.conflicts.filter((n) => n.startsWith(`${story.id}.conflict-`)) : [] };
-}
 
 /**
  * The second device edits offline while the first edits online. When the second comes back, its upload finds a
@@ -57,7 +48,7 @@ test('two devices: newer-version banner, reload, and a stale streamed reply neve
     await pa.getByRole('button', { name: 'Begin the story', exact: true }).click();
     await finishReply(pa);
     await expectSaved(pa);
-    await expect.poll(async () => { await syncNow(pa); return (await scanServer(pa, [title])).found.needle0?.length ?? 0; }, { timeout: 30_000 }).toBeGreaterThan(0);
+    await expectStoryUploaded(pa, title);
 
     // Second device: the story arrives locked and opens with the same password.
     await signIn(pb);

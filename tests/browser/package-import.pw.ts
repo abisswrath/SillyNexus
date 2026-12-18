@@ -399,9 +399,9 @@ for (const [name, viewport] of VIEWPORTS) {
       const cdp = await (context as BrowserContext).newCDPSession(page);
       await cdp.send('Emulation.setCPUThrottlingRate', { rate: 6 });
       await page.locator(ACCEPT).setInputFiles({ name: 'forty.zip', mimeType: 'application/zip', buffer: big });
-      await expect(dialog.getByTestId('step-images')).toContainText(/\d+ of 40/, { timeout: 60_000 });
-      await expect(dialog.getByTestId('step-images')).toHaveAttribute('data-status', 'running');
-      await expect(dialog.getByRole('progressbar')).toBeVisible();
+      // The summary can replace the entire progress panel between two assertions.
+      const checkingImages = page.locator('[data-testid="step-images"][data-status="running"]', { hasText: /\d+ of 40/ });
+      await expect(dialog.filter({ has: checkingImages }).getByRole('progressbar')).toBeVisible({ timeout: 60_000 });
       await page.screenshot({ path: info.outputPath(`package-progress-${name}.png`) });
       const summary = dialog.getByTestId('package-summary');
       await expect(summary).toBeVisible({ timeout: 120_000 });
