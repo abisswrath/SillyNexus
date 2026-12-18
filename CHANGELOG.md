@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.1 — Authoring guide & importer alignment with runtime limits
+
+- **Importer warnings for silent truncation and sheet-edit limits.** Importing a story package now warns without blocking when `play.menus.uses[*]` or `play.menus.custom[].use` exceeds 120 characters (truncated to 120 at runtime), when a `cast[].sheet` line exceeds 300 characters while `aiUpdates` is enabled (uneditable by Sheet AI), or when a `sheetOptions.context.rules[].section` exceeds 40 characters (free-text `Heading:` lines are recognized only up to 40 characters before `:`).
+- **Accurate `SKILL.md` and `story.schema.json` runtime documentation.** Documented all runtime caps (6 keyword Codex triggers/turn, 2,000-char `<notes>` return cap, 5-turn / 40,000-char Sheet AI batch limit, 8,000-char Sheet AI `WORLD` cap, 5 × 1,200-char Sheet AI `PROFILES` cap, 280-char Character Library summary preview, 120-char menu `use` limit), clarified `cast[].sheet` `40`/`60`/`300`-char parser limits, warned against repeating auto-appended format/example blocks inside custom `prompts.sheetUpdate`, and documented exact `{{user}}` expansion scope (Codex `title`/`content` and authored openings only).
+
+No behavior changes for existing stories; v2 and v3 packages remain fully compatible.
+
 ## 0.16.0 — Narrative framing, Anti-Slop slider and prose clarity
 
 - **Narrative framing.** Choose how the narrator frames the collaboration in **Play style**: **Uncensored collaborative fiction** (new default), **World simulation**, **Serialized novel**, **Classic roleplay** or **Unframed (minimal)**. Neutralized default `System` and `Narrative preferences` prompts keep stories vivid, driven and consequential without helpful-assistant deference or pleasing-the-user bias. In **Serialized novel** and **World simulation**, `own` and `player` protagonist modes receive a compact end-of-turn reminder so the model never writes for your character.
