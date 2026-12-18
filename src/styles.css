@@ -763,6 +763,16 @@ html[data-motion="reduced"] .fn-card, html[data-motion="reduced"] .toast, html[d
 .prose-sample { margin: 0; padding: 11px 13px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--ink2); }
 .prose-sample blockquote { margin: 0; font-family: var(--serif); font-size: .88rem; line-height: 1.58; color: var(--paper); }
 .prose-sample figcaption { margin-top: 7px; font-size: 11.5px; color: var(--dim); }
+.writing-switches .preference:last-child { border-bottom: 0; padding-bottom: 2px; }
+.mem-core-row { align-items: center; justify-content: space-between; padding: 6px 8px; border-radius: 6px; background: var(--ink); font-size: 13px; }
+.mem-core-row > span { overflow-wrap: anywhere; }
+.fate-pill { align-items: center; justify-content: space-between; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent-soft); font-size: 12.5px; color: var(--paper); }
+.fate-btn.armed { background: var(--accent-soft); border-color: var(--accent); color: var(--paper); font-weight: 600; }
+.turn-fate { display: inline-flex; align-items: center; margin-top: 6px; margin-right: 6px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--ink3); font-size: 11.5px; color: var(--amber2); font-variant-numeric: tabular-nums; }
+.impersonate-tabs { display: inline-flex; gap: 4px; margin-left: 4px; }
+.impersonate-tab { padding: 3px 9px; font-size: 11.5px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--ink); color: var(--dim); cursor: pointer; }
+.impersonate-tab:hover:not(:disabled) { border-color: var(--accent); color: var(--paper); }
+.impersonate-tab.active { background: var(--accent-soft); border-color: var(--accent); color: var(--paper); font-weight: 600; }
 .choice-options input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .choice-options label:has(input:focus-visible) { outline: 2px solid var(--amber2); outline-offset: 3px; }
 .preference { padding: 6px 0 12px; border-bottom: 1px solid var(--line); }

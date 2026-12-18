@@ -16,7 +16,7 @@ import { OPENROUTER_DELAY_NOTE } from '../core/balance.ts';
 import type { BalanceState, OpenRouterBalanceState } from '../core/balance.ts';
 import { fmtUsd } from '../core/spend.ts';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
-import { DEFAULT_PLAY_STYLE } from '../core/playStyle.ts';
+import { DEFAULT_PLAY_STYLE, cleanUnitSampler } from '../core/playStyle.ts';
 import { DEFAULT_PRESENTATION } from '../core/defaults.ts';
 import './SettingsPage.css';
 
@@ -438,6 +438,26 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
             value={settings.maxTokens}
             onChange={(e) => change({ maxTokens: clampMaxTokensInput(e.target.value) })}
             onBlur={() => { if (settings.maxTokens === '0') change({ maxTokens: '' }); }}
+          />
+        </Field>
+      </div>
+      <div className="row">
+        <Field label="Top-P (optional)" hint="0.01–1. Blank leaves unset.">
+          <input
+            inputMode="decimal"
+            value={settings.topP ?? ''}
+            placeholder="Provider default"
+            onChange={(e) => change({ topP: e.target.value })}
+            onBlur={() => change({ topP: cleanUnitSampler(settings.topP, 0.01) || undefined })}
+          />
+        </Field>
+        <Field label="Min-P (optional)" hint="0–1 (e.g. 0.05). Omitted on strict OpenAI endpoints.">
+          <input
+            inputMode="decimal"
+            value={settings.minP ?? ''}
+            placeholder="Unset"
+            onChange={(e) => change({ minP: e.target.value })}
+            onBlur={() => change({ minP: cleanUnitSampler(settings.minP, 0) || undefined })}
           />
         </Field>
       </div>

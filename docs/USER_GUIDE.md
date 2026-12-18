@@ -28,7 +28,9 @@ People roleplay in different ways, so each story has a **play style**. Pick one 
 - **Anti-slop slider (`0`–`3`):** **Off** (0 tokens), **Light · Positive craft** (no blacklist, avoids the "pink elephant" effect on smaller models), **Balanced** (default; curated ban on top LLM habits) or **Strict** (full list). Editing **Custom prompts → Writing to avoid** overrides the slider until you click **Use slider**.
 - **Prose clarity & vocabulary slider (`0`–`3`):** **Easy & plain** (simple everyday words and clear sentences), **Direct & grounded**, **Natural · Model default** or **Literary & vivid**, each previewed with a real public-domain prose excerpt.
 - **Narrative flavor:** **Story-led** (default), **Expressive / Light Novel**, **Cinematic & punchy** or **Gritty & restrained**, also previewed with real public-domain excerpts.
-- **Story language:** the language the narrator writes in, whatever language you type in. Pick one or type any other.
+- **World friction (`0`–`3`) & Tonal stability:** dial how guarded and consequential the world is (**Forgiving**, **Balanced**, **High friction**, **Harsh**), prevent cozy/playful stories from drifting into melodrama (**Lighthearted · Anti-melodrama**), or keep **Steady tension**.
+- **Craft & reasoning switches:** **Earned romance & conditional intimacy**, **Profiles as a starting floor**, **Concise reasoning** (prevents reasoning models from drafting prose in `<think>`), **Minimal turn reminder**, and **Compact system core** (~290 tokens, saving ~790 cached tokens on untouched defaults).
+- **Story language:** the language the narrator writes in, whatever language you type in. Pick one or type any other; non-English languages automatically ask for native idioms and dialogue punctuation instead of literal English translations.
 
 Set your usual style in **Settings → Play Style → How you like to play**. New stories start with it, and so do imported story packages that do not choose a style themselves. Each story can change its own style at any time in **Story settings → Writing → Play style**; the change applies from the next reply.
 
@@ -139,7 +141,8 @@ Open **Settings** inside a story. Choose a section in the side menu on desktop, 
 - **Play style:** choose a [preset](#play-styles), perspective, tense, language, who writes your character, narration length, narrative framing, the Anti-slop slider, prose clarity and narrative flavor.
 - **App global policy:** attach, update or detach the [policy saved in the library](#saved-protagonist-and-app-global-policy). This option is not available for lab stories.
 - **Custom prompts:** edit the narrator's rules, writing to avoid and reminders, including the instructions used by **Continue**.
-- **Chat settings:** control **Continue behavior**, streaming, reasoning, temperature, output limit and **Narrator's notes**. Notes are the narrator's private plan. Only the latest plan goes into the next request. Use **Edit** on a reply to read or change its `<notes>` block. Notes add to the billed output.
+- **Chat settings:** control **Continue behavior**, streaming, **Narrator's notes** (with **After reply `<notes>`** or **Before & after `<plan>` + `<notes>`** placement, plus automatic self-repair of unclosed tags on save), **Fate roll button (d20)** for local RNG risky-action rolls, reasoning, temperature, **Top-P**, **Min-P** and output token limit. Quick commands (`/`) also include **Plot nudge (next reply)** and **Roll fate (d20)**, while **Impersonate** offers both **Protagonist** actions and **Scene pivots**.
+- **Core memories:** in **Memory**, pin up to 16 permanent core memories that stay intact even when older chapters fold into Parts, alongside chapter summaries that retain who knows which secrets and relationship texture.
 
 ### Systems
 

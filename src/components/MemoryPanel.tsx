@@ -99,6 +99,7 @@ export function MemoryPanel({
   const [wordsDraft, setWordsDraft] = useState(m.customMaxWords ? String(m.customMaxWords) : '');
   useEffect(() => setWordsDraft(m.customMaxWords ? String(m.customMaxWords) : ''), [m.customMaxWords]);
   const [newThread, setNewThread] = useState('');
+  const [newCoreMemory, setNewCoreMemory] = useState('');
   const [rewritingId, setRewritingId] = useState<string | null>(null);
   const [guidanceText, setGuidanceText] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -148,6 +149,20 @@ export function MemoryPanel({
   const threads = story.threads ?? [];
   const openThreads = threads.filter((t) => t.status === 'open');
   const closedThreads = threads.filter((t) => t.status === 'closed');
+
+  const coreMemories = story.coreMemories ?? [];
+  const addCoreMemory = () => {
+    const text = newCoreMemory.trim().slice(0, 300);
+    if (!text || coreMemories.length >= 16) return;
+    update((s) => ({ ...s, coreMemories: [...(s.coreMemories ?? []), text].slice(0, 16) }));
+    setNewCoreMemory('');
+  };
+  const removeCoreMemory = (idx: number) => {
+    update((s) => {
+      const next = (s.coreMemories ?? []).filter((_, i) => i !== idx);
+      return next.length ? { ...s, coreMemories: next } : { ...s, coreMemories: undefined };
+    });
+  };
 
   const addThread = () => {
     const text = newThread.trim().slice(0, 300);
@@ -245,6 +260,28 @@ export function MemoryPanel({
           </div>
         </section>
       )}
+
+      <section className="card stack" aria-label="Core memories">
+        <h3>Core memories ({coreMemories.length}/16)</h3>
+        <p className="hint">Cornerstone moments, oaths, nicknames or secrets that stay pinned in memory and are never merged away when chapters fold into Parts.</p>
+        <div className="row tight">
+          <input
+            placeholder="Add a permanent core memory…"
+            value={newCoreMemory}
+            maxLength={300}
+            disabled={coreMemories.length >= 16}
+            onChange={(e) => setNewCoreMemory(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addCoreMemory(); } }}
+          />
+          <button type="button" className="ghost small-btn" disabled={!newCoreMemory.trim() || coreMemories.length >= 16} onClick={addCoreMemory}>Add</button>
+        </div>
+        {coreMemories.map((mem, idx) => (
+          <div key={`${idx}-${mem.slice(0, 24)}`} className="row tight mem-core-row">
+            <span>{mem}</span>
+            <button type="button" className="ghost small-btn" aria-label={`Remove core memory ${idx + 1}`} onClick={() => removeCoreMemory(idx)}>✕</button>
+          </div>
+        ))}
+      </section>
 
       <section className="card stack" aria-label="Open threads">
         <h3>Open threads ({openThreads.length})</h3>

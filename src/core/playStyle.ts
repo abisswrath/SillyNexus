@@ -1,4 +1,4 @@
-import type { AntiSlopLevel, NarrativeFlavor, NarrativeFraming, PlaySettings, PlayStyle, ProseClarity } from './types.ts';
+import type { AntiSlopLevel, NarrativeFlavor, NarrativeFraming, NotesMode, PlaySettings, PlayStyle, ProseClarity, TonalStability, WorldFriction } from './types.ts';
 import { ANTI_SLOP_PROMPTS, parseResponseLength } from './defaults.ts';
 
 /** How the user likes to narrate and play: viewpoint, tense, who plays the protagonist, and reply length. */
@@ -8,6 +8,8 @@ export const DEFAULT_FRAMING: NarrativeFraming = 'fiction';
 export const DEFAULT_ANTI_SLOP: AntiSlopLevel = 2;
 export const DEFAULT_PROSE: ProseClarity = 2;
 export const DEFAULT_FLAVOR: NarrativeFlavor = 'neutral';
+export const DEFAULT_FRICTION: WorldFriction = 1;
+export const DEFAULT_TONAL_STABILITY: TonalStability = 'adaptive';
 
 export interface PlayPreset {
   id: string;
@@ -213,6 +215,84 @@ export const FLAVOR_OPTIONS: readonly FlavorOption[] = [
 export const FRAMING_VALUES: readonly NarrativeFraming[] = FRAMING_OPTIONS.map((o) => o.value);
 export const FLAVOR_VALUES: readonly NarrativeFlavor[] = FLAVOR_OPTIONS.map((o) => o.value);
 
+export interface FrictionOption {
+  value: WorldFriction;
+  label: string;
+  shortLabel: string;
+  hint: string;
+  prompt: string;
+}
+
+export interface TonalStabilityOption {
+  value: TonalStability;
+  label: string;
+  hint: string;
+  prompt: string;
+}
+
+export const FRICTION_OPTIONS: readonly FrictionOption[] = [
+  {
+    value: 0,
+    label: 'Forgiving',
+    shortLabel: 'Forgiving',
+    hint: 'Easier wins, warmer allies and recoverable setbacks—ideal for relaxed or cozy adventures.',
+    prompt: 'World friction: forgiving. Give the protagonist breathing room, cooperative allies, fair luck on reasonable plans and recoverable setbacks.',
+  },
+  {
+    value: 1,
+    label: 'Balanced (default)',
+    shortLabel: 'Balanced',
+    hint: 'Standard realistic stakes and independent NPCs without extra rules (0 extra tokens).',
+    prompt: '',
+  },
+  {
+    value: 2,
+    label: 'High friction',
+    shortLabel: 'High',
+    hint: 'Cuts positivity bias: NPCs are guarded, slow to trust or impress, stop therapizing and say no when it fits.',
+    prompt: 'World friction: high. Characters are guarded, slow to trust or impress, stop offering therapy-speak, push back when crossed and expect real leverage or reciprocity; let characters simply say no when it fits.',
+  },
+  {
+    value: 3,
+    label: 'Harsh & unforgiving',
+    shortLabel: 'Harsh',
+    hint: 'Failures close doors, debts and broken trust stick, injuries hinder action and relief must be earned.',
+    prompt: 'World friction: harsh and unforgiving. People guard their own interests, failures carry lasting cost and close doors, favors become debts, broken trust and injuries stick, and relief must be earned.',
+  },
+];
+
+export const TONAL_STABILITY_OPTIONS: readonly TonalStabilityOption[] = [
+  {
+    value: 'adaptive',
+    label: 'Adaptive (default)',
+    hint: 'Lets the tone shift naturally with each scene’s events (0 extra tokens).',
+    prompt: '',
+  },
+  {
+    value: 'lighthearted',
+    label: 'Lighthearted · Anti-melodrama',
+    hint: 'Prevents cozy, playful or slice-of-life stories from drifting into forced angst, trauma-dumping or grimdark twists.',
+    prompt: 'Tonal stability: keep the story buoyant, grounded and enjoyable—allow quiet, mundane or comedic beats without forcing dark twists, trauma-dumping or melodrama.',
+  },
+  {
+    value: 'steady',
+    label: 'Steady tension',
+    hint: 'Holds a consistent dramatic atmosphere without abrupt quippy relief or tonal whiplash.',
+    prompt: 'Tonal stability: hold a taut, consistent dramatic atmosphere—avoid abrupt comedic relief or sudden tonal whiplash, and let quiet beats carry real weight.',
+  },
+];
+
+export const EARNED_ROMANCE_PROMPT =
+  'Intimacy pacing: romance and attraction are earned gradually, never automatic; do not have characters flirt with or throw themselves at the protagonist unprompted. Keep everyday scenes grounded and shift into explicit erotic prose only once an intimate scene actually begins.';
+
+export const PROFILES_AS_FLOOR_PROMPT =
+  'Character depth: treat character profiles as a starting floor, not a ceiling—let characters surprise, develop specific habits, remember small things and grow beyond their summary without contradicting established facts.';
+
+export const CONCISE_REASONING_PROMPT =
+  'Reasoning discipline: keep internal reasoning brief and bulleted (stakes, NPC intent, knowledge limits, turn handoff); never draft, rehearse or rewrite prose inside reasoning.';
+
+export const TONAL_STABILITY_VALUES: readonly TonalStability[] = TONAL_STABILITY_OPTIONS.map((o) => o.value);
+
 export function parseFraming(v: unknown): NarrativeFraming | undefined {
   return typeof v === 'string' && (FRAMING_VALUES as readonly string[]).includes(v) ? (v as NarrativeFraming) : undefined;
 }
@@ -225,11 +305,31 @@ export function parseProse(v: unknown): ProseClarity | undefined {
 export function parseFlavor(v: unknown): NarrativeFlavor | undefined {
   return typeof v === 'string' && (FLAVOR_VALUES as readonly string[]).includes(v) ? (v as NarrativeFlavor) : undefined;
 }
+export function parseFriction(v: unknown): WorldFriction | undefined {
+  return v === 0 || v === 1 || v === 2 || v === 3 ? v : undefined;
+}
+export function parseTonalStability(v: unknown): TonalStability | undefined {
+  return typeof v === 'string' && (TONAL_STABILITY_VALUES as readonly string[]).includes(v) ? (v as TonalStability) : undefined;
+}
+export function parseNotesMode(v: unknown): NotesMode | undefined {
+  return v === 'after' || v === 'plan' ? v : undefined;
+}
+/** Parses an optional probability sampler string ("0.9", "0.05") within [min, 1]; returns '' when blank/invalid. */
+export function cleanUnitSampler(v: unknown, min = 0): string {
+  if (typeof v !== 'string') return '';
+  const t = v.trim();
+  if (!t) return '';
+  const n = Number(t);
+  if (!Number.isFinite(n) || n < min || n > 1) return '';
+  return String(Math.round(n * 1000) / 1000);
+}
 
 export const effectiveFraming = (play?: Pick<PlaySettings, 'framing'>): NarrativeFraming => play?.framing ?? DEFAULT_FRAMING;
 export const effectiveAntiSlop = (play?: Pick<PlaySettings, 'antiSlop'>): AntiSlopLevel => play?.antiSlop ?? DEFAULT_ANTI_SLOP;
 export const effectiveProse = (play?: Pick<PlaySettings, 'prose'>): ProseClarity => play?.prose ?? DEFAULT_PROSE;
 export const effectiveFlavor = (play?: Pick<PlaySettings, 'flavor'>): NarrativeFlavor => play?.flavor ?? DEFAULT_FLAVOR;
+export const effectiveFriction = (play?: Pick<PlaySettings, 'friction'>): WorldFriction => play?.friction ?? DEFAULT_FRICTION;
+export const effectiveTonalStability = (play?: Pick<PlaySettings, 'tonalStability'>): TonalStability => play?.tonalStability ?? DEFAULT_TONAL_STABILITY;
 
 export const framingOption = (v?: NarrativeFraming): FramingOption =>
   FRAMING_OPTIONS.find((o) => o.value === (v ?? DEFAULT_FRAMING)) ?? FRAMING_OPTIONS[0]!;
@@ -239,6 +339,10 @@ export const proseOption = (v?: ProseClarity): ProseOption =>
   PROSE_OPTIONS[v ?? DEFAULT_PROSE] ?? PROSE_OPTIONS[DEFAULT_PROSE]!;
 export const flavorOption = (v?: NarrativeFlavor): FlavorOption =>
   FLAVOR_OPTIONS.find((o) => o.value === (v ?? DEFAULT_FLAVOR)) ?? FLAVOR_OPTIONS[0]!;
+export const frictionOption = (v?: WorldFriction): FrictionOption =>
+  FRICTION_OPTIONS[v ?? DEFAULT_FRICTION] ?? FRICTION_OPTIONS[DEFAULT_FRICTION]!;
+export const tonalStabilityOption = (v?: TonalStability): TonalStabilityOption =>
+  TONAL_STABILITY_OPTIONS.find((o) => o.value === (v ?? DEFAULT_TONAL_STABILITY)) ?? TONAL_STABILITY_OPTIONS[0]!;
 export const antiSlopPromptText = (level?: AntiSlopLevel): string => ANTI_SLOP_PROMPTS[level ?? DEFAULT_ANTI_SLOP];
 
 /** Common ways people roleplay. Each is only a starting point: every field stays editable. */
@@ -312,13 +416,33 @@ export function cleanLanguage(v: unknown): string {
 }
 
 export function styleOf(
-  play: Pick<PlaySettings, 'perspective' | 'protagonistControl' | 'responseLength' | 'tense' | 'language' | 'framing' | 'antiSlop' | 'prose' | 'flavor'>,
+  play: Pick<
+    PlaySettings,
+    | 'perspective'
+    | 'protagonistControl'
+    | 'responseLength'
+    | 'tense'
+    | 'language'
+    | 'framing'
+    | 'antiSlop'
+    | 'prose'
+    | 'flavor'
+    | 'friction'
+    | 'earnedRomance'
+    | 'tonalStability'
+    | 'profilesAsFloor'
+    | 'conciseReasoning'
+    | 'minimalReminder'
+    | 'compactCore'
+  >,
 ): PlayStyle {
   const language = cleanLanguage(play.language);
   const framing = parseFraming(play.framing);
   const antiSlop = parseAntiSlop(play.antiSlop);
   const prose = parseProse(play.prose);
   const flavor = parseFlavor(play.flavor);
+  const friction = parseFriction(play.friction);
+  const tonalStability = parseTonalStability(play.tonalStability);
   return {
     perspective: play.perspective,
     tense: play.tense ?? 'present',
@@ -329,6 +453,13 @@ export function styleOf(
     ...(antiSlop !== undefined ? { antiSlop } : {}),
     ...(prose !== undefined ? { prose } : {}),
     ...(flavor !== undefined ? { flavor } : {}),
+    ...(friction !== undefined ? { friction } : {}),
+    ...(typeof play.earnedRomance === 'boolean' ? { earnedRomance: play.earnedRomance } : {}),
+    ...(tonalStability !== undefined ? { tonalStability } : {}),
+    ...(typeof play.profilesAsFloor === 'boolean' ? { profilesAsFloor: play.profilesAsFloor } : {}),
+    ...(typeof play.conciseReasoning === 'boolean' ? { conciseReasoning: play.conciseReasoning } : {}),
+    ...(typeof play.minimalReminder === 'boolean' ? { minimalReminder: play.minimalReminder } : {}),
+    ...(typeof play.compactCore === 'boolean' ? { compactCore: play.compactCore } : {}),
   };
 }
 
@@ -348,6 +479,15 @@ export function parsePlayStyle(v: unknown, fallback: PlayStyle = DEFAULT_PLAY_ST
   const antiSlop = r.antiSlop !== undefined ? parseAntiSlop(r.antiSlop) : fallback.antiSlop;
   const prose = r.prose !== undefined ? parseProse(r.prose) : fallback.prose;
   const flavor = r.flavor !== undefined ? parseFlavor(r.flavor) : fallback.flavor;
+  const friction = r.friction !== undefined ? parseFriction(r.friction) : fallback.friction;
+  const tonalStability = r.tonalStability !== undefined ? parseTonalStability(r.tonalStability) : fallback.tonalStability;
+  const bool = (key: 'earnedRomance' | 'profilesAsFloor' | 'conciseReasoning' | 'minimalReminder' | 'compactCore') =>
+    typeof r[key] === 'boolean' ? (r[key] as boolean) : fallback[key];
+  const earnedRomance = bool('earnedRomance');
+  const profilesAsFloor = bool('profilesAsFloor');
+  const conciseReasoning = bool('conciseReasoning');
+  const minimalReminder = bool('minimalReminder');
+  const compactCore = bool('compactCore');
   return {
     perspective: pick(r.perspective, ['first', 'second', 'third'], fallback.perspective),
     tense: pick(r.tense, ['present', 'past'], fallback.tense),
@@ -358,6 +498,13 @@ export function parsePlayStyle(v: unknown, fallback: PlayStyle = DEFAULT_PLAY_ST
     ...(antiSlop !== undefined ? { antiSlop } : {}),
     ...(prose !== undefined ? { prose } : {}),
     ...(flavor !== undefined ? { flavor } : {}),
+    ...(friction !== undefined ? { friction } : {}),
+    ...(earnedRomance !== undefined ? { earnedRomance } : {}),
+    ...(tonalStability !== undefined ? { tonalStability } : {}),
+    ...(profilesAsFloor !== undefined ? { profilesAsFloor } : {}),
+    ...(conciseReasoning !== undefined ? { conciseReasoning } : {}),
+    ...(minimalReminder !== undefined ? { minimalReminder } : {}),
+    ...(compactCore !== undefined ? { compactCore } : {}),
   };
 }
 

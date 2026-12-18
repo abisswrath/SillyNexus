@@ -168,10 +168,14 @@ function versionThreeFields(story: Record<string, unknown>): string[] {
   const within = (at: string, value: unknown, keys: readonly string[]) => {
     if (isRecord(value)) for (const key of keys) if (key in value) out.push(`${at}.${key}`);
   };
-  within('story', story, ['packs', 'dynamicCast', 'narratorGuide', 'localRules', 'writing']);
+  within('story', story, ['packs', 'dynamicCast', 'narratorGuide', 'localRules', 'writing', 'coreMemories']);
   within('story.memory', story.memory, ['model', 'maxTokens']);
   const play = isRecord(story.play) ? story.play : {};
-  within('story.play', play, ['continueControl', 'framing', 'antiSlop', 'prose', 'flavor']);
+  within('story.play', play, [
+    'continueControl', 'framing', 'antiSlop', 'prose', 'flavor',
+    'friction', 'earnedRomance', 'tonalStability', 'profilesAsFloor',
+    'conciseReasoning', 'minimalReminder', 'compactCore', 'notesMode', 'fateRoll', 'topP', 'minP',
+  ]);
   within('story.play.sheets', play.sheets, ['model', 'temperature', 'maxTokens']);
   within('story.play.media', play.media, ['maxOutputTokens']);
   if (Array.isArray(story.cast)) story.cast.forEach((c, i) => within(`story.cast.${i}`, c, ['context', 'sheetOptions']));

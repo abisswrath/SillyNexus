@@ -19,7 +19,7 @@ import type {
   ToolSchema,
 } from './types.ts';
 import { parseResponseLength } from './defaults.ts';
-import { parseAntiSlop, parseFlavor, parseFraming, parseProse } from './playStyle.ts';
+import { parseAntiSlop, parseFlavor, parseFraming, parseFriction, parseProse, parseTonalStability } from './playStyle.ts';
 import { visibleProseOnly } from './notes.ts';
 import { auxiliaryCast, PROFILE_KEYS } from './contextSettings.ts';
 import { MAX_CAST } from './factory.ts';
@@ -264,6 +264,13 @@ export function buildArchitectTools(perms: ArchitectPermissions, mcpServers: rea
                     antiSlop: { type: 'integer', enum: [0, 1, 2, 3] },
                     prose: { type: 'integer', enum: [0, 1, 2, 3] },
                     flavor: { type: 'string', enum: ['neutral', 'expressive', 'cinematic', 'gritty'] },
+                    friction: { type: 'integer', enum: [0, 1, 2, 3] },
+                    earnedRomance: flag,
+                    tonalStability: { type: 'string', enum: ['adaptive', 'lighthearted', 'steady'] },
+                    profilesAsFloor: flag,
+                    conciseReasoning: flag,
+                    minimalReminder: flag,
+                    compactCore: flag,
                   },
                 },
               },
@@ -765,6 +772,15 @@ export function applyDraftBatchEdits(
       if (prose !== undefined) nextStyle.prose = prose;
       const flavor = parseFlavor(ps.flavor);
       if (flavor !== undefined) nextStyle.flavor = flavor;
+      const friction = parseFriction(ps.friction);
+      if (friction !== undefined) nextStyle.friction = friction;
+      if (typeof ps.earnedRomance === 'boolean') nextStyle.earnedRomance = ps.earnedRomance;
+      const tonalStability = parseTonalStability(ps.tonalStability);
+      if (tonalStability !== undefined) nextStyle.tonalStability = tonalStability;
+      if (typeof ps.profilesAsFloor === 'boolean') nextStyle.profilesAsFloor = ps.profilesAsFloor;
+      if (typeof ps.conciseReasoning === 'boolean') nextStyle.conciseReasoning = ps.conciseReasoning;
+      if (typeof ps.minimalReminder === 'boolean') nextStyle.minimalReminder = ps.minimalReminder;
+      if (typeof ps.compactCore === 'boolean') nextStyle.compactCore = ps.compactCore;
       opsCount++;
     }
     next.playStyle = nextStyle;

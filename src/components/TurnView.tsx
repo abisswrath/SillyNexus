@@ -264,9 +264,14 @@ export const TurnView = memo(function TurnView({
           </label>
           {editButtons(!input.trim(), 'The reply stays as it is. Use Retry to get a new one for the edited message.')}
         </div>
-      ) : (playerInput || t.panelPills) && (
+      ) : (playerInput || t.panelPills || t.fateRoll) && (
         <p className={authoredInput ? 'you authored' : 'you'} tabIndex={pending ? undefined : 0}>
           {playerInput}
+          {t.fateRoll && (
+            <span className={`turn-fate tier-${t.fateRoll.tier}`}>
+              Fate d20: {t.fateRoll.roll} · {t.fateRoll.label}
+            </span>
+          )}
           {t.panelPills && (
             <span style={{ display: 'block', marginTop: playerInput ? 6 : 0, paddingTop: playerInput ? 6 : 0, borderTop: playerInput ? '1px solid var(--line-strong)' : undefined, fontSize: '0.84em', color: 'var(--amber2)' }}>
               {t.panelPills}

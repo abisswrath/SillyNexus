@@ -1,44 +1,49 @@
 import type { Story, Turn } from './types.ts';
 
 /**
- * The narrator's private notes: a short plan it leaves after a reply, between <notes> and </notes>. They are saved inside
- * the reply (so Erase, Retry and alternatives carry the right ones), the reader hides them, and only the newest set is
- * sent back, with the newest message. `<hidden>` is read the same way, because models reach for it on their own.
+ * The narrator's private notes & optional pre-prose plan: `<notes>...</notes>` leaves a short ongoing plan after a reply,
+ * while `<plan>...</plan>` (or `<scene_plan>`) lets non-reasoning/low-reasoning models plan the current turn before prose.
+ * Both are hidden in the reader and stripped from history; only the newest `<notes>` is fed back to the next turn.
  */
-const BLOCK = /\s*<(notes|hidden)>([\s\S]*?)<\/\1>\s*/gi;
-const OPENED = /\s*<(?:notes|hidden)>([\s\S]*)$/i;
-const TAG = /<\/?(?:notes|hidden)>/gi;
-const GROWING = /<\/?([a-z]*)$/i;
+const HIDDEN_BLOCK = /\s*<(notes|hidden|plan|scene_plan)>([\s\S]*?)<\/\1>\s*/gi;
+const HIDDEN_OPENED = /\s*<(?:notes|hidden|plan|scene_plan)>([\s\S]*)$/i;
+const HIDDEN_TAG = /<\/?(?:notes|hidden|plan|scene_plan)>/gi;
+const NOTES_BLOCK = /\s*<(notes|hidden)>([\s\S]*?)<\/\1>\s*/gi;
+const NOTES_OPENED = /\s*<(?:notes|hidden)>([\s\S]*)$/i;
+const PLAN_BLOCK = /\s*<(plan|scene_plan)>([\s\S]*?)<\/\1>\s*/gi;
+const PLAN_OPENED = /\s*<(?:plan|scene_plan)>([\s\S]*)$/i;
+const GROWING = /<\/?([a-z_]*)$/i;
+const HIDDEN_NAMES = ['notes', 'hidden', 'plan', 'scene_plan'] as const;
 const LOOK_BACK = 10;
 const MAX_SENT = 2000;
 const PREPARE = /^[ \t]*(?:[-*][ \t]*)?Prepare:[ \t]*([^\r\n]*)$/gim;
 
 /**
- * The reply as the reader shows it. Without notes the text comes back untouched. `partial`: the text is still arriving,
+ * The reply as the reader shows it. Without hidden tags the text comes back untouched. `partial`: the text is still arriving,
  * so a tag that is only half there stays out of sight too.
  */
 export function visibleNarration(text: string, partial = false): string {
   if (!partial && !text.includes('<')) return text;
-  let out = text.replace(BLOCK, (m, _tag, _body, at: number) => (at === 0 || at + m.length === text.length ? '' : '\n\n')).replace(OPENED, '');
+  let out = text.replace(HIDDEN_BLOCK, (m, _tag, _body, at: number) => (at === 0 || at + m.length === text.length ? '' : '\n\n')).replace(HIDDEN_OPENED, '');
   if (partial) {
     const tail = GROWING.exec(out);
-    if (tail && ['notes', 'hidden'].some((t) => t.startsWith(tail[1]!.toLowerCase()))) out = out.slice(0, tail.index);
+    if (tail && HIDDEN_NAMES.some((t) => t.startsWith(tail[1]!.toLowerCase()))) out = out.slice(0, tail.index);
     return out.trimEnd();
   }
-  out = out.replace(TAG, '');
-  // Nothing but notes: better to show them than an empty reply.
-  return out.trim() || !text.trim() ? out : text.replace(TAG, '').trim();
+  out = out.replace(HIDDEN_TAG, '');
+  // Nothing but hidden tags: better to show them than an empty reply.
+  return out.trim() || !text.trim() ? out : text.replace(HIDDEN_TAG, '').trim();
 }
 
-/** True when a reply contains private `<notes>`/`<hidden>` blocks and zero visible narration prose outside them (F21). */
+/** True when a reply contains private `<notes>`/`<hidden>`/`<plan>` blocks and zero visible narration prose outside them (F21). */
 export function isNotesOnlyReply(text: string): boolean {
   if (!text.trim() || !text.includes('<')) return false;
-  const stripped = text.replace(BLOCK, '').replace(OPENED, '').replace(TAG, '').trim();
-  return stripped.length === 0 && narratorNotes(text).length > 0;
+  const stripped = text.replace(HIDDEN_BLOCK, '').replace(HIDDEN_OPENED, '').replace(HIDDEN_TAG, '').trim();
+  return stripped.length === 0 && (narratorNotes(text).length > 0 || narratorPlan(text).length > 0);
 }
 
 /**
- * Visible prose strictly excluding private `<notes>`/`<hidden>` blocks, returning '' for notes-only replies
+ * Visible prose strictly excluding private `<notes>`/`<hidden>`/`<plan>` blocks, returning '' for notes-only replies
  * so private narrator secrets are never leaked into future conversation history (F21).
  */
 export function visibleProseOnly(text: string): string {
@@ -50,16 +55,58 @@ export function visibleTurnText(turn: Turn, narration = turn.narration): string 
   return [turn.kind === 'action' ? turn.input : '', visibleProseOnly(narration)].filter(Boolean).join('\n');
 }
 
-/** The notes left in a reply, or ''. */
+/** The ongoing `<notes>`/`<hidden>` left in a reply (excluding pre-prose `<plan>`), or ''. */
 export function narratorNotes(text: string): string {
   if (!text.includes('<')) return '';
-  const closed = [...text.matchAll(BLOCK)].at(-1)?.[2]?.trim();
-  return closed || (OPENED.exec(text.replace(BLOCK, '\n\n'))?.[1]?.trim() ?? '');
+  const closed = [...text.matchAll(NOTES_BLOCK)].at(-1)?.[2]?.trim();
+  return closed || (NOTES_OPENED.exec(text.replace(NOTES_BLOCK, '\n\n'))?.[1]?.trim() ?? '');
+}
+
+/** The pre-prose `<plan>`/`<scene_plan>` left in a reply, or ''. */
+export function narratorPlan(text: string): string {
+  if (!text.includes('<')) return '';
+  const closed = [...text.matchAll(PLAN_BLOCK)].at(-1)?.[2]?.trim();
+  return closed || (PLAN_OPENED.exec(text.replace(PLAN_BLOCK, '\n\n'))?.[1]?.trim() ?? '');
+}
+
+/**
+ * Self-repairs minor structural markup glitches in a completed reply (doubled tags, unclosed `<plan>`, `<notes>`,
+ * `<hidden>`, or `<t>`) before saving so one malformed turn never trains the model to repeat broken formatting.
+ */
+export function repairReplyMarkup(text: string): string {
+  if (!text.includes('<')) return text;
+  let out = text;
+  for (const tag of ['plan', 'scene_plan', 'notes', 'hidden', 't'] as const) {
+    out = out
+      .replace(new RegExp(`(<${tag}>)(?:\\s*<${tag}>)+`, 'gi'), `$1`)
+      .replace(new RegExp(`(<\\/${tag}>)(?:\\s*<\\/${tag}>)+`, 'gi'), `$1`);
+  }
+  // Close an unclosed <t> before any trailing <notes>/<hidden> block or EOF.
+  const openT = (out.match(/<t>/gi) ?? []).length;
+  const closeT = (out.match(/<\/t>/gi) ?? []).length;
+  if (openT > closeT) {
+    const trailingNotes = /\s*<(?:notes|hidden)>/i.exec(out);
+    if (trailingNotes) {
+      out = `${out.slice(0, trailingNotes.index).trimEnd()}</t>${out.slice(trailingNotes.index)}`;
+    } else {
+      out = `${out.trimEnd()}</t>`;
+    }
+  }
+  // Close an unclosed hidden block cleanly at the end of the reply.
+  for (const tag of ['notes', 'hidden', 'plan', 'scene_plan'] as const) {
+    const opens = (out.match(new RegExp(`<${tag}>`, 'gi')) ?? []).length;
+    const closes = (out.match(new RegExp(`<\\/${tag}>`, 'gi')) ?? []).length;
+    if (opens > closes) {
+      out = `${out.trimEnd()}\n</${tag}>`;
+    }
+  }
+  return out;
 }
 
 export const withNotes = (narration: string, notes: string): string => (notes ? `${narration}\n\n<notes>\n${notes}\n</notes>` : narration);
 
 export const notesOn = (story: Story): boolean => story.play?.notes === true;
+export const planOn = (story: Story): boolean => notesOn(story) && story.play?.notesMode === 'plan';
 
 /** A preparation is a one-request instruction, not part of the narrator's ongoing plan. */
 export function preparationNames(narration: string): string[] {

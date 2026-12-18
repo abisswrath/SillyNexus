@@ -1,11 +1,11 @@
-import type { ChatBody, GenerateResponse, GenerationAccounting, GenerationDelta, MechReceipt, MediaOutcome, PanelAction, RoundInfo, RoundMechanics, Settings, Snapshot, Story, Swipe, TextSheet, Turn, Usage } from './types.ts';
+import type { ChatBody, FateRoll, GenerateResponse, GenerationAccounting, GenerationDelta, MechReceipt, MediaOutcome, PanelAction, RoundInfo, RoundMechanics, Settings, Snapshot, Story, Swipe, TextSheet, Turn, Usage } from './types.ts';
 import { buildRequest, codexBaseOf, firstDiff, liveFrom, prefixHash } from './prompts.ts';
 import { clone, takeSnapshot } from './factory.ts';
 import { normalizeUsage } from './usage.ts';
 import { newId } from './ids.ts';
 import { statsFromRounds } from './stats.ts';
 import { DEFAULT_PROMPTS } from './defaults.ts';
-import { visibleProseOnly } from './notes.ts';
+import { repairReplyMarkup, visibleProseOnly } from './notes.ts';
 import { applyCodexTriggers } from './lore.ts';
 import { wakeWaitingSheets } from './sheets.ts';
 import { applyMediaResponse, buildMediaRequest, mediaFailureMessage } from './mediaPicker.ts';
@@ -51,6 +51,8 @@ export interface RunOptions {
   preTurnSnapshot?: Snapshot;
   /** Sheets AFTER panel actions and BEFORE narration (Retry / Delete-reply target). */
   preReplySheets?: TextSheet[];
+  /** Optional local RNG Fate Roll attached to this turn's volatile user prompt tail. */
+  fateRoll?: FateRoll;
 }
 
 export interface RunRequest {
@@ -220,7 +222,7 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
     purpose: 'narration',
     model,
   });
-  const narration = res.content.trim();
+  const narration = repairReplyMarkup(res.content.trim());
   if (!narration) return fail('The model returned no narration. Nothing was saved; try again.');
   partial = narration;
   thinking = reasoning ?? '';
@@ -342,7 +344,7 @@ export async function runTurn(story: Story, settings: Settings, input: string | 
   const preReplySheets = opts.preReplySheets
     ?? (sheetsWoken && prepared.sheets ? clone(prepared.sheets.list) : undefined);
   const advance = opts.advance ? prepared.prompts.advance : undefined;
-  const built = buildRequest(prepared, settings, input, { advance, panelNote: opts.panelNote });
+  const built = buildRequest(prepared, settings, input, { advance, panelNote: opts.panelNote, fate: opts.fateRoll });
   if (!built.ok) return { ok: false, aborted: false, message: built.reason, requests: [] };
   const first = built.body;
   const r = await runLoop(prepared, first, transport, { ...opts, baseUrl: settings.baseUrl });
@@ -373,6 +375,7 @@ export async function runTurn(story: Story, settings: Settings, input: string | 
     ...(opts.panelPills ? { panelPills: opts.panelPills } : {}),
     ...(opts.panelActions?.length ? { panelActions: clone(opts.panelActions) } : {}),
     ...(preReplySheets ? { preReplySheets } : {}),
+    ...(opts.fateRoll ? { fateRoll: opts.fateRoll } : {}),
   };
   if (built.triggeredCodexIds?.length) {
     work.codex = applyCodexTriggers(work.codex, built.triggeredCodexIds);
