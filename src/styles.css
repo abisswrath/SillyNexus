@@ -764,6 +764,16 @@ html[data-motion="reduced"] .fn-card, html[data-motion="reduced"] .toast, html[d
 .prose-sample blockquote { margin: 0; font-family: var(--serif); font-size: .88rem; line-height: 1.58; color: var(--paper); }
 .prose-sample figcaption { margin-top: 7px; font-size: 11.5px; color: var(--dim); }
 .writing-switches .preference:last-child { border-bottom: 0; padding-bottom: 2px; }
+.style-prompt-box { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--ink); }
+.style-prompt-box > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; font-size: 12px; color: var(--amber2); list-style: none; }
+.style-prompt-box > summary::-webkit-details-marker { display: none; }
+.style-prompt-box > summary::before { content: '▸'; display: inline-block; margin-right: 6px; color: var(--dim); transition: transform var(--dur-fast); }
+.style-prompt-box[open] > summary::before { transform: rotate(90deg); }
+.style-prompt-box > summary > span:first-child { margin-right: auto; font-weight: 550; }
+.style-prompt-meta { font-size: 11.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.style-prompt-body { margin-top: 8px; gap: 6px; }
+.style-prompt-input { width: 100%; font-size: 12px; line-height: 1.5; resize: vertical; }
+.style-prompt-foot { align-items: center; justify-content: space-between; }
 .mem-core-row { align-items: center; justify-content: space-between; padding: 6px 8px; border-radius: 6px; background: var(--ink); font-size: 13px; }
 .mem-core-row > span { overflow-wrap: anywhere; }
 .fate-pill { align-items: center; justify-content: space-between; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent-soft); font-size: 12.5px; color: var(--paper); }

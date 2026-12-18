@@ -1,5 +1,5 @@
-import type { AntiSlopLevel, NarrativeFlavor, NarrativeFraming, NotesMode, PlaySettings, PlayStyle, ProseClarity, TonalStability, WorldFriction } from './types.ts';
-import { ANTI_SLOP_PROMPTS, parseResponseLength } from './defaults.ts';
+import type { AntiSlopLevel, NarrativeFlavor, NarrativeFraming, NotesMode, PlaySettings, PlayStyle, ProseClarity, StylePromptKey, StylePromptOverrides, TonalStability, WorldFriction } from './types.ts';
+import { ANTI_SLOP_PROMPTS, COMPACT_SYSTEM_PROMPT, parseResponseLength } from './defaults.ts';
 
 /** How the user likes to narrate and play: viewpoint, tense, who plays the protagonist, and reply length. */
 export const DEFAULT_PLAY_STYLE: PlayStyle = { perspective: 'second', tense: 'present', protagonistControl: 'directed', responseLength: 'medium' };
@@ -291,7 +291,79 @@ export const PROFILES_AS_FLOOR_PROMPT =
 export const CONCISE_REASONING_PROMPT =
   'Reasoning discipline: keep internal reasoning brief and bulleted (stakes, NPC intent, knowledge limits, turn handoff); never draft, rehearse or rewrite prose inside reasoning.';
 
+export const MINIMAL_REMINDER_PROMPT = '{{paragraphRange}} short prose paragraphs max.';
+
 export const TONAL_STABILITY_VALUES: readonly TonalStability[] = TONAL_STABILITY_OPTIONS.map((o) => o.value);
+
+export const STYLE_PROMPT_KEYS: readonly StylePromptKey[] = [
+  'framing:fiction', 'framing:simulation', 'framing:novel', 'framing:roleplay', 'framing:unframed',
+  'antiSlop:0', 'antiSlop:1', 'antiSlop:2', 'antiSlop:3',
+  'prose:0', 'prose:1', 'prose:2', 'prose:3',
+  'flavor:neutral', 'flavor:expressive', 'flavor:cinematic', 'flavor:gritty',
+  'friction:0', 'friction:1', 'friction:2', 'friction:3',
+  'tonal:adaptive', 'tonal:lighthearted', 'tonal:steady',
+  'earnedRomance', 'profilesAsFloor', 'conciseReasoning', 'minimalReminder', 'compactCore',
+];
+const STYLE_PROMPT_KEY_SET = new Set<string>(STYLE_PROMPT_KEYS);
+export const MAX_STYLE_PROMPT_CHARS = 4000;
+
+/** Built-in default prompt text injected for a given Play style option key. */
+export function defaultStylePrompt(key: StylePromptKey): string {
+  if (key.startsWith('framing:')) return framingOption(key.slice(8) as NarrativeFraming).prompt;
+  if (key.startsWith('antiSlop:')) return ANTI_SLOP_PROMPTS[Number(key.slice(9)) as AntiSlopLevel] ?? '';
+  if (key.startsWith('prose:')) return proseOption(Number(key.slice(6)) as ProseClarity).prompt;
+  if (key.startsWith('flavor:')) return flavorOption(key.slice(7) as NarrativeFlavor).prompt;
+  if (key.startsWith('friction:')) return frictionOption(Number(key.slice(9)) as WorldFriction).prompt;
+  if (key.startsWith('tonal:')) return tonalStabilityOption(key.slice(6) as TonalStability).prompt;
+  switch (key) {
+    case 'earnedRomance': return EARNED_ROMANCE_PROMPT;
+    case 'profilesAsFloor': return PROFILES_AS_FLOOR_PROMPT;
+    case 'conciseReasoning': return CONCISE_REASONING_PROMPT;
+    case 'minimalReminder': return MINIMAL_REMINDER_PROMPT;
+    case 'compactCore': return COMPACT_SYSTEM_PROMPT;
+    default: return '';
+  }
+}
+
+/** Effective prompt text for a Play style option key: user override when present, otherwise built-in default. */
+export function resolveStylePrompt(play: Pick<PlaySettings, 'stylePrompts'> | undefined, key: StylePromptKey): string {
+  const custom = play?.stylePrompts?.[key];
+  return typeof custom === 'string' ? custom : defaultStylePrompt(key);
+}
+
+export function isStylePromptEdited(play: Pick<PlaySettings, 'stylePrompts'> | undefined, key: StylePromptKey): boolean {
+  const custom = play?.stylePrompts?.[key];
+  return typeof custom === 'string' && custom !== defaultStylePrompt(key);
+}
+
+/** Sanitizes a saved/imported `stylePrompts` override map, keeping only allowed keys whose value differs from default. */
+export function parseStylePrompts(v: unknown): StylePromptOverrides | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const out: StylePromptOverrides = {};
+  let count = 0;
+  for (const [k, raw] of Object.entries(v as Record<string, unknown>)) {
+    if (!STYLE_PROMPT_KEY_SET.has(k) || typeof raw !== 'string') continue;
+    const key = k as StylePromptKey;
+    const text = raw.slice(0, MAX_STYLE_PROMPT_CHARS);
+    if (text === defaultStylePrompt(key)) continue;
+    out[key] = text;
+    count++;
+  }
+  return count ? out : undefined;
+}
+
+/** Returns an updated `stylePrompts` map after editing `key` (or `undefined` when all overrides match defaults). */
+export function withStylePromptOverride(
+  current: StylePromptOverrides | undefined,
+  key: StylePromptKey,
+  nextText: string,
+): StylePromptOverrides | undefined {
+  const next: StylePromptOverrides = { ...(current ?? {}) };
+  const clamped = nextText.slice(0, MAX_STYLE_PROMPT_CHARS);
+  if (clamped === defaultStylePrompt(key)) delete next[key];
+  else next[key] = clamped;
+  return Object.keys(next).length ? next : undefined;
+}
 
 export function parseFraming(v: unknown): NarrativeFraming | undefined {
   return typeof v === 'string' && (FRAMING_VALUES as readonly string[]).includes(v) ? (v as NarrativeFraming) : undefined;
@@ -434,6 +506,7 @@ export function styleOf(
     | 'conciseReasoning'
     | 'minimalReminder'
     | 'compactCore'
+    | 'stylePrompts'
   >,
 ): PlayStyle {
   const language = cleanLanguage(play.language);
@@ -443,6 +516,7 @@ export function styleOf(
   const flavor = parseFlavor(play.flavor);
   const friction = parseFriction(play.friction);
   const tonalStability = parseTonalStability(play.tonalStability);
+  const stylePrompts = parseStylePrompts(play.stylePrompts);
   return {
     perspective: play.perspective,
     tense: play.tense ?? 'present',
@@ -460,6 +534,7 @@ export function styleOf(
     ...(typeof play.conciseReasoning === 'boolean' ? { conciseReasoning: play.conciseReasoning } : {}),
     ...(typeof play.minimalReminder === 'boolean' ? { minimalReminder: play.minimalReminder } : {}),
     ...(typeof play.compactCore === 'boolean' ? { compactCore: play.compactCore } : {}),
+    ...(stylePrompts ? { stylePrompts } : {}),
   };
 }
 
@@ -488,6 +563,7 @@ export function parsePlayStyle(v: unknown, fallback: PlayStyle = DEFAULT_PLAY_ST
   const conciseReasoning = bool('conciseReasoning');
   const minimalReminder = bool('minimalReminder');
   const compactCore = bool('compactCore');
+  const stylePrompts = r.stylePrompts !== undefined ? parseStylePrompts(r.stylePrompts) : parseStylePrompts(fallback.stylePrompts);
   return {
     perspective: pick(r.perspective, ['first', 'second', 'third'], fallback.perspective),
     tense: pick(r.tense, ['present', 'past'], fallback.tense),
@@ -505,6 +581,7 @@ export function parsePlayStyle(v: unknown, fallback: PlayStyle = DEFAULT_PLAY_ST
     ...(conciseReasoning !== undefined ? { conciseReasoning } : {}),
     ...(minimalReminder !== undefined ? { minimalReminder } : {}),
     ...(compactCore !== undefined ? { compactCore } : {}),
+    ...(stylePrompts ? { stylePrompts } : {}),
   };
 }
 

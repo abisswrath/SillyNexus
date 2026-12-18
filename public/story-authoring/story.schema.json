@@ -798,6 +798,23 @@
           "description": "Version 3. Show the quick local RNG Fate Roll (d20) toggle in the composer toolbar for risky actions.",
           "type": "boolean"
         },
+        "stylePrompts": {
+          "description": "Version 3. Optional per-option custom prompt overrides for Play style sliders, selectors and craft/reasoning switches (<=4000 chars per entry).",
+          "type": "object",
+          "maxProperties": 32,
+          "propertyNames": {
+            "enum": [
+              "framing:fiction", "framing:simulation", "framing:novel", "framing:roleplay", "framing:unframed",
+              "antiSlop:0", "antiSlop:1", "antiSlop:2", "antiSlop:3",
+              "prose:0", "prose:1", "prose:2", "prose:3",
+              "flavor:neutral", "flavor:expressive", "flavor:cinematic", "flavor:gritty",
+              "friction:0", "friction:1", "friction:2", "friction:3",
+              "tonal:adaptive", "tonal:lighthearted", "tonal:steady",
+              "earnedRomance", "profilesAsFloor", "conciseReasoning", "minimalReminder", "compactCore"
+            ]
+          },
+          "additionalProperties": { "type": "string", "maxLength": 4000 }
+        },
         "responseLength": {
           "type": "string",
           "pattern": "^(auto|short|medium|long|[1-9][0-9]?(-[1-9][0-9]?)?)$"

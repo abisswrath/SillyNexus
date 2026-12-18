@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.1 — Open, editable prompt disclosures on every Play style control
+
+- **See and customize the exact prompt behind every slider, selector and switch.** Every control inside **Play style → Fine-tune** (Narrative framing, Anti-Slop slider, Prose clarity slider, Narrative flavor, World friction slider, Tonal stability, and all five Craft & reasoning switches) now includes an open, collapsible **Prompt sent** editor showing the exact built-in instruction and live token estimate for the currently selected option.
+- **Per-option overrides & one-click reset (`play.stylePrompts`, v3).** Editing a step saves cleanly to that specific option (so moving a slider to another level never leaks your edit onto other levels), persists per story, in global **Settings → Play Style**, and in v3 story packages, and resets cleanly with **Reset to default**.
+
+No extra API calls are added and prompt caching stays intact across turns.
+
 ## 0.17.0 — World friction, reasoning discipline, pre-prose planning, Core memories & Fate d20
 
 - **World friction (`0`–`3`) & tonal stability (`play.friction`, `play.tonalStability`).** Dial world resistance from **Forgiving** through **Balanced** (default, 0 extra tokens), **High friction** (guarded NPCs, less positivity bias, no therapy-speak) to **Harsh & unforgiving**. Pair with **Lighthearted · Anti-melodrama** to keep playful or cozy stories from drifting into grim angst, or **Steady tension** to hold a dramatic register.
