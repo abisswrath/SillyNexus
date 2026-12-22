@@ -726,7 +726,7 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
         every: playSheets?.every ?? 3,
         model: typeof playSheets?.model === 'string' ? playSheets.model.trim() : initialPickerModel(endpoint),
         ...(typeof playSheets?.temperature === 'string' && playSheets.temperature.trim() ? { temperature: playSheets.temperature.trim() } : {}),
-        maxTokens: typeof playSheets?.maxTokens === 'string' ? playSheets.maxTokens.trim() : '4096',
+        maxTokens: typeof playSheets?.maxTokens === 'string' ? playSheets.maxTokens.trim() : '',
         others: playSheets?.others !== false,
         narrate: playSheets?.narrate !== false,
       },

@@ -1,4 +1,4 @@
-import type { ExpansionPackId, Story, StoryPacks } from './types.ts';
+import type { ExpansionPackId, Story, StoryPacks, ToolSchema } from './types.ts';
 import { EXPANSION_PACK_IDS } from './types.ts';
 import { defaultMemory, defaultPlay } from './defaults.ts';
 import { defaultStorySheets, NARRATOR_SHEET_FORMAT, selectSceneSheets } from './sheets.ts';
@@ -7,8 +7,9 @@ import { planCast } from './castContext.ts';
 import { profileMode } from './contextSettings.ts';
 import type { BuildResult } from './prompts.ts';
 import { narrationMenus } from './menus.ts';
-import { narratorCatalogue, codexDirectory, isSheetTool, TOOL_INSTRUCTIONS } from './narratorTools.ts';
+import { narratorCatalogue, codexDirectory, isSheetTool, toolInstructions } from './narratorTools.ts';
 
+const forSheets = (t: ToolSchema) => isSheetTool(t.function.name) || t.function.name === 'read_character_sheet';
 const approxTokens = (s: string): number => Math.ceil(s.length / 4);
 
 export type PackCategory = 'continuity' | 'rpg' | 'visual' | 'writing';
@@ -377,8 +378,8 @@ export function estimateStoryPackImpacts(story: Story, preview?: BuildResult): {
           const base = approxTokens(story.prompts.sheets) + approxTokens(NARRATOR_SHEET_FORMAT);
           const selected = preview?.ok ? preview.sceneSheets : selectSceneSheets(story, '', fallback?.active, history);
           promptTokens = base + approxTokens(selected?.text ?? '');
-          const sheetTool = tools.find(t => isSheetTool(t.function.name));
-          if (sheetTool) promptTokens += approxTokens(JSON.stringify(sheetTool) + (resolved.narratorTools ? '' : TOOL_INSTRUCTIONS));
+          const own = tools.filter(forSheets);
+          if (own.length) promptTokens += approxTokens(JSON.stringify(own) + (resolved.narratorTools ? '' : toolInstructions(own)));
         }
         break;
       }
@@ -413,9 +414,9 @@ export function estimateStoryPackImpacts(story: Story, preview?: BuildResult): {
         break;
       }
       case 'narratorTools': {
-        const available = tools.filter(t => !isSheetTool(t.function.name));
+        const available = tools.filter(t => !forSheets(t));
         dataSummary = resolved.codex ? 'Dice · Codex lookup & LIVE edits' : 'Dice only · Codex off';
-        if (enabled) promptTokens = approxTokens(JSON.stringify(available) + TOOL_INSTRUCTIONS + codexDirectory(story, ''));
+        if (enabled) promptTokens = approxTokens(JSON.stringify(available) + toolInstructions(available) + codexDirectory(story, ''));
         break;
       }
       case 'impersonate': {

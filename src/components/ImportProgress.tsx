@@ -44,10 +44,16 @@ const LAB_IMPORT_STEPS: Array<[StepId, string]> = [
   ['save-story', 'Save the story in the lab'],
   ['verify', 'Read it back from the server'],
 ];
+const PLAIN_IMPORT_STEPS: Array<[StepId, string]> = [
+  ['save-images', 'Save images on this device'],
+  ['save-story', 'Save the story on this device'],
+  ['upload', 'Copy to your server'],
+];
+const STEPS = { vault: IMPORT_STEPS, lab: LAB_IMPORT_STEPS, plain: PLAIN_IMPORT_STEPS };
 const SIGNED_OUT = 'Not signed in: it will sync when you sign in.';
 
-export const newRun = (withPackage: boolean, lab = false): RunState => ({
-  steps: [...(withPackage ? PACKAGE_STEPS : []), ...(lab ? LAB_IMPORT_STEPS : IMPORT_STEPS)].map(([id, label]) => ({ id, label, status: 'pending' as const })),
+export const newRun = (withPackage: boolean, target: keyof typeof STEPS = 'vault'): RunState => ({
+  steps: [...(withPackage ? PACKAGE_STEPS : []), ...STEPS[target]].map(([id, label]) => ({ id, label, status: 'pending' as const })),
   now: '',
   verified: false,
   story: 1,

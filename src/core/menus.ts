@@ -205,6 +205,21 @@ export interface ParsedMenu {
   rows: LineShape[];
 }
 
+const DATA: ReadonlySet<LineShape['kind']> = new Set(['gauge', 'change', 'textChange', 'between', 'gain', 'key', 'stat', 'cells', 'item']);
+
+/** Templates list their values with semicolons and narrators often copy that in one line. Two values or more are rows, not a sentence. */
+function splitValues(line: string, base: BuiltinMenuId): string[] {
+  const parts = line.split(/;\s+(?![^()]*\))/).map((p) => p.trim()).filter(Boolean);
+  return parts.length > 1 && parts.filter((p) => DATA.has(parseCells(p, base).kind)).length > 1 ? parts : [line];
+}
+
+const COUNTED = /^(.{1,80}?\s[x×]\s?\d{1,6})(?:\s+\(([^()]{1,60})\))?$/u;
+/** "Fang x5 · Pelt x2 (worn)" lists several items: one row each. */
+function splitItems(line: string): string[] {
+  const items = line.split(/\s+·\s+|,\s+/).map((p) => COUNTED.exec(p.trim()));
+  return items.length > 1 && items.every((m) => m) ? items.map((m) => (m![2] ? `${m![1]} - ${m![2]}` : m![1]!)) : [line];
+}
+
 /** Parses a complete `>` menu block into card metadata and structured rows (MEN-1..10). */
 export function parseMenuBlock(text: string, custom?: readonly CustomMenuTemplate[]): ParsedMenu | null {
   const lines = text.split('\n').map((l) => l.replace(/^\s*>\s?/, '').replace(/\s+$/, ''));
@@ -231,6 +246,12 @@ export function parseMenuBlock(text: string, custom?: readonly CustomMenuTemplat
     tag = h.tag;
     named = !h.unknown;
     lines.shift();
+    // The whole card written on its header line: the first part is the title and the rest are its values.
+    const [head, ...values] = splitValues(title, base);
+    if (named && values.length && !lines.some((l) => l.trim())) {
+      title = head!;
+      lines.splice(0, lines.length, ...values);
+    }
   } else {
     if (
       firstShape.kind === 'head'
@@ -242,6 +263,8 @@ export function parseMenuBlock(text: string, custom?: readonly CustomMenuTemplat
     }
   }
 
+  if (base !== 'message') lines.splice(0, lines.length, ...lines.flatMap((l) => splitValues(l, base)));
+  if (base === 'loot' || base === 'inventory') lines.splice(0, lines.length, ...lines.flatMap(splitItems));
   let rows: LineShape[] = lines.map((l) => parseCells(l, base));
   if (base === 'message') {
     let top = true;

@@ -1,4 +1,4 @@
-import { isServiceTier, type ChatBody, type ProviderChoice, type ReasoningEffort, type ServiceTier, type ToolSchema } from './types.ts';
+import { isServiceTier, type ChatBody, type ProviderChoice, type ReasoningEffort, type ServiceTier, type Story, type ToolSchema } from './types.ts';
 import { isOpenRouter, localKeyApplies, validateEndpoint } from './endpoint.ts';
 
 /** The only provider ids the proxy forwards: short, URL- and log-safe. */
@@ -101,6 +101,66 @@ export function providerErrorMessage(code: string): string | null {
     default:
       return null;
   }
+}
+
+/**
+ * Background work streams too. A thinking model stays silent for minutes otherwise, and gateways cut a silent connection
+ * (some after 40 seconds) even though the answer is still billed.
+ */
+export function backgroundStream(story: Story, includeUsage: boolean): Pick<ChatBody, 'stream' | 'stream_options'> {
+  if (story.play?.streaming === false) return {};
+  return { stream: true, ...(includeUsage ? { stream_options: { include_usage: true } } : {}) };
+}
+
+/** The largest output a provider says it accepts, when it refused a request for asking for more. */
+export function outputLimitOf(text: string): number | null {
+  let error: unknown;
+  try { error = (JSON.parse(text) as { error?: unknown }).error; } catch { return null; }
+  const e = error && typeof error === 'object' ? error as Record<string, unknown> : {};
+  const message = typeof e.message === 'string' ? e.message : '';
+  if (e.param !== 'max_tokens' && !/max_tokens|output tokens/i.test(message)) return null;
+  const said = /(?:reduce max_tokens to|supports? (?:more than|at most|up to)|at most|less than or equal to|maximum (?:of|is)|<=)\s*([\d,]{3,9})/i.exec(message)?.[1];
+  const limit = said ? Number(said.replace(/,/g, '')) : NaN;
+  return Number.isInteger(limit) && limit >= 256 ? limit : null;
+}
+
+interface SpendingLimit { limit: number; spent: number; remaining: number; estimate: number | null; period: string; resetsAt: string }
+
+/** A key can have its own budget. The provider refuses a request when its highest possible cost does not fit, even with money left. */
+function spendingLimitOf(text: string): SpendingLimit | null {
+  try {
+    const b = (JSON.parse(text) as { error?: { budget?: Record<string, unknown> } }).error?.budget;
+    const usd = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+    const limit = usd(b?.limit), spent = usd(b?.spent);
+    if (!b || limit === null || spent === null) return null;
+    return {
+      limit, spent, remaining: usd(b.remaining) ?? Math.max(0, limit - spent), estimate: usd(b.request_estimate),
+      period: typeof b.period === 'string' && /^[a-z]{3,12}$/.test(b.period) ? b.period : '',
+      resetsAt: typeof b.resets_at === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(b.resets_at) ? b.resets_at.slice(0, 16).replace('T', ' ') : '',
+    };
+  } catch { return null; }
+}
+
+/** Plenty for a long passage and its reasoning, and far below the maximum a provider reserves money for. */
+const ROOMY_OUTPUT = 32_000;
+/** With no output limit set, the provider reserves the cost of the longest possible answer. Ask for one that fits what the key has left. */
+export function affordableOutput(text: string, asked?: number): number | null {
+  const b = spendingLimitOf(text);
+  if (!b?.estimate || b.remaining <= 0) return null;
+  const fits = asked ? Math.min(ROOMY_OUTPUT, Math.floor(asked * (b.remaining / b.estimate) * 0.9)) : ROOMY_OUTPUT;
+  return fits >= 4000 && fits < (asked ?? Infinity) ? fits : null;
+}
+
+export function spendingLimitMessage(text: string): string | null {
+  const b = spendingLimitOf(text);
+  if (!b) return null;
+  const usd = (n: number) => `$${n.toFixed(2)}`;
+  return [
+    `Your API key has a ${b.period ? `${b.period} ` : ''}spending limit of ${usd(b.limit)} and has used ${usd(b.spent)}.`,
+    b.estimate ? `This request could cost up to ${usd(b.estimate)}, so the provider refused it.` : 'The provider refused this request.',
+    b.resetsAt ? `It resets at ${b.resetsAt} UTC.` : '',
+    'Raise the limit of the key, or lower Output token limit in Chat settings.',
+  ].filter(Boolean).join(' ');
 }
 
 /** Finds a provider error code in an upstream error body, in any of the shapes OpenAI-style APIs use. */

@@ -275,7 +275,7 @@ export interface SheetChangeSet {
 
 export const MECH_TOOLS = ['roll_dice', 'create_sheet', 'edit_sheets', 'read_sheet', 'update_journal'] as const;
 export type MechToolName = (typeof MECH_TOOLS)[number];
-export const NARRATOR_TOOLS = ['roll_dice', 'read_codex', 'update_codex', 'sheet_ai', 'update_sheets'] as const;
+export const NARRATOR_TOOLS = ['roll_dice', 'read_codex', 'update_codex', 'sheet_ai', 'update_sheets', 'create_character_sheet', 'read_character_sheet'] as const;
 
 /** Durable, lossless record of one DM function call in one version of a turn. Player rolls live in `Turn.playerRolls`. */
 export interface MechReceipt {
@@ -294,7 +294,7 @@ export interface MechReceipt {
   code?: string;
   /** Absent on legacy receipts. A malformed request is not an event or a refusal in the fiction. */
   failureKind?: 'request' | 'constraint';
-  /** Exact tool message content the model received. */
+  /** What the function answered. The request may add a reminder about how to finish the passage. */
   result: string;
   /** Human-readable confirmed lines for the reader, chapters and the inspector. */
   lines: string[];
@@ -584,6 +584,8 @@ export interface SheetEntry {
   quantity?: number;
   tag?: string;
   detail?: string;
+  /** Inventory only: marked "to sell" in the protagonist panel. */
+  forSale?: boolean;
   locked?: boolean;
 }
 
@@ -1228,6 +1230,8 @@ export interface Turn extends PassageContext {
   sheetUpdate?: SheetUpdateRecord;
   /** Optional local RNG Fate Roll attached to this turn for risky actions (never written as dice numbers into prose). */
   fateRoll?: FateRoll;
+  /** The "next reply only" direction this turn consumed, so Retry repeats it and Undo gives it back. */
+  sceneDirection?: SceneDirection;
 }
 
 export interface Background {
@@ -1365,8 +1369,12 @@ export interface Story {
   /** Last authored templates, separate from both the live state and the narrator's cache. */
   packageBase?: {
     sheets: { id: string; text: string }[];
-    codex: { id: string; signature: string; definition?: string }[];
+    codex: { id: string; signature: string; definition?: string; slug?: string; fields?: Record<string, string> }[];
     fields?: Record<string, string>;
+    /** Names, images and memories as that package supplied them, so a rename, replacement or deletion is recognised as the player's. */
+    cast?: { id: string; name: string }[];
+    media?: Record<string, string>;
+    coreMemories?: string[];
   };
   /** Free-text character sheets tracked by the optional Sheet AI (phases 2 and 3). */
   sheets?: StorySheets;
@@ -1533,7 +1541,8 @@ export interface ChatBody {
   /** SN-034 function catalogue; identical bytes on every request of a story while its settings are unchanged. */
   tools?: ToolSchema[];
   /** Sent as "auto" with `tools`, except for routes that reject it (see providers.ts tool quirks). Never "none". */
-  tool_choice?: 'auto';
+  /** 'none' closes the function phase without changing the cached tool list. */
+  tool_choice?: 'auto' | 'none';
   /** Stable per-story session key for OpenRouter sticky routing / Z.AI KV-cache affinity. */
   session_id?: string;
   /** Stable per-story prompt-cache routing key for OpenAI / compatible endpoints. */

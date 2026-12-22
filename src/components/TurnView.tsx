@@ -321,7 +321,9 @@ export const TurnView = memo(function TurnView({
           {!pending && (() => {
             const rec = sheetUpdate ?? (swipe ? swipe.sheetUpdate : t.sheetUpdate);
             const appliedChanges = (rec?.changes ?? []).filter((c) => ['added', 'changed', 'removed', 'created', 'moved'].includes(c.result) && !c.undone);
-            const pills = appliedChanges.slice(0, 3).map((c) =>
+            // Function results already show their own chips above.
+            const shown = (swipe ? swipe.receipts : t.receipts)?.some((r) => r.changes?.length);
+            const pills = (shown ? [] : appliedChanges.slice(0, 3)).map((c) =>
               c.result === 'created' ? `+ ${c.sheetName}`
                 : c.result === 'added' ? `+ ${(c.after ?? '').slice(0, 32)}`
                 : c.result === 'removed' ? `− ${(c.before ?? '').slice(0, 32)}`
@@ -376,7 +378,7 @@ export const TurnView = memo(function TurnView({
                   <div className="stack tight" style={{ paddingTop: 6 }}>
                     {appliedChanges.map((c) => (
                       <p key={c.id} className="hint" style={{ overflowWrap: 'anywhere' }}>
-                        <strong>{c.sheetName}</strong> · {c.before && c.after ? `${c.before} → ${c.after}` : c.after ?? c.before ?? c.result}
+                        <strong>{c.sheetName}</strong> · {c.result === 'created' ? 'New sheet' : c.before && c.after ? `${c.before} → ${c.after}` : c.result === 'removed' ? `− ${c.before}` : c.after ? `+ ${c.after}` : c.before ?? c.result}
                       </p>
                     ))}
                     <div className="row tight wrap">

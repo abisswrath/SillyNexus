@@ -87,15 +87,15 @@ function RenderedSheet({ text }: { text: string }) {
                   </div>
                 );
               })}
-              {unfiled.length > 0 && <details className="sheet-unfiled">
-                <summary>Unfiled text · not sent</summary>
-                <p className="hint">Kept for reference. Use Codex or memory for story details.</p>
-                <pre>{printSheet(unfiled)}</pre>
-              </details>}
             </div>
           </section>
         );
       })}
+      {unfiled.length > 0 && <details className="sheet-unfiled">
+        <summary>Unfiled text · not sent</summary>
+        <p className="hint">Kept for reference. The narrator does not receive it. Move traits such as Race or Resistances to Attributes, and story details to Codex or memory.</p>
+        <pre>{printSheet(unfiled)}</pre>
+      </details>}
     </div>
   );
 }
@@ -308,7 +308,7 @@ export function SheetsPanel({
       {notice && <p className="note" role="status">{notice}</p>}
 
       {!creating && !selected && (
-        <div className="cf-subtabs" role="tablist" aria-label="Sheet views">
+        <div className="sheet-tabs" role="tablist" aria-label="Sheet views">
           <button type="button" role="tab" aria-selected={tab === 'sheets'} onClick={() => setTab('sheets')}>Sheets ({list.length})</button>
           <button type="button" role="tab" aria-selected={tab === 'changes'} onClick={() => setTab('changes')}>Changes ({st.history.length})</button>
         </div>

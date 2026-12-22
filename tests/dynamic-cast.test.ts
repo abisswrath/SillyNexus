@@ -100,6 +100,18 @@ describe('Reported NPC presence', () => {
     expect(request(leave, '').system).toBe(letter.system);
   });
 
+  it('sends the profile of someone present even when the prose never names them, until they leave', async () => {
+    const s = ensemble();
+    s.dynamicCast = { delivery: 'temporary' };
+    let next = await play(s, 'Wait.', 'A stranger sits down.\n<notes>Scene cast: ["Raven"]</notes>');
+    for (let i = 0; i < 5; i++) next = await play(next, 'Wait.', 'He says nothing.');
+    const here = request(next, 'I look at him.');
+    expect(here.tail).toContain('KURO_PROFILE');
+    expect(here.castReport?.rows.find(r => r.name === 'Kuro')?.reason).toBe('In the scene');
+    const gone = await play(next, 'Wait.', 'He leaves.\n<notes>Scene cast: []</notes>');
+    expect(request(gone, 'I wait.').tail).not.toContain('KURO_PROFILE');
+  });
+
   it('keeps arrivals and departures when a present NPC has neither a profile nor a sheet', async () => {
     const first = await play(ensemble(), 'Wait.', 'The door opens.\n<notes>Scene cast: ["Iria"]</notes>');
     const joined = await play(first, 'Wait.', 'Two people arrive.\n<notes>Scene cast: ["Iria", "Mara", "Arlan"]</notes>');
@@ -148,9 +160,9 @@ describe('Reported NPC presence', () => {
       ['Scene cast: []', undefined], ['<plan>Scene cast: []</plan>', undefined],
       ['<notes>Scene cast: []\nPlan: wait</notes>', undefined], ['<notes>Scene cast: []', undefined],
       ['<notes>Scene cast: ["Iria", "Twin"]</notes>', 'ambiguous'],
-      ['<notes>Scene cast: ["Mara", "Twin"]</notes>', 'ambiguous'], ['<notes>Scene cast: ["Alex"]</notes>', 'protagonist'],
+      ['<notes>Scene cast: ["Mara", "Twin"]</notes>', 'ambiguous'],
       ['<notes>Scene cast: ["Mara", " "]</notes>', 'invalid'], ['<notes>Scene cast: ["Mara\\nNow: dusk"]</notes>', 'invalid'],
-      ['<notes>Scene cast: [null]</notes>', 'invalid'], ['<notes>Plan: wait\nScene cast: [oops]</notes>', 'invalid'],
+      ['<notes>Scene cast: [null]</notes>', 'invalid'], ['<notes>Plan: wait\nScene cast: {"npc": "Iria"}</notes>', 'invalid'],
     ] as const) {
       const next = await play(entry, 'Watch.', `Time passes.\n${tail}`);
       expect(next.turns.at(-1)?.sceneCastIssue, tail).toBe(issue);
@@ -158,6 +170,13 @@ describe('Reported NPC presence', () => {
       expect(request(next, 'Wait.').tail).not.toContain('Scene cast:');
       expect(request(next, 'Wait.').sceneSheets?.included).toEqual(['Alex', 'Kuro']);
     }
+    // Models vary the punctuation and often list the protagonist. Neither freezes the scene.
+    for (const line of ['["Alex", "Iria"]', '[Iria]', "['Iria']", 'Iria', '“Iria”', '["Iria"].']) {
+      const next = await play(entry, 'Watch.', `Time passes.\n<notes>Wait.\n**Scene cast:** ${line}</notes>`);
+      expect(next.turns.at(-1), line).not.toHaveProperty('sceneCastIssue');
+      expect(sceneCastAt(next)?.castIds, line).toEqual([s.cast[1]!.id]);
+    }
+    expect(sceneCastAt(await play(entry, 'Watch.', 'All leave.\n<notes>Scene cast: none</notes>'))).toEqual({ castIds: [], sheetIds: [] });
     const off = await play(toggleStoryPack(entry, 'notes', false), 'Wait.', 'Quiet.\n<notes>Scene cast: []</notes>');
     expect(off.turns.at(-1)?.sceneCast).toBeUndefined();
   });
@@ -167,7 +186,9 @@ describe('Reported NPC presence', () => {
     const second = await play(first, 'Wait.', 'A knock.\n<notes>Hold.\nScene cast: ["Raven"]</notes>');
     const retry = await retryLast(second, settings, answer('Another knock.\n<notes>Scene cast: []</notes>'), 'Try the other door.');
     if (!retry.ok) throw new Error('Retry failed');
-    expect(retry.requests[0]!.body.messages.slice(1).some(m => m.content.includes('Scene cast:'))).toBe(false);
+    // The rewritten reply goes back with the roster that was saved for it, not with the raw line.
+    const sent = retry.requests[0]!.body.messages.slice(1).filter(m => m.content.includes('Scene cast:'));
+    expect(sent.map(m => m.content)).toEqual(['A knock.\n<notes>\nHold.\nScene cast: ["Kuro"]\n</notes>']);
     expect(request(retry.story, '').sceneSheets?.included).toEqual(['Alex']);
     const reloaded = parseStory(JSON.parse(JSON.stringify(retry.story)))!;
     expect(reloaded.cast[3]!.id).not.toBe(first.cast[3]!.id);

@@ -5,7 +5,7 @@ import type { ExpansionPackId, PlaySettings, PresentationSettings, Settings, Sto
 import { DEFAULT_MEDIA_MODEL, DEFAULT_PICKER_OUTPUT_LIMIT, DEFAULT_PRESENTATION, DEFAULT_PROMPTS, PICKER_OUTPUT_LIMITS, defaultPlay, pickerOutputLimit } from '../core/defaults.ts';
 import { isOpenRouter } from '../core/endpoint.ts';
 import { defaultStorySheets } from '../core/sheets.ts';
-import { estimateNextSheetUpdate, resolveSheetAiPricing, sheetAiModel } from '../core/sheetAi.ts';
+import { SHEET_AI_DEFAULT_MAX_TOKENS, estimateNextSheetUpdate, resolveSheetAiPricing, sheetAiModel } from '../core/sheetAi.ts';
 import { summaryModelCost } from '../core/chapters.ts';
 import { buildRequest, estimateTokens, isCustomAvoid } from '../core/prompts.ts';
 import { fmtUsd } from '../core/spend.ts';
@@ -247,7 +247,7 @@ function CharacterSheetsSection({
               onChange={(provider) => setCfg({ provider: provider ?? undefined })}
               onDiscovery={(d) => { if (d) setDiscovery({ key: discoveryKey, data: d }); }}
               load={loadProviders}
-              limits={{ maxTokens: parsePosTokens(cfg.maxTokens, 4096), effort: cfg.reasoning?.mode === 'on' ? cfg.reasoning.effort : '' }}
+              limits={{ maxTokens: parsePosTokens(cfg.maxTokens, SHEET_AI_DEFAULT_MAX_TOKENS), effort: cfg.reasoning?.mode === 'on' ? cfg.reasoning.effort : '' }}
             />
             <ReasoningControls
               modelId={activeModel}
@@ -267,11 +267,11 @@ function CharacterSheetsSection({
                   onBlur={() => setCfg({ temperature: clampTempStr(cfg.temperature ?? '') })}
                 />
               </Field>
-              <Field label="Output token limit" hint="Default 4096 tokens. Raise if thinking models cut off.">
+              <Field label="Output token limit" hint={`Empty = ${SHEET_AI_DEFAULT_MAX_TOKENS} tokens. Thinking counts too: raise it if an update is cut off.`}>
                 <input
                   inputMode="numeric"
                   value={cfg.maxTokens}
-                  placeholder="4096"
+                  placeholder={String(SHEET_AI_DEFAULT_MAX_TOKENS)}
                   onChange={(e) => setCfg({ maxTokens: clampMaxTokensStr(e.target.value) })}
                   onBlur={() => { if (cfg.maxTokens === '0') setCfg({ maxTokens: '' }); }}
                 />
@@ -288,13 +288,13 @@ function CharacterSheetsSection({
                 <div className="kv small">
                   <span>Input (0% cache)</span>
                   <span>
-                    ≈ {estimate.inputTokens.toLocaleString()} tok{' '}
-                    <span className="hint">(~{estimate.systemTokens.toLocaleString()} system + ~{estimate.userTokens.toLocaleString()} sheets &amp; passage · {estimate.sheetsIncluded} {estimate.sheetsIncluded === 1 ? 'sheet' : 'sheets'})</span>
+                    ≈ {estimate.inputTokens.toLocaleString('en-US')} tok{' '}
+                    <span className="hint">(~{estimate.systemTokens.toLocaleString('en-US')} system + ~{estimate.userTokens.toLocaleString('en-US')} sheets &amp; passage · {estimate.sheetsIncluded} {estimate.sheetsIncluded === 1 ? 'sheet' : 'sheets'})</span>
                   </span>
                   <span>Est. output</span>
                   <span>
-                    ≈ {estimate.estimatedOutputTokens.toLocaleString()} tok{' '}
-                    <span className="hint">({estimate.outputBasis === 'history' ? 'story avg' : estimate.outputBasis === 'first_sheet' ? 'initial sheet' : 'typical diff'} · cap {estimate.maxOutputTokens.toLocaleString()})</span>
+                    ≈ {estimate.estimatedOutputTokens.toLocaleString('en-US')} tok{' '}
+                    <span className="hint">({estimate.outputBasis === 'history' ? 'story avg' : estimate.outputBasis === 'first_sheet' ? 'initial sheet' : 'typical diff'} · cap {estimate.maxOutputTokens.toLocaleString('en-US')})</span>
                   </span>
                   <span>Rate source</span>
                   <span>
@@ -314,7 +314,7 @@ function CharacterSheetsSection({
                   </span>
                 </div>
                 <p className="hint">
-                  Baseline assumes 0% prompt cache: the Sheet AI system prompt (~{estimate.systemTokens.toLocaleString()} tok) is short and sheets + passage change on every call.
+                  Baseline assumes 0% prompt cache: the Sheet AI system prompt (~{estimate.systemTokens.toLocaleString('en-US')} tok) is short and sheets + passage change on every call.
                 </p>
               </div>
             )}
@@ -452,7 +452,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
               limits={{ maxTokens: parsePosTokens(play.maxTokens, null), effort: effectiveReasoning?.mode === 'on' ? effectiveReasoning.effort : '' }} />
             <button type="button" className="context-preview ghost" title="Inspect requests, spending and telemetry" onClick={onInspect}>
               <Icon kind="inspect" />
-              <span>Next context <strong>{context === null ? 'unavailable' : `~${context.toLocaleString()} tokens`}</strong></span><span>Inspect request ›<strong>Telemetry</strong></span>
+              <span>Next context <strong>{context === null ? 'unavailable' : `~${context.toLocaleString('en-US')} tokens`}</strong></span><span>Inspect request ›<strong>Telemetry</strong></span>
             </button>
             <p className="hint">Estimated from character count. Each reply shows the usage your provider reports.</p>
             <h3>Story world</h3>
@@ -472,7 +472,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
                 <PlayStyleEditor
                   label="Start from a style"
                   value={styleOf(play)}
-                  onChange={(style) => setPlay(style)}
+                  onChange={(style) => setPlay({ language: undefined, ...style })}
                   detailsOpen
                   avoidCustomized={isCustomAvoid(story)}
                   onResetAvoid={() => update((s) => ({ ...s, prompts: { ...s.prompts, avoid: DEFAULT_PROMPTS.avoid } }))}
@@ -543,7 +543,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
             <MenusSettingsSection story={story} onToggle={setPack('menus')} onChange={(menus) => setPlay({ menus })} />
             <button type="button" className="context-preview ghost" onClick={() => { setTab('packs'); document.getElementById(`${uid}-packs`)?.focus(); }}>
               <Icon kind="packs" />
-              <span>Expansion Packs <strong>{packSummary.activeCount} active (~{packSummary.totalTokens.toLocaleString()} tokens)</strong></span><span>Toggle packs ›</span>
+              <span>Expansion Packs <strong>{packSummary.activeCount} active (~{packSummary.totalTokens.toLocaleString('en-US')} tokens)</strong></span><span>Toggle packs ›</span>
             </button>
           </div>
         )}

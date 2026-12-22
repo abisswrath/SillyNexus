@@ -58,6 +58,11 @@ export function rejectionReason(code?: string): string {
     case 'unknown_function': return 'This function was not available.';
     case 'invalid_json': case 'invalid_arguments': return 'The function received invalid input.';
     case 'call_limit': case 'turn_limit': return 'The function call limit was reached.';
+    case 'late_call': return 'The narrator called it after writing the passage, so it did not run. The next reply gets another chance to apply it.';
+    case 'not_applied': return 'Nothing was saved.';
+    case 'read_first': return 'The narrator had to read the entry before changing it.';
+    case 'unavailable': return 'That entry or character was not available.';
+    case 'ambiguous': return 'The name could mean more than one character.';
     case 'insufficient_funds': return 'Insufficient funds.';
     case 'insufficient_items': return 'Not enough items were available.';
     case 'double_charge': return 'The same trade would charge a stat twice.';

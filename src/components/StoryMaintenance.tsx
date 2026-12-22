@@ -4,7 +4,7 @@ import type { MediaExport } from '../core/storage.ts';
 import { MAX_IMPORT_BYTES } from '../core/storage.ts';
 import { parseStoryImport } from '../core/storyImport.ts';
 import { readStoryPackage } from '../core/storyPackage.ts';
-import { planStoryUpdate, type StoryUpdatePlan } from '../core/storyUpdate.ts';
+import { planStoryUpdate, UPDATE_GROUPS, type StoryUpdatePlan, type UpdateGroup } from '../core/storyUpdate.ts';
 import { reconciliationPages, sheetDifferences, type SheetReconciliation } from '../core/sheetReconcile.ts';
 import { sheetAiModel } from '../core/sheetAi.ts';
 import { resolveStoryPacks, EXPANSION_PACKS } from '../core/packs.ts';
@@ -95,6 +95,9 @@ export function ReconcileDialog({ story, endpoint, fallbackModel, onClose, run, 
             <p role="status" ref={reviewStart} tabIndex={-1}>{review.preview.changes.length
               ? `Review the proposed changes to ${review.preview.changes.length} ${review.preview.changes.length === 1 ? 'sheet' : 'sheets'} before applying them.`
               : 'No corrections proposed. You can mark these turns as read.'}</p>
+            {review.preview.incomplete && <p className="warn" role="alert">
+              Read {review.preview.incomplete.done} of {review.preview.incomplete.total} parts. {review.preview.incomplete.reason} You can apply what was found; the remaining turns stay unread.
+            </p>}
             {review.preview.changes.map(change => (
               <SheetComparison key={change.id} name={change.sheetName} before={change.before} after={change.after}
                 open={review.preview.changes.length === 1 || undefined} />
@@ -111,7 +114,7 @@ export function ReconcileDialog({ story, endpoint, fallbackModel, onClose, run, 
           {progress ? <button type="button" onClick={() => active.current?.abort()}>Stop reconciliation</button>
             : review ? <button type="button" disabled={story !== review.base} onClick={() => {
               try { apply(review.base, review.preview); } catch (e) { setError(e instanceof Error ? e.message : 'Could not save the corrections.'); }
-            }}>{review.preview.changes.length ? 'Apply corrections' : 'Mark as read'}</button>
+            }}>{review.preview.changes.length ? 'Apply corrections' : review.preview.incomplete ? 'Close' : 'Mark as read'}</button>
               : <button type="button" onClick={() => void start()}>Review all turns</button>}
           {!progress && <button type="button" className="ghost" onClick={onClose}>{review ? 'Discard' : 'Cancel'}</button>}
         </div>
@@ -120,13 +123,18 @@ export function ReconcileDialog({ story, endpoint, fallbackModel, onClose, run, 
   );
 }
 
+const KEEP_LABELS: Record<UpdateGroup, string> = {
+  writing: 'Writing', characters: 'Character profiles', rules: 'Local rules', codex: 'Codex entries', settings: 'Settings and packs', images: 'Images',
+};
+
 export function UpdateStoryDialog({ story, endpoint, playStyle, onClose, apply }: Props & {
   playStyle: PlayStyle;
-  apply: (base: Story, incoming: Story, media: MediaExport[]) => Promise<void>;
+  apply: (base: Story, incoming: Story, media: MediaExport[], keep: ReadonlySet<UpdateGroup>) => Promise<void>;
 }) {
   const picker = useRef<HTMLInputElement>(null);
   const [filename, setFilename] = useState('');
-  const [input, setInput] = useState<{ base: Story; incoming: Story; media: MediaExport[]; plan: StoryUpdatePlan } | null>(null);
+  const [input, setInput] = useState<{ base: Story; incoming: Story; media: MediaExport[]; plan: StoryUpdatePlan; notices: string[] } | null>(null);
+  const [keep, setKeep] = useState<ReadonlySet<UpdateGroup>>(new Set());
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const read = async (file: File) => {
@@ -143,13 +151,23 @@ export function UpdateStoryDialog({ story, endpoint, playStyle, onClose, apply }
       if (!result.ok) throw new Error([result.reason, ...result.errors.slice(0, 5)].join('\n'));
       const [incoming] = result.stories;
       if (result.stories.length !== 1 || !incoming) throw new Error('Choose a package containing exactly one story.');
-      const plan = planStoryUpdate(story, incoming);
-      plan.warnings.push(...result.warnings);
-      setInput({ base: story, incoming, media: result.media, plan });
+      setKeep(new Set());
+      setInput({ base: story, incoming, media: result.media, plan: planStoryUpdate(story, incoming), notices: result.warnings });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not read the package. Choose a valid story JSON or ZIP.');
     } finally {
       setStatus('');
+    }
+  };
+  const toggleKeep = (group: UpdateGroup, on: boolean) => {
+    if (!input) return;
+    const next = new Set(keep);
+    if (on) next.add(group); else next.delete(group);
+    try {
+      setInput({ ...input, plan: planStoryUpdate(input.base, input.incoming, next) });
+      setKeep(next);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'The story could not be compared.');
     }
   };
   const submit = async () => {
@@ -157,7 +175,7 @@ export function UpdateStoryDialog({ story, endpoint, playStyle, onClose, apply }
     setStatus('Saving this story…');
     setError('');
     try {
-      await apply(input.base, input.incoming, input.media);
+      await apply(input.base, input.incoming, input.media, keep);
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The story could not be updated.');
@@ -167,6 +185,8 @@ export function UpdateStoryDialog({ story, endpoint, playStyle, onClose, apply }
   };
   const preview = input?.plan;
   const next = preview?.story;
+  const groups = preview ? UPDATE_GROUPS.filter(g => preview.unknown[g]?.length) : [];
+  const notices = input ? [...input.plan.warnings, ...input.notices] : [];
   const changedPrompts = next && input ? (Object.keys(next.prompts) as (keyof Story['prompts'])[]).filter(k => next.prompts[k] !== input.base.prompts[k]) : [];
   const packs = next && resolveStoryPacks(next);
   const schedule = next?.sheets?.settings;
@@ -197,6 +217,17 @@ export function UpdateStoryDialog({ story, endpoint, playStyle, onClose, apply }
             </div>
             <p className="note"><strong>Active packs:</strong> {EXPANSION_PACKS.filter(p => packs[p.id]).map(p => p.shortName).join(', ') || 'None'}<br />
               <strong>Sheet updates:</strong> {frequency}</p>
+            {groups.length > 0 && <fieldset className="maintenance-keep">
+              <legend>Keep your version of…</legend>
+              <p className="note">SillyNexus has no record of the package you started from for these, so it cannot tell which changes are yours. Anything left unticked will follow the new package.</p>
+              {groups.map(group => {
+                const labels = preview.unknown[group]!;
+                return <label key={group}>
+                  <input type="checkbox" checked={keep.has(group)} onChange={e => toggleKeep(group, e.target.checked)} />
+                  <span><strong>{KEEP_LABELS[group]}</strong> <span className="note">{labels.slice(0, 8).join(', ')}{labels.length > 8 ? ` and ${labels.length - 8} more` : ''}</span></span>
+                </label>;
+              })}
+            </fieldset>}
             {preview.addedCast.length > 0 && <p>New cast: {preview.addedCast.join(', ')}</p>}
             {next.sheets?.list.map(sheet => {
               const previous = input.base.sheets?.list.find(s => s.id === sheet.id);
@@ -212,8 +243,8 @@ export function UpdateStoryDialog({ story, endpoint, playStyle, onClose, apply }
                 {changedPrompts.map(k => <div key={k}><strong>{PROMPT_LABELS[k].label}</strong><pre>{next.prompts[k]}</pre></div>)}
               </div>
             </details>
-            {preview.warnings.length > 0 && <ul className="maintenance-notices note">
-              {preview.warnings.map((w, i) => <li key={i}>{w}</li>)}
+            {notices.length > 0 && <ul className="maintenance-notices note">
+              {notices.map((w, i) => <li key={i}>{w}</li>)}
             </ul>}
             {story !== input.base && !status && <p className="warn" role="alert">The story changed. Select the file again to refresh the comparison.</p>}
           </>}

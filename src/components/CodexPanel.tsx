@@ -93,7 +93,7 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
         <div className="codex-stats">
           <span className="codex-stat-pill">{discoveredCount}/{totalEntries} discovered</span>
           <span className="codex-stat-pill live" title="Estimated tokens for pinned text per request with Codex on. Excludes lookup cues.">
-            In context: ~{alwaysInContextTokens.toLocaleString()} tok
+            In context: ~{alwaysInContextTokens.toLocaleString('en-US')} tok
           </span>
         </div>
         <div className="codex-mode-toggle" role="group" aria-label="Codex view mode">

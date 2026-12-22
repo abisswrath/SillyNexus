@@ -327,7 +327,7 @@ export function telemetryToMarkdown(story: Pick<Story, 'id' | 'title'>, entries:
     `- **Logged exchanges:** ${s.entries} (${s.requests} model requests)`,
     `- **Weighted cache hit:** ${s.avgCacheHitPct !== null ? `${s.avgCacheHitPct}%` : 'n/a'}`,
     `- **Prefix hash changes:** ${s.prefixChanges}`,
-    `- **Total tokens:** prompt ${s.promptTokens?.toLocaleString() ?? 'n/a'} · cache read ${s.cacheReadTokens?.toLocaleString() ?? 'n/a'} · completion ${s.completionTokens?.toLocaleString() ?? 'n/a'} · reasoning ${s.reasoningTokens?.toLocaleString() ?? 'n/a'}`,
+    `- **Total tokens:** prompt ${s.promptTokens?.toLocaleString('en-US') ?? 'n/a'} · cache read ${s.cacheReadTokens?.toLocaleString('en-US') ?? 'n/a'} · completion ${s.completionTokens?.toLocaleString('en-US') ?? 'n/a'} · reasoning ${s.reasoningTokens?.toLocaleString('en-US') ?? 'n/a'}`,
     `- **Avg latency / speed:** ${s.avgWallMs !== null ? `${(s.avgWallMs / 1000).toFixed(2)}s` : 'n/a'} · ${s.avgTokensPerSec !== null ? `${s.avgTokensPerSec} tok/s` : 'n/a'}`,
     `- **Tool calls:** ${s.toolCallsTotal} (${s.toolCallsOk} ok, ${s.toolCallsFailed} failed)`,
     `- **Logged cost:** ${s.totalCostUsd !== null ? fmtUsd(s.totalCostUsd) : 'unknown'}`,

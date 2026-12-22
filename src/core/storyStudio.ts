@@ -14,6 +14,7 @@ import type {
   SheetOptions,
   Story,
   StoryPacks,
+  SheetFrequency,
 } from './types.ts';
 import { CODEX_CATEGORIES, EXPANSION_PACK_IDS } from './types.ts';
 import { DEFAULT_PROMPTS, defaultMemory, defaultPlay } from './defaults.ts';
@@ -86,6 +87,8 @@ export interface StudioDraft {
   playStyle: PlayStyle;
   mechanicsPack: StudioMechanicsPack;
   sheetsEnabled?: boolean;
+  /** Who keeps the sheets up to date. Without it, the Sheet AI reads every reply. */
+  sheetUpdates?: SheetFrequency;
   menusEnabled?: boolean;
   /** Optional per-story Expansion Pack toggles chosen during creation. */
   packs?: StoryPacks;
@@ -534,6 +537,7 @@ export function buildStoryFromStudio(
   if (baseStory.sheets || wantSheets || draft.cast.some((c) => c.sheet?.trim())) {
     const st = baseStory.sheets ?? defaultStorySheets(wantSheets, opts.endpoint);
     if (draft.sheetsEnabled === false) st.settings.enabled = false;
+    if (draft.sheetUpdates) st.settings.updates = draft.sheetUpdates;
     cast.forEach((c, idx) => {
       const authoredSheet = draft.cast[idx]?.sheet?.trim();
       const options = structuredClone(draft.cast[idx]?.sheetOptions ?? {});

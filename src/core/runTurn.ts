@@ -1,15 +1,15 @@
 import type { ChatBody, ChatMessage, CodexEdit, FateRoll, GenerateResponse, GenerationAccounting, GenerationDelta, MechReceipt, MediaOutcome, PanelAction, PassageContext, RoundInfo, RoundMechanics, Settings, SheetUpdateRecord, Snapshot, Story, Swipe, TextSheet, Turn, Usage } from './types.ts';
-import { buildRequest, codexBaseOf, continueRequest, firstDiff, liveFrom, prefixHash } from './prompts.ts';
+import { afterCalls, buildRequest, codexBaseOf, continueRequest, firstDiff, liveFrom, prefixHash } from './prompts.ts';
 import { clone, snapshotSheets, takeSnapshot } from './factory.ts';
 import { normalizeUsage } from './usage.ts';
 import { newId } from './ids.ts';
 import { statsFromRounds } from './stats.ts';
 import { DEFAULT_PROMPTS } from './defaults.ts';
-import { repairReplyMarkup, visibleProseOnly } from './notes.ts';
+import { notesOn, repairReplyMarkup, visibleProseOnly } from './notes.ts';
 import { reportedSceneCast } from './sceneCast.ts';
 import { applyCodexTriggers, codexEdits, replayCodexEdits } from './lore.ts';
 import { MAX_HISTORY_ENTRIES, sheetContent, wakeWaitingSheets, type SheetEditScope } from './sheets.ts';
-import { executeNarratorCall, isSheetTool, MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, toolContinuation, type NarratorToolContext } from './narratorTools.ts';
+import { executeNarratorCall, isSheetTool, lateReceipt, MAX_STALLED_ROUNDS, MAX_TOOL_CALLS, MAX_TOOL_ROUNDS, normalizeCalls, toolContinuation, type NarratorToolContext } from './narratorTools.ts';
 import { applyMediaResponse, buildMediaRequest, mediaFailureMessage } from './mediaPicker.ts';
 import { providerParameter } from './providers.ts';
 
@@ -179,7 +179,15 @@ export function joinReasoning(rounds: RoundInfo[]): string | null {
   return parts.length ? parts.join('\n\n') : null;
 }
 
-/** Only tool-only responses can advance the pre-narration loop. All changes stay on the working copy. */
+const wordCount = (text: string) => text.split(/\s+/).filter(Boolean).length;
+
+/** Prose followed by calls is either a finished passage or a draft the calls interrupted. Closed notes mark the end of a passage. */
+function finishedPassage(story: Story, text: string): boolean {
+  const prose = visibleProseOnly(text).trim();
+  return !!prose && (notesOn(story) ? /<\/notes>\s*$/i.test(text) : wordCount(prose) >= 120);
+}
+
+/** Calls run before the passage is written. All changes stay on the working copy. */
 export async function runLoop(story: Story, first: ChatBody, transport: Transport, opts: RunOptions = {}): Promise<LoopResult> {
   const requests: RunRequest[] = [];
   const work = clone(story);
@@ -191,7 +199,7 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
 
   const ctx: NarratorToolContext = {
     endpoint: opts.baseUrl ?? '', turnId: opts.turnId ?? newId('t'), signal: opts.signal,
-    sheetScope: opts.sheetScope,
+    sheetScope: opts.sheetScope && { ...opts.sheetScope, sheetIds: new Set(opts.sheetScope.sheetIds), inactiveIds: new Set(opts.sheetScope.inactiveIds) }, asked: new Set(), applied: [],
     scan: opts.toolScan ?? '', recorded: opts.panelSummary, receipts: [], readIds: new Set(opts.triggeredCodexIds),
     sheets: {
       includeUsage: first.include_usage === true, fallbackModel: first.model,
@@ -211,7 +219,9 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
     },
   };
   const seen = new Set<string>();
-  const context: PassageContext = opts.sheetScope ? { sentSheetIds: [...opts.sheetScope.sheetIds] } : {};
+  const context: PassageContext = {};
+  let stalled = 0;
+  let closed = 0;
   let body = first;
   let narration = '';
   let model = first.model;
@@ -250,7 +260,10 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
     if (opts.signal?.aborted) return stopped(false);
     const outputLimit = () => `The provider stopped at its output token limit (finish_reason: length; ${first.max_tokens ? `requested maximum: ${first.max_tokens} tokens` : 'no maximum requested by SillyNexus'}). Reasoning can use this budget before narration. Check Chat settings → Output token limit or choose a model with more output capacity. No automatic retry was sent.`;
     if (!res.ok) return fail(res.error.code === 'length' ? outputLimit() : res.error.message, res.error.detail);
-    const calls = first.tools?.length ? res.toolCalls ?? [] : [];
+    const text = res.content.trim() ? res.content : partial;
+    const { calls, wire } = normalizeCalls(first.tools?.length ? res.toolCalls ?? [] : [], seen, round + 1);
+    // The passage is already written: keep it instead of paying for it twice. Its late calls do not run.
+    const late = calls.length > 0 && (finishedPassage(work, text) || (closed > 0 && !!visibleProseOnly(text).trim()));
     model = res.model ?? first.model;
     const reasoning = res.reasoning?.trim() ? res.reasoning : null;
     if (first.tools?.length) request.mechanics = {
@@ -266,14 +279,22 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
     if (unfinished && (calls.length || ctx.receipts.length)) {
       return fail(res.finishReason === 'length' ? outputLimit() : 'The provider did not finish the passage. No changes were saved.');
     }
-    if (!calls.length) {
-      narration = repairReplyMarkup(res.content.trim());
+    if (!calls.length || late) {
+      if (late) {
+        const missed = calls.slice(0, MAX_TOOL_CALLS + 4 - ctx.receipts.length).map(call => {
+          const receipt = lateReceipt(call, round + 1, ctx.receipts);
+          ctx.receipts.push(receipt);
+          return receipt;
+        });
+        request.receipts = missed;
+      }
+      narration = repairReplyMarkup(text.trim());
       if (!narration) return fail('The model returned no narration. Nothing was saved; try again.');
       if (ctx.receipts.length && !visibleProseOnly(narration).trim()) {
         return fail('The narrator returned only private notes after the calls. Nothing was saved; retry the turn.');
       }
       if (!opts.ooc && !unfinished && visibleProseOnly(narration).trim()) {
-        Object.assign(context, reportedSceneCast(work, res.content));
+        Object.assign(context, reportedSceneCast(work, text));
       }
       partial = narration;
       thinking = reasoning ?? '';
@@ -281,34 +302,42 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
       progress(true);
       break;
     }
-    if (partial.trim() || res.content.trim()) return fail('The narrator mixed prose and tool calls. Calls must come before narration. Nothing was saved; retry the turn.');
-    if (round >= MAX_TOOL_ROUNDS || calls.length > MAX_CALLS_PER_ROUND) return fail('The narrator exceeded the tool limit. No changes were saved. Try a simpler action.');
-    for (const call of calls) {
-      if (!call.id.trim() || !call.function.name.trim() || seen.has(call.id)) return fail('The provider returned incomplete or repeated tool IDs. Nothing was saved.');
-      seen.add(call.id);
-    }
-    const messages: ChatMessage[] = [...body.messages, toolContinuation(res, calls)];
+    if (closed >= 2) return fail('The narrator kept calling functions instead of writing the passage. Nothing was saved; retry the turn.');
+    const messages: ChatMessage[] = [...body.messages, toolContinuation({ ...res, content: text }, wire, opts.baseUrl)];
     request.receipts = [];
     calling.clear();
     calls.forEach((c, i) => calling.set(i, c.function.name));
     progress();
     for (const [i, call] of calls.entries()) {
       if (opts.signal?.aborted) return stopped(false);
-      const receipt = await executeNarratorCall(work, call, round + 1, ctx);
-      request.receipts.push(receipt);
-      messages.push({ role: 'tool', tool_call_id: call.id, content: receipt.result });
+      if (closed || ctx.receipts.length >= MAX_TOOL_CALLS) {
+        messages.push({ role: 'tool', tool_call_id: call.id, content: 'Not run. No more calls in this turn. Write the passage now.' });
+      } else {
+        const receipt = await executeNarratorCall(work, call, round + 1, ctx);
+        request.receipts.push(receipt);
+        messages.push({ role: 'tool', tool_call_id: call.id, content: receipt.result });
+      }
       calling.delete(i);
       progress();
     }
-    if (round + 1 === MAX_TOOL_ROUNDS) messages.push({ role: 'user', content: '[Tool phase closed. Write the complete passage now without any more calls.]' });
-    body = { ...first, messages };
+    stalled = request.receipts.some(r => r.ok) ? 0 : stalled + 1;
+    if (closed || round + 1 >= MAX_TOOL_ROUNDS || stalled >= MAX_STALLED_ROUNDS || ctx.receipts.length >= MAX_TOOL_CALLS) closed++;
+    const reminder = [
+      wordCount(visibleProseOnly(text)) >= 40 ? 'The text you wrote before the calls was not kept. Write the passage from its beginning.' : '',
+      closed ? 'No more calls in this turn. Write the complete passage now with what was saved.' : '',
+    ].filter(Boolean).join(' ');
+    const answer = messages.at(-1);
+    if (!closed && answer?.role === 'tool') answer.content += `\n\n${afterCalls(work)}`;
+    if (reminder) messages.push({ role: 'user', content: `[${reminder}]` });
+    body = { ...first, messages, ...(closed && first.tool_choice ? { tool_choice: 'none' as const } : {}) };
   }
+  if (ctx.sheetScope) context.sentSheetIds = [...ctx.sheetScope.sheetIds];
   if (ctx.readIds.size) work.codex = applyCodexTriggers(work.codex, [...ctx.readIds]);
   const edits = codexEdits(story.codex, work.codex);
   if (work.sheets && first.tools?.some(t => isSheetTool(t.function.name))) {
     const rec = ctx.sheetUpdate;
-    if (rec?.status === 'updated') {
-      const changes = rec.changes.filter(c => ['added', 'changed', 'created', 'removed', 'moved'].includes(c.result));
+    const changes = ctx.applied.filter(c => ['added', 'changed', 'created', 'removed', 'moved'].includes(c.result));
+    if (changes.length) {
       work.sheets.history = [...work.sheets.history, ...changes].slice(-MAX_HISTORY_ENTRIES);
       if (ctx.receipts.some(r => r.tool === 'sheet_ai' && r.ok)) {
         work.sheets.manualFixes = work.sheets.manualFixes.filter(fix => !changes.some(c => fix.startsWith(`${c.sheetName}:`)));
@@ -454,9 +483,10 @@ export async function runTurn(story: Story, settings: Settings, input: string | 
   if (!built.ok) return { ok: false, aborted: false, message: built.reason, requests: [] };
   const first = built.body;
   const turnId = opts.turnId ?? newId('t');
+  const ooc = !opts.advance && /^\s*\[OOC:/i.test(input ?? '');
   const r = await runLoop(prepared, first, transport, { ...opts, turnId, baseUrl: settings.baseUrl, toolScan: built.toolScan,
     triggeredCodexIds: built.triggeredCodexIds, sheetsChars: built.sceneSheets?.chars, sheetScope: built.sceneSheets?.scope,
-    ooc: !opts.advance && /^\s*\[OOC:/i.test(input ?? '') });
+    ooc });
   if (!r.ok) return r;
   const work = r.work;
   const turn: Turn = {
@@ -489,11 +519,10 @@ export async function runTurn(story: Story, settings: Settings, input: string | 
     ...(opts.panelActions?.length ? { panelActions: clone(opts.panelActions) } : {}),
     ...(preReplySheets ? { preReplySheets: snapshotSheets(preReplySheets) } : {}),
     ...(opts.fateRoll ? { fateRoll: opts.fateRoll } : {}),
+    ...(work.sceneDirection?.scope === 'next_turn' && !ooc ? { sceneDirection: work.sceneDirection } : {}),
   };
-  // Auto-clear one-turn temporary scene direction once the turn completes.
-  if (work.sceneDirection?.scope === 'next_turn') {
-    delete work.sceneDirection;
-  }
+  // A one-turn direction ends with the passage that used it. An out-of-character answer does not use it.
+  if (turn.sceneDirection) delete work.sceneDirection;
   work.turns.push(turn);
   pruneSnapshots(work.turns, SNAPSHOT_KEEP, !!work.sheets);
   work.updatedAt = Date.now();
@@ -513,6 +542,7 @@ export function undoLast(story: Story): Story | null {
   rewindEffects(next, next.turns.length - 1);
   const last = next.turns.pop() as Turn;
   restoreSnapshot(next, last.snapshot!);
+  if (last.sceneDirection && !next.sceneDirection) next.sceneDirection = last.sceneDirection;
   if (next.sheets) next.sheets = { ...next.sheets, readToTurn: Math.min(next.sheets.readToTurn, next.turns.length) };
   next.updatedAt = Date.now();
   return next;

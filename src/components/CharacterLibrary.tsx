@@ -14,6 +14,7 @@ import { Icon } from './icons.tsx';
 import { CharacterContextControls, StartingSheetControls, setOpt } from './ContextControls.tsx';
 import { StartingSheetField } from './SheetEditor.tsx';
 import './CharacterLibrary.css';
+import './StoryStudio.css';
 
 const VN_READY_TARGET = 10;
 

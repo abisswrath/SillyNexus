@@ -151,7 +151,7 @@ function BalanceCard({ state, onRefresh }: { state: BalanceState; onRefresh: () 
           <dt>Spendable</dt><dd>{fmtUsd(data.usdSpendable)}</dd>
           <dt>Pending usage</dt><dd>{fmtUsd(data.usdPending)}</dd>
           <dt>Subscription</dt>
-          <dd>{data.subscription ? (data.subscription.active ? `active${data.subscription.weeklyRemaining !== null ? `, ${data.subscription.weeklyRemaining.toLocaleString()} weekly input tokens left` : ''}` : 'not active (pay as you go)') : 'unknown'}</dd>
+          <dd>{data.subscription ? (data.subscription.active ? `active${data.subscription.weeklyRemaining !== null ? `, ${data.subscription.weeklyRemaining.toLocaleString('en-US')} weekly input tokens left` : ''}` : 'not active (pay as you go)') : 'unknown'}</dd>
         </dl>
       )}
       {state.error && <p className="warn" role="alert">{state.error}</p>}

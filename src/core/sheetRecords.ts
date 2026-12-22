@@ -10,17 +10,22 @@ for (const group of Object.keys(SHEET_GROUPS) as SheetGroup[]) {
 export const sheetGroup = (key: string) => groups.get(key);
 export const isSheetSection = (key: string): key is SheetSectionName => groups.has(key);
 
-const namedStat = /^(class|clase|job|profesion|rank|rango|tier|grade|grado|level|nivel|type|tipo|race|raza|species|especie|element|elemento)$/;
+/** A trait can be words (Race: Human+, Resistances: None). Anything longer is prose, not a sheet value. */
+const MAX_TRAIT_CHARS = 200;
 const nonGameLabel = /^(?:notes?|notas?|backstory|biography|biografia|historia|memories|memory|recuerdos?|lore|quests?|misiones?|objectives?|objetivos?|relationships?|relaciones?|personality|personalidad|appearance|apariencia|dialogue|dialogo|summary|resumen)$/;
+
+const FOR_SALE = /\s*\((?:to sell|for sale)\)/i;
 
 /** Only gameplay rows become records. The original line remains available for lossless edits. */
 export function sheetEntry(key: string, line: string): SheetEntry | null {
   if (!isSheetSection(key)) return null;
-  const raw = line.trim().replace(/^!\s*/, '').replace(/^[-*•]\s+/, '');
+  const whole = line.trim().replace(/^!\s*/, '').replace(/^[-*•]\s+/, '');
+  const forSale = key === 'Inventory' && FOR_SALE.test(whole);
+  const raw = forSale ? whole.replace(FOR_SALE, '').trim() : whole;
   if (!raw || /^[#>{}|<]/.test(raw)) return null;
   const pair = /^([^:]{1,60}?)\s*:\s*(.+)$/u.exec(raw);
   if (pair && nonGameLabel.test(fold(pair[1]!))) return null;
-  const entry: SheetEntry = { section: key, name: raw, ...(line.trim().startsWith('!') ? { locked: true } : {}) };
+  const entry: SheetEntry = { section: key, name: raw, ...(line.trim().startsWith('!') ? { locked: true } : {}), ...(forSale ? { forSale: true } : {}) };
   const shape = parseLine(key === 'Inventory' ? raw.replace(/\s*\([x×]\s?(\d{1,6})\)(?=\s*(?:[-–—]|$))/u, ' x$1') : raw, 'stats');
   if (key === 'Inventory') {
     if (shape.kind === 'item') {
@@ -53,14 +58,24 @@ export function sheetEntry(key: string, line: string): SheetEntry | null {
     entry.value = shape.diff;
     if (shape.note) entry.detail = shape.note;
   } else {
-    if (pair) {
+    const gauge = /^(.{1,40}?)\s*:?\s+(\d[\d.,]*)\s*\/\s*(\d[\d.,]*)\s*(\p{L}{1,10})$/u.exec(raw);
+    const coins = key === 'Money' ? /^(\d[\d.,]*)\s+(\p{L}[\p{L} ]{0,30})$/u.exec(raw) : null;
+    if (gauge) {
+      entry.name = gauge[1]!.trim();
+      entry.value = gauge[2]!;
+      entry.max = gauge[3]!;
+      entry.detail = gauge[4]!;
+    } else if (coins) {
+      entry.name = coins[2]!.trim();
+      entry.value = coins[1]!;
+    } else if (pair) {
       entry.name = pair[1]!.trim();
       entry.value = pair[2]!.trim();
     } else if (shape.kind === 'stat' || shape.kind === 'key') {
       entry.name = shape.label;
       entry.value = shape.value;
     } else return null;
-    if (!/^[+\-−]?[$€£¥]?\d/u.test(entry.value) && !namedStat.test(fold(entry.name))) return null;
+    if (entry.value.length > MAX_TRAIT_CHARS) return null;
   }
   return entry.name ? entry : null;
 }
@@ -72,7 +87,7 @@ export function sheetEntryLine(entry: SheetEntry): string {
   const detail = entry.detail?.trim();
   const prefix = entry.locked ? '! ' : '';
   if (entry.section === 'Inventory') {
-    return `${prefix}${tag ? `[${tag}] ` : ''}${name} x${entry.quantity ?? 1}${detail ? ` - ${detail}` : ''}`;
+    return `${prefix}${tag ? `[${tag}] ` : ''}${name} x${entry.quantity ?? 1}${detail ? ` - ${detail}` : ''}${entry.forSale ? ' (to sell)' : ''}`;
   }
   if (sheetGroup(entry.section) === 'abilities' || entry.section === 'Conditions') {
     return `${prefix}${name}${tag ? ` (${tag})` : ''}${detail ? `: ${detail}` : ''}`;

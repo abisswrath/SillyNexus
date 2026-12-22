@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.19.0 — Functions that work in real play
+
+Tested by playing a long RPG story with a real thinking model, reading its reasoning whenever something went wrong.
+
+**Narrator functions**
+
+- **Every row is saved on its own.** A locked or misspelled row no longer cancels the whole batch. The narrator gets the exact reason and the current value, and can correct it as often as it needs. The old limit of one batch per passage is gone.
+- **Smaller, clearer functions.** `update_sheets` edits, `create_character_sheet` starts a record and `read_character_sheet` looks at someone off scene. The instructions now say plainly that calls come first and the passage follows once the results are back.
+- **The narrator keeps its reasoning between a call and the passage on NanoGPT.** It was sent in a field NanoGPT ignores, so the model worked out the whole scene again. In a test fight, the second request went from about four minutes to between 33 and 89 seconds.
+- **Nothing is lost at the edges.** Text before a call is a draft, a finished passage with late calls is kept, repeated call IDs and slightly broken JSON are repaired, and a loop ends by asking for the passage.
+- **Retry+ saves the changes again.** It used to undo sheet changes without telling the narrator. It now knows which ones were undone, and keeps the dice and the scene cast.
+- **Notes and scene cast survive function calls.** The narrator is reminded of both when the results come back.
+
+**Reliability and cost**
+
+- **Good replies are no longer thrown away as "repeated text"** because the model quoted the same sheet row several times while thinking.
+- **Sheet AI, Reconcile, chapters and the image picker work with slow thinking models.** They now stream, so a silent connection is not cut, and Sheet AI waits up to five minutes instead of one.
+- **Keys with a spending limit.** With no output limit set, the provider reserved the price of the longest possible answer and refused requests long before the money ran out. The app now asks for less and, if it still does not fit, explains the limit in plain words. Requests refused before generating no longer make your total unknown.
+
+**Sheets, scenes and stories**
+
+- **Characters in the scene keep their profile in context** even when nobody says their name. Scene lists with loose formatting or naming the protagonist are understood.
+- **Update from package** asks what to keep when it cannot tell your edits from the old template, and recognizes renamed characters and entries.
+- **Reconcile** keeps the parts already read if you stop it or one fails.
+- **Stories without a password sync even if one image was lost** on the device, and can still be exported. One missing file used to keep the whole story off the server without a word.
+- **Cards show their values in rows** when the narrator writes them in one line. Loot is listed item by item.
+- **Mechanical outcomes** shows each change before and after, and why something was not saved.
+- Fate rolls and scene directions survive Retry. A past Continue no longer gives orders to later turns. Story Architect can choose who updates the sheets.
+
 ## 0.18.1 — Direct sheet edits and scene presence
 
 - Choose **Narrator edits sheets directly** for one native `update_sheets` batch before prose, without Sheet AI. **When the narrator calls Sheet AI** remains a separate, targeted helper request. Both return only the final visible changes.

@@ -69,6 +69,9 @@ export function remapStoryMediaIds<T>(story: T, map: ReadonlyMap<string, string>
   if (Array.isArray(next.foregrounds)) {
     next.foregrounds = next.foregrounds.map((f) => (isObj(f) && typeof f.media === 'string' && map.has(f.media) ? { ...f, media: swap(f.media) } : f));
   }
+  if (isObj(next.packageBase) && isObj(next.packageBase.media)) {
+    next.packageBase = { ...next.packageBase, media: Object.fromEntries(Object.entries(next.packageBase.media).map(([slot, id]) => [slot, swap(id)])) };
+  }
   if (Array.isArray(next.turns)) {
     next.turns = next.turns.map((t) => {
       if (!isObj(t)) return t;

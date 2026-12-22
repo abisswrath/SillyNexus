@@ -16,7 +16,7 @@ import { auxiliaryCast, profileMode } from './contextSettings.ts';
 import { mentionFinder } from './lore.ts';
 import { storyDirectory } from './sceneCast.ts';
 import { estimateTokens, render } from './prompts.ts';
-import { providerParameter } from './providers.ts';
+import { backgroundStream, providerParameter } from './providers.ts';
 import { reasoningParameters } from './reasoning.ts';
 import { normalizeUsage } from './usage.ts';
 import {
@@ -35,8 +35,10 @@ import {
 } from './sheets.ts';
 import { fold } from './lines.ts';
 
-export const SHEET_AI_TIMEOUT_MS = 60_000;
-export const SHEET_AI_DEFAULT_MAX_TOKENS = 4096;
+/** Models that think first often need more than a minute. The player can stop it at any time. */
+export const SHEET_AI_TIMEOUT_MS = 300_000;
+/** Thinking counts toward this limit, so a thinking model needs far more than the few rows it answers with. */
+export const SHEET_AI_DEFAULT_MAX_TOKENS = 8192;
 export const MAX_BATCH_TURNS = 5;
 export const MAX_BATCH_CHARS = 40_000;
 const MAX_WORLD_CHARS = 8_000;
@@ -327,6 +329,7 @@ export function buildSheetUpdateRequest(
     max_tokens: parsedMax,
     ...reasoning.params,
     ...routing.params,
+    ...backgroundStream(story, includeUsage),
     ...(includeUsage ? { include_usage: true } : {}),
   };
 
@@ -636,7 +639,7 @@ export async function executeSheetUpdate(
         status: 'failed',
         changes: [],
         rejected: [],
-        error: 'The answer was cut off. Raise the output limit of the sheet model.',
+        error: `The answer was cut off at ${built.body.max_tokens} tokens. Thinking counts too. Raise the output token limit of the Sheet AI in Chat settings.`,
         rawResponse: res.content,
         usage,
         model: res.model ?? built.body.model,

@@ -90,6 +90,11 @@ describe('SN-018 recording', () => {
     const l = recordSpend(undefined, 1, [ok({ cost: 0.01, currency: 'USD' }), failed], true);
     expect(l.narration).toEqual({ usd: 0.01, requests: 3, unknown: 2 });
   });
+  it('knows that a request refused before generating is free, unlike one that broke halfway', () => {
+    const failure = (code: string, upstreamStatus?: number) => ({ response: { ok: false as const, error: { code, message: 'x', ...(upstreamStatus ? { upstreamStatus } : {}) } } });
+    const l = recordSpend(undefined, 1, [failure('upstream_error', 429), failure('no_key'), failure('upstream_error', 500), failure('upstream_unreachable')]);
+    expect(l.narration).toEqual({ usd: 0, requests: 4, unknown: 2 });
+  });
   it('records summaries in their own bucket', () => {
     const l = recordSpend(undefined, 1, [ok({ cost: 0.04, currency: 'USD' })], false, 'summary');
     expect(l.summary).toEqual({ usd: 0.04, requests: 1, unknown: 0 });

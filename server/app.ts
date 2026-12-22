@@ -32,7 +32,7 @@ import { webBrowserRoute } from './webBrowser.ts';
 import { redactSecrets } from './fsStore.ts';
 import { createPinnedLookup, isPrivateOrSpecialHost, normalizeHost, resolvePublicAddresses } from './netGuard.ts';
 import type { LabTag } from '../src/core/labTypes.ts';
-import { OPENROUTER_TAG, PROVIDER_ID, allowedServiceTier, providerErrorMessage, upstreamErrorCode } from '../src/core/providers.ts';
+import { OPENROUTER_TAG, PROVIDER_ID, allowedServiceTier, affordableOutput, providerErrorMessage, outputLimitOf, spendingLimitMessage, upstreamErrorCode } from '../src/core/providers.ts';
 import { once } from 'node:events';
 import { CompletionStreamError, MAX_DISPLAY_REASONING_CHARS, MAX_PASSBACK_REASONING, boundedReasoningNote, consumeCompletionStream, emptyCompletionError, plainReasoning, readableReasoning } from './stream.ts';
 import { upstreamPost } from './transport.ts';
@@ -502,7 +502,7 @@ function validateBody(b: unknown, nanoGpt = false, openRouter = false): string |
     const bad = validateTools(o.tools);
     if (bad) return bad;
   }
-  if (o.tool_choice !== undefined && o.tool_choice !== 'auto') return 'tool_choice must be "auto"';
+  if (o.tool_choice !== undefined && o.tool_choice !== 'auto' && o.tool_choice !== 'none') return 'tool_choice must be "auto" or "none"';
   if (tools && openRouter && (!isObj(o.provider) || o.provider.require_parameters !== true)) return 'tools on OpenRouter require provider.require_parameters: true';
   if (typeof o.model !== 'string' || !o.model.trim() || o.model.length > 200) return 'model is required';
   if (!Array.isArray(o.messages) || o.messages.length === 0 || o.messages.length > 5000) return 'messages are required';
@@ -639,7 +639,7 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
   const cap = tag ? startCapture(res) : null;
 
   const url = `${ep.url}/chat/completions`;
-  const bodyText = JSON.stringify(parsed.body);
+  let bodyText = JSON.stringify(parsed.body);
   const wantsStream = isObj(parsed.body) && parsed.body.stream === true;
   const tools = isObj(parsed.body) && hasTools(parsed.body);
   const ac = new AbortController();
@@ -675,9 +675,23 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
     if (!res.write(JSON.stringify(frame) + '\n')) await once(res, 'drain', { signal: ac.signal });
   };
   try {
-    const up = opts.generationTransport
-      ? await opts.generationTransport(url, headers, bodyText, ac.signal)
-      : await upstreamPost(url, headers, bodyText, ac.signal, access.lookup);
+    const post = () => opts.generationTransport
+      ? opts.generationTransport(url, headers, bodyText, ac.signal)
+      : upstreamPost(url, headers, bodyText, ac.signal, access.lookup);
+    let up = await post();
+    let refusal: string | null = null;
+    // Without a limit some gateways ask for the model's maximum. A fixed provider or a key with a budget may refuse that before
+    // generating anything, so nothing is billed and a smaller request can follow.
+    let asked: number | undefined;
+    for (let tries = 0; tries < 2 && [400, 402, 429].includes(up.status) && isObj(parsed.body); tries++) {
+      refusal = await readUpstream(up, body => body);
+      const limit = parsed.body.max_tokens === undefined && refusal ? outputLimitOf(refusal) ?? affordableOutput(refusal, asked) : null;
+      if (!limit || limit === asked) break;
+      asked = limit;
+      bodyText = JSON.stringify({ ...parsed.body, max_tokens: limit });
+      up = await post();
+      refusal = null;
+    }
     arm(opts.generationIdleTimeoutMs, 'idle');
     requestId = up.headers.get('x-request-id');
     if (cap) { cap.ttfb = Date.now() - cap.started; cap.status = up.status; cap.contentType = up.headers.get('content-type'); }
@@ -728,13 +742,15 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
       res.end();
       return;
     }
-    const buf = await readUpstream(up, watch);
+    const buf = refusal ?? await readUpstream(up, watch);
     if (buf === null) return fail(res, 502, 'bad_upstream_response', 'The provider response was too large.');
     if (cap) cap.rawBody = buf;
     if (!up.ok) {
       const code = isObj(parsed.body) && parsed.body.provider !== undefined ? upstreamErrorCode(buf) : null;
-      const friendly = code ? providerErrorMessage(code) : null;
-      return fail(res, 502, 'upstream_error', friendly ?? `The provider returned HTTP ${up.status}.`, { upstreamStatus: up.status, detail: scrub(buf, key) });
+      const limit = outputLimitOf(buf);
+      const friendly = code ? providerErrorMessage(code) : limit
+        ? `This provider accepts at most ${limit.toLocaleString('en-US')} output tokens. Lower Output token limit in Chat settings.` : spendingLimitMessage(buf);
+      return fail(res, 502, 'upstream_error', friendly ?? `The provider returned HTTP ${up.status}.`, { upstreamStatus: up.status, ...(friendly ? {} : { detail: scrub(buf, key) }) });
     }
     let j: Record<string, unknown>;
     try {
@@ -799,7 +815,7 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
     if (ac.signal.aborted && ac.signal.reason !== 'timeout') return;
     const timeout = ac.signal.reason === 'timeout';
     if (streaming && !res.destroyed) {
-      const reportFinish = e instanceof CompletionStreamError && (tools || e.code === 'length');
+      const reportFinish = e instanceof CompletionStreamError && (tools || ['length', 'content_filter', 'empty_response'].includes(e.code));
       const code = reportFinish ? e.code : tools && e instanceof CompletionProtocolError ? 'protocol_error' : 'stream_failed';
       const response: GenerateErr = {
         ok: false,
@@ -818,7 +834,10 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
     if (tools && e instanceof CompletionProtocolError) return fail(res, 502, 'protocol_error', e.message, requestId ? { requestId } : {}, accounting);
     if (timeout) return fail(res, 504, 'upstream_timeout', timeoutText(), {}, accounting);
     const m = e instanceof Error ? e.message : 'network error';
-    fail(res, 502, 'upstream_unreachable', 'Could not reach the provider.', { detail: scrub(m, key) });
+    const cut = /ECONNRESET|socket hang up|other side closed|terminated|EPIPE/i.test(m);
+    fail(res, 502, 'upstream_unreachable', cut
+      ? 'The provider cut the connection before replying. Nothing was saved, but the request may have been billed. Try again.'
+      : 'Could not reach the provider.', { detail: scrub(m, key) }, accounting);
   } finally {
     clearTimeout(timer);
     clearTimeout(capTimer);

@@ -4,6 +4,10 @@
 .mech-panel button, .mech-panel input:not([type=checkbox]), .mech-panel select { min-height: 44px; }
 .mech-roster-tools, .mech-pair, .mech-roll-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: end; }
 .mech-roster-tools { grid-template-columns: minmax(0, 1fr) auto; }
+.sheet-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 4px; border: 1px solid var(--ink4); border-radius: 10px; background: var(--ink); }
+.sheet-tabs button { min-height: 44px; padding: 6px 8px; border: 0; border-radius: 7px; background: transparent; color: var(--dim); font-size: .86rem; font-weight: 600; }
+.sheet-tabs button[aria-selected="true"] { background: var(--ink3); color: var(--paper); box-shadow: inset 0 0 0 1px var(--copper); }
+.sheet-tabs button:hover:not([aria-selected="true"]) { color: var(--paper); background: rgb(255 255 255 / .04); }
 .mech-primary, .mech-back { align-self: flex-start; }
 .mech-group + .mech-group { margin-top: 6px; }
 .mech-group h3, .mech-section-head h4 { display: flex; align-items: center; gap: 8px; }

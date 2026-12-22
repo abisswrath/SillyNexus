@@ -131,6 +131,8 @@ describe('passwordless server hosting & multi-device plain sync (v0.8.0)', () =>
     devA.setRemote(true);
     await devA.start();
     const story = { ...createSampleStory(false), title: 'Harbor Dawn', cover: mediaId, updatedAt: Date.now() };
+    // This portrait was lost on the device. The story and its other artwork must still reach the server.
+    story.cast[0]!.portrait = 'd'.repeat(32);
     const created = await devA.create(story, [{ id: mediaId, type: 'image/png', bytes: new Uint8Array(TINY_PNG) }], false);
     expect(created.ok).toBe(true);
     expect(devA.getSnapshot().stories[0]).toMatchObject({ title: 'Harbor Dawn', stored: 'both' });
@@ -145,7 +147,9 @@ describe('passwordless server hosting & multi-device plain sync (v0.8.0)', () =>
     const openedB = await devB.open(story.id);
     expect(openedB.ok).toBe(true);
     expect(devB.getSnapshot().open?.story.title).toBe('Harbor Dawn');
-    const migB = await devB.readForMigration(story.id);
+    expect(await devB.readForMigration(story.id)).toMatchObject({ ok: false });
+    expect(await devB.exportReadable(story.id)).toMatchObject({ ok: true });
+    const migB = await devB.readForMigration(story.id, true);
     expect(migB.ok && migB.value.media.length).toBe(1);
     expect(migB.ok && migB.value.media[0]?.id).toBe(mediaId);
     await devB.close();
