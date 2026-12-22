@@ -275,6 +275,7 @@ export interface SheetChangeSet {
 
 export const MECH_TOOLS = ['roll_dice', 'create_sheet', 'edit_sheets', 'read_sheet', 'update_journal'] as const;
 export type MechToolName = (typeof MECH_TOOLS)[number];
+export const NARRATOR_TOOLS = ['roll_dice', 'read_codex', 'update_codex', 'sheet_ai'] as const;
 
 /** Durable, lossless record of one DM function call in one version of a turn. Player rolls live in `Turn.playerRolls`. */
 export interface MechReceipt {
@@ -451,6 +452,8 @@ export interface CodexEntry {
   keywords?: string[];
   /** Negative trigger words: if any matches the scan text, the entry is blocked from triggering. */
   negativeKeywords?: string[];
+  /** Public to the narrator when tools are enabled; the entry body stays out until requested. */
+  callWhen?: string;
   /** When triggered, surface as an expanded reveal card for dramatic letters, clues or trackers. */
   autoExpand?: boolean;
   /** One-shot entry: triggers only the first time in a story, then marks itself consumed. */
@@ -465,6 +468,13 @@ export interface CodexEntry {
   spoiler?: boolean;
   /** Optional one-line riddle/rumor shown on locked or hidden rows; never sent to the AI. */
   lockedHint?: string;
+}
+
+/** Only values changed by this reply, not another copy of the whole Codex in each snapshot. */
+export interface CodexEdit {
+  id: string;
+  before: { content?: string; revealed: boolean; consumed: boolean };
+  after: { content?: string; revealed: boolean; consumed: boolean };
 }
 
 export interface Chapter {
@@ -538,7 +548,7 @@ export interface CodexSuggestion {
 export type TextSheetStatus = 'waiting' | 'active' | 'archived';
 export type SheetSendMode = 'auto' | 'always' | 'never';
 export type SheetOrigin = 'ai' | 'user' | 'imported' | 'converted';
-export type SheetFrequency = 'every' | 'interval' | 'manual';
+export type SheetFrequency = 'every' | 'interval' | 'manual' | 'narrator';
 
 export interface SheetFieldRule extends ContextFieldRule {
   section: string;
@@ -559,13 +569,34 @@ export interface SheetOptions {
   context?: SheetContext;
 }
 
+export const SHEET_GROUPS = {
+  stats: ['Vitals', 'Attributes', 'Conditions'],
+  inventory: ['Inventory', 'Equipment', 'Money', 'Resources'],
+  abilities: ['Skills', 'Spells', 'Special actions'],
+} as const;
+export type SheetGroup = keyof typeof SHEET_GROUPS;
+export type SheetSectionName = (typeof SHEET_GROUPS)[SheetGroup][number];
+export interface SheetEntry {
+  section: SheetSectionName;
+  name: string;
+  value?: string;
+  max?: string;
+  quantity?: number;
+  tag?: string;
+  detail?: string;
+  locked?: boolean;
+}
+
 export interface TextSheet {
   id: string;
   name: string;
   aliases: string[];
   castId: string | null;
   isProtagonist?: boolean;
+  /** Lossless v3 interchange, including unfiled text from earlier versions. */
   text: string;
+  /** Playable fields, rebuilt from the same edit as text. Older saves and compact snapshots omit them. */
+  records?: Record<SheetGroup, SheetEntry[]>;
   status: TextSheetStatus;
   send: SheetSendMode;
   context?: SheetContext;
@@ -582,7 +613,7 @@ export interface SheetChangeLog {
   sheetId: string;
   sheetName: string;
   by: 'ai' | 'panel' | 'user';
-  result: 'added' | 'changed' | 'removed' | 'created' | 'moved' | 'locked' | 'unchanged' | 'not applied' | 'nothing to remove';
+  result: 'added' | 'changed' | 'removed' | 'created' | 'reconciled' | 'moved' | 'locked' | 'unchanged' | 'not applied' | 'nothing to remove';
   before?: string;
   after?: string;
   section?: string;
@@ -928,6 +959,7 @@ export const EXPANSION_PACK_IDS = [
   'theatre',
   'notes',
   'functions',
+  'narratorTools',
   'impersonate',
 ] as const;
 
@@ -1050,9 +1082,9 @@ export interface RoundInfo {
   toolChoice?: string | null;
   /** Reasoning text the provider returned for this round, if any. Only passed back within the same turn's function rounds. */
   reasoning?: string | null;
-  purpose?: 'narration' | 'media';
+  purpose?: 'narration' | 'media' | 'sheets';
   model?: string | null;
-  /** SN-034: this round returned prose together with function calls; the prose was replayed to the model, never committed. */
+  /** The provider mixed prose with tool calls. New narration runs never execute such calls. */
   narratedWithCalls?: boolean;
   /** SN-034 size accounting of this request, in characters (tokens come from `usage`). */
   mechanics?: RoundMechanics;
@@ -1110,6 +1142,7 @@ export interface Swipe {
   media?: MediaOutcome;
   /** SN-034 mechanics receipts of this alternative, applied and rejected, in order. */
   receipts?: MechReceipt[];
+  codexEdits?: CodexEdit[];
   /** SN-035: 'author' for an authored opening (mirrored into Turn.source); absent means generated. */
   source?: 'author';
   /** SN-035: the `Story.openings` entry this authored alternative shows. */
@@ -1123,7 +1156,7 @@ export interface Swipe {
 
 export interface Snapshot {
   cast: Character[];
-  /** Present only for legacy mechanics saves; modern v0.11+ turns never mutate codex so snapshots omit it to avoid multiplying large lorebooks. */
+  /** Legacy mechanics only. Modern replies record individual changes in codexEdits. */
   codex?: CodexEntry[];
   scene: Scene;
   /** Text character sheets prior to this turn (FIC-37). */
@@ -1157,8 +1190,9 @@ export interface Turn {
   swipes?: Swipe[];
   swipeIndex?: number;
   media?: MediaOutcome;
-  /** SN-034 legacy receipts of the active alternative (read-only display on old turns, RET-14). */
+  /** Function receipts of the active alternative, including read-only legacy outcomes. */
   receipts?: MechReceipt[];
+  codexEdits?: CodexEdit[];
   /** SN-034 legacy player rolls (read-only on old turns). */
   playerRolls?: DiceResult[];
   /** Keyword-lore blocks sent with this turn's input, exactly as sent (see core/lore.ts). */
@@ -1312,6 +1346,12 @@ export interface Story {
    * revealed, re-described, re-pinned or deleted after it travel in the current state instead.
    */
   codexBase?: CodexBaseEntry[];
+  /** Last authored templates, separate from both the live state and the narrator's cache. */
+  packageBase?: {
+    sheets: { id: string; text: string }[];
+    codex: { id: string; signature: string; definition?: string }[];
+    fields?: Record<string, string>;
+  };
   /** Free-text character sheets tracked by the optional Sheet AI (phases 2 and 3). */
   sheets?: StorySheets;
   /** Per-story Expansion Pack toggles. */
@@ -1449,7 +1489,7 @@ export interface ToolSchema {
  */
 export type ChatMessage =
   | { role: 'system' | 'user'; content: string }
-  | { role: 'assistant'; content: string; tool_calls?: ToolCall[]; reasoning?: string; reasoning_details?: unknown[] }
+  | { role: 'assistant'; content: string; tool_calls?: ToolCall[]; reasoning?: string; reasoning_content?: string; reasoning_details?: unknown[] }
   | { role: 'tool'; tool_call_id: string; content: string };
 
 /** OpenRouter routing object; `require_parameters` is set whenever tools are sent. */
@@ -1496,6 +1536,8 @@ export interface GenerateOk {
   reasoning?: string | null;
   /** Exact plain reasoning when needed to resume the same tool turn but longer than the display copy. */
   replayReasoning?: string;
+  /** Preserve the provider's native field name on tool continuations. */
+  reasoningField?: 'reasoning_content';
   /** SN-034: complete tool calls assembled from the response (stream indexes or message), in order. */
   toolCalls?: ToolCall[];
   /** SN-034: OpenRouter reasoning_details exactly as received, for same-turn replay only. */

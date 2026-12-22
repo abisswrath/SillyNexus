@@ -8,11 +8,13 @@ import {
   parseSheet,
   printSheet,
   sceneRoster,
+  sheetContent,
+  sheetSections,
   undoSheetChange,
-  WARN_SHEET_CHARS,
 } from '../core/sheets.ts';
-import { estimateTokens } from '../core/prompts.ts';
+import { SHEET_SECTIONS } from '../core/sheetRecords.ts';
 import { Field } from './common.tsx';
+import { SheetEditor } from './SheetEditor.tsx';
 import { MenuRow } from './MenuCard.tsx';
 import { SheetAliases, SheetContextControls, setOpt } from './ContextControls.tsx';
 import { GameIcon } from './MenuIcons.tsx';
@@ -21,22 +23,22 @@ import './SheetsPanel.css';
 export type SheetsTab = 'sheets' | 'changes';
 export interface SheetDestination { sheetId?: string; castId?: string; tab?: SheetsTab }
 
-function RenderedTextSheet({ text }: { text: string }) {
-  const secs = parseSheet(text);
-  if (!secs.some((s) => s.lines.length)) return <p className="hint">(empty sheet)</p>;
+function RenderedSheet({ text }: { text: string }) {
+  const active = sheetSections(text);
+  const secs = SHEET_SECTIONS.flatMap(key => active.filter(s => s.key === key));
+  const unfiled = sheetSections(text, true);
   return (
     <div className="sp-sheet-view">
+      {!secs.length && <p className="hint">No gameplay entries yet. Edit the sheet to add stats, items or abilities.</p>}
       {secs.map((sec) => {
         if (!sec.lines.length) return null;
         const isGrid = sec.key === 'Attributes' || sec.key === 'Money';
         return (
           <section key={sec.key} className="sp-sec">
-            {!sec.implicit && (
-              <header className="sp-sec-head">
-                <h4>{sec.title}</h4>
-                {sec.locked && <GameIcon name="lock" className="sp-lock-ic" />}
-              </header>
-            )}
+            <header className="sp-sec-head">
+              <h4>{sec.title}</h4>
+              {sec.locked && <GameIcon name="lock" className="sp-lock-ic" />}
+            </header>
             <div className={isGrid ? 'sp-grid' : 'sp-rows'}>
               {sec.lines.map((line, i) => {
                 const locked = line.startsWith('!');
@@ -85,6 +87,11 @@ function RenderedTextSheet({ text }: { text: string }) {
                   </div>
                 );
               })}
+              {unfiled.length > 0 && <details className="sheet-unfiled">
+                <summary>Unfiled text · not sent</summary>
+                <p className="hint">Kept for reference. Use Codex or memory for story details.</p>
+                <pre>{printSheet(unfiled)}</pre>
+              </details>}
             </div>
           </section>
         );
@@ -99,6 +106,7 @@ export function SheetsPanel({
   update,
   onUpdateNow,
   onBuildFromStory,
+  onReconcile,
   updatingSheets,
   busy,
 }: {
@@ -107,6 +115,7 @@ export function SheetsPanel({
   update: (f: (s: Story) => Story) => void;
   onUpdateNow?: () => void;
   onBuildFromStory?: () => void;
+  onReconcile?: () => void;
   updatingSheets?: boolean;
   busy?: boolean;
 }) {
@@ -119,9 +128,7 @@ export function SheetsPanel({
   const [creating, setCreating] = useState(() => !!initial?.castId && !story.sheets?.list.some((s) => s.castId === initial.castId));
   const [createCastId, setCreateCastId] = useState(initial?.castId ?? '');
   const [createName, setCreateName] = useState(() => story.cast.find((c) => c.id === initial?.castId)?.name ?? '');
-  const [createText, setCreateText] = useState('');
   const [editing, setEditing] = useState(false);
-  const [draftText, setDraftText] = useState('');
   const [search, setSearch] = useState('');
   const [deletedUndo, setDeletedUndo] = useState<TextSheet | null>(null);
   const [mergeTargetId, setMergeTargetId] = useState('');
@@ -142,7 +149,7 @@ export function SheetsPanel({
     }));
   };
 
-  const handleCreate = () => {
+  const handleCreate = (text: string) => {
     const castMatch = story.cast.find((c) => c.id === createCastId);
     const name = (createName.trim() || castMatch?.name || '').slice(0, 120);
     if (!name) return;
@@ -153,7 +160,7 @@ export function SheetsPanel({
       aliases: [],
       castId: castMatch?.id ?? null,
       ...(isHero ? { isProtagonist: true } : {}),
-      text: createText,
+      ...sheetContent(text),
       status: 'active',
       send: 'auto',
       aiUpdates: true,
@@ -167,7 +174,6 @@ export function SheetsPanel({
     }));
     setCreating(false);
     setCreateName('');
-    setCreateText('');
     setCreateCastId('');
     setSelectedId(next.id);
   };
@@ -220,7 +226,7 @@ export function SheetsPanel({
       ...cur,
       list: cur.list
         .filter((x) => x.id !== from.id)
-        .map((x) => (x.id === target.id ? { ...x, text: mergedText, aliases, castId: nextCastId, ...(nextProtag ? { isProtagonist: true } : {}), updatedAt: Date.now() } : x)),
+        .map((x) => (x.id === target.id ? { ...x, ...sheetContent(mergedText), aliases, castId: nextCastId, ...(nextProtag ? { isProtagonist: true } : {}), updatedAt: Date.now() } : x)),
     }));
     setMergeTargetId('');
     setSelectedId(target.id);
@@ -234,10 +240,15 @@ export function SheetsPanel({
     update((s) => ({
       ...s,
       sheets: { ...(s.sheets ?? defaultStorySheets(false)), list: res.sheets, history: res.history },
-      turns: s.turns.map((t) => ({
+      turns: s.turns.map((t, i) => ({
         ...t,
         ...(t.sheetUpdate ? { sheetUpdate: { ...t.sheetUpdate, changes: mark(t.sheetUpdate.changes) ?? [] } } : {}),
-        ...(t.swipes ? { swipes: t.swipes.map((sw) => (sw.sheetUpdate ? { ...sw, sheetUpdate: { ...sw.sheetUpdate, changes: mark(sw.sheetUpdate.changes) ?? [] } } : sw)) } : {}),
+        ...(t.swipes ? { swipes: t.swipes.map((sw, j) => sw.sheetUpdate ? {
+          ...sw, sheetUpdate: {
+            ...sw.sheetUpdate, changes: mark(sw.sheetUpdate.changes) ?? [],
+            ...(i === s.turns.length - 1 && j === (t.swipeIndex ?? 0) && sw.sheetUpdate.sheets ? { sheets: res.sheets } : {}),
+          },
+        } : sw) } : {}),
       })),
     }));
     setNotice('Change undone.');
@@ -258,14 +269,16 @@ export function SheetsPanel({
       <section className="mech-group" aria-label={title}>
         <h3>{title} <span className="count">{items.length}</span></h3>
         {items.map((sh) => {
-          const firstGauge = parseSheet(sh.text).flatMap((sec) => sec.lines).map((l) => parseLine(l.replace(/^!\s*/, ''), 'stats')).find((p) => p.kind === 'gauge');
+          const records = sh.records ?? sheetContent(sh.text).records;
+          const firstGauge = records.stats.find(row => row.max);
+          const count = records.stats.length + records.inventory.length + records.abilities.length;
           return (
             <button key={sh.id} type="button" className="mech-roster-row" onClick={() => { setSelectedId(sh.id); setEditing(false); setNotice(null); }}>
               <span>
                 <strong>{sh.name}</strong>
                 <small>{sh.isProtagonist ? 'Protagonist' : sh.castId ? 'Cast linked' : 'Unlinked'}{!sh.aiUpdates ? ' · AI off' : ''}</small>
               </span>
-              <span className="mech-vitals">{firstGauge?.kind === 'gauge' ? `${firstGauge.label} ${firstGauge.value}/${firstGauge.max}` : `${sh.text.split(/\r?\n/).filter((l) => l.trim()).length} lines`}</span>
+              <span className="mech-vitals">{firstGauge ? `${firstGauge.name} ${firstGauge.value}/${firstGauge.max}` : `${count} ${count === 1 ? 'entry' : 'entries'}`}</span>
               <span className="mech-chevron" aria-hidden="true">›</span>
             </button>
           );
@@ -277,7 +290,7 @@ export function SheetsPanel({
     <div className="stack mech-panel">
       {st.convertedNotice && (
         <div className="card stack tight" role="status">
-          <strong>Your sheets are now plain text. Nothing was lost.</strong>
+          <strong>Your sheets are organized by stats, inventory and abilities. Other text is kept for reference.</strong>
           {st.convertedNotice.customFunctions?.length ? (
             <p className="hint">Retired custom functions without a text equivalent: {st.convertedNotice.customFunctions.join(', ')}.</p>
           ) : null}
@@ -304,7 +317,7 @@ export function SheetsPanel({
       {creating ? (
         <div className="stack">
           <button type="button" className="ghost mech-back" onClick={() => setCreating(false)}>‹ All sheets</button>
-          <h3>New text sheet</h3>
+          <h3>New character sheet</h3>
           <Field label="Link to cast member (optional)">
             <select value={createCastId} onChange={(e) => {
               setCreateCastId(e.target.value);
@@ -316,16 +329,7 @@ export function SheetsPanel({
             </select>
           </Field>
           <Field label="Sheet name"><input value={createName} maxLength={120} onChange={(e) => setCreateName(e.target.value)} /></Field>
-          <Field label="Sheet text" hint="One fact per line. Use Section: headings and ! to lock lines.">
-            <textarea className="mono" rows={10} value={createText} placeholder={'HP 80/80\nMP 40/40\nAttributes:\nStrength 12\nInventory:\nMinor potion x2'} onChange={(e) => setCreateText(e.target.value)} />
-          </Field>
-          {createText.length > WARN_SHEET_CHARS && (
-            <p className="hint">Long sheet: about {estimateTokens(createText)} tokens in every message.</p>
-          )}
-          <div className="row tight">
-            <button type="button" disabled={!createName.trim()} onClick={handleCreate}>Create sheet</button>
-            <button type="button" className="ghost" onClick={() => setCreating(false)}>Cancel</button>
-          </div>
+          <SheetEditor text="" create disabled={!createName.trim()} onSave={handleCreate} onCancel={() => setCreating(false)} />
         </div>
       ) : selected ? (
         <div className="stack mech-detail">
@@ -336,33 +340,17 @@ export function SheetsPanel({
           </div>
 
           {editing ? (
-            <div className="stack">
-              <Field label="Sheet text" hint="Prefix any line or Section: with ! so Sheet AI never modifies it.">
-                <textarea className="mono" rows={16} value={draftText} autoFocus onChange={(e) => setDraftText(e.target.value)} />
-              </Field>
-              {draftText.length > WARN_SHEET_CHARS && (
-                <p className="hint">Long sheet: about {estimateTokens(draftText)} tokens in every message.</p>
-              )}
-              <div className="row tight">
-                <button
-                  type="button"
-                  onClick={() => {
-                    updateSheetOne(selected.id, { text: draftText }, `${selected.name}: sheet edited by hand`);
-                    setEditing(false);
-                  }}
-                >
-                  Save
-                </button>
-                <button type="button" className="ghost" onClick={() => setEditing(false)}>Cancel</button>
-              </div>
-            </div>
+            <SheetEditor key={selected.id} text={selected.text} onCancel={() => setEditing(false)} onSave={text => {
+              updateSheetOne(selected.id, sheetContent(text), `${selected.name}: sheet edited by hand`);
+              setEditing(false);
+            }} />
           ) : (
             <>
               <div className="card">
-                <RenderedTextSheet text={selected.text} />
+                <RenderedSheet text={selected.text} />
               </div>
               <div className="row tight wrap">
-                <button type="button" onClick={() => { setDraftText(selected.text); setEditing(true); }}>Edit as text</button>
+                <button type="button" onClick={() => setEditing(true)}>Edit sheet</button>
                 {selected.status === 'waiting' && (
                   <button type="button" className="ghost" onClick={() => updateSheetOne(selected.id, { status: 'active' })}>Activate now</button>
                 )}
@@ -391,7 +379,7 @@ export function SheetsPanel({
                   <p className="hint">Never hides the sheet from the narrator and coach. Turn off AI updates as well to keep it out of Sheet AI requests.</p>
                   <SheetAliases value={selected.aliases} onChange={(aliases) => updateSheetOne(selected.id, { aliases })} />
                   <SheetContextControls
-                    sections={parseSheet(selected.text).filter((sec) => sec.lines.length).map((sec) => sec.title)}
+                    sections={sheetSections(selected.text).map((sec) => sec.title)}
                     context={selected.context}
                     onChange={(context) => setSheets((cur) => ({
                       ...cur,
@@ -445,7 +433,7 @@ export function SheetsPanel({
                     {c.before && c.after ? `${c.before} → ${c.after}` : c.after ?? c.before ?? ''}
                   </div>
                 </div>
-                {!c.undone && ['added', 'changed', 'removed', 'created'].includes(c.result) && (
+                {!c.undone && ['added', 'changed', 'removed', 'created', 'reconciled'].includes(c.result) && (
                   <button type="button" className="ghost small-btn" onClick={() => handleUndoChange(c.id)}>Undo</button>
                 )}
                 {c.undone && <span className="hint">Undone</span>}
@@ -457,13 +445,21 @@ export function SheetsPanel({
         <>
           <div className="mech-roster-tools">
             <input type="search" aria-label="Find a sheet" placeholder="Find a name or alias" value={search} onChange={(e) => setSearch(e.target.value)} />
-            <button type="button" className="mech-primary" onClick={() => { setCreating(true); setCreateCastId(''); setCreateName(''); setCreateText(''); }}>New sheet</button>
+            <button type="button" className="mech-primary" onClick={() => { setCreating(true); setCreateCastId(''); setCreateName(''); }}>New sheet</button>
           </div>
+          {onReconcile && story.turns.length > 0 && (
+            <div className="row tight wrap">
+              <button type="button" className="ghost" disabled={busy || updatingSheets} onClick={onReconcile}>Reconcile</button>
+              <span className="hint">Check the full story for missed changes.</span>
+            </div>
+          )}
           {!list.length ? (
             <div className="mech-empty stack">
               <h3>No sheets yet</h3>
               <p className="hint">{!st.settings.enabled
                 ? 'Write a sheet here. Enable Character sheets in Systems to use Sheet AI.'
+                : st.settings.updates === 'narrator'
+                  ? 'Write a sheet now or let the narrator request one before writing the next reply.'
                 : st.settings.updates !== 'manual'
                   ? 'Write a sheet now or wait for the next scheduled Sheet AI update.'
                   : 'Manual updates are on. Write a sheet now or ask Sheet AI to build one after the first reply.'}</p>

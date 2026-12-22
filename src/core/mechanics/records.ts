@@ -1,4 +1,4 @@
-import { MECH_TOOLS } from '../types.ts';
+import { MECH_TOOLS, NARRATOR_TOOLS } from '../types.ts';
 import type { DiceResult, MechReceipt, SheetChangeSet, SheetFieldChange } from '../types.ts';
 import { isObj, MechanicsError, NUMBER_LIMIT, type Obj } from './common.ts';
 import { parseNotation } from './dice.ts';
@@ -46,7 +46,8 @@ function receipt(v: unknown, auditLimit: number, customTools?: ReadonlySet<strin
   // Raw provider diagnostics, including rejected oversize arguments, are historical evidence, not inputs to execute.
   // Allow built-in MECH_TOOLS and custom functions declared by this story (including disabled ones) so saved custom receipts survive reload while rejecting invented provider tools.
   const knownTool = isObj(v) && typeof v.tool === 'string'
-    && (MECH_TOOLS.some((name) => name === v.tool) || (!!customTools?.has(v.tool) && CUSTOM_TOOL_NAME_RE.test(v.tool)));
+    && (MECH_TOOLS.some((name) => name === v.tool) || NARRATOR_TOOLS.some(name => name === v.tool)
+      || (!!customTools?.has(v.tool) && CUSTOM_TOOL_NAME_RE.test(v.tool)));
   if (!isObj(v) || !seq(v.id) || !bounded(v.tool, auditLimit) || typeof v.ok !== 'boolean'
     || (!knownTool && (v.ok || (v.code !== 'unknown_function' && v.code !== 'call_limit' && v.code !== 'turn_limit')))
     || (v.callId !== null && !bounded(v.callId, auditLimit))

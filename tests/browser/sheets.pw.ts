@@ -70,6 +70,128 @@ async function openSeededSheetsStory(p: Page, info: TestInfo, tag: string) {
 
 test.use({ reducedMotion: 'reduce' });
 
+test('phone: edit counted items and distinct abilities by field, not by rewriting the sheet', async ({ page }, info) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  const { read } = await openSeededSheetsStory(page, info, 'records');
+  await page.getByRole('button', { name: 'Character', exact: true }).click();
+  const drawer = page.locator('.cp-drawer');
+  await drawer.getByRole('button', { name: 'Edit sheet', exact: true }).click();
+  const editor = drawer.locator('.sheet-editor');
+  await expect(editor.locator('textarea')).toHaveCount(0);
+  await editor.getByRole('button', { name: 'Inventory', exact: true }).click();
+  await editor.getByRole('button', { name: 'Add item', exact: true }).click();
+  await editor.getByLabel('Name', { exact: true }).fill('Oil');
+  await editor.getByLabel('Quantity').fill('3');
+  await editor.getByRole('button', { name: 'Abilities', exact: true }).click();
+  for (const [kind, name] of [['skill', 'Navigation'], ['spell', 'Mist'], ['special action', 'Dodge']] as const) {
+    await editor.getByRole('button', { name: `Add ${kind}`, exact: true }).click();
+    await editor.getByLabel('Name', { exact: true }).fill(name);
+    await editor.getByLabel('Rank', { exact: true }).fill('II');
+    await editor.getByLabel('Effect and cost').fill('3 Focus');
+    if (kind === 'spell') await editor.getByLabel('Lock against AI edits').check();
+  }
+  expect(await editor.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeInViewport();
+  await expect(editor.getByLabel('Effect and cost')).toBeInViewport();
+  await drawer.screenshot({ path: info.outputPath('phone-ability-editor.png'), animations: 'disabled' });
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expectSaved(page);
+  await drawer.getByRole('button', { name: 'Abilities', exact: true }).click();
+  await expect(drawer.getByRole('region', { name: 'Spells' })).toContainText('Mist');
+  await expect(drawer.getByRole('region', { name: 'Special actions' })).toContainText('Dodge');
+  await expect(drawer.getByRole('region', { name: 'Skills', exact: true })).toContainText('Navigation');
+  await drawer.screenshot({ path: info.outputPath('phone-abilities.png'), animations: 'disabled' });
+  const sheet = (await read()).sheets!.list[0]!;
+  expect(sheet.records?.inventory).toContainEqual({ section: 'Inventory', name: 'Oil', quantity: 3 });
+  expect(sheet.records?.abilities).toMatchObject([{ name: 'Navigation' }, { name: 'Mist', locked: true }, { name: 'Dodge' }]);
+  expect(sheet.text).toContain('HP: 50/50');
+  expect(await requests(page)).toHaveLength(0);
+});
+
+for (const width of [1440, 360]) {
+  test(`reconcile and call narrator tools before prose at ${width}px`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 820 });
+    const { read } = await openSeededSheetsStory(page, info, `reconcile-${width}`);
+    const start = await read();
+    await page.locator('#draft').fill('Pay the toll.');
+    await openSettings(page);
+    await expect(page.getByRole('button', { name: /Inspect request.*Telemetry/ })).toBeVisible();
+    await page.getByRole('button', { name: /^Update from package/ }).click();
+    const update = page.getByRole('dialog', { name: 'Update from package' });
+    const story = {
+      title: 'Port of dusk', premise: 'A toll gate.', opening: 'Not the current opening.',
+      packs: { narratorTools: true, codex: true, sheets: true, theatre: false },
+      play: { sheets: { updates: 'narrator', enabled: true } },
+      codex: [{ title: 'Bell', callWhen: 'The bell sounds', content: 'The toll is due at midnight.' }],
+    };
+    await update.locator('input[type=file]').setInputFiles({
+      name: 'port.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ format: 'sillynexus.story', version: 3, story })),
+    });
+    await expect(update).toContainText('Port of dusk');
+    expect(await update.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await update.getByRole('button', { name: 'Apply update' }).click();
+    await expect(update).toHaveCount(0);
+    expect((await read()).turns[0]!.narration).toBe(start.turns[0]!.narration);
+    expect(await requests(page)).toHaveLength(0);
+    await page.getByRole('tab', { name: 'Systems' }).click();
+    const sheets = page.getByTestId('character-sheets-settings');
+    await sheets.locator('summary').first().click();
+    await expect(sheets.getByRole('radio', { name: 'When the narrator calls Sheet AI' })).toBeChecked();
+    if (width === 360) await sheets.getByRole('button', { name: /^Open sheets/ }).click();
+    await page.getByRole('button', { name: 'Reconcile', exact: true }).click();
+    const check = page.getByRole('dialog', { name: 'Reconcile sheets' });
+    await page.request.post(`${PROVIDER}/__test/say`, { data: '## Ada\nMoney:\nGold: 8' });
+    await check.getByRole('button', { name: 'Review all turns' }).click();
+    await expect(check).toContainText('Gold: 8');
+    expect((await read()).sheets!.list[0]!.text).toContain('Gold: 15');
+    expect(await check.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    const changes = check.getByRole('table', { name: 'Changes to Ada' });
+    await expect(changes).toContainText('Gold: 15');
+    await expect(changes).toContainText('Gold: 8');
+    await expect(changes).not.toContainText('Wool coat');
+    await check.screenshot({ path: info.outputPath(`reconcile-${width}.png`), animations: 'disabled' });
+    const apply = check.getByRole('button', { name: 'Apply corrections' });
+    await apply.press('Shift+Tab');
+    await expect(check.getByText('Full sheets', { exact: true })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(check.getByText(/Wool coat/).first()).toBeVisible();
+    await expect(apply).toBeInViewport();
+    await apply.click();
+    await expect(check).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#draft')).toHaveValue('Pay the toll.');
+    const call = (id: string, name: string, args: object) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+    await page.request.post(`${PROVIDER}/__test/tool-reply`, { data: {
+      reasoning: 'Synthetic plan', tool_calls: [
+        call('a', 'read_codex', { slug: 'bell' }), call('b', 'roll_dice', { check: 'Listen', notation: '1d20' }),
+        call('c', 'sheet_ai', { changes: 'Ada spent two gold.' }),
+      ],
+    } });
+    await page.request.post(`${PROVIDER}/__test/say`, { data: '## Ada\nMoney:\nGold: 6' });
+    await page.request.post(`${PROVIDER}/__test/tool-reply`, { data: { content: 'The bell tolls twice.', tool_calls: [] } });
+    await page.getByRole('button', { name: 'Send message' }).click();
+    await finishReply(page);
+    await expect(page.locator('.turn .prose').last()).toContainText('The bell tolls twice.');
+    const bodies = await requests(page);
+    expect(bodies).toHaveLength(4);
+    expect(bodies[1]!.messages.at(-1)?.content).toContain('Gold: 8');
+    expect(bodies[1]!.messages.at(-1)?.content).not.toContain('due at midnight');
+    expect(bodies[2]!.tools).toBeUndefined();
+    expect(bodies[3]!.tools).toEqual(bodies[1]!.tools);
+    expect(bodies[3]!.messages.slice(-4)).toMatchObject([
+      { role: 'assistant', reasoning_content: 'Synthetic plan' },
+      { role: 'tool', tool_call_id: 'a', content: expect.stringContaining('due at midnight') },
+      { role: 'tool', tool_call_id: 'b' }, { role: 'tool', tool_call_id: 'c' },
+    ]);
+    await expectSaved(page);
+    const final = await read();
+    expect(final.id).toBe(start.id);
+    expect(final.sheets!.list[0]!.text).toContain('Gold: 6');
+    expect(final.turns.at(-1)?.receipts).toHaveLength(3);
+    expect(final.spend).toMatchObject({ sheets: { requests: 2 }, narration: { requests: 2 } });
+  });
+}
+
 test('the full-height character sheet balances the stage and preserves the writing axis', async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openSeededSheetsStory(page, info, 'spread');
@@ -230,6 +352,7 @@ test('desktop: Protagonist Side Panel spend/undo, unlimited sheet editing (>12k 
   await expect(panel.locator('.cp-pending')).toHaveCount(0);
 
   // Edit sheet directly with >12,000 chars (verifies no hard 8,000-char limit remains).
+  await panel.getByRole('button', { name: 'Edit sheet', exact: true }).click();
   await panel.getByRole('button', { name: 'Edit text', exact: true }).click();
   const bigText = `Vitals:\nHP: 50/50\n\nNotes:\n${Array.from({ length: 220 }, (_, i) => `Chronicle entry #${i + 1}: arcane ledger note on the brass vault.`).join('\n')}`;
   expect(bigText.length).toBeGreaterThan(12_000);
@@ -245,6 +368,7 @@ test('desktop: Protagonist Side Panel spend/undo, unlimited sheet editing (>12k 
   await expect(page.locator('.mech-panel')).toBeVisible();
   await page.locator('.mech-panel').getByRole('button', { name: /New sheet/i }).click();
   await page.locator('.mech-panel').getByLabel('Sheet name', { exact: true }).fill('Ainz');
+  await page.locator('.mech-panel').getByRole('button', { name: 'Edit text' }).click();
   await page.locator('.mech-panel textarea').fill(npcSheet);
   await page.locator('.mech-panel').getByRole('button', { name: 'Create sheet', exact: true }).click();
   await expect(page.locator('.sp-sheet-view')).toBeVisible();

@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { PASSWORD_MAX, PASSWORD_MIN } from '../core/vaultTypes.ts';
 import type { SaveStatus } from '../core/vaultTypes.ts';
 
-const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex="0"]';
+const FOCUSABLE = 'button:not(:disabled), input:not(:disabled):not([hidden]), textarea:not(:disabled), select:not(:disabled), a[href], details > summary:first-of-type, [tabindex="0"]';
 const dialogStack: symbol[] = [];
 
 /** Centered modal with focus trap and nested-dialog stacking. `dismissible=false` ignores Escape and scrim clicks. The app behind it is inert. */

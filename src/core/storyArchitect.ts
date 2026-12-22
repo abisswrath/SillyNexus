@@ -32,6 +32,7 @@ import { defaultMechanics } from './mechanics/index.ts';
 import { parseCustomFunctions, parseCustomStores } from './mechanics/custom.ts';
 import { mint } from './mechanics/common.ts';
 import { providerChoice, providerParameter } from './providers.ts';
+import { toolContinuation } from './narratorTools.ts';
 import { isReasoningEffort, reasoningParameters } from './reasoning.ts';
 import { normalizeUsage } from './usage.ts';
 import { usdOf } from './spend.ts';
@@ -184,7 +185,7 @@ export const ARCHITECT_SYSTEM_PROMPT = `You are the SillyNexus Story Architect â
   - codex (Lorebook): entries with title, category (lore|character|location|faction|item|event|rule), description, content, pinned (boolean), keywords (string[]). Pin only essential always-relevant lore and use keyword triggers for the rest. Never promise a cache hit or a particular cost.
   - openings: 1-3 vivid, playable starting scenes (title + narration) that drop the protagonist straight into a concrete moment with a character, sensory anchor, and hook.
   - media: cover (2:3 vertical), backgrounds (2:3 scene images matched by label by the Media Picker), foregrounds (character portraits/sprites with label + optional character name).
-  - character sheets & menus: optional free-text character sheets (tracked by a separate Sheet AI, with an interactive Protagonist Side Panel) and game-style menus ([status], [quest], [inventory], [combat], [message], etc.). No DM tool calls or dice functions are used during narration.
+  - character sheets & menus: group playable records under Vitals, Attributes, Conditions, Inventory, Equipment, Money, Resources, Skills, Spells or Special actions. One heading ending with a colon, then one entry per line. Keep biography, lore, relationships and quests in profiles, Codex or memory instead. Game-style menus can show [status], [quest], [inventory], [combat], [message], etc. With explicit opt-in, packs.narratorTools enables dice and Codex calls BEFORE narration. Use callWhen for lookup cues, writable for LIVE records. Do not opt in without the user's request.
   - storage & encryption: stories can be stored unencrypted locally or AES-256-GCM encrypted (standalone password or unified Master Vault). When authorised by the user, read_existing_stories decrypts vaults strictly locally on-device â€” never ask the user to paste passwords into chat.
 
 ## Extreme Token & Cost Efficiency Rules (CRITICAL)
@@ -249,7 +250,7 @@ export function buildArchitectTools(perms: ArchitectPermissions, mcpServers: rea
                 language: { type: 'string' },
                 scenery: { type: 'string', enum: ['harbor', 'woods', 'rooftops', 'hall'] },
                 time: { type: 'string', enum: ['dusk', 'night', 'dawn', 'storm'] },
-                sheetsEnabled: { type: 'boolean', description: 'Enable free-text character sheets updated by the background Sheet AI.' },
+                sheetsEnabled: { type: 'boolean', description: 'Enable character records for stats, inventory and abilities.' },
                 menusEnabled: { type: 'boolean', description: 'Enable game-style system menus in narration (default true).' },
                 mechanicsPack: { type: 'string', enum: ['none', 'sheets_only', 'rpg_affinity', 'investigation'] },
                 playStyle: {
@@ -296,7 +297,7 @@ export function buildArchitectTools(perms: ArchitectPermissions, mcpServers: rea
                     fields: { type: 'array', maxItems: 32, items: { type: 'object', required: ['label', 'text', 'mode'],
                       properties: { label: { type: 'string', maxLength: 80 }, text: { type: 'string', maxLength: 20000 }, ...field } } },
                   } },
-                  sheet: { type: 'string', description: 'Optional plain-text character sheet (Vitals, Attributes, Equipment, Inventory, etc.).' },
+                  sheet: { type: 'string', description: 'Starting fields, one per line under gameplay headings. Example: Vitals:\\nHP: 8/10\\nSpells:\\nMist (I): 3 MP, hide for one turn.' },
                   sheetOptions: { type: 'object', properties: {
                     aliases, aiUpdates: flag,
                     send: { type: 'string', enum: ['auto', 'always', 'never'] },
@@ -325,6 +326,8 @@ export function buildArchitectTools(perms: ArchitectPermissions, mcpServers: rea
                   description: { type: 'string' },
                   content: { type: 'string' },
                   pinned: { type: 'boolean' },
+                  writable: { type: 'boolean' },
+                  callWhen: { type: 'string', maxLength: 240 },
                   keywords: { type: 'array', items: { type: 'string' } },
                 },
               },
@@ -881,6 +884,8 @@ export function applyDraftBatchEdits(
         description: str(raw.description, 240) || prev?.description || title,
         content,
         pinned: typeof raw.pinned === 'boolean' ? raw.pinned : (prev?.pinned ?? false),
+        writable: typeof raw.writable === 'boolean' ? raw.writable : prev?.writable,
+        callWhen: typeof raw.callWhen === 'string' ? str(raw.callWhen, 240) : prev?.callWhen,
         keywords,
       };
       if (idx >= 0) { next.codex[idx] = entry; updated++; }
@@ -1526,11 +1531,11 @@ export async function runArchitectTurn(
     stats.cacheHitPct = stats.promptTokens > 0 ? Math.round((stats.cacheReadTokens / stats.promptTokens) * 1000) / 10 : null;
   };
 
-  // Strip reasoning/reasoning_details after a turn finishes so prior turns' reasoning never bloats future requests or breaks mid-chat model switches.
+  // Keep replay data within a single tool turn, never across model switches.
   const stripHistoryReasoning = (list: ChatMessage[]): ChatMessage[] =>
     list.map((m) => {
-      if (m.role !== 'assistant' || (m.reasoning === undefined && m.reasoning_details === undefined)) return m;
-      const { reasoning: _r, reasoning_details: _rd, ...rest } = m;
+      if (m.role !== 'assistant') return m;
+      const { reasoning: _r, reasoning_content: _rc, reasoning_details: _rd, ...rest } = m;
       return rest;
     });
 
@@ -1583,14 +1588,7 @@ export async function runArchitectTurn(
       return { ok: true, reply, ...(allReasoning ? { reasoning: allReasoning } : {}), history: stripHistoryReasoning(messages), traces, stats };
     }
 
-    // Preserve exact assistant message + reasoning replay fields (critical for DeepSeek/GLM thinking models)
-    const assistantMsg: ChatMessage = {
-      role: 'assistant',
-      content: res.content || '',
-      tool_calls: calls,
-      ...(res.reasoningDetails ? { reasoning_details: res.reasoningDetails } : res.replayReasoning ? { reasoning: res.replayReasoning } : res.reasoning ? { reasoning: res.reasoning } : {}),
-    };
-    messages.push(assistantMsg);
+    messages.push(toolContinuation(res, calls));
 
     // Execute independent read/web/MCP/media calls concurrently, while serializing draft edits cleanly
     const results = new Array<{ content: string; trace: ArchitectToolTrace }>(calls.length);

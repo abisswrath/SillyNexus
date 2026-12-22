@@ -3,13 +3,13 @@ import type {
   Progression, RoundInfo, RpgSchema, Swipe, Scene, SceneTime, Scenery, Settings, Sheet, SheetChange, SheetChangeLog, SheetStat, SheetUpdateRecord, Skill, SkillChange, Snapshot, StatChange, StatDef,
   StatValue, Story, StoryArc, StorySheets, SpendBucket, SpendLedger, LegacyMessage, LegacyData, TextSheet, TextSheetsSettings, ToolEvent, ToolView, Turn, Usage, PlaySettings, PresentationSettings, MediaOutcome, ReasoningPreference, ProviderChoice, ProfileBase, CodexBaseEntry,
   AuthoredOpening, ChapterSource, Mechanics, RoundMechanics, VerbatimRange, CharacterContext, ContextFieldRule,
-  CastReference, DynamicCastSettings, SheetContext, SheetOptions, LocalRule,
+  CastReference, DynamicCastSettings, SheetContext, SheetOptions, LocalRule, CodexEdit,
 } from './types.ts';
 import { CODEX_CATEGORIES, COMPRESSION_LEVELS, MAX_CHAPTER_EVIDENCE, MAX_OPENINGS, MAX_POLICIES, OPENING_TITLE_MAX } from './types.ts';
 import type { DiceRollView, MemorySettings } from './types.ts';
 import { LEGACY_SUMMARY, V010_NOTES, V010_RETRY, V010_SUMMARY, V010_SUMMARY_DETAILED, V010_SUMMARY_HIGH, V011_IMPERSONATE, V015_AVOID, V015_CONTROL, V015_MENUS, V015_SHEETS, V015_SHEET_UPDATE, V015_SYSTEM, V016_SUMMARY, V016_SUMMARY_DETAILED, V090_RETRY, SN029_CODEX, SN029_MEDIA_PROMPT, SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM, V070_SYSTEM, LEGACY_STORYTELLERS, SN035_REMINDER, SN039_MECHANICS_RECORD, SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_CHARACTERS, SN051_MECHANICS, SN051_MECHANICS_TOOLS, SN052_MECHANICS_TOOLS, defaultMemory } from './defaults.ts';
 import { parseMenuSettings } from './menus.ts';
-import { defaultSheetsSettings, MAX_HISTORY_ENTRIES, migrateLegacyMechanics } from './sheets.ts';
+import { defaultSheetsSettings, MAX_HISTORY_ENTRIES, migrateLegacyMechanics, sheetContent } from './sheets.ts';
 import { DEFAULTS_VERSION, parseResponseLength, DEFAULT_MEDIA_MODEL, DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, LEGACY_CONTROL, LEGACY_MEDIA_PROMPT, LEGACY_MEDIA_TURN, LEGACY_OPENING, LEGACY_REMINDER, SN021_REMINDER, SN046_CONTROL, PRE_PACING_ADVANCE, PRE_PACING_CONTROL, PRE_PACING_EXTEND, PRE_PACING_REMINDER, SN060_CONTROL, SN060_REMINDER, V050_ADVANCE, V050_CONTROL, defaultPlay, validPickerLimit } from './defaults.ts';
 import { SCENERIES, TIMES } from './scene.ts';
 import { newId } from './ids.ts';
@@ -475,12 +475,13 @@ function parseCodex(v: unknown): CodexEntry[] {
       description: str(r.description, 300),
       content: txt(r.content),
       category: CODEX_CATEGORIES.includes(r.category as CodexCategory) ? (r.category as CodexCategory) : 'lore',
-      writable: r.writable !== false,
+      writable: r.writable === true,
       origin: r.origin === 'ai' ? 'ai' : 'author',
       pinned: r.pinned === true,
       revealed: r.revealed !== false,
       ...(keywords.length ? { keywords } : {}),
       ...(negativeKeywords.length ? { negativeKeywords } : {}),
+      ...(str(r.callWhen, 240).trim() ? { callWhen: str(r.callWhen, 240).trim() } : {}),
       ...(r.autoExpand === true ? { autoExpand: true } : {}),
       ...(r.readOnce === true ? { readOnce: true } : {}),
       ...(r.consumed === true ? { consumed: true } : {}),
@@ -884,7 +885,7 @@ function parseRounds(v: unknown): RoundInfo[] {
       finishReason: typeof r.finishReason === 'string' ? r.finishReason.slice(0, 60) : null,
       toolChoice: typeof r.toolChoice === 'string' ? r.toolChoice.slice(0, 20) : null,
       reasoning: optTxt(r.reasoning),
-      purpose: r.purpose === 'media' ? 'media' : 'narration',
+      purpose: r.purpose === 'media' || r.purpose === 'sheets' ? r.purpose : 'narration',
       model: optText(r.model, 200),
       ...(r.narratedWithCalls === true ? { narratedWithCalls: true } : {}),
       ...(mechanics ? { mechanics } : {}),
@@ -936,7 +937,7 @@ function parseTextSheetsList(v: unknown): TextSheet[] {
 
 function parseSheetChangeLogs(v: unknown): SheetChangeLog[] {
   const out: SheetChangeLog[] = [];
-  const validResults = new Set(['added', 'changed', 'removed', 'created', 'moved', 'locked', 'unchanged', 'not applied', 'nothing to remove']);
+  const validResults = new Set(['added', 'changed', 'removed', 'created', 'reconciled', 'moved', 'locked', 'unchanged', 'not applied', 'nothing to remove']);
   for (const raw of arrTail(v, MAX_HISTORY_ENTRIES)) {
     const r = rec(raw);
     if (!r || typeof r.sheetId !== 'string' || typeof r.result !== 'string' || !validResults.has(r.result)) continue;
@@ -1000,6 +1001,7 @@ function parseSheetUpdateRecord(v: unknown): SheetUpdateRecord | undefined {
     changes: parseSheetChangeLogs(r.changes),
     rejected,
     ...(Array.isArray(r.proposed) ? { proposed: parseTextSheetsList(r.proposed) } : {}),
+    ...(Array.isArray(r.baseSheets) ? { baseSheets: parseTextSheetsList(r.baseSheets) } : {}),
     ...(Array.isArray(r.sheets) ? { sheets: parseTextSheetsList(r.sheets) } : {}),
     ...(typeof r.error === 'string' ? { error: r.error.slice(0, 500) } : {}),
     ...(typeof r.rawResponse === 'string' ? { rawResponse: r.rawResponse } : {}),
@@ -1013,7 +1015,7 @@ function parseStorySheets(v: unknown, turnCount: number): StorySheets | undefine
   if (!r) return undefined;
   const sr = rec(r.settings) ?? {};
   const d = defaultSheetsSettings(sr.enabled === true);
-  const updates = sr.updates === 'interval' || sr.updates === 'manual' ? sr.updates : 'every';
+  const updates = sr.updates === 'interval' || sr.updates === 'manual' || sr.updates === 'narrator' ? sr.updates : 'every';
   const every = Math.max(2, Math.min(5, Math.floor(fnum(sr.every, d.every))));
   const reasoning = parseReasoning(sr.reasoning);
   const provider = parseProviderChoice(sr.provider);
@@ -1038,7 +1040,7 @@ function parseStorySheets(v: unknown, turnCount: number): StorySheets | undefine
     : undefined;
   return {
     settings,
-    list: parseTextSheetsList(r.list),
+    list: parseTextSheetsList(r.list).map(sheet => ({ ...sheet, ...sheetContent(sheet.text) })),
     excluded: strs(r.excluded, 100, 120),
     readToTurn: Math.min(turnCount, Math.max(0, Math.floor(nnum(r.readToTurn) ?? 0))),
     history: parseSheetChangeLogs(r.history),
@@ -1078,6 +1080,20 @@ function castReferences(v: unknown): { castRefs?: CastReference[] } {
   return castRefs.length ? { castRefs } : {};
 }
 
+function storedCodexEdits(value: unknown): { codexEdits?: CodexEdit[] } {
+  const codexEdits: CodexEdit[] = [];
+  for (const item of arr(value, 500)) {
+    const r = rec(item);
+    const id = refOf(r?.id, 'x'), before = rec(r?.before), after = rec(r?.after);
+    if (!id || !before || !after) continue;
+    const values = (v: Record<string, unknown>) => ({
+      ...(typeof v.content === 'string' ? { content: v.content } : {}), revealed: v.revealed === true, consumed: v.consumed === true,
+    });
+    codexEdits.push({ id, before: values(before), after: values(after) });
+  }
+  return codexEdits.length ? { codexEdits } : {};
+}
+
 function parseSwipes(v: unknown, keepAfter: boolean, customTools?: ReadonlySet<string>): Swipe[] {
   const out: Swipe[] = [];
   for (const x of arr(v, Infinity)) {
@@ -1093,6 +1109,7 @@ function parseSwipes(v: unknown, keepAfter: boolean, customTools?: ReadonlySet<s
       ...(receipts ? { receipts } : {}),
       ...(sheetUpdate ? { sheetUpdate } : {}),
       ...(lore ? { lore } : {}),
+      ...storedCodexEdits(r.codexEdits),
       ...castReferences(r.castRefs),
       narration: txt(r.narration),
       reasoning: optTxt(r.reasoning),
@@ -1154,6 +1171,7 @@ function parseTurns(v: unknown, customTools?: ReadonlySet<string>): Turn[] {
       ...(swipes.length ? { swipes, swipeIndex: Math.min(swipes.length - 1, Math.floor(si ?? swipes.length - 1)) } : {}),
       ...(receipts ? { receipts } : {}), ...(playerRolls ? { playerRolls } : {}),
       ...(parseLore(r.lore) ? { lore: parseLore(r.lore) } : {}),
+      ...storedCodexEdits(r.codexEdits),
       ...castReferences(r.castRefs),
       ...(typeof r.panelNote === 'string' && r.panelNote ? { panelNote: r.panelNote } : {}),
       ...(typeof r.panelSummary === 'string' && r.panelSummary ? { panelSummary: r.panelSummary } : {}),
@@ -1380,6 +1398,23 @@ function readStory(raw: unknown, version: number): Story | null {
   const codexSuggestions = parseCodexSuggestions(r.codexSuggestions);
   const ignoredSuggestions = Array.isArray(r.ignoredSuggestions) && r.ignoredSuggestions.length ? strs(r.ignoredSuggestions, 200, 160) : undefined;
   const sheets = parseStorySheets(r.sheets, turns.length);
+  const base = rec(r.packageBase);
+  const fields = rec(base?.fields);
+  const validMark = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}$/.test(v);
+  const packageBase = base ? {
+    sheets: arr(base.sheets, 200).flatMap(raw => {
+      const row = rec(raw), id = refOf(row?.id, 'sh');
+      return id && typeof row?.text === 'string' ? [{ id, text: row.text }] : [];
+    }),
+    codex: arr(base.codex, 500).flatMap(raw => {
+      const row = rec(raw), id = refOf(row?.id, 'x');
+      return id && validMark(row?.signature)
+        ? [{ id, signature: row.signature, ...(validMark(row.definition) ? { definition: row.definition } : {}) }] : [];
+    }),
+    ...(fields ? { fields: Object.fromEntries(Object.entries(fields).filter(
+      (entry): entry is [string, string] => entry[0].length <= 256 && entry[0].includes(':') && validMark(entry[1]),
+    ).slice(0, 1024)) } : {}),
+  } : undefined;
   const rawDir = rec(r.sceneDirection);
   const sceneDirection = rawDir && typeof rawDir.text === 'string' && rawDir.text.trim()
     ? { text: rawDir.text.trim().slice(0, 1000), scope: (rawDir.scope === 'next_turn' ? 'next_turn' : 'scene') as 'next_turn' | 'scene' }
@@ -1418,6 +1453,7 @@ function readStory(raw: unknown, version: number): Story | null {
     spend: parseSpend(r.spend, turns, createdAt),
     ...(keepIds && Array.isArray(r.profileBase) ? { profileBase: parseProfileBase(r.profileBase) } : {}),
     ...(keepIds && Array.isArray(r.codexBase) ? { codexBase: parseCodexBase(r.codexBase) } : {}),
+    ...(packageBase ? { packageBase } : {}),
     ...(openings ? { openings } : {}),
     ...(sheets ? { sheets } : {}),
     ...parseStoryContext(r),

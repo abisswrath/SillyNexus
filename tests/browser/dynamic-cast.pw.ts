@@ -119,7 +119,12 @@ test.describe('phone authoring', () => {
     const character = page.locator('details.sheet[open]');
     await character.getByLabel('Name', { exact: true }).fill('Ada Vale');
     await character.getByLabel('Personality', { exact: true }).fill('Terse as the tide.');
-    await character.getByLabel(/^Character Sheet/).fill('Vitals:\nTime: 10');
+    await character.getByRole('button', { name: 'Add character sheet' }).click();
+    const starting = page.getByRole('dialog', { name: 'Starting character sheet' });
+    await starting.getByRole('button', { name: 'Add vital' }).click();
+    await starting.getByLabel('Name', { exact: true }).fill('Time');
+    await starting.getByLabel('Value', { exact: true }).fill('10');
+    await starting.getByRole('button', { name: 'Save', exact: true }).click();
     await character.locator('summary').filter({ hasText: 'Starting sheet options' }).click();
     await character.getByRole('combobox', { name: 'Send sheet to the narrator' }).selectOption('always');
     await character.locator('summary').filter({ hasText: 'Context for the narrator' }).click();

@@ -9,7 +9,7 @@ function sumKnown(vals: (number | null | undefined)[]): number | null {
 /** Aggregates provider-reported usage over all rounds. Cache % is computed strictly over narration rounds so the media picker never wipes or dilutes it. */
 export function statsFromRounds(rounds: RoundInfo[]): TurnStats {
   const promptTokens = sumKnown(rounds.map((r) => r.usage?.promptTokens));
-  const narrationRounds = rounds.filter((r) => r.purpose !== 'media');
+  const narrationRounds = rounds.filter((r) => r.purpose !== 'media' && r.purpose !== 'sheets');
   const cacheRounds = narrationRounds.length ? narrationRounds : rounds;
   const cachedTokens = sumKnown(cacheRounds.map((r) => r.usage?.cacheReadTokens));
   const cachePrompt = sumKnown(cacheRounds.map((r) => r.usage?.promptTokens));

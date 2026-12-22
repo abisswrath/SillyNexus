@@ -1,4 +1,4 @@
-import type { Character, RpgSchema, Sheet, Snapshot, Story, Turn } from './types.ts';
+import type { Character, RpgSchema, Sheet, Snapshot, Story, TextSheet, Turn } from './types.ts';
 import { newId } from './ids.ts';
 
 export const MAX_CAST = 40;
@@ -63,6 +63,11 @@ export function clone<T>(v: T): T {
   return JSON.parse(JSON.stringify(v)) as T;
 }
 
+/** Rebuild records when a version becomes active rather than copying them into every undo point. */
+export function snapshotSheets(list: readonly TextSheet[]): TextSheet[] {
+  return list.map(({ records: _records, ...sheet }) => sheet);
+}
+
 export function takeSnapshot(s: Story): Snapshot {
   const activeLegacyMech = !s.sheets && !!s.mechanics;
   return clone({
@@ -70,7 +75,7 @@ export function takeSnapshot(s: Story): Snapshot {
     cast: s.cast.map((c) => c.context?.fields ? { ...c, context: { ...c.context, fields: undefined } } : c),
     ...(activeLegacyMech ? { codex: s.codex } : {}),
     scene: s.scene,
-    ...(s.sheets ? { sheets: s.sheets.list } : {}),
+    ...(s.sheets ? { sheets: snapshotSheets(s.sheets.list) } : {}),
     ...(activeLegacyMech ? { mechanics: s.mechanics } : {}),
   });
 }

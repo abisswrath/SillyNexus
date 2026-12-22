@@ -84,6 +84,7 @@ export async function consumeCompletionStream(
   let content = '';
   let reasoning = '';
   let plain: string | undefined;
+  let reasoningContent = false;
   const calls = options?.tools ? new StreamToolCalls() : null;
   let details: StreamReasoningDetails | undefined;
   let usage: unknown = null;
@@ -129,6 +130,7 @@ export async function consumeCompletionStream(
       }
       const fragment = plainReasoning(delta);
       if (fragment !== undefined) {
+        if (!delta.reasoning && typeof delta.reasoning_content === 'string') reasoningContent = true;
         plainBytes += Buffer.byteLength(fragment);
         plain = plainBytes <= MAX_PASSBACK_REASONING && (!detailBytes || plainBytes <= MAX_DISPLAY_REASONING_CHARS)
           ? (plain ?? '') + fragment : undefined;
@@ -163,6 +165,7 @@ export async function consumeCompletionStream(
     ? plain : reasoning.trim() ? reasoning : null;
   const replayLarger = toolCalls?.length && !detailBytes && plain !== undefined && plain !== display;
   return { content, reasoning: display, usage, providerExtras, model, finishReason,
+    ...(toolCalls?.length && !detailBytes && reasoningContent ? { reasoningField: 'reasoning_content' as const } : {}),
     ...(replayLarger ? { replayReasoning: plain } : {}),
     ...(toolCalls?.length ? { toolCalls } : {}), ...(details ? { reasoningDetails: details.parts } : {}) };
 }

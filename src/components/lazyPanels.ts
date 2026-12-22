@@ -9,6 +9,8 @@ const loaders = {
   ModelPicker: () => import('./ModelPicker.tsx').then((m) => m.ModelPicker),
   InspectorPanel: () => import('./InspectorPanel.tsx').then((m) => m.InspectorPanel),
   SheetsPanel: () => import('./SheetsPanel.tsx').then((m) => m.SheetsPanel),
+  ReconcileDialog: () => import('./StoryMaintenance.tsx').then((m) => m.ReconcileDialog),
+  UpdateStoryDialog: () => import('./StoryMaintenance.tsx').then((m) => m.UpdateStoryDialog),
   GalleryPanel: () => import('./GalleryPanel.tsx').then((m) => m.GalleryPanel),
   PromptsPanel: () => import('./PromptsPanel.tsx').then((m) => m.PromptsPanel),
   CodexPanel: () => import('./CodexPanel.tsx').then((m) => m.CodexPanel),
@@ -30,6 +32,8 @@ export const StorySettings = lazyNamed(loaders.StorySettings);
 export const ModelPicker = lazyNamed(loaders.ModelPicker);
 export const InspectorPanel = lazyNamed(loaders.InspectorPanel);
 export const SheetsPanel = lazyNamed(loaders.SheetsPanel);
+export const ReconcileDialog = lazyNamed(loaders.ReconcileDialog);
+export const UpdateStoryDialog = lazyNamed(loaders.UpdateStoryDialog);
 export const GalleryPanel = lazyNamed(loaders.GalleryPanel);
 export const PromptsPanel = lazyNamed(loaders.PromptsPanel);
 export const CodexPanel = lazyNamed(loaders.CodexPanel);

@@ -41,7 +41,7 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
         description: `From ${sug.chapterLabel}`,
         content: sug.content,
         category: sug.category,
-        writable: true,
+        writable: false,
         origin: 'ai',
         pinned: false,
         revealed: true,
@@ -79,7 +79,7 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
     const isLockedInPlayer = viewMode === 'player' && ((e.unlockable && !e.revealed) || e.hiddenFromPlayer);
     const searchable = isLockedInPlayer
       ? `${e.hiddenFromPlayer ? e.title : '???'} ${e.lockedHint ?? ''}`
-      : `${e.title} ${e.slug} ${e.description} ${e.content} ${(e.keywords ?? []).join(' ')}`;
+      : `${e.title} ${e.slug} ${e.description} ${e.content} ${(e.keywords ?? []).join(' ')} ${viewMode === 'author' ? e.callWhen ?? '' : ''}`;
     return searchable.toLowerCase().includes(needle);
   });
 
@@ -92,7 +92,7 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
       <div className="codex-header-bar">
         <div className="codex-stats">
           <span className="codex-stat-pill">{discoveredCount}/{totalEntries} discovered</span>
-          <span className="codex-stat-pill live" title="Estimated tokens always sent in the system prompt from pinned / LIVE entries">
+          <span className="codex-stat-pill live" title="Estimated tokens for pinned text per request with Codex on. Excludes lookup cues.">
             In context: ~{alwaysInContextTokens.toLocaleString()} tok
           </span>
         </div>
@@ -106,24 +106,24 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
         <summary>What can the Codex be used for?</summary>
         <div className="codex-guide-body">
           <ul>
-            <li><strong>World lore:</strong> history, locations, factions, character secrets and magic rules. Unpinned entries with keywords cost <strong>0 tokens</strong> until mentioned in the story.</li>
-            <li><strong>Living records:</strong> turn on <strong>Pinned / LIVE</strong> for quest logs, relationship ledgers, faction reputation and journals that should always stay in context.</li>
-            <li><strong><code>{'{{user}}'}</code> support:</strong> write <code>{'{{user}}'}</code> anywhere in title or content and it resolves to the protagonist&apos;s name automatically.</li>
+            <li><strong>World lore:</strong> keywords load entries on a mention. For less predictable events, add a “Call when” cue. With Narrator Tools, only the title, slug, flags and cue travel until lookup.</li>
+            <li><strong>Living records:</strong> combine <strong>Pinned</strong> and <strong>LIVE</strong> for an editable quest log or journal that stays in context.</li>
+            <li><strong><code>{'{{user}}'}</code> support:</strong> use <code>{'{{user}}'}</code> in the title, content or cue for the protagonist&apos;s name.</li>
             <li><strong>Negative keywords:</strong> exclude false matches (e.g. keyword <em>bank</em> with negative keyword <em>river, shore</em>).</li>
             <li><strong>Locked-row hints:</strong> <em>Unlockable</em> and <em>Hidden</em> entries can show a one-line riddle or rumor to players without revealing the secret (never sent to the AI).</li>
           </ul>
           <table className="codex-flag-table">
             <tbody>
-              <tr><td>Pinned / LIVE</td><td>Always travels in context so key rules or living ledgers are never forgotten. Tokens count on every message — keep concise.</td></tr>
+              <tr><td>Pinned / LIVE</td><td>Pin to include every turn. LIVE lets Narrator Tools edit a pinned record or a record read on demand.</td></tr>
               <tr><td>Auto-expand</td><td>Marks letters, prophecies, clues or trackers intended to surface as a dramatic reveal when triggered.</td></tr>
-              <tr><td>Read once</td><td>One-shot events: triggers the first time a keyword hits in this story, then marks itself consumed and never fires again.</td></tr>
-              <tr><td>Unlockable</td><td>Appears as <code>???</code> in Player view until a trigger word discovers it during play (or you unlock it manually).</td></tr>
+              <tr><td>Read once</td><td>Stops triggering after the first keyword match or lookup in a completed turn.</td></tr>
+              <tr><td>Unlockable</td><td>Appears as <code>???</code> in Player view until a keyword or lookup reveals it, or you unlock it manually.</td></tr>
               <tr><td>Hidden (AI only)</td><td>Secret twists, scripted rules and GM notes: players see only the title and optional teaser hint, never the content.</td></tr>
               <tr><td>Spoiler</td><td>Keeps content behind a tap-to-reveal shield inside Player view.</td></tr>
             </tbody>
           </table>
           <div className="codex-tip-box">
-            Tip: write the note like a trigger (&ldquo;Triggers when the party reaches the northern ruins&rdquo;) and list concise keywords so heavy lore stays at 0 tokens until it matters.
+            Tip: keep the trigger note private. Put the cue the narrator should see in “Call when”.
           </div>
         </div>
       </details>
@@ -181,7 +181,7 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
             const category: CodexCategory = catFilter === 'all' ? 'lore' : catFilter;
             update((s) => ({
               ...s,
-              codex: [...s.codex, { id, slug: uniqueSlug(s.codex, 'New entry'), title: 'New entry', description: '', content: '', category, writable: true, origin: 'author', pinned: false, revealed: true }],
+              codex: [...s.codex, { id, slug: uniqueSlug(s.codex, 'New entry'), title: 'New entry', description: '', content: '', category, writable: false, origin: 'author', pinned: false, revealed: true }],
             }));
             setViewMode('author');
             setOpen(id);
@@ -201,7 +201,7 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
             const isLocked = e.unlockable === true && !e.revealed;
             const isPlayerView = viewMode === 'player';
             const displayTitle = isPlayerView && isLocked ? '???' : resolveCodexUser(e.title || 'Untitled', protagName);
-            const isLive = e.pinned && e.writable;
+            const isLive = (e.pinned || !!e.callWhen) && e.writable;
             const spoilerOpen = !!revealedSpoilers[e.id];
 
             return (
@@ -212,6 +212,7 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
                     <span className="codex-badges">
                       <span className="codex-badge tok">{tokens} tok</span>
                       {isLive ? <span className="codex-badge live">LIVE</span> : e.pinned ? <span className="codex-badge">pinned</span> : e.keywords?.length ? <span className="codex-badge">keywords</span> : null}
+                      {!isPlayerView && !e.pinned && e.callWhen && <span className="codex-badge">on demand</span>}
                       {e.readOnce && <span className="codex-badge">{e.consumed ? 'used' : 'once'}</span>}
                       {isLocked && <span className="codex-badge hidden-flag">locked</span>}
                       {e.hiddenFromPlayer && <span className="codex-badge hidden-flag">hidden</span>}
@@ -278,6 +279,11 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
                     </div>
                     {!e.pinned && (
                       <>
+                        <Field label="Call when" hint={story.packs?.narratorTools && story.packs.codex !== false
+                          ? 'Show this cue, title and slug to the narrator. It can fetch the entry before writing, even without a keyword.'
+                          : 'Enable Narrator Tools and Codex in Packs to let the narrator look up this entry.'}>
+                          <input value={e.callWhen ?? ''} maxLength={240} placeholder="A witness breaks the guild oath" onChange={ev => set(e.id, { callWhen: ev.target.value })} />
+                        </Field>
                         <KeysField
                           label="Trigger words"
                           hint={`Comma-separated, up to ${MAX_KEYS}. Whole words, accent-insensitive.`}
@@ -301,7 +307,7 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
                       </div>
                       <div className="codex-flag-check">
                         <label><input type="checkbox" checked={e.writable} onChange={(ev) => set(e.id, { writable: ev.target.checked })} /> LIVE / Living record</label>
-                        <span>Marks entry as a living tracker or ledger.</span>
+                        <span>Allow Narrator Tools to edit the content. Pin it or add a “Call when” cue.</span>
                       </div>
                       <div className="codex-flag-check">
                         <label><input type="checkbox" checked={e.autoExpand === true} onChange={(ev) => set(e.id, { autoExpand: ev.target.checked })} /> Auto-expand on trigger</label>

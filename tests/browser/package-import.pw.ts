@@ -14,6 +14,36 @@ const VIEWPORTS = [
   ['mobile', { width: 390, height: 844 }],
 ] as const;
 
+test('update from ZIP keeps a protected playthrough and its password after reopening', async ({ page }) => {
+  const opening = 'The keeper lowers the lamp.';
+  const { title } = await setup(page, 'update ZIP', { opening });
+  const revised = `${title} revised`;
+  await openSettings(page);
+  const file = {
+    name: 'update.zip', mimeType: 'application/zip', buffer: zip([
+      ['story.json', Buffer.from(JSON.stringify({ format: 'sillynexus.story', version: 3,
+        story: { title: revised, premise: 'New premise', cover: 'book.png', opening: 'Another opening.' } }))],
+      ['book.png', portraitPng(38, { width: 300, height: 450 })],
+    ]),
+  };
+  const dialog = page.getByRole('dialog', { name: 'Update from package' });
+  for (const apply of [false, true]) {
+    await page.getByRole('button', { name: /^Update from package/ }).click();
+    await dialog.locator('input[type=file]').setInputFiles(file);
+    await expect(dialog).toContainText(revised);
+    await dialog.getByRole('button', { name: apply ? 'Apply update' : 'Cancel' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator('.reader-title')).toHaveText(apply ? revised : title);
+  }
+  await closeSettings(page);
+  await lockStory(page, revised);
+  await unlockStory(page, revised);
+  await expect(page.locator('.turn .prose')).toContainText(opening);
+  await openSettings(page);
+  await expect(page.locator('.settings-cover')).toContainText('New premise');
+  await expect.poll(() => decodedImages(page.locator('.settings-cover'))).toBe(1);
+});
+
 // Minimal stored-entry ZIP writer (UTF-8 names) so synthetic packages are built in the test.
 const CRC = Array.from({ length: 256 }, (_, n) => {
   let c = n;

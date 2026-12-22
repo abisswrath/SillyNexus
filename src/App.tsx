@@ -4,23 +4,26 @@ import type { Character, ChatBody, GenerateResponse, MemorySettings, PlayStyle, 
 import type { Catalog, ModelDescriptor } from './core/models.ts';
 import type { ProviderChoice } from './core/types.ts';
 import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, defaultPlay } from './core/defaults.ts';
-import { liveFrom, prefixHash } from './core/prompts.ts';
+import { continueRequest, liveFrom, prefixHash } from './core/prompts.ts';
 import { runImpersonate, type ImpersonateMode } from './core/impersonate.ts';
 import { pickPlotNudge, rollFate } from './core/fate.ts';
 import { buildMemoryText, freezeChapters, joinOldestFiveChapters, memoryEndTurn, memoryOf, nextChapterNumber, packageBlocks, planBlocks, restoreVerbatimRangeAsChapter, rewriteSummary } from './core/chapters.ts';
 import type { Block, RunResult as PackageResult } from './core/chapters.ts';
-import { defaultStorySheets, mergeManualEdits, undoSheetChange } from './core/sheets.ts';
+import { defaultStorySheets, mergeManualEdits, sheetContent, undoSheetChange } from './core/sheets.ts';
 import { executeSheetUpdate, planPendingSheets, shouldAutoRunSheetAi } from './core/sheetAi.ts';
+import { applyReconciliation, reconcileSheets, type SheetReconciliation } from './core/sheetReconcile.ts';
+import { planStoryUpdate } from './core/storyUpdate.ts';
+import { remapStoryMediaIds } from './core/mediaRefs.ts';
 import { buildPanelPromptNote, computeNetPanelDiff, getProtagonistSheet, hasNetPanelDiff, replayPanelActions } from './core/panelActions.ts';
 import { CharacterPanel } from './components/CharacterPanel.tsx';
 import { readingColorVars } from './core/readingTheme.ts';
 import type { RewriteDraft } from './components/MemoryPanel.tsx';
 import { isLocalModelEndpoint, isOpenRouter, localKeyApplies, validateEndpoint } from './core/endpoint.ts';
 import { newId } from './core/ids.ts';
-import { authoredOpening, defaultRpg, newCharacter } from './core/factory.ts';
+import { authoredOpening, defaultRpg, newCharacter, snapshotSheets } from './core/factory.ts';
 import { DEFAULT_PLAY_STYLE, emptyStoryHint } from './core/playStyle.ts';
 import { hasOpeningChoice, openingTurn } from './core/openings.ts';
-import { SETTINGS_KEY, collectMediaRefs, loadSettings, saveSettings } from './core/storage.ts';
+import { SETTINGS_KEY, collectMediaRefs, loadSettings, saveSettings, storyMedia, type MediaExport } from './core/storage.ts';
 const SETUP_KEY = 'sillynexus.setup.v1';
 import { visibleNarration } from './core/notes.ts';
 import { canUndo, pruneSnapshots, runTurn, undoLast } from './core/runTurn.ts';
@@ -69,7 +72,7 @@ import { reasoningProfile } from './core/reasoning.ts';
 import { useReadingScroll } from './components/useReadingScroll.ts';
 import type { ArchitectSettingsPatch, ArchitectStoryCatalogItem } from './core/storyArchitect.ts';
 import type { SettingsSection } from './components/SettingsPanel.tsx';
-import { ChangelogPage, CharacterLibraryPage, CodexPanel, ConnectWizard, GalleryPanel, HomeModels, InspectorPanel, MemoryPanel, ModelPicker, PromptsPanel, SettingsPanel, SheetsPanel, StorySettings, StoryStudio, StorylineCreator, preloadPanels } from './components/lazyPanels.ts';
+import { ChangelogPage, CharacterLibraryPage, CodexPanel, ConnectWizard, GalleryPanel, HomeModels, InspectorPanel, MemoryPanel, ModelPicker, PromptsPanel, ReconcileDialog, SettingsPanel, SheetsPanel, StorySettings, StoryStudio, StorylineCreator, UpdateStoryDialog, preloadPanels } from './components/lazyPanels.ts';
 import { Icon, type IconKind } from './components/icons.tsx';
 
 type Panel = 'menu' | 'models' | 'visuals' | 'cast' | 'gallery' | 'prompts' | 'codex' | 'memory' | 'inspector' | 'settings' | 'stories' | 'sheets' | 'sheet-settings' | 'studio';
@@ -340,6 +343,7 @@ export default function App() {
   const [sheetUpdating, setSheetUpdating] = useState<{ storyId: string; turnId: string } | null>(null);
   const [waitingForSheetUpdate, setWaitingForSheetUpdate] = useState(false);
   const [buildFromStoryPreview, setBuildFromStoryPreview] = useState<{ sheets: TextSheet[]; changes: SheetChangeLog[] } | null>(null);
+  const [maintenance, setMaintenance] = useState<'reconcile' | 'update' | null>(null);
   const [rewriteDraft, setRewriteDraft] = useState<RewriteDraft | null>(null);
   const sheetAbortRef = useRef<AbortController | null>(null);
   const sheetPromiseRef = useRef<Promise<void> | null>(null);
@@ -437,6 +441,7 @@ export default function App() {
     setSheetUpdating(null);
     setWaitingForSheetUpdate(false);
     setBuildFromStoryPreview(null);
+    setMaintenance(null);
     setRewriteDraft(null);
     setPackaging(null);
     composerRef.current?.resetForStory();
@@ -788,6 +793,98 @@ export default function App() {
     if (cur) void runSheetAiNow(cur);
   }, [runSheetAiNow]);
 
+  const checkMaintenance = (base: Story) => {
+    const cur = openNow();
+    if (!cur || cur.epoch !== epoch || cur.story !== base) throw new Error('The story changed or was locked. Close this dialog and review again.');
+    if (busyRef.current || sheetPromiseRef.current || packagingRef.current || buildFromStoryPreview) {
+      throw new Error('Finish any pending story or sheet work before making changes.');
+    }
+  };
+
+  const runReconciliation = async (signal: AbortSignal, onProgress: (page: number, total: number) => void) => {
+    checkMaintenance(story);
+    const ep = validateEndpoint(settings.baseUrl);
+    if (!ep.ok) throw new Error(ep.reason);
+    if (!keyReady(ep.url)) throw new Error('Add your API key in Settings → Connection.');
+    const started = Date.now();
+    const requests: RunRequest[] = [];
+    const lab = labOpen ? { storyId: story.id, purpose: 'sheets' as const } : undefined;
+    const result = await reconcileSheets(story, ep.url, {
+      signal, onProgress, onRequest: req => requests.push(req),
+      includeUsage: settings.includeUsage, fallbackModel: settings.model,
+      generate: (body, abort) => requestGenerate(ep.url, apiKey, body, abort, undefined, lab),
+    });
+    const cur = openNow();
+    if (!cur || cur.epoch !== epoch || cur.story.id !== story.id) throw new Error('The story was closed. No corrections applied.');
+    if (requests.length) {
+      const label = 'Reconcile sheets';
+      const cfg = telemetryOf(story);
+      const entry = cfg.level === 'off' ? null : buildTelemetryEntry({
+        label, kind: 'sheets', level: cfg.level, requests, wallMs: Date.now() - started, prefixHash: null, firstDiff: null,
+      });
+      setLastBackground({ label, requests });
+      setSession(s => sessionAdd(s, requests));
+      updateStory(s => {
+        const next = applySpend(s, requests);
+        return entry ? appendTelemetryEntry(next, entry) : next;
+      });
+      if (entry && cfg.persistToDisk && reachable) void api.postStoryTelemetry(story.id, entry);
+    }
+    if (!result.ok) throw new Error(result.error);
+    if (cur.story !== story) throw new Error('The story changed during reconciliation. Run it again to review the latest version.');
+    return { preview: result.preview, base: openNow()!.story };
+  };
+
+  const saveReconciliation = (base: Story, preview: SheetReconciliation) => {
+    checkMaintenance(base);
+    const saved = store().update(epoch, applyReconciliation(base, preview));
+    if (!saved.ok) throw new Error(saved.message);
+    revRef.current++;
+    setMaintenance(null);
+    toast.push('Sheets reconciled. See Changes to undo a correction.', 'ok');
+  };
+
+  const saveStoryUpdate = async (base: Story, incoming: Story, media: MediaExport[]) => {
+    checkMaintenance(base);
+    const target = store();
+    const staged = new Map<string, string>();
+    let applied = false;
+    try {
+      const images = new Map(media.map(m => [m.id, m]));
+      for (const id of storyMedia(incoming)) {
+        checkMaintenance(base);
+        const m = images.get(id);
+        const bytes = m && fromBase64(m.data);
+        if (!m || !bytes) throw new Error('An image is missing or unreadable. Choose a complete story package.');
+        const saved = await target.putMedia(epoch, new Blob([new Uint8Array(bytes)], { type: m.type }));
+        if (!saved.ok) throw new Error(saved.message);
+        staged.set(id, saved.value);
+      }
+      checkMaintenance(base);
+      const next = planStoryUpdate(base, remapStoryMediaIds(incoming, staged)).story;
+      const result = target.update(epoch, next);
+      if (!result.ok) throw new Error(result.message);
+      applied = true;
+      revRef.current++;
+      prevBodies.current.delete(base.id);
+      setLastSent(null);
+      setLastBackground(null);
+      setRewriteDraft(null);
+      const saved = await target.flush();
+      if (!saved.ok) throw new Error(`Applied in memory but not saved. Use Retry save: ${saved.message}`);
+      if (openNow()?.epoch === epoch && openNow()?.story.id === base.id) {
+        const released = target.releaseMedia(epoch, [...collectMediaRefs(base), ...staged.values()]);
+        if (!released.ok) toast.push(released.message, 'error');
+        toast.push('Story updated. Your playthrough was kept.', 'ok');
+      }
+    } finally {
+      if (!applied && staged.size) {
+        const released = target.releaseMedia(epoch, staged.values());
+        if (!released.ok) toast.push(released.message, 'error');
+      }
+    }
+  };
+
   const applyReviewSheets = (turnId: string) => {
     updateStory((s) => {
       const st = s.sheets;
@@ -874,7 +971,7 @@ export default function App() {
   };
   const reportPhase: NonNullable<RunOptions['onRequest']> = (_body, _round, purpose) => setStatus(purpose === 'media'
     ? 'Narration received. Choosing visuals…'
-    : 'The narrator is writing…');
+    : purpose === 'sheets' ? 'Sheet AI is checking the narrator’s changes…' : 'The narrator is writing…');
 
   const previewReply = (base: Story, kind: Turn['kind'], input: string | null, index = base.turns.length, extend = false) => {
     const original = base.turns[index];
@@ -1127,8 +1224,8 @@ export default function App() {
             panelNote = builtNote.note;
             panelPillsText = builtNote.pills || undefined;
             panelSummaryText = builtNote.summary || undefined;
-            prePanelSheets = structuredClone(baseSt.list);
-            postPanelSheets = baseSt.list.map((sh) => (sh.id === activeProtag.sheet.id ? { ...sh, text: replayed.text, updatedAt: Date.now() } : sh));
+            prePanelSheets = structuredClone(snapshotSheets(baseSt.list));
+            postPanelSheets = baseSt.list.map((sh) => (sh.id === activeProtag.sheet.id ? { ...sh, ...sheetContent(replayed.text), updatedAt: Date.now() } : sh));
             turnBase = { ...base, sheets: { ...baseSt, list: postPanelSheets, pendingActions: [] } };
           }
         }
@@ -1139,7 +1236,7 @@ export default function App() {
       preview = previewReply(turnBase, kind, input);
       started = Date.now();
       labTurnRef.current = preview.turnId;
-      labNote(turnStartEvent(preview.turnId, kind === 'action' ? (label === 'OOC' ? 'ooc' : 'new') : kind, advance ? turnBase.prompts.advance : input));
+      labNote(turnStartEvent(preview.turnId, kind === 'action' ? (label === 'OOC' ? 'ooc' : 'new') : kind, advance ? continueRequest(turnBase) : input));
       setStatus(fate ? `Fate d20: ${fate.roll} (${fate.label}) · waiting for the narrator…` : 'Waiting for the narrator…');
       const ac = new AbortController();
       abortRef.current = ac;
@@ -1181,7 +1278,7 @@ export default function App() {
     if (!res.ok) {
       discardPreview();
       recordSpendOutside(at, res.requests);
-      recordTelemetryFailure(base, at, label, kind, advance ? base.prompts.advance : input, res.requests, started);
+      recordTelemetryFailure(base, at, label, kind, advance ? continueRequest(base) : input, res.requests, started);
       setError(turnErrorText(res));
       setStatus('The turn failed. Nothing was added to the story.');
       return;
@@ -1197,7 +1294,7 @@ export default function App() {
           ),
         }
       : res.story;
-    const okRun = commitWithSpend(base, { ...res, story: finalStory }, at, rev, { label, kind, input: advance ? base.prompts.advance : input, started });
+    const okRun = commitWithSpend(base, { ...res, story: finalStory }, at, rev, { label, kind, input: advance ? res.turn.input : input, started });
     logRun(preview.turnId, res, started, okRun);
     if (!okRun) return;
     prevBodies.current.set(base.id, res.lastBody);
@@ -1954,12 +2051,15 @@ export default function App() {
         busy={busy}
         onUpdateNow={pendingSheetPlan.waitingTurns > 0 ? () => void runSheetAiNow(story) : undefined}
         onBuildFromStory={sheetsOn ? () => void runSheetAiNow(story, { fromStory: true, force: true }) : undefined}
+        onReconcile={sheetsOn ? () => setMaintenance('reconcile') : undefined}
       />
     )
     : !open ? connection : <StorySettings
       key={panel}
       wide={viewportW >= 900}
       story={story} update={updateStory} settings={settings} setSettings={setSettings} initial={panel ?? undefined} onOpenSheets={(where) => openSheets(where)} onBuildSheetsFromStory={() => void runSheetAiNow(story, { fromStory: true, force: true })}
+      onReconcile={() => setMaintenance('reconcile')} onUpdatePackage={() => setMaintenance('update')}
+      sheetBusy={busy || !!sheetUpdating || !!packaging || !!buildFromStoryPreview}
       loadModels={loadModels} loadProviders={loadProviders} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} onBrowseModels={openModels} onInspect={() => setPanel('inspector')} onUndo={undo} onEditLast={editLast} undoable={!busy && undoable} policy={labOpen ? undefined : { unencrypted: localSnap.open !== null, busy }}
       panels={{
         cast: <CastWing story={story} update={updateStory} onRemove={removeCharacter} onSheet={openSheets} />,
@@ -2464,6 +2564,11 @@ export default function App() {
         </Drawer>
       )}
       {keepMineDialog}
+      {maintenance && <Suspense fallback={<p role="status">Loading…</p>}>
+        {maintenance === 'reconcile'
+          ? <ReconcileDialog story={story} endpoint={settings.baseUrl} fallbackModel={settings.model} onClose={() => setMaintenance(null)} run={runReconciliation} apply={saveReconciliation} />
+          : <UpdateStoryDialog story={story} endpoint={settings.baseUrl} playStyle={settings.playStyle ?? DEFAULT_PLAY_STYLE} onClose={() => setMaintenance(null)} apply={saveStoryUpdate} />}
+      </Suspense>}
       {branchTurn !== null && !localOpen && !labOpen && (
         <SetPasswordDialog
           title="Protect the branch"

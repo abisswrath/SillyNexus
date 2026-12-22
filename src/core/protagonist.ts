@@ -1,7 +1,7 @@
 import { MAX_CAST, newCharacter } from './factory.ts';
 import { newId } from './ids.ts';
 import { createProtectedPreset } from './protectedPreset.ts';
-import { defaultStorySheets } from './sheets.ts';
+import { defaultStorySheets, sheetContent } from './sheets.ts';
 import type { Character, Snapshot, Story, TextSheet } from './types.ts';
 
 export const PROTAGONIST_LIMITS = { name: 120, role: 200, appearance: 2000, personality: 2000, notes: 4000 } as const;
@@ -196,7 +196,7 @@ export function applyProtagonist(story: Story, value: ProtagonistProfile, option
           ...s,
           name: profile.name,
           aliases: addAlias(s.aliases),
-          ...(replaceText !== undefined ? { text: replaceText } : {}),
+          ...(replaceText !== undefined ? sheetContent(replaceText) : {}),
           status: 'active' as const,
           isProtagonist: true,
           castId: playerNow?.id ?? s.castId,
@@ -230,7 +230,7 @@ export function applyProtagonist(story: Story, value: ProtagonistProfile, option
     const nextList = existingIdx >= 0
       ? reconcileSheetList(st.list, profileSheet)
       : [
-          { id: newId('sh'), name: profile.name, aliases: addAlias([]), castId: playerNow?.id ?? null, isProtagonist: true, text: profileSheet, status: 'active' as const, send: 'auto' as const, aiUpdates: true, origin: 'imported' as const, updatedAt: Date.now() },
+          { id: newId('sh'), name: profile.name, aliases: addAlias([]), castId: playerNow?.id ?? null, isProtagonist: true, ...sheetContent(profileSheet), status: 'active' as const, send: 'auto' as const, aiUpdates: true, origin: 'imported' as const, updatedAt: Date.now() },
           ...st.list.map(clearNonTargetFlag),
         ];
     attached.sheets = { ...st, list: nextList };

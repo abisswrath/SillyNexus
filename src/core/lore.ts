@@ -1,4 +1,4 @@
-import type { CodexEntry, Turn } from './types.ts';
+import type { CodexEdit, CodexEntry, Turn } from './types.ts';
 
 /** Keyword lore: unpinned codex entries with trigger words ride along with the message that mentions them. */
 export const MAX_KEYS = 20;
@@ -140,4 +140,38 @@ export function applyCodexTriggers(codex: readonly CodexEntry[], triggeredIds: r
     };
   });
   return changed ? next : (codex as CodexEntry[]);
+}
+
+/** Reads can change discovery state without changing any text. Keep only the changed values. */
+export function codexEdits(before: readonly CodexEntry[], after: readonly CodexEntry[]): CodexEdit[] {
+  const original = new Map(before.map(e => [e.id, e]));
+  const edits: CodexEdit[] = [];
+  for (const e of after) {
+    const prev = original.get(e.id);
+    if (!prev) continue;
+    const content = prev.content !== e.content;
+    if (!content && prev.revealed === e.revealed && !!prev.consumed === !!e.consumed) continue;
+    const values = (entry: CodexEntry) => ({
+      ...(content ? { content: entry.content } : {}), revealed: entry.revealed, consumed: !!entry.consumed,
+    });
+    edits.push({ id: e.id, before: values(prev), after: values(e) });
+  }
+  return edits;
+}
+
+/** Never overwrite a subsequent author edit, resurrect a deleted entry or rewind its permissions. */
+export function replayCodexEdits(codex: CodexEntry[], edits: CodexEdit[] | undefined, forward: boolean): CodexEntry[] {
+  if (!edits?.length) return codex;
+  const byId = new Map(edits.map(e => [e.id, e]));
+  return codex.map(entry => {
+    const change = byId.get(entry.id);
+    if (!change) return entry;
+    const from = forward ? change.before : change.after;
+    const to = forward ? change.after : change.before;
+    const next = { ...entry };
+    if (from.content === entry.content && to.content !== undefined) next.content = to.content;
+    if (entry.unlockable && from.revealed === entry.revealed) next.revealed = to.revealed;
+    if (entry.readOnce && from.consumed === !!entry.consumed) next.consumed = to.consumed;
+    return next;
+  });
 }

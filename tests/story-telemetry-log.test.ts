@@ -51,6 +51,22 @@ function sampleRequest(promptTokens: number, cacheReadTokens: number, completion
 }
 
 describe('per-story telemetry & message logging', () => {
+  it('preserves full call/result links on reload and excludes Sheet AI from narrator cache ratios', () => {
+    const story = createSampleStory();
+    const initial = sampleRequest(1000, 800, 50, 0.001);
+    const clerk = { ...sampleRequest(10000, 0, 30, 0.002), purpose: 'sheets' as const };
+    const final = sampleRequest(2000, 1000, 100, 0.003);
+    const call = { id: 'lookup', type: 'function' as const, function: { name: 'read_codex', arguments: '{"slug":"harbor"}' } };
+    final.body.messages.push({ role: 'assistant', content: '', tool_calls: [call] }, { role: 'tool', content: 'Private lore', tool_call_id: call.id });
+    const opts = { label: 'Turn', kind: 'action', requests: [initial, clerk, final], wallMs: 1000, prefixHash: null, firstDiff: null };
+    story.telemetryLog = [buildTelemetryEntry({ ...opts, level: 'full' })];
+    const entries = parseStory(JSON.parse(JSON.stringify(story)))!.telemetryLog!;
+    expect(entries[0]).toMatchObject({ cacheHitPct: 60, costUsd: 0.006, promptTokens: 13000, tokensPerSec: 150 });
+    expect(entries[0]!.rounds[2]!.messages?.slice(-2)).toEqual(final.body.messages.slice(-2));
+    expect(summarizeTelemetry(entries)).toMatchObject({ avgCacheHitPct: 60, requests: 3 });
+    expect(JSON.stringify(buildTelemetryEntry({ ...opts, level: 'metrics' }))).not.toMatch(/Private lore|harbor/);
+  });
+
   it('maps slider 0/1/2 cleanly to off/metrics/full', () => {
     expect([sliderToLevel(0), sliderToLevel(1), sliderToLevel(2)]).toEqual(['off', 'metrics', 'full']);
     expect([levelToSlider('off'), levelToSlider('metrics'), levelToSlider('full')]).toEqual([0, 1, 2]);

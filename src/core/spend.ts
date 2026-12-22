@@ -139,7 +139,7 @@ export function sessionAdd(s: SessionSpend, requests: SpendRequest[], inFlight =
   return next;
 }
 
-interface RoundLike { usage: Usage | null; purpose?: 'narration' | 'media' }
+interface RoundLike { usage: Usage | null; purpose?: 'narration' | 'media' | 'sheets' }
 interface SwipeLike { rounds?: RoundLike[] }
 interface TurnLike { source?: string; rounds?: RoundLike[]; swipes?: SwipeLike[] }
 
@@ -169,8 +169,8 @@ export function backfillLedger(turns: TurnLike[], createdAt: number): SpendLedge
   const take = (rounds: RoundLike[] | undefined) => {
     for (const r of rounds ?? []) {
       any = true;
-      const k: SpendKind = r.purpose === 'media' ? 'media' : 'narration';
-      l[k] = add(l[k], usdOf(r.usage));
+      const k: SpendKind = r.purpose ?? 'narration';
+      l[k] = add(l[k] ?? bucket(), usdOf(r.usage));
     }
   };
   for (const t of turns) {

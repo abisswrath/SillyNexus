@@ -12,6 +12,7 @@ import { MasterVaultBanner } from './MasterVaultPanel.tsx';
 import { Field, handleTablistKeyDown } from './common.tsx';
 import { Icon } from './icons.tsx';
 import { CharacterContextControls, StartingSheetControls, setOpt } from './ContextControls.tsx';
+import { StartingSheetField } from './SheetEditor.tsx';
 import './CharacterLibrary.css';
 
 const VN_READY_TARGET = 10;
@@ -333,14 +334,7 @@ function CharacterEditor({
             <div className="row tight">
               <button type="button" className="iz-token-chip" onClick={() => insertToken('description')}>{'{{user}}'}</button>
             </div>
-            <Field label="Character Sheet (optional)" hint="Free-text stats, inventory or status copied into any story that imports this character (e.g. HP: 20/20, Equipment:, Inventory:).">
-              <textarea
-                rows={5}
-                placeholder={'Vitals:\nHP: 20/20\n\nEquipment:\nWeapon: Iron sword\n\nInventory:\n- Torch (x2)'}
-                value={char.sheet ?? ''}
-                onChange={(e) => setChar({ ...char, sheet: e.target.value || undefined })}
-              />
-            </Field>
+            <StartingSheetField text={char.sheet} onChange={sheet => setChar({ ...char, sheet, sheetOptions: sheet ? char.sheetOptions : undefined })} />
             <CharacterContextControls name={char.name} isPlayer={char.isPersona} context={char.context} onChange={(context) => setChar(setOpt(char, 'context', context))} />
             {char.sheet?.trim() && <StartingSheetControls text={char.sheet} options={char.sheetOptions} onChange={(options) => setChar(setOpt(char, 'sheetOptions', options))} />}
           </div>

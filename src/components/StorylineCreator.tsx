@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CodexCategory, PlayStyle, Scenery, SceneTime, Settings, Story } from '../core/types.ts';
 import { CharacterContextControls, StartingSheetControls, setOpt } from './ContextControls.tsx';
+import { StartingSheetField } from './SheetEditor.tsx';
 import { CODEX_CATEGORIES } from '../core/types.ts';
 import { SCENERIES, TIMES } from '../core/scene.ts';
 import { authoringLanguageOptions, DEFAULT_PLAY_STYLE } from '../core/playStyle.ts';
@@ -117,8 +118,7 @@ function reviewedDraft(draft: StudioDraft): StudioDraft {
   return {
     ...draft,
     openings: draft.openings.filter((o) => o.narration.trim().length > 0),
-    // An entry without trigger words is pinned, or it would never reach the narrator.
-    codex: draft.codex.map((e) => (e.keywords?.length ? e : { ...e, pinned: true })),
+    codex: draft.codex.map((e) => (e.keywords?.length || e.callWhen?.trim() ? e : { ...e, pinned: true })),
   };
 }
 
@@ -1059,9 +1059,7 @@ export function StorylineCreator({
                     <Field label="Personality"><textarea rows={2} value={c.personality} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, personality: e.target.value } : x)) })} /></Field>
                   </div>
                   <Field label="Backstory & AI Notes"><textarea rows={2} value={c.notes} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, notes: e.target.value } : x)) })} /></Field>
-                  <Field label="Character Sheet (optional)" hint="Plain-text stats, equipment or inventory. Sheets turn on automatically unless disabled under Advanced.">
-                    <textarea rows={3} placeholder={'Vitals:\nHP: 20/20'} value={c.sheet ?? ''} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, sheet: e.target.value || undefined } : x)) })} />
-                  </Field>
+                  <StartingSheetField text={c.sheet} onChange={sheet => setDraft({ ...draft, cast: draft.cast.map((x, idx) => idx === i ? { ...x, sheet, sheetOptions: sheet ? x.sheetOptions : undefined } : x) })} />
                   <CharacterContextControls
                     name={c.name}
                     isPlayer={c.isPlayer}
@@ -1096,6 +1094,7 @@ export function StorylineCreator({
                 notes: draft.packs?.notes ?? true,
                 dynamicCast: draft.packs?.dynamicCast ?? true,
                 functions: draft.packs?.functions ?? false,
+                narratorTools: draft.packs?.narratorTools ?? false,
                 impersonate: draft.packs?.impersonate ?? true,
               }}
               dynamicCast={draft.dynamicCast}
@@ -1119,7 +1118,7 @@ export function StorylineCreator({
             <div className="iz-row-head">
               <div>
                 <h3>Keyword Lorebook ({draft.codex.length})</h3>
-                <p className="hint">Entries with keywords are sent once, with the message that mentions one of them, and then stay in the story history. Entries without keywords are always sent.</p>
+                <p className="hint">Use keywords for automatic mentions or a “Call when” cue for Narrator Tools. Entries with neither are pinned.</p>
               </div>
               <button
                 type="button"
@@ -1142,7 +1141,7 @@ export function StorylineCreator({
                     </select>
                   </Field>
                 </div>
-                <Field label="Trigger keywords (comma-separated, leave blank for always-on)">
+                <Field label="Trigger keywords (comma-separated)">
                   <input
                     placeholder="e.g. academy, council, relic"
                     value={(entry.keywords ?? []).join(', ')}
@@ -1152,6 +1151,13 @@ export function StorylineCreator({
                     }}
                   />
                 </Field>
+                <Field label="Call when" hint="For on-demand lookup with Narrator Tools. Pinned entries are already in context.">
+                  <input maxLength={240} value={entry.callWhen ?? ''} onChange={e => setDraft({ ...draft, codex: draft.codex.map((x, idx) => idx === i ? { ...x, callWhen: e.target.value } : x) })} />
+                </Field>
+                <div className="row tight wrap">
+                  <label><input type="checkbox" checked={entry.pinned} onChange={e => setDraft({ ...draft, codex: draft.codex.map((x, idx) => idx === i ? { ...x, pinned: e.target.checked } : x) })} /> Pinned</label>
+                  <label><input type="checkbox" checked={entry.writable === true} onChange={e => setDraft({ ...draft, codex: draft.codex.map((x, idx) => idx === i ? { ...x, writable: e.target.checked } : x) })} /> LIVE · allow narrator edits</label>
+                </div>
                 <Field label="Content">
                   <textarea rows={2} value={entry.content} onChange={(e) => setDraft({ ...draft, codex: draft.codex.map((x, idx) => (idx === i ? { ...x, content: e.target.value } : x)) })} />
                 </Field>

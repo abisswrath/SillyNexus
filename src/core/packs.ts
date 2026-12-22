@@ -7,6 +7,7 @@ import { planCast } from './castContext.ts';
 import { profileMode } from './contextSettings.ts';
 import type { BuildResult } from './prompts.ts';
 import { narrationMenus } from './menus.ts';
+import { narratorCatalogue, codexDirectory, TOOL_INSTRUCTIONS } from './narratorTools.ts';
 
 const approxTokens = (s: string): number => Math.ceil(s.length / 4);
 
@@ -39,8 +40,8 @@ export const EXPANSION_PACKS: readonly ExpansionPackDef[] = [
     name: 'Codex & Lorebook',
     shortName: 'Codex',
     category: 'continuity',
-    summary: 'Pinned world entries and keyword-triggered lore blocks that inject only when mentioned.',
-    callsNote: '0 extra calls',
+    summary: 'Pin essential lore, trigger it by keyword or give the narrator a cue for an on-demand lookup.',
+    callsNote: 'No extra calls for pins or keywords',
     hasExtraCalls: false,
   },
   {
@@ -57,8 +58,8 @@ export const EXPANSION_PACKS: readonly ExpansionPackDef[] = [
     name: 'Character Sheets & Inventory',
     shortName: 'Sheets',
     category: 'rpg',
-    summary: 'Plain-text stats, vitals HUD, backpack/equipment panel and optional background Sheet AI updates.',
-    callsNote: '0 manual · +1 / N replies if auto',
+    summary: 'Track stats, inventory, skills, spells and special actions by character. Review missed changes with Reconcile.',
+    callsNote: 'Scheduled, manual or called by the narrator',
     hasExtraCalls: true,
   },
   {
@@ -98,6 +99,15 @@ export const EXPANSION_PACKS: readonly ExpansionPackDef[] = [
     hasExtraCalls: false,
   },
   {
+    id: 'narratorTools',
+    name: 'Narrator Tools',
+    shortName: 'Tools',
+    category: 'rpg',
+    summary: 'Roll dice and, with Codex on, look up “Call when” entries and edit LIVE records before narration. Requires a tool-capable model.',
+    callsNote: 'Up to 4 extra narrator calls',
+    hasExtraCalls: true,
+  },
+  {
     id: 'impersonate',
     name: 'Protagonist Coach (Impersonate)',
     shortName: 'Impersonate',
@@ -131,6 +141,7 @@ export const PACK_PRESETS: readonly PackPreset[] = [
       theatre: false,
       notes: true,
       functions: false,
+      narratorTools: false,
       impersonate: false,
     },
   },
@@ -147,6 +158,7 @@ export const PACK_PRESETS: readonly PackPreset[] = [
       theatre: true,
       notes: true,
       functions: false,
+      narratorTools: false,
       impersonate: true,
     },
   },
@@ -163,6 +175,7 @@ export const PACK_PRESETS: readonly PackPreset[] = [
       theatre: true,
       notes: true,
       functions: true,
+      narratorTools: false,
       impersonate: true,
     },
   },
@@ -179,6 +192,7 @@ export const PACK_PRESETS: readonly PackPreset[] = [
       theatre: true,
       notes: true,
       functions: false,
+      narratorTools: false,
       impersonate: true,
     },
   },
@@ -203,6 +217,7 @@ export function resolveStoryPacks(story: Story): Record<ExpansionPackId, boolean
     theatre: typeof explicit.theatre === 'boolean' ? explicit.theatre : play?.media?.enabled === true,
     notes: typeof explicit.notes === 'boolean' ? explicit.notes : play?.notes === true,
     functions: typeof explicit.functions === 'boolean' ? explicit.functions : story.mechanics?.settings.enabled === true,
+    narratorTools: explicit.narratorTools === true,
     impersonate: typeof explicit.impersonate === 'boolean' ? explicit.impersonate : true,
   };
 }
@@ -231,6 +246,7 @@ export function toggleStoryPack(story: Story, id: ExpansionPackId, enabled: bool
     }
     case 'codex':
     case 'dynamicCast':
+    case 'narratorTools':
       return { ...story, packs: nextPacks };
     case 'sheets': {
       const cur = story.sheets ?? defaultStorySheets(enabled, endpoint);
@@ -318,6 +334,7 @@ export function estimateStoryPackImpacts(story: Story, preview?: BuildResult): {
   const history = preview?.ok ? [] : story.turns.slice(memoryEndTurn(story));
   const fallback = preview?.ok ? undefined : planCast(story, history, '');
   const report = preview?.ok ? preview.castReport : fallback?.report;
+  const tools = narratorCatalogue(story);
   const items: PackImpact[] = EXPANSION_PACK_IDS.map((id) => {
     const enabled = resolved[id];
     let promptTokens = 0;
@@ -360,6 +377,8 @@ export function estimateStoryPackImpacts(story: Story, preview?: BuildResult): {
           const base = approxTokens(story.prompts.sheets) + approxTokens(NARRATOR_SHEET_FORMAT);
           const selected = preview?.ok ? preview.sceneSheets : selectSceneSheets(story, '', fallback?.active, history);
           promptTokens = base + approxTokens(selected?.text ?? '');
+          const sheetTool = tools.find(t => t.function.name === 'sheet_ai');
+          if (sheetTool) promptTokens += approxTokens(JSON.stringify(sheetTool) + (resolved.narratorTools ? '' : TOOL_INSTRUCTIONS));
         }
         break;
       }
@@ -391,6 +410,12 @@ export function estimateStoryPackImpacts(story: Story, preview?: BuildResult): {
         const rules = story.localRules ?? [];
         dataSummary = rules.length ? `${rules.length} narrative rules` : 'Ready for local rules';
         if (enabled) promptTokens = approxTokens(rules.filter((r) => !r.keywords?.length).map((r) => r.text).join('\n'));
+        break;
+      }
+      case 'narratorTools': {
+        const available = tools.filter(t => t.function.name !== 'sheet_ai');
+        dataSummary = resolved.codex ? 'Dice · Codex lookup & LIVE edits' : 'Dice only · Codex off';
+        if (enabled) promptTokens = approxTokens(JSON.stringify(available) + TOOL_INSTRUCTIONS + codexDirectory(story, ''));
         break;
       }
       case 'impersonate': {

@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { Character, Story } from '../core/types.ts';
 import { MAX_CAST, newCharacter } from '../core/factory.ts';
 import { fold } from '../core/lines.ts';
-import { defaultStorySheets, syncCastRenameInSheets } from '../core/sheets.ts';
+import { defaultStorySheets, sheetContent, syncCastRenameInSheets } from '../core/sheets.ts';
 import { newId } from '../core/ids.ts';
 import { mediaUrl, putImage } from '../core/media.ts';
 import { characterLibrary, libraryBlurb, newLibraryCharacter, reusableSheet, type LibraryCharacter } from '../core/characterLibrary.ts';
@@ -115,7 +115,7 @@ export function CastWing({ story, update, onRemove, onSheet }: { story: Story; u
               aliases: [],
               castId: char.id,
               ...(isHero ? { isProtagonist: true } : {}),
-              text: lc.sheet,
+              ...sheetContent(lc.sheet),
               status: isHero ? 'active' : 'waiting',
               send: 'auto',
               aiUpdates: true,

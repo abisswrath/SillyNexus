@@ -27,11 +27,55 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.18.0',
+    headline: 'Structured sheets, Narrator Tools and story updates',
+    summary: 'Track gameplay by field, recover missed changes and install a revised story without losing your place.',
+    status: 'current',
+    highlights: [
+      'Stats, inventory and abilities with separate skills, spells and special actions',
+      'Review missed changes across the whole playthrough with Reconcile',
+      'Optional dice, Codex and Sheet AI calls before narration',
+      'Update an open story from a JSON or ZIP package',
+    ],
+    items: [
+      {
+        category: 'feature', title: 'Edit one field at a time',
+        detail: 'Open a character sheet and choose Edit sheet. Set a gauge maximum, an item quantity, a spell rank or an action cost without rewriting the rest. Old notes and unsupported lines stay under Unfiled text and no longer enter sheet prompts. Authors can use sheetRecords in v3 packages.',
+        tags: ['Sheets', 'Authoring'],
+      },
+      {
+        category: 'feature', title: 'Catch up on missed events',
+        detail: 'Systems → Character sheets → Reconcile compares current records with the opening and every selected reply, even inside earlier chapters. Check the request count before starting, compare the changed rows and apply or discard the proposal. Undo corrections under Changes.',
+        tags: ['Sheets', 'Continuity'],
+      },
+      {
+        category: 'feature', title: 'Resolve checks and look up lore before writing',
+        detail: 'Enable Narrator Tools under Packs for dice and Codex calls. Add a Call when cue for on-demand lore, or combine Pinned and LIVE for an editable ledger. Separately, choose When the narrator calls Sheet AI instead of scheduled updates. These options need a tool-capable narrator and can add paid requests.',
+        tags: ['Narrator Tools', 'Codex'],
+      },
+      {
+        category: 'feature', title: 'Install a new edition without restarting',
+        detail: 'Overview → Update from package previews a story JSON or ZIP. Your turns, alternatives, chapters and protection stay in place. When a previous edition is known, the comparison protects local edits and played sheet values.',
+        tags: ['Story packages'],
+      },
+      {
+        category: 'improvement', title: 'See the calls behind each reply',
+        detail: 'Inspect request now points directly to Telemetry. Usage details separates the narrator and Sheet AI. Within a turn, tool results and available reasoning are passed back without rebuilding the original prompt. Mixed prose and calls are rejected.',
+        tags: ['Telemetry', 'Cache'],
+      },
+      {
+        category: 'fix', title: 'World-only Continue no longer requests protagonist actions',
+        detail: 'The default Continue request follows Writing → Chat settings → Continue behavior. Your custom Continue text is never replaced.',
+        tags: ['Play style'],
+      },
+    ],
+  },
+  {
     version: '0.17.1',
     headline: 'Open, editable prompt disclosures on every Play style control',
     summary:
       'No more guessing what a slider sends. Every Play style slider, selector and switch now shows its exact injected prompt open and editable right below the control, with per-option overrides and one-click reset.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Open, collapsible Prompt sent editor with live token count under Narrative framing, Anti-Slop, Prose clarity, Narrative flavor, World friction, Tonal stability and all 5 Craft & reasoning switches',
       'Edits save per individual option (play.stylePrompts, v3) so sliding to another level shows that level’s own prompt without conflicts',

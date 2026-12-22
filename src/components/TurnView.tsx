@@ -81,7 +81,7 @@ export function reasoningTokenCount(t: Turn, reasoning: string): { count: number
     return { count: Math.round(fromUsage), estimated: false };
   }
   const fromRounds = t.rounds
-    .filter((r) => r.purpose !== 'media')
+    .filter((r) => r.purpose !== 'media' && r.purpose !== 'sheets')
     .map((r) => r.usage?.reasoningTokens)
     .filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0);
   if (fromRounds.length > 0) {
@@ -110,6 +110,7 @@ function StatsFooter({ t }: { t: Turn }) {
       <Stat label="cost" value={fmtUsd(s.costUsd)} title="Cost in US dollars; unknown if the provider did not report a USD amount." />
       {all && <Stat label="all versions" value={fmtTotal(all)} title="Everything spent on every version of this reply, including discarded ones" />}
       {t.rounds.some((r) => r.purpose === 'media') && <span className="stat">Includes media selection</span>}
+      {t.rounds.some((r) => r.purpose === 'sheets') && <span className="stat">Includes Sheet AI</span>}
     </footer>
   );
 }
@@ -445,7 +446,7 @@ export const TurnView = memo(function TurnView({
               <button type="button" className="ghost small-btn" onClick={() => setUsageModalOpen(true)}>Usage details</button>
             </div>
             {t.media && <p className={t.media.status === 'error' ? 'warn' : 'hint'}>Visual picker: {t.media.message}</p>}
-            {t.rounds.map((r, i) => <p key={i} className="hint">{r.purpose === 'media' ? 'Media' : 'Narration'} · {r.model || t.model || 'unknown model'} · {fmtTokens(r.usage?.promptTokens ?? null)} in / {fmtTokens(r.usage?.completionTokens ?? null)} out{typeof r.usage?.reasoningTokens === 'number' ? ` (${fmtTokens(r.usage.reasoningTokens)} reasoning)` : ''} · {fmtUsd(usdOf(r.usage))}</p>)}
+            {t.rounds.map((r, i) => <p key={i} className="hint">{r.purpose === 'media' ? 'Media' : r.purpose === 'sheets' ? 'Sheet AI' : 'Narration'} · {r.model || t.model || 'unknown model'} · {fmtTokens(r.usage?.promptTokens ?? null)} in / {fmtTokens(r.usage?.completionTokens ?? null)} out{typeof r.usage?.reasoningTokens === 'number' ? ` (${fmtTokens(r.usage.reasoningTokens)} reasoning)` : ''} · {fmtUsd(usdOf(r.usage))}</p>)}
           </details>}
           <div className="turn-actions" role="toolbar" aria-label={`Actions for turn ${index + 1}`}>
             {swipes > 1 && latest && (

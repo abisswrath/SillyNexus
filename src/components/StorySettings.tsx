@@ -84,6 +84,8 @@ function CharacterSheetsSection({
   onBrowseSheetsModel,
   openSheets,
   onBuildFromStory,
+  onReconcile,
+  sheetBusy,
 }: {
   initiallyOpen: boolean;
   onToggle: (enabled: boolean) => void;
@@ -97,6 +99,8 @@ function CharacterSheetsSection({
   onBrowseSheetsModel?: () => void;
   openSheets?: (where?: SheetDestination) => void;
   onBuildFromStory?: () => void;
+  onReconcile?: () => void;
+  sheetBusy?: boolean;
 }) {
   const [sectionOpen, setSectionOpen] = useState(false);
   const [discovery, setDiscovery] = useState<{ key: string; data: ProviderDiscovery } | null>(null);
@@ -145,31 +149,33 @@ function CharacterSheetsSection({
     >
       <summary>
         <span>Character sheets</span>
-        <span className="section-detail">{cfg.enabled ? (cfg.updates === 'manual' ? 'On · Manual' : cfg.updates === 'interval' ? `On · Every ${cfg.every}` : 'On · Every reply') : 'Off'}</span>
+        <span className="section-detail">{cfg.enabled ? (cfg.updates === 'manual' ? 'On · Manual' : cfg.updates === 'narrator' ? 'On · Narrator' : cfg.updates === 'interval' ? `On · Every ${cfg.every}` : 'On · Every reply') : 'Off'}</span>
       </summary>
       <div className="settings-section-body stack">
         <Toggle
           label="Character sheets"
           checked={cfg.enabled}
           onChange={onToggle}
-          hint="Sheet AI tracks health, skills, items and money. Choose when it reads new replies."
+          hint="Track stats, inventory, skills, spells and special actions. Reconcile checks the whole story, even earlier chapters."
         />
         {cfg.enabled && (
           <>
             {openSheets && (
-              <div className="row tight wrap">
+              <div className="row tight wrap sheet-actions">
                 <button type="button" className="ghost" onClick={() => openSheets({ tab: 'sheets' })}>Open sheets ({st.list.length})</button>
                 {onBuildFromStory && story.turns.length > 0 && (
-                  <button type="button" className="ghost" onClick={onBuildFromStory}>Build sheets from the story</button>
+                  <button type="button" className="ghost" disabled={sheetBusy} onClick={onBuildFromStory}>Build sheets from the story</button>
                 )}
+                {onReconcile && story.turns.length > 0 && <button type="button" disabled={sheetBusy} onClick={onReconcile}>Reconcile</button>}
               </div>
             )}
             <Choice
               label="Update the sheets"
               value={cfg.updates}
-              options={[['every', 'After every reply'], ['interval', `Every ${cfg.every} replies`], ['manual', 'Only when I ask']]}
+              options={[['every', 'After every reply'], ['interval', `Every ${cfg.every} replies`], ['manual', 'Only when I ask'], ['narrator', 'When the narrator calls Sheet AI']]}
               onChange={(updates) => setCfg({ updates })}
             />
+            {cfg.updates === 'narrator' && <p className="hint">The narrator can call Sheet AI once before writing instead of updating after every reply. This adds a Sheet AI request and a narrator round trip. Your model must support tools, but the Narrator Tools pack can stay off.</p>}
             {cfg.updates === 'interval' && (
               <Field label="Replies between updates" hint="2 to 5 replies batched into one cheap request.">
                 <input
@@ -349,7 +355,7 @@ function Toggle({ label, checked, onChange, hint }: { label: string; checked: bo
   );
 }
 
-export function StorySettings({ story, update, settings, setSettings, initial, wide, panels, loadModels, onInspect, onUndo, onEditLast, onOpenSheets, onBuildSheetsFromStory, undoable, catalog, onBrowseModels, loadProviders, policy }: {
+export function StorySettings({ story, update, settings, setSettings, initial, wide, panels, loadModels, onInspect, onUndo, onEditLast, onOpenSheets, onBuildSheetsFromStory, onReconcile, onUpdatePackage, sheetBusy, undoable, catalog, onBrowseModels, loadProviders, policy }: {
   /** App global policy section; absent where a story cannot carry one (lab). */
   policy?: { unencrypted: boolean; busy: boolean };
   loadProviders: (model: string, signal: AbortSignal) => Promise<ProviderResult>;
@@ -366,6 +372,9 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
   onEditLast: () => void;
   onOpenSheets?: (where?: SheetDestination) => void;
   onBuildSheetsFromStory?: () => void;
+  onReconcile?: () => void;
+  onUpdatePackage?: () => void;
+  sheetBusy?: boolean;
   undoable: boolean;
   catalog?: Catalog;
   onBrowseModels: (target: 'narration' | 'media' | 'sheets') => void;
@@ -432,10 +441,11 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
               limits={{ maxTokens: parsePosTokens(play.maxTokens, null), effort: effectiveReasoning?.mode === 'on' ? effectiveReasoning.effort : '' }} />
             <button type="button" className="context-preview ghost" title="Inspect requests, spending and telemetry" onClick={onInspect}>
               <Icon kind="inspect" />
-              <span>Next context <strong>{context === null ? 'unavailable' : `~${context.toLocaleString()} tokens`}</strong></span><span>Inspect request ›</span>
+              <span>Next context <strong>{context === null ? 'unavailable' : `~${context.toLocaleString()} tokens`}</strong></span><span>Inspect request ›<strong>Telemetry</strong></span>
             </button>
             <p className="hint">Estimated from character count. Each reply shows the usage your provider reports.</p>
             <h3>Story world</h3>
+            {onUpdatePackage && <button type="button" className="ghost package-update" disabled={sheetBusy} onClick={onUpdatePackage}><Icon kind="import" size={18} />Update from package…</button>}
             {accordion('cast', 'Protagonist & cast', `${story.cast.length} ${story.cast.length === 1 ? 'character' : 'characters'}`)}
             {accordion('codex', 'Codex & lore', `${story.codex.length} ${story.codex.length === 1 ? 'entry' : 'entries'}`)}
             {accordion('memory', 'Memory', `${story.chapters.length} chapter${story.chapters.length === 1 ? '' : 's'}`)}
@@ -516,6 +526,8 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
               onBrowseSheetsModel={() => onBrowseModels('sheets')}
               openSheets={onOpenSheets}
               onBuildFromStory={onBuildSheetsFromStory}
+              onReconcile={onReconcile}
+              sheetBusy={sheetBusy}
             />
             <MenusSettingsSection story={story} onToggle={setPack('menus')} onChange={(menus) => setPlay({ menus })} />
             <button type="button" className="context-preview ghost" onClick={() => { setTab('packs'); document.getElementById(`${uid}-packs`)?.focus(); }}>

@@ -604,7 +604,7 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
     if (!isObj(b) || !hasTools(b) || !Array.isArray(b.messages)) return fail(res, 413, 'payload_too_large', 'Request body is too large.');
     const messages = b.messages.map((m: unknown) => {
       if (!isObj(m) || m.role !== 'assistant' || !Array.isArray(m.tool_calls)) return m;
-      const { reasoning: _plain, reasoning_details: _details, ...withoutReplay } = m;
+      const { reasoning: _plain, reasoning_content: _native, reasoning_details: _details, ...withoutReplay } = m;
       return withoutReplay;
     });
     if (Buffer.byteLength(JSON.stringify({ ...parsed, body: { ...b, messages } })) > MAX_BODY) {
@@ -775,6 +775,7 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
       ok: true,
       content,
       reasoning,
+      ...(plainFull !== undefined && !msg?.reasoning && typeof msg?.reasoning_content === 'string' ? { reasoningField: 'reasoning_content' } : {}),
       ...(replayLarger ? { replayReasoning: plainFull } : {}),
       ...(toolCalls.length ? { toolCalls } : {}),
       ...(details ? { reasoningDetails: details } : {}),
