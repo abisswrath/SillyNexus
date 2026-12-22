@@ -312,15 +312,16 @@ describe('v0.12.0 Extra C — 25-turn soak, cache invariance & schema contract',
     // Undo removed item restores into its original section
     const customSheet: TextSheet = {
       id: 'sh1', name: 'Kael', aliases: [], castId: null, isProtagonist: true,
-      text: 'Notes:\nSecret oath to the Dockmaster', status: 'active', send: 'always', aiUpdates: true, origin: 'user', updatedAt: 1,
+      text: 'Skills:\nSecret signal\nNotes:\nSecret oath to the Dockmaster', status: 'active', send: 'always', aiUpdates: true, origin: 'user', updatedAt: 1,
     };
-    const rem = applySheetUpdate('# Kael\nNotes:\n- Secret oath to the Dockmaster', [customSheet], { turnId: 't1' });
-    expect(rem.sheets[0]!.text).not.toContain('Secret oath');
+    const rem = applySheetUpdate('# Kael\nSkills:\n- Secret signal\nNotes:\n- Secret oath to the Dockmaster', [customSheet], { turnId: 't1' });
+    expect(rem.sheets[0]!.text).not.toContain('Secret signal');
+    expect(rem.sheets[0]!.text).toContain('Secret oath');
     const remEntry = rem.changes.find((c) => c.result === 'removed')!;
-    expect(remEntry.section).toBe('Notes');
+    expect(remEntry.section).toBe('Skills');
     const undone = undoSheetChange(rem.sheets, rem.changes, remEntry.id);
     expect(undone.ok).toBe(true);
-    if (undone.ok) expect(undone.sheets[0]!.text).toContain('Notes:\nSecret oath to the Dockmaster');
+    if (undone.ok) expect(undone.sheets[0]!.text).toBe(customSheet.text);
 
     // mergeManualEdits never resurrects deleted sheets and preserves user metadata edits
     const npcSheet: TextSheet = { ...customSheet, id: 'sh2', name: 'Lyra', isProtagonist: false, text: 'HP 50/50' };

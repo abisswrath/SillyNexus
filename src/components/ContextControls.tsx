@@ -13,7 +13,7 @@ import type {
   SheetOptions,
 } from '../core/types.ts';
 import { DEFAULT_DYNAMIC_CAST } from '../core/contextSettings.ts';
-import { parseSheet, sheetRuleKey } from '../core/sheets.ts';
+import { sheetRuleKey, sheetSections } from '../core/sheets.ts';
 import { Field } from './common.tsx';
 import './ContextControls.css';
 
@@ -326,7 +326,7 @@ export function StartingSheetControls({ text, options, onChange }: {
         <input type="checkbox" checked={options?.aiUpdates !== false} onChange={(e) => patch({ aiUpdates: e.target.checked })} /> Let Sheet AI update this sheet
       </label>
       <SheetAliases value={options?.aliases} onChange={(aliases) => patch({ aliases: aliases.length ? aliases : undefined })} />
-      <SheetContextControls sections={parseSheet(text).map((s) => s.title)} context={options?.context} onChange={(context) => patch({ context })} />
+      <SheetContextControls sections={sheetSections(text).map((s) => s.title)} context={options?.context} onChange={(context) => patch({ context })} />
     </Expander>
   );
 }

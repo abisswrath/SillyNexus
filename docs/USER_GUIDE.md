@@ -99,7 +99,7 @@ What the narrator does with your text depends on **Who writes your character** i
 | --- | --- |
 | **Character** | Opens the collapsible **Protagonist Side Panel** (or **Sheets** when no protagonist sheet exists) to inspect vitals, spend points, equip/unequip gear, mark items to sell or drop items. |
 | **Story settings** (sliders) | Opens the same panel as **Settings** in the header. On the smallest screens use the header shortcut. |
-| **Continue** | A new turn where the narrator advances the story without sending your draft. Choose in **Writing → Chat settings → Continue behavior** whether the narrator briefly acts for your protagonist or advances **World & NPCs only**. |
+| **Continue** | A new turn where the narrator advances the story without sending your draft. Choose in **Writing → Chat settings → Continue behavior** whether the narrator briefly acts for your protagonist or advances **World & NPCs only**. The built-in Continue request follows that choice; if you have a custom one, check its wording under **Writing → Custom prompts → Continue request**. |
 | **Impersonate** | Opens a compact menu and generates 3 suggested protagonist actions/lines from the last 3 turns and protagonist profile (can be toggled per story under **Packs**). Pick one to drop it into the input box so you can edit it before sending, click **New ideas** to re-roll, or close the menu to keep your draft untouched. |
 | **Retry** / **Retry+** | With the box empty, **Retry** writes the last reply again. Type what to change ("shorter", "she lies instead") and it becomes **Retry+**: the narrator gets your last message, the reply on screen and your text, and rewrites the same scene with that change. Your text stays in the box if the request fails or you stop it. |
 | **OOC** | Sends your draft as an out-of-character note: `[OOC: …]`. Use it for questions or instructions to the narrator. |
@@ -134,7 +134,7 @@ Open **Settings** inside a story. Choose a section in the side menu on desktop, 
 - **Memory:** chapters and summaries for long stories. See [Long stories](#long-stories).
 - **Protagonist & cast:** characters with name, role, appearance, personality and notes. Mark your character as **Protagonist (you)**. Open **Context for the narrator** to choose [which details travel](#dynamic-cast). Sending a profile does not place a character in the scene.
 - **Codex & lore:** world facts, quests, achievements, living records and secrets with a built-in **"What can the Codex be used for?"** guide, category tabs, discovery counter, per-entry token counts and **Author edit / Player view** toggle.
-  - **Pinned / LIVE** entries always travel in context. Unpinned entries with **trigger words** inject once when mentioned and can define **negative keywords** to block false positives.
+  - **Pinned** always includes the entry. **LIVE** is a separate edit permission for [Narrator Tools](#narrator-tools). Unpinned entries can use automatic **trigger words**, **negative keywords** to block false positives, a **Call when** cue, or both automatic and on-demand lookup.
   - Supports **Read once** (one-shot events), **Unlockable (`???`)** discoveries, **Hidden (AI only)** GM notes, **Spoiler** tap-to-reveal shields, **locked-row teaser hints** (never sent to the AI), and `{{user}}` protagonist resolution.
 
 ### Writing
@@ -153,9 +153,21 @@ Open **Settings** inside a story. Choose a section in the side menu on desktop, 
 
 ### Packs (Expansion Packs)
 
-Use **Story settings → Packs** or **Systems → Toggle packs** to choose **Memory & Chapters**, **Codex & Lorebook**, **Dynamic Cast**, **Character Sheets & Inventory**, **Game-Style Menus**, **Visual Scene & Media Picker**, **Director's Private Notes**, **Local Rules & Custom Functions** and **Protagonist Coach (Impersonate)**. Choose a preset (*Pure Story*, *Visual Novel*, *RPG / Isekai*, *Romance & Social*) or toggle packs individually. Turning a pack off keeps its data.
+Use **Story settings → Packs** or **Systems → Toggle packs** to choose **Memory & Chapters**, **Codex & Lorebook**, **Dynamic Cast**, **Character Sheets & Inventory**, **Game-Style Menus**, **Visual Scene & Media Picker**, **Director's Private Notes**, **Local Rules & Custom Functions**, **Narrator Tools** and **Protagonist Coach (Impersonate)**. Choose a preset (*Pure Story*, *Visual Novel*, *RPG / Isekai*, *Romance & Social*) or toggle packs individually. Turning a pack off keeps its data.
 
 **Narrator guide** adds a short description of enabled features to the system message. Turn it off to omit the explanation, not the features. It is separate from the editable System and Storyteller prompts. Under **Local rules**, give each rule a name and a short instruction. Leave the triggers blank for a standing rule, or add words that apply or block it for the next request. Rules are plain text, not scripts or callable tools.
+
+### Narrator Tools
+
+Turn on **Packs → Narrator Tools** for a story using a model and provider that support native tools. All four presets leave it off. It is independent of Local Rules and the **Fate** button. An ordinary turn can still finish in one request. Each round of calls adds a narrator request (up to four extra rounds, eight calls per round). No arbitrary scripts or Story Architect integrations run during play.
+
+- **Dice:** the narrator can ask the app to roll before resolving an uncertain action, e.g. `2d6+1` against a target of 9. The app supplies the faces, total and result. An identical request in the same passage does not roll again.
+- **Look up lore:** enable **Codex** too. Under **Overview → Codex & lore → Author edit**, leave an entry unpinned and put “The prisoner offers to name a witness” in **Call when**. The narrator sees its title, slug and cue, not its body, until it requests the entry or a keyword brings it in. This is a judgement by the model, not guaranteed string detection. Use trigger words for deterministic matches. The trigger note and player teaser are not lookup cues.
+- **Living records:** turn on **Pinned / In context** and **LIVE / Living record** together for a quest ledger that is always visible and editable. An unpinned entry needs a call cue and must be read before editing. The model can change the content, not create, delete or change permissions. Check existing LIVE flags before enabling tools. Player view is not a privacy boundary against the model or the Inspector.
+
+All calls for a new passage happen **before** narration. The app supplies each call's result and returns the provider's available reasoning to the same turn. The provider controls whether it reuses that reasoning. A refused edit returns an error to the narrator; the remaining story can proceed. If a reply mixes prose with calls, keeps calling past the limit, fails or is stopped before final narration, no staged changes are committed. Requests already sent may still cost money. **Extend**, direct OOC questions and the coach do not invoke narrator tools. Retry, undo and selecting another alternative restore that version's outcomes.
+
+**Caching:** tool definitions and the system prefix stay stable across rounds. Tool results are appended, not inserted into earlier messages. The compact Codex directory, mutable pinned text and current sheet values travel near the end. Tool exchanges and their reasoning do not become part of the next turn's prompt. Switching packs or models may cause a cache miss. See **Mechanical outcomes**, **Usage details** and the Inspector for the actual calls.
 
 ### Dynamic Cast
 
@@ -217,11 +229,29 @@ Manage provider credentials and connection defaults. To change just this story's
 
 Open **Overview → Inspect request** or **/ → Inspect request**. **Telemetry & message logging** is here, alongside spending, request previews and the log. Choose **Off** for no extra logging, **Metrics** for usage and performance, or **Full messages** to include message content. Saving a server JSONL copy is a separate opt-in: those files are plain text even for encrypted stories.
 
+Set the level **before** playing. The story log keeps up to 200 exchanges by default, with full text only for the most recent 20 that fit the 2 MiB log budget. It cannot reconstruct earlier requests. Use **Export JSONL** for detailed analysis or **Export Markdown report** for a readable summary. Full logs can contain character secrets, the conversation, model reasoning and tool results. Review the file before sharing. Metrics is enough for most cost and cache comparisons.
+
 With Dynamic Cast on, type a name or alias without sending it, then open **Next request (preview) → Character context → Why these profiles?** Compare the fixed roster, profiles still in history, new references and temporary details. The full/selected comparison covers character text only. A profile in history still occupies space. Cached reads can cost less than new input, so fewer tokens do not guarantee the same percentage off your bill. The preview uses approximate counts and catalogue prices when available; **Usage Details** shows what the provider reported.
 
 ## Character sheets
 
-Open **Systems → Character sheets**. Choose updates after every reply, every few replies or only when requested. Sheet AI runs separately from narration. Use **Open sheets** to create or edit plain-text sheets. Prefix a line or section with `!` to keep Sheet AI from changing it.
+Open **Systems → Character sheets**. Choose updates after every reply, every few replies, only when requested, or **When the narrator calls Sheet AI**. Use **Open sheets → New sheet**, or select a character and choose **Edit sheet**. The same field editor is available on the protagonist panel and when creating characters.
+
+| Group | What belongs here |
+|---|---|
+| **Stats** | Vitals such as HP and Focus, attributes, and active conditions. Give a gauge its current value and maximum separately. |
+| **Inventory** | Items with quantities and rarity, equipped slots, money and resources. |
+| **Abilities** | Separate lists for skills, spells and special actions, with a rank, effect and cost. |
+
+Use **Add** beside the section, enter the fields, then **Save**. Select an existing row to edit it, remove it or **Lock against AI edits**. For example, a spell can have name *Mist*, rank *II* and effect and cost *3 MP, hide for one turn*. Closing with **Cancel** discards your draft.
+
+**Where did my notes go?** Sheets track gameplay, not biographies, dialogue, quests or relationships. **Unfiled text** retains unsupported lines from older sheets for reference without sending them as sheet data. Copy important story facts to the character profile, Codex or memory. **Edit text** remains available for bulk pasting and legacy formatting. A leading `!` on a line or section locks it against automatic edits.
+
+**When the narrator calls Sheet AI** replaces scheduled updates. It works independently of the general Narrator Tools pack. Before writing, the narrator can send one grouped list of confirmed outcomes to the selected sheet model. This can update multiple AI-enabled sheets, even off scene. It costs one Sheet AI request plus the narrator round trip. The narrator does not get a dump of the sheets. A tool-capable narration route is required. If the narrator misses an event, use Reconcile.
+
+**Reconcile** is for a late start or incorrect records. **Update now** reads only waiting turns and **Build sheets from the story** uses the most recent ten plus memory. Instead, **Reconcile → Review all turns** reads the opening and every selected turn in order, even those covered by chapters or outside the chat history limit. It excludes alternate versions, private plans and reasoning. Long histories use multiple paid requests (up to 40,000 passage characters per request). Check the count and model before starting.
+
+Each pass compares with the previous proposal, using final totals rather than repeating inventory gains. **Stop reconciliation**, a failed pass or **Discard** leaves all sheets intact. Compare **Current** and **Proposed** values for the changed rows, expand **Full sheets** for the originals and check skipped edits before **Apply corrections**. Applying marks the story read for Sheets and adds one undoable record per changed sheet in **All sheets → Changes**. Resolve any other pending sheet review first. If the story changes, start again. No method can recover an event absent from the saved story.
 
 **Menu cards show events; sheets store current values.** For example, the narrator can show this change with a game-style menu:
 
@@ -262,13 +292,23 @@ Use pinned Codex entries or **Always** fields for facts the narrator must never 
   - **SillyTavern character cards** (`.png` or `.json`, V1 to V3). Alternative greetings become openings, and the character book becomes Codex entries. Long descriptions and dialogue examples stay with the character instead of becoming a second pinned biography. The main character starts as **Always sent**; change it to **Automatic** if you reuse it in a larger cast.
 - An imported package defaults to **No password (synced)** — or choose **Master Vault** / **Story password** if you want it encrypted. You can also apply your **Saved protagonist** (below) and copy its cast + sprites into your **Character Library**. An encrypted export opens with its original password.
 
+### Update an open story
+
+To start a **new** story, use Library import. To install a revised edition in the **same** story, open it first, then **Story settings → Overview → Update from package…**. Choose a single story JSON or ZIP, review the proposed title, premise, prompts, enabled packs, artwork counts and protected sheets, then **Apply update** or **Cancel**. No model is called for the comparison. Back up the original before a major revision.
+
+Use a **complete revised package**, not a patch. Characters match by name, Codex entries by slug, rules by name and artwork by label. Keep these identifiers stable: a renamed character can appear twice. Your protagonist keeps their identity. Existing turns and alternatives, chapters, Parts, threads, scene, spending, telemetry, model routes, app policy and protection stay with this save. Incoming gameplay does not replace your history.
+
+When the previous edition is known, the app compares it with your save and the incoming edition. New defaults replace untouched fields. Your edits to prompts, play preferences, profiles, rules and sheet rows win over conflicting template edits. Unchanged rules and Codex entries dropped from the new edition can be removed. The preview lists removals and preserved edits. Discoveries, consumed entries and changed LIVE text are kept. Older saves without a baseline keep nonempty sheets rather than guessing which items you spent; check the new writing and pack settings carefully.
+
+For example, if the template changes HP from 10 to 20 and adds Stamina, a wounded character at 4 HP keeps 4 and gains the Stamina field. If something was missed in play, run **Reconcile** separately after updating. That step uses the sheet model and always shows a proposal.
+
 ### Write your own package with another AI
 
 In the library, open **Writing resources → Write a story with another AI**. You can also download the **Story Authoring Kit** from the [release page](https://github.com/abisswrath/SillyNexus/releases/latest). Extract the kit first. The file to import for a demo is `example-package.zip` inside it, not the whole kit.
 
 Give the assistant the [Authoring guide](../public/story-authoring/SKILL.md), [JSON schema](../public/story-authoring/story.schema.json), [Example story](../public/story-authoring/example.story.json) and your own material. The [Example package](../public/story-authoring/example-package.zip) includes the artwork. Try this instruction:
 
-> Build a SillyNexus v3 story. Choose the nine pack switches explicitly. Give each supporting character a short public identity, aliases, an on-demand voice sample and a starting sheet if needed. Use `writing.storyteller` in append mode for style. Leave play mode, tools and pack instructions to the app. Tell me which triggers to try and which features make extra requests.
+> Build a SillyNexus v3 story. Choose the ten pack switches explicitly. Give each supporting character a short public identity, aliases, an on-demand voice sample and a starting sheet if needed. Use `writing.storyteller` in append mode for style. Leave play mode, tools and pack instructions to the app. Tell me which triggers to try and which features make extra requests.
 
 Import a standalone JSON for stories without images, or a ZIP containing `story.json` and every referenced image. Each non-player character in a new story package requires a portrait. In **Writing & packs**, review or edit each story's **System prompt** and **Storyteller prompt** before saving. **Reset to package** restores the imported text; **Use app defaults** resets only these two blocks. `writing.system` and `writing.storyteller` support **append** or **replace**. The importer flags common conflicts with app-managed instructions and rejects two overrides of the same block.
 

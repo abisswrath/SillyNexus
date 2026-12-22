@@ -1,7 +1,7 @@
 import type { Prompts, Story } from '../core/types.ts';
 import { DEFAULT_PROMPTS, FULL_STORYTELLER_PROMPT, PROMPT_LABELS } from '../core/defaults.ts';
 import { antiSlopOption } from '../core/playStyle.ts';
-import { estimateTokens, isCustomAvoid, resolveAvoidBlock } from '../core/prompts.ts';
+import { continueRequest, estimateTokens, isCustomAvoid, resolveAvoidBlock } from '../core/prompts.ts';
 import { Field } from './common.tsx';
 
 type Update = (f: (s: Story) => Story) => void;
@@ -32,7 +32,8 @@ export function PromptsPanel({ story, update }: { story: Story; update: Update }
       {ORDER.map((key) => {
         const isAvoid = key === 'avoid';
         const customAvoid = isAvoid && isCustomAvoid(story);
-        const value = isAvoid ? (customAvoid ? story.prompts.avoid : resolveAvoidBlock(story)) : story.prompts[key];
+        const value = isAvoid && !customAvoid ? resolveAvoidBlock(story)
+          : key === 'advance' ? continueRequest(story) : story.prompts[key];
         const changed = isAvoid ? customAvoid : story.prompts[key] !== DEFAULT_PROMPTS[key];
         const full = key === 'narrator' && story.prompts.narrator === FULL_STORYTELLER_PROMPT;
         const suffix = full

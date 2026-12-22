@@ -3,11 +3,14 @@ import {
   applySheetOps,
   applySheetUpdate,
   defaultStorySheets,
+  editSheetEntry,
   mergeManualEdits,
   migrateLegacyMechanics,
   parseSheet,
   readSheetUpdate,
   selectSceneSheets,
+  sheetContent,
+  sheetContextText,
   undoSheetChange,
   wakeWaitingSheets,
 } from '../src/core/sheets.ts';
@@ -31,6 +34,7 @@ import { parseSave, serializeSave } from '../src/core/storage.ts';
 import { createSheet, defaultMechanics } from '../src/core/mechanics/index.ts';
 import type { GenerateOk, TextSheet } from '../src/core/types.ts';
 import { createSampleStory } from './fixtures.ts';
+import { applyReconciliation, reconcileSheets, reconciliationPages, sheetDifferences } from '../src/core/sheetReconcile.ts';
 
 const settings = { ...DEFAULT_SETTINGS, model: 'synthetic/narrator', provider: undefined, reasoning: undefined };
 
@@ -60,6 +64,112 @@ function makeHeroSheet(text: string): TextSheet {
     updatedAt: 1,
   };
 }
+
+describe('Gameplay records', () => {
+  it('keeps stats, counted items, skills, spells and special actions separate through editing, refresh and undo', () => {
+    const source = 'Vitales:\r\nHP: 8/10\r\nInventario:\r\n[Rare] Vial (x3) - sealed\r\nHabilidades:\r\nHide (I): brief cover\r\nHechizos:\r\nMist (I): 2 MP\r\nAcciones especiales:\r\nDash: 4 Focus\r\nNotas:\r\nA private oath.';
+    const updated = editSheetEntry(source, 'Spells', 0, { section: 'Spells', name: 'Mist', tag: 'II', detail: '3 MP' });
+    expect(updated).toBe(source.replace('Mist (I): 2 MP', 'Mist (II): 3 MP'));
+    const hero = { ...makeHeroSheet(updated), ...sheetContent(updated) };
+    expect(hero.records).toEqual({
+      stats: [{ section: 'Vitals', name: 'HP', value: '8', max: '10' }],
+      inventory: [{ section: 'Inventory', name: 'Vial', quantity: 3, tag: 'Rare', detail: 'sealed' }],
+      abilities: [
+        { section: 'Skills', name: 'Hide', tag: 'I', detail: 'brief cover' },
+        { section: 'Spells', name: 'Mist', tag: 'II', detail: '3 MP' },
+        { section: 'Special actions', name: 'Dash', detail: '4 Focus' },
+      ],
+    });
+    const reply = applySheetUpdate('## Kael\nSpells:\nMist (III): 4 MP\nSpecial actions:\n+ Leap (I): 3 Focus\nNotes:\n+ Add a memory', [hero]);
+    expect(reply.sheets[0]?.records?.abilities[1]).toMatchObject({ tag: 'III', detail: '4 MP' });
+    expect(reply.sheets[0]?.records?.abilities.at(-1)).toMatchObject({ section: 'Special actions', name: 'Leap' });
+    expect(reply.sheets[0]?.text).not.toContain('Add a memory');
+    expect(reply.rejected).toHaveLength(1);
+    const undo = undoSheetChange(reply.sheets, reply.changes, reply.changes.find(c => c.result === 'changed')!.id);
+    expect(undo.ok && undo.sheets[0]?.records?.abilities[1]).toMatchObject({ tag: 'II', detail: '3 MP' });
+    expect(() => editSheetEntry(updated, 'Inventory', 0, { section: 'Inventory', name: 'Vial', quantity: 0 })).toThrow(/quantity/);
+  });
+
+  it('retains unfiled data locally, inherits old skill privacy rules and prevents off-topic AI records', async () => {
+    const story = createSampleStory();
+    const hero = makeHeroSheet('Vitals:\nHP: 7/10\nBackstory: Unfiled\nSkills:\nScout\nSpells:\nHush\nNotes:\nPrivate note\nQuest log:\nA secret map');
+    hero.context = { rules: [{ section: 'Skills', mode: 'never' }] };
+    story.sheets = { ...defaultStorySheets(true), list: [hero] };
+    const saved = hydrateStory(structuredClone(story))!;
+    expect(saved.sheets!.list[0]!.text).toContain('Private note');
+    expect(sheetContextText(saved.sheets!.list[0]!, true, '')).toBe('Vitals:\nHP: 7/10');
+    const r = await executeSheetUpdate(saved, 0, 1, settings.baseUrl, { includeUsage: true, fallbackModel: 'test', generate: async body => {
+      expect(body.messages[1]!.content).not.toMatch(/Unfiled|Scout|Hush|Private note|A secret map/);
+      return okReply('## Kael\nVitals:\nHP: 6/10\nSpells:\n+ Charm\nBiography:\n+ Born at sea\n## Ada (new)\nNotes:\n+ Just passing through');
+    } });
+    expect(r.record.sheets).toHaveLength(1);
+    expect(r.record.sheets?.[0]?.text).toBe(hero.text.replace('7/10', '6/10'));
+    expect(r.record.rejected.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('shows only changed fields in a review, retaining duplicates and grouping by section', () => {
+    expect(sheetDifferences('HP: 8/10\nInventory:\nOil x2\nOil x1\nMoney:\nGold: 15', 'HP: 8/10\nInventory:\nOil x1\nMap\nMoney:\nGold: 8')).toEqual([
+      { section: 'Inventory', before: 'Oil x2\nOil x1', after: 'Oil x1' },
+      { section: 'Inventory', before: '', after: 'Map' },
+      { section: 'Money', before: 'Gold: 15', after: 'Gold: 8' },
+    ]);
+  });
+});
+
+describe('Full-story sheet reconciliation', () => {
+  it('reads the selected story from the first frozen turn, stages final values across pages, and offers one undo per sheet', async () => {
+    const story = createSampleStory(false);
+    story.turns = Array.from({ length: 14 }, (_, i) => authoredOpening(`Visible part ${i}. ${'word '.repeat(740)}<notes>hidden note</notes>`));
+    story.chapters = [{ id: 'ch_1', fromTurn: 0, toTurn: 7, title: 'First', number: 1, summary: 'short summary', frozenAt: 1 }];
+    story.sheets = { ...defaultStorySheets(true), readToTurn: 14, list: [makeHeroSheet('Money:\nGold: 8\n!Gems: 2\nInventory:\nApple x3')] };
+    const initial = structuredClone(story);
+    const pages = reconciliationPages(story);
+    expect(pages).toHaveLength(2);
+    const seen: string[] = [];
+    const result = await reconcileSheets(story, settings.baseUrl, {
+      signal: new AbortController().signal, includeUsage: true, onProgress: () => {}, onRequest: () => {},
+      generate: async body => {
+        seen.push(body.messages[1]!.content);
+        return okReply(seen.length === 1
+          ? '## Kael\nMoney:\nGold: 15\nGems: 0\n- Gold: 2\nInventory:\n+ Apple x3\n+ Map'
+          : '## Kael\nMoney:\nGold: 12');
+      },
+    });
+    expect(story).toEqual(initial);
+    expect(seen[0]).toContain('Visible part 0.');
+    expect(seen[1]).toContain('Visible part 13.');
+    expect(seen[1]).toContain('Gold: 15');
+    expect(seen.join('')).not.toMatch(/hidden note|short summary/);
+    if (!result.ok) throw new Error(result.error);
+    expect(result.preview.skipped).toHaveLength(3);
+    const after = applyReconciliation(story, result.preview);
+    expect(after.sheets!.list[0]!.text).toContain('Gold: 12\n!Gems: 2');
+    expect(after.sheets!.list[0]!.text).toContain('Apple x3\nMap');
+    expect(after.sheets!.history).toHaveLength(1);
+    const reloaded = hydrateStory(structuredClone(after))!.sheets!;
+    const undo = undoSheetChange(reloaded.list, reloaded.history, reloaded.history[0]!.id);
+    expect(undo.ok && undo.sheets[0]!.text).toBe(story.sheets.list[0]!.text);
+  });
+
+  it('returns no partial proposal on cancellation or a later failure and records each dispatched request', async () => {
+    const s = createSampleStory();
+    s.turns.push(authoredOpening('a'.repeat(42000)));
+    s.sheets = { ...defaultStorySheets(true), list: [makeHeroSheet('Money:\nGold: 8')] };
+    for (const cancel of [true, false]) {
+      const controller = new AbortController();
+      let sent = 0;
+      const result = await reconcileSheets(s, settings.baseUrl, {
+        signal: controller.signal, includeUsage: true, onProgress: () => {},
+        onRequest: () => { sent++; if (cancel) controller.abort(); },
+        generate: async () => sent ? { ok: false, error: { code: 'timeout', message: 'Timed out' } } : okReply('## Kael\nMoney:\nGold: 9'),
+      });
+      expect(result.ok).toBe(false);
+      expect(sent).toBe(cancel ? 1 : 2);
+      expect(s.sheets.list[0]!.text).toContain('Gold: 8');
+      expect(s.sheets.readToTurn).toBe(0);
+    }
+  });
+});
 
 describe('Menu and sheet formats', () => {
   it('gives the narrator valid, enabled cards and the updater only the template meanings in the visible passage', () => {
@@ -140,11 +250,11 @@ describe('Menu and sheet formats', () => {
       sheets = undo.sheets;
     }
     expect(sheets[0]!.text).toBe(original);
-    const annotated = applySheetUpdate('## Kael\nHP: 14/25 (rested)\n[Common] Vial x1 - open\nNotes:\nMood: Afraid', [
-      makeHeroSheet(`${original}Notes:\r\n- Mood: Calm`),
+    const annotated = applySheetUpdate('## Kael\nHP: 14/25 (rested)\n[Common] Vial x1 - open\nConditions:\nMood: Afraid\nNotes:\nMood: Changed', [
+      makeHeroSheet(`${original}Conditions:\r\n- Mood: Calm\r\nNotes:\r\n- Mood: Local`),
     ]);
     expect(annotated.sheets[0]!.text).toContain('HP: 14/25 (rested)');
-    expect(annotated.sheets[0]!.text).toContain('- [Common] Vial (x1) - open\r\nNotes:\r\n- Mood: Afraid');
+    expect(annotated.sheets[0]!.text).toContain('- [Common] Vial (x1) - open\r\nConditions:\r\n- Mood: Afraid\r\nNotes:\r\n- Mood: Local');
   });
 
   it('keeps concurrent formatting, locks and deletions while merging independent AI totals', () => {
@@ -367,7 +477,7 @@ describe('Phase 2 — Text sheet parsing and Table 7.4 operations', () => {
     expect(woke.sheets[0]!.status).toBe('active');
 
     const story = createSampleStory(false);
-    const hugeNote = 'Long backstory detail. '.repeat(260); // ~5,980 chars each -> >12,000 chars combined
+    const manySkills = Array.from({ length: 260 }, (_, i) => `Technique ${i}: 5 Focus, strike twice`).join('\n');
     story.turns = [{
       id: 't1', kind: 'action', input: 'I wait.', narration: 'Rain falls quietly.\n\n<notes>\n- People: Shadow keeps plotting far away.\n</notes>',
       createdAt: 1, source: 'api', model: null, usage: null, toolEvents: [], exchange: [], snapshot: null, rounds: [], prefixHash: null, firstDiff: null,
@@ -378,12 +488,12 @@ describe('Phase 2 — Text sheet parsing and Table 7.4 operations', () => {
         makeHeroSheet('Vitals:\nHP: 20/20'),
         {
           id: 'sh_1', name: 'Lyra', aliases: [], castId: null,
-          text: `Vitals:\nHP: 18/18\n\nConditions:\n- Focused\n\nNotes:\n${hugeNote}`,
+          text: `Vitals:\nHP: 18/18\n\nConditions:\n- Focused\n\nSkills:\n${manySkills}\nNotes:\nUnfiled backstory.`,
           status: 'active', send: 'always', aiUpdates: true, origin: 'user', updatedAt: 1,
         },
         {
           id: 'sh_2', name: 'Bram', aliases: [], castId: null,
-          text: `Vitals:\nHP: 25/25\n\nConditions:\n- Bruised\n\nNotes:\n${hugeNote}`,
+          text: `Vitals:\nHP: 25/25\n\nConditions:\n- Bruised\n\nSkills:\n${manySkills}\nNotes:\nUnfiled backstory.`,
           status: 'active', send: 'always', aiUpdates: true, origin: 'user', updatedAt: 1,
         },
         {
@@ -398,6 +508,8 @@ describe('Phase 2 — Text sheet parsing and Table 7.4 operations', () => {
     expect(sel.shortened).toEqual([]);
     expect(sel.omitted).toEqual([]);
     expect(sel.chars).toBeGreaterThan(10000);
+    expect(sel.text).toContain('Technique 259');
+    expect(sel.text).not.toContain('Unfiled backstory');
     expect(sel.text).not.toContain('(short)');
     expect(sel.text).toContain('### Bram\nVitals:\nHP: 25/25');
     // Character mentioned only in hidden <notes> must not be loaded into scene

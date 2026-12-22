@@ -20,7 +20,7 @@ import { DEFAULT_PROMPTS, defaultMemory, defaultPlay } from './defaults.ts';
 import { defaultRpg, MAX_CAST, newCharacter, uniqueSlug } from './factory.ts';
 import { newId } from './ids.ts';
 import { DEFAULT_PLAY_STYLE } from './playStyle.ts';
-import { defaultStorySheets, migrateLegacyMechanics } from './sheets.ts';
+import { defaultStorySheets, migrateLegacyMechanics, sheetContent } from './sheets.ts';
 import { toggleStoryPack } from './packs.ts';
 import { providerParameter } from './providers.ts';
 import { parseCharacterOptions, parseStoryContext } from './storage.ts';
@@ -61,6 +61,8 @@ export interface StudioCodexDraft {
   description: string;
   content: string;
   pinned: boolean;
+  writable?: boolean;
+  callWhen?: string;
   keywords: string[];
 }
 
@@ -378,6 +380,8 @@ export function parseStudioDraft(raw: string, concept: StudioConcept): { ok: tru
         description: txt(rawE.description, 240),
         content,
         pinned: rawE.pinned === true,
+        ...(typeof rawE.writable === 'boolean' ? { writable: rawE.writable } : {}),
+        ...(txt(rawE.callWhen, 240) ? { callWhen: txt(rawE.callWhen, 240) } : {}),
         keywords,
       });
     }
@@ -456,10 +460,11 @@ export function buildStoryFromStudio(
       description: e.description.trim().slice(0, 240),
       content: e.content.trim(),
       category: e.category,
-      writable: true,
+      writable: e.writable === true,
       origin: 'author',
       pinned: e.pinned,
       revealed: true,
+      ...(e.callWhen?.trim() ? { callWhen: e.callWhen.trim().slice(0, 240) } : {}),
       ...(e.keywords.length ? { keywords: e.keywords } : {}),
     });
   }
@@ -535,7 +540,7 @@ export function buildStoryFromStudio(
       const converted = st.list.find((sh) => sh.castId === c.id);
       if (converted) {
         Object.assign(converted, options);
-        if (authoredSheet) converted.text = authoredSheet;
+        if (authoredSheet) Object.assign(converted, sheetContent(authoredSheet));
         return;
       }
       if (!authoredSheet && (draft.customMechanics || !wantSheets || (!c.isPlayer && draft.mechanicsPack === 'none'))) return;
@@ -545,7 +550,7 @@ export function buildStoryFromStudio(
         aliases: [],
         castId: c.id,
         ...(c.isPlayer ? { isProtagonist: true } : {}),
-        text: authoredSheet || (c.isPlayer ? 'Vitals:\nHP: 20/20\n\nMoney:\nGold: 15\n\nInventory:\n- Pack' : 'Vitals:\nHP: 15/15'),
+        ...sheetContent(authoredSheet || (c.isPlayer ? 'Vitals:\nHP: 20/20\n\nMoney:\nGold: 15\n\nInventory:\n- Pack' : 'Vitals:\nHP: 15/15')),
         status: c.isPlayer || c.present ? 'active' : 'waiting',
         send: 'auto',
         aiUpdates: true,

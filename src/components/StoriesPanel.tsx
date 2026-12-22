@@ -746,7 +746,7 @@ export function StoriesPanel(p: StoriesProps) {
             <p className="hint">
               Give another AI the guide, JSON schema and example alongside material you have permission to use. Ask for a v3 story with the packs, cast, sheet rules and writing style you want. Import the JSON, or a ZIP containing story.json and every image it references. Review prompts and choose protection before saving.
             </p>
-            <p className="hint">The guide covers all nine packs, aliases, field visibility and note-based preparation. Ask for only the System or Storyteller changes you need. SillyNexus supplies play mode and active pack instructions separately.</p>
+            <p className="hint">The guide covers packs, narrator tools, sheet reconciliation and updating a story in place. Ask for only the System or Storyteller changes you need. SillyNexus supplies play mode and active pack instructions separately.</p>
             <div className="row tight wrap">
               <a className="ghost" href={`${KIT}SKILL.md`} download="SKILL.md">Authoring guide</a>
               <a className="ghost" href={`${KIT}story.schema.json`} download="story.schema.json">JSON schema</a>

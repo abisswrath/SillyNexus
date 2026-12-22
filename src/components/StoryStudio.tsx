@@ -20,6 +20,7 @@ import { fmtUsd } from '../core/spend.ts';
 import { normalizeUsage } from '../core/usage.ts';
 import type { VaultMediaItem } from '../core/vaultEnvelope.ts';
 import { Field, handleTablistKeyDown } from './common.tsx';
+import { StartingSheetField } from './SheetEditor.tsx';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
 import { emptySecret } from './VaultDialog.tsx';
 import { initialProtectionMode, ProtectionChoice, protectionReady, type ProtectionMode } from './ProtectionChoice.tsx';
@@ -365,7 +366,7 @@ export function StoryStudio({
             onChange={(playStyle) => setConcept((c) => ({ ...c, playStyle, language: playStyle.language ?? '' }))}
           />
           <label className="switch">
-            <span>Enable character sheets (free-text, background Sheet AI)</span>
+            <span>Enable character sheets for stats, inventory and abilities</span>
             <input type="checkbox" role="switch" checked={concept.sheetsEnabled !== false && (concept.sheetsEnabled === true || concept.mechanicsPack !== 'none')} onChange={(e) => setConcept((c) => ({ ...c, sheetsEnabled: e.target.checked, mechanicsPack: e.target.checked ? 'sheets_only' : 'none' }))} />
           </label>
           <label className="switch">
@@ -426,7 +427,7 @@ export function StoryStudio({
           </div>
           <PlayStyleEditor label="Play style" value={draft.playStyle} onChange={(playStyle) => setDraft({ ...draft, playStyle })} />
           <label className="switch">
-            <span>Enable character sheets (free-text, background Sheet AI)</span>
+            <span>Enable character sheets for stats, inventory and abilities</span>
             <input
               type="checkbox"
               role="switch"
@@ -457,7 +458,7 @@ export function StoryStudio({
               <Field label="Appearance"><textarea rows={2} value={c.appearance} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, appearance: e.target.value } : x)) })} /></Field>
               <Field label="Personality"><textarea rows={2} value={c.personality} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, personality: e.target.value } : x)) })} /></Field>
               <Field label="Notes"><textarea rows={2} value={c.notes} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, notes: e.target.value } : x)) })} /></Field>
-              <Field label="Character Sheet (optional)"><textarea rows={3} placeholder={'Vitals:\nHP: 20/20'} value={c.sheet ?? ''} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => (idx === i ? { ...x, sheet: e.target.value || undefined } : x)) })} /></Field>
+              <StartingSheetField text={c.sheet} onChange={sheet => setDraft({ ...draft, cast: draft.cast.map((x, idx) => idx === i ? { ...x, sheet, sheetOptions: sheet ? x.sheetOptions : undefined } : x) })} />
               <div className="row tight wrap">
                 <label className="check">
                   <input type="checkbox" checked={c.isPlayer} onChange={(e) => setDraft({ ...draft, cast: draft.cast.map((x, idx) => ({ ...x, isPlayer: idx === i ? e.target.checked : e.target.checked ? false : x.isPlayer })) })} />
@@ -482,7 +483,7 @@ export function StoryStudio({
 
       {tab === 'codex' && (
         <div className="stack">
-          <p className="hint">Pinned entries always stay in the cached system prompt. Unpinned entries with keywords activate automatically only when mentioned (zero extra calls).</p>
+          <p className="hint">Pins always stay in context. Keywords load lore on mentions. With Narrator Tools, a “Call when” cue allows on-demand lookup.</p>
           {draft.codex.map((entry, i) => (
             <div key={i} className="studio-item">
               <div className="studio-grid-2">
@@ -496,12 +497,14 @@ export function StoryStudio({
               <Field label="Keywords (comma-separated)">
                 <input value={entry.keywords.join(', ')} placeholder="e.g. lantern, guild, archivist" onChange={(e) => setDraft({ ...draft, codex: draft.codex.map((x, idx) => (idx === i ? { ...x, keywords: e.target.value.split(',').map((k) => k.trim()).filter(Boolean) } : x)) })} />
               </Field>
+              <Field label="Call when"><input maxLength={240} value={entry.callWhen ?? ''} onChange={e => setDraft({ ...draft, codex: draft.codex.map((x, idx) => idx === i ? { ...x, callWhen: e.target.value } : x) })} /></Field>
               <Field label="Content"><textarea rows={3} value={entry.content} onChange={(e) => setDraft({ ...draft, codex: draft.codex.map((x, idx) => (idx === i ? { ...x, content: e.target.value } : x)) })} /></Field>
               <div className="row tight wrap">
                 <label className="check">
                   <input type="checkbox" checked={entry.pinned} onChange={(e) => setDraft({ ...draft, codex: draft.codex.map((x, idx) => (idx === i ? { ...x, pinned: e.target.checked } : x)) })} />
                   Pinned (always in context)
                 </label>
+                <label><input type="checkbox" checked={entry.writable === true} onChange={e => setDraft({ ...draft, codex: draft.codex.map((x, idx) => idx === i ? { ...x, writable: e.target.checked } : x) })} /> LIVE · allow narrator edits</label>
                 <button type="button" className="ghost small-btn danger-text" onClick={() => setDraft({ ...draft, codex: draft.codex.filter((_, idx) => idx !== i) })}>Remove</button>
               </div>
             </div>

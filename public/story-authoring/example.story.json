@@ -24,6 +24,7 @@
       "theatre": false,
       "notes": true,
       "functions": true,
+      "narratorTools": false,
       "impersonate": true
     },
     "dynamicCast": {
@@ -71,7 +72,12 @@
           "mode": "permanent",
           "aliases": ["the apprentice"]
         },
-        "sheet": "Vitals:\nHealth: 8/8\nResources:\nMarks: 6\nInventory:\nBrass key on a cord\nNotes:\nFears deep water.",
+        "sheetRecords": [
+          { "section": "Vitals", "name": "Health", "value": 8, "max": 8 },
+          { "section": "Resources", "name": "Marks", "value": 6 },
+          { "section": "Inventory", "name": "Brass key on a cord", "quantity": 1 },
+          { "section": "Skills", "name": "Tide reading", "tag": "Novice", "detail": "Recognize safe shallows" }
+        ],
         "sheetOptions": {
           "aliases": ["the apprentice"],
           "status": "active",
@@ -80,7 +86,7 @@
           "context": {
             "keepTurns": 3,
             "rules": [
-              { "section": "Notes", "mode": "keyword", "keywords": ["water", "dive", "sea"] },
+              { "section": "Skills", "mode": "keyword", "keywords": ["water", "dive", "sea"] },
               { "section": "Resources", "field": "Marks", "mode": "always" }
             ]
           }
@@ -130,7 +136,7 @@
             }
           ]
         },
-        "sheet": "Resources:\nMarks: 8\nInventory:\nHarbor ledger\nNotes:\nOwes the ferryman for three crossings.",
+        "sheet": "Resources:\nMarks: 8\nCrossings owed: 3\nInventory:\nHarbor ledger",
         "sheetOptions": {
           "status": "waiting",
           "send": "auto",
@@ -138,7 +144,7 @@
           "context": {
             "keywords": ["ledger", "ferryman"],
             "negativeKeywords": ["rumor"],
-            "rules": [{ "section": "Notes", "mode": "keyword", "keywords": ["ferryman", "owes"] }]
+            "rules": [{ "section": "Resources", "field": "Crossings owed", "mode": "keyword", "keywords": ["ferryman", "owes"] }]
           }
         }
       }

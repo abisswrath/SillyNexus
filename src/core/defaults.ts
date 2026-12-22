@@ -775,7 +775,7 @@ export const PROMPT_LABELS: Record<keyof Prompts, { label: string; hint: string 
   control: { label: 'Narrative preferences template', hint: 'System message. Variables: {{perspective}} {{protagonistControl}} {{responseLength}}. Edit the tone and when in-world System notices appear. The Inspector shows the text as sent.' },
   reminder: { label: 'Output reminder', hint: 'Newest user message only. Optional: {{paragraphRange}}, {{paragraphMax}}, {{previousOverrun}} (a note when the last generated passage ran long).' },
   characters: { label: 'Character profiles', hint: 'System section. Variable: {{profiles}} (the current cast). Editing a profile replaces its old text on the next request.' },
-  advance: { label: 'Continue request', hint: 'Starts a new turn. The narrator controls the protagonist for this turn only; your draft is not sent.' },
+  advance: { label: 'Continue request', hint: 'Starts a new turn without sending your draft. The default follows Continue behavior. If you edit it, keep it consistent with that setting.' },
   impersonate: { label: 'Impersonate request', hint: 'Asks the model for 3 editable protagonist action ideas in the Impersonate menu, without advancing the story.' },
   continue: { label: 'Extend reply request', hint: 'Sent by Extend on the latest reply. The result is appended to that reply, not saved as a new turn.' },
   retry: { label: 'Retry+ request', hint: 'Sent after the reply it rewrites, so the scene stays and only your guidance changes it. Variables: {{guidance}} and {{functions}} (a reminder to call DM functions again, only when they are on).' },

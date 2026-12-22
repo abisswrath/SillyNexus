@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { PanelAction, Story, TextSheet } from '../core/types.ts';
 import { barColor, fold, iconForLabel, parseLine, pctOf } from '../core/lines.ts';
-import { labelOf, parseSheet, qtyOf, sceneRoster, WARN_SHEET_CHARS } from '../core/sheets.ts';
+import { labelOf, parseSheet, qtyOf, sceneRoster, sheetContent, sheetSections } from '../core/sheets.ts';
+import { SHEET_GROUPS } from '../core/types.ts';
 import {
   buildPanelPromptNote,
   computeNetPanelDiff,
@@ -14,7 +15,7 @@ import {
   undoPanelPill,
   UNSPENT_POINTS_RE,
 } from '../core/panelActions.ts';
-import { estimateTokens } from '../core/prompts.ts';
+import { SheetEditor } from './SheetEditor.tsx';
 import { newId } from '../core/ids.ts';
 import { Thumb, useFocusTrap } from './common.tsx';
 import { GameIcon } from './MenuIcons.tsx';
@@ -36,31 +37,6 @@ const coinAccent = (label: string) => {
   return '#ffd56b';
 };
 const bare = (line: string) => line.replace(/^!\s*/, '').replace(/^[-*•]\s+/, '');
-
-/** Splits a skill line like "Appraisal (Novice) - reads Name..." or "Origin Skill: Unwritten..." into name, badge and detail. */
-function splitSkill(raw: string): { name: string; tag: string; detail: string } {
-  const s = bare(raw);
-  let head = s;
-  let detail = '';
-  const colon = /^([^:]{1,60}?)\s*:\s+(.+)$/u.exec(s);
-  if (colon) {
-    head = colon[1]!.trim();
-    detail = colon[2]!.trim();
-  } else {
-    const dash = /^(.{1,60}?)\s+[-–—]\s+(.+)$/u.exec(s);
-    if (dash) {
-      head = dash[1]!.trim();
-      detail = dash[2]!.trim();
-    }
-  }
-  let tag = '';
-  const paren = /^(.+?)\s*\(([^)]{1,28})\)\s*$/u.exec(head);
-  if (paren) {
-    head = paren[1]!.trim();
-    tag = paren[2]!.trim();
-  }
-  return { name: head, tag, detail };
-}
 
 type SheetTab = 'all' | 'stats' | 'gear' | 'skills';
 
@@ -93,8 +69,7 @@ export function CharacterPanel({
   const [section, setSection] = useState<SheetTab>('all');
   const scrollRef = useRef<HTMLDivElement>(null);
   const [showExactSent, setShowExactSent] = useState(false);
-  const [editingRaw, setEditingRaw] = useState(false);
-  const [rawDraft, setRawDraft] = useState('');
+  const [editing, setEditing] = useState(false);
   const [liveStatus, setLiveStatus] = useState('');
   const panelRef = useRef<HTMLElement>(null);
   useFocusTrap(panelRef, variant === 'overlay', onClose);
@@ -142,23 +117,23 @@ export function CharacterPanel({
     });
   };
 
-  const saveDirectEdit = () => {
+  const saveDirectEdit = (text: string) => {
     if (!hero) return;
     onUpdateStory((s) => {
       if (!s.sheets) return s;
-      const nextList = s.sheets.list.map((sh) => (sh.id === hero.id ? { ...sh, text: rawDraft, updatedAt: Date.now() } : sh));
+      const nextList = s.sheets.list.map((sh) => (sh.id === hero.id ? { ...sh, ...sheetContent(text), updatedAt: Date.now() } : sh));
       const fixLine = `${heroName}: sheet corrected by hand`;
       const manualFixes = s.sheets.manualFixes.includes(fixLine) ? s.sheets.manualFixes : [...s.sheets.manualFixes, fixLine];
       const pendingActions = s.sheets.pendingActions.length
-        ? replayPanelActions(rawDraft, s.sheets.pendingActions).validActions
+        ? replayPanelActions(text, s.sheets.pendingActions).validActions
         : s.sheets.pendingActions;
       return { ...s, sheets: { ...s.sheets, list: nextList, manualFixes, pendingActions } };
     });
-    setEditingRaw(false);
+    setEditing(false);
     setLiveStatus('Sheet saved.');
   };
 
-  const sections = parseSheet(playedText);
+  const sections = sheetSections(playedText);
   const baseSections = parseSheet(baseText);
   const sec = (k: string) => sections.find((x) => x.key === k);
   const baseSec = (k: string) => baseSections.find((x) => x.key === k);
@@ -177,22 +152,19 @@ export function CharacterPanel({
   const unspent = readUnspentPoints(playedText);
   const equipLines = sec('Equipment')?.lines ?? [];
   const invLines = sec('Inventory')?.lines ?? [];
-  const skillLines = sec('Skills')?.lines ?? [];
+  const abilities = hero?.records?.abilities ?? sheetContent(playedText).records.abilities;
   const moneyLines = sec('Money')?.lines ?? [];
   const resourceLines = sec('Resources')?.lines ?? [];
-  const knownKeys = new Set(['Vitals', 'Conditions', 'Attributes', 'Equipment', 'Inventory', 'Skills', 'Money', 'Resources', 'Notes']);
-  const customSections = sections.filter((s) => !knownKeys.has(s.key) && s.lines.length > 0);
-  const noteLines = sec('Notes')?.lines ?? [];
+  const otherVitals = vitals.filter(l => l !== lvlLine && !allGauges.some(g => g.raw === l));
 
   const sceneOthers = useMemo(() => sceneRoster(story).filter((s) => s.id !== hero?.id), [story, hero?.id]);
 
   const roleText = playerCast?.role?.trim() || '';
   const showGearTab = equipLines.length > 0 || invLines.length > 0 || moneyLines.length > 0 || resourceLines.length > 0;
-  const showSkillsTab = skillLines.length > 0 || noteLines.length > 0 || customSections.length > 0;
   const tabs: Array<[SheetTab, string]> = [['all', 'All']];
-  if (combatGauges.length || attrs.length || conditions.length) tabs.push(['stats', 'Stats']);
+  if (combatGauges.length || otherVitals.length || attrs.length || conditions.length) tabs.push(['stats', 'Stats']);
   if (showGearTab) tabs.push(['gear', 'Gear & Bag']);
-  if (showSkillsTab) tabs.push(['skills', 'Skills & Info']);
+  if (abilities.length) tabs.push(['skills', 'Abilities']);
   const selected = tabs.some(([id]) => id === section) ? section : 'all';
   const tabActive = (group: SheetTab) => selected === 'all' || selected === group;
 
@@ -243,7 +215,7 @@ export function CharacterPanel({
           </div>
         </div>
 
-        {tabs.length > 2 && !editingRaw && (
+        {tabs.length > 2 && !editing && (
           <nav className="cp-tabs" aria-label="Character sections">
             {tabs.map(([id, label]) => (
               <button key={id} type="button" className="ghost" aria-pressed={selected === id}
@@ -292,19 +264,9 @@ export function CharacterPanel({
               <button type="button" className="ghost" onClick={() => onOpenAllSheets()}>Write it myself</button>
             </div>
           </div>
-        ) : editingRaw ? (
+        ) : editing ? (
           <div className="cp-editor">
-            <label className="field">
-              <span className="label">Edit sheet directly (out-of-band fix)</span>
-              <textarea className="mono" rows={14} value={rawDraft} onChange={(e) => setRawDraft(e.target.value)} autoFocus />
-            </label>
-            {rawDraft.length > WARN_SHEET_CHARS && (
-              <p className="hint">Long sheet: about {estimateTokens(rawDraft)} tokens in every message.</p>
-            )}
-            <div className="row tight">
-              <button type="button" onClick={saveDirectEdit}>Save</button>
-              <button type="button" className="ghost" onClick={() => setEditingRaw(false)}>Cancel</button>
-            </div>
+            <SheetEditor key={hero.id} text={baseText} onSave={saveDirectEdit} onCancel={() => setEditing(false)} />
           </div>
         ) : (
           <>
@@ -330,6 +292,12 @@ export function CharacterPanel({
                     );
                   })}
                 </div>
+              </section>
+            )}
+
+            {tabActive('stats') && otherVitals.length > 0 && (
+              <section className="cp-sec" aria-label="Other stats">
+                {otherVitals.map((line, i) => <div key={i} className="cp-note-row">{bare(line)}</div>)}
               </section>
             )}
 
@@ -589,73 +557,42 @@ export function CharacterPanel({
               </section>
             )}
 
-            {tabActive('skills') && skillLines.length > 0 && (
-              <section className="cp-sec">
+            {tabActive('skills') && SHEET_GROUPS.abilities.map(kind => {
+              const entries = abilities.filter(a => a.section === kind);
+              if (!entries.length) return null;
+              return <section key={kind} className="cp-sec" aria-label={kind}>
                 <div className="cp-sec-head">
-                  <h3>Skills</h3>
-                  <span className="cp-count-pill">{skillLines.length}</span>
+                  <h3>{kind}</h3>
+                  <span className="cp-count-pill">{entries.length}</span>
                 </div>
                 <div className="cp-skill-list">
-                  {skillLines.map((l, idx) => {
-                    const locked = l.startsWith('!');
-                    const sk = splitSkill(l);
-                    return (
+                  {entries.map((sk, idx) => (
                       <div key={idx} className="cp-skill">
                         <div className="cp-skill-top">
-                          <GameIcon name="spark" className="cp-ic" />
+                          <GameIcon name={kind === 'Skills' ? 'star' : kind === 'Spells' ? 'spark' : 'bolt'} className="cp-ic" />
                           <strong className="cp-skill-name">{sk.name}</strong>
                           {sk.tag && <span className="cp-skill-tag">{sk.tag}</span>}
-                          {locked && <GameIcon name="lock" className="cp-lock-ic" />}
+                          {sk.locked && <GameIcon name="lock" className="cp-lock-ic" />}
                         </div>
                         {sk.detail && <p className="cp-skill-desc">{sk.detail}</p>}
                       </div>
-                    );
-                  })}
+                  ))}
                 </div>
-              </section>
-            )}
-
-            {tabActive('skills') && [...customSections, ...(noteLines.length ? [{ title: 'Notes', key: 'Notes', lines: noteLines }] : [])].map((cs) => (
-              <section key={cs.key} className="cp-sec">
-                <div className="cp-sec-head"><h3>{cs.title}</h3></div>
-                <div className="cp-notes-list">
-                  {cs.lines.map((l, idx) => {
-                    const locked = l.startsWith('!');
-                    const clean = bare(l);
-                    const kv = /^([^:]{1,42}?):\s+(.+)$/u.exec(clean);
-                    return (
-                      <div key={idx} className="cp-note-row">
-                        {kv ? (
-                          <>
-                            <span className="cp-note-k">{kv[1]}</span>
-                            <span className="cp-note-v">{kv[2]}</span>
-                          </>
-                        ) : (
-                          <span className="cp-note-v">{clean}</span>
-                        )}
-                        {locked && <GameIcon name="lock" className="cp-lock-ic" />}
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-            ))}
+              </section>;
+            })}
           </>
         )}
 
-        {sceneOthers.length > 0 && (
+        {!editing && sceneOthers.length > 0 && (
           <section className="cp-sec">
             <div className="cp-sec-head"><h3>In this scene</h3></div>
             <div className="cp-scene-list">
               {sceneOthers.map((other) => {
-                const firstGauge = parseSheet(other.text)
-                  .flatMap((s) => s.lines)
-                  .map((l) => parseLine(bare(l), 'stats'))
-                  .find((p) => p.kind === 'gauge');
+                const firstGauge = (other.records ?? sheetContent(other.text).records).stats.find(row => row.max);
                 return (
                   <button key={other.id} type="button" className="cp-scene-btn ghost" onClick={() => onOpenAllSheets(other.id)}>
                     <span className="cp-scene-name">{other.name}</span>
-                    {firstGauge?.kind === 'gauge' && <span className="cp-scene-hp">{`${firstGauge.label} ${firstGauge.value}/${firstGauge.max}`}</span>}
+                    {firstGauge && <span className="cp-scene-hp">{`${firstGauge.name} ${firstGauge.value}/${firstGauge.max}`}</span>}
                   </button>
                 );
               })}
@@ -664,17 +601,17 @@ export function CharacterPanel({
         )}
       </div>
 
-      <footer className="cp-footer">
-        {hero && !editingRaw && (
-          <button type="button" className="ghost" onClick={() => { setRawDraft(baseText); setEditingRaw(true); }}>
-            Edit text
+      {!editing && <footer className="cp-footer">
+        {hero && (
+          <button type="button" className="ghost" onClick={() => { setEditing(true); scrollRef.current?.scrollTo(0, 0); }}>
+            Edit sheet
           </button>
         )}
         <button type="button" className="ghost" onClick={() => onOpenAllSheets()}>All sheets</button>
         <button type="button" className="ghost" disabled={busy || updatingSheets || !onUpdateSheetsNow} onClick={onUpdateSheetsNow}>
           {updatingSheets ? 'Updating…' : onUpdateSheetsNow ? 'Update now' : 'Up to date'}
         </button>
-      </footer>
+      </footer>}
 
       <span className="sr" role="status" aria-live="polite">{liveStatus}</span>
     </>

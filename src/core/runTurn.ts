@@ -1,13 +1,14 @@
-import type { ChatBody, FateRoll, GenerateResponse, GenerationAccounting, GenerationDelta, MechReceipt, MediaOutcome, PanelAction, RoundInfo, RoundMechanics, Settings, Snapshot, Story, Swipe, TextSheet, Turn, Usage } from './types.ts';
-import { buildRequest, codexBaseOf, firstDiff, liveFrom, prefixHash } from './prompts.ts';
-import { clone, takeSnapshot } from './factory.ts';
+import type { ChatBody, ChatMessage, CodexEdit, FateRoll, GenerateResponse, GenerationAccounting, GenerationDelta, MechReceipt, MediaOutcome, PanelAction, RoundInfo, RoundMechanics, Settings, SheetUpdateRecord, Snapshot, Story, Swipe, TextSheet, Turn, Usage } from './types.ts';
+import { buildRequest, codexBaseOf, continueRequest, firstDiff, liveFrom, prefixHash } from './prompts.ts';
+import { clone, snapshotSheets, takeSnapshot } from './factory.ts';
 import { normalizeUsage } from './usage.ts';
 import { newId } from './ids.ts';
 import { statsFromRounds } from './stats.ts';
 import { DEFAULT_PROMPTS } from './defaults.ts';
 import { repairReplyMarkup, visibleProseOnly } from './notes.ts';
-import { applyCodexTriggers } from './lore.ts';
-import { wakeWaitingSheets } from './sheets.ts';
+import { applyCodexTriggers, codexEdits, replayCodexEdits } from './lore.ts';
+import { MAX_HISTORY_ENTRIES, sheetContent, wakeWaitingSheets } from './sheets.ts';
+import { executeNarratorCall, MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, toolContinuation, type NarratorToolContext } from './narratorTools.ts';
 import { applyMediaResponse, buildMediaRequest, mediaFailureMessage } from './mediaPicker.ts';
 import { providerParameter } from './providers.ts';
 
@@ -32,7 +33,7 @@ export interface RunOptions {
   /** Last body sent for this story, to locate where the new request first differs. */
   prevBody?: ChatBody | null;
   /** Called with every body right before it is sent (for the inspector). */
-  onRequest?: (body: ChatBody, round: number, purpose: 'narration' | 'media') => void;
+  onRequest?: (body: ChatBody, round: number, purpose: 'narration' | 'media' | 'sheets') => void;
   source?: Turn['source'];
   /** Start a separate turn without consuming a typed action. */
   advance?: boolean;
@@ -42,6 +43,9 @@ export interface RunOptions {
   turnId?: string;
   /** Connection URL, so the image picker's fixed provider can be checked against it. Set by runTurn and the actions. */
   baseUrl?: string;
+  toolScan?: string;
+  triggeredCodexIds?: string[];
+  sheetsChars?: number;
   /** Frozen panel changes attached to this turn (PAN-16..18). */
   panelNote?: string;
   panelSummary?: string;
@@ -118,7 +122,7 @@ export function pruneSnapshots(turns: Turn[], keep = SNAPSHOT_KEEP, hasModernShe
     if (t.swipes) {
       for (const sw of t.swipes) {
         if (sw.sheetUpdate) trimSheetUpdatePayload(sw.sheetUpdate);
-        const hasLegacyMech = !!sw.receipts?.length || (!hasModernSheets && sw.after?.mechanics !== undefined && sw.after?.sheets === undefined);
+        const hasLegacyMech = sw.after?.mechanics !== undefined && (!hasModernSheets || !!sw.receipts?.length);
         if (!hasLegacyMech) sw.after = null;
       }
     }
@@ -160,6 +164,8 @@ export interface LoopOk {
   lastBody: ChatBody;
   media?: MediaOutcome;
   receipts: MechReceipt[];
+  sheetUpdate?: SheetUpdateRecord;
+  codexEdits?: CodexEdit[];
 }
 
 export type LoopResult = LoopOk | { ok: false; aborted: true; requests: RunRequest[]; inFlight: boolean } | { ok: false; aborted: false; message: string; detail?: string; requests: RunRequest[] };
@@ -169,7 +175,7 @@ export function joinReasoning(rounds: RoundInfo[]): string | null {
   return parts.length ? parts.join('\n\n') : null;
 }
 
-/** Single narration request + optional media picker request. Nothing commits until final narration arrives (RET-1). */
+/** Only tool-only responses can advance the pre-narration loop. All changes stay on the working copy. */
 export async function runLoop(story: Story, first: ChatBody, transport: Transport, opts: RunOptions = {}): Promise<LoopResult> {
   const requests: RunRequest[] = [];
   const work = clone(story);
@@ -179,54 +185,124 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
   const fail = (message: string, detail?: string): LoopResult => ({ ok: false, aborted: false, message, detail, requests });
   const stopped = (inFlight: boolean): LoopResult => ({ ok: false, aborted: true, requests, inFlight });
 
-  if (opts.signal?.aborted) return stopped(false);
-  let partial = '';
-  let thinking = '';
-  const progress = (complete = false) => opts.onProgress?.({
-    round: 0, purpose: 'narration', complete,
-    content: partial,
-    reasoning: thinking,
-  });
-  opts.onRequest?.(first, 0, 'narration');
-  progress();
-
-  let res: TransportResult;
-  try {
-    res = await transport(first, opts.signal, (delta) => {
-      partial += delta.content ?? '';
-      thinking += delta.reasoning ?? '';
-      progress();
+  const ctx: NarratorToolContext = {
+    endpoint: opts.baseUrl ?? '', turnId: opts.turnId ?? newId('t'), signal: opts.signal,
+    scan: opts.toolScan ?? '', recorded: opts.panelSummary, receipts: [], readIds: new Set(opts.triggeredCodexIds),
+    sheets: {
+      includeUsage: first.include_usage === true, fallbackModel: first.model,
+      generate: (body, signal) => {
+        opts.onRequest?.(body, requests.length, 'sheets');
+        return transport(body, signal);
+      },
+    },
+    onSheetRequest: (request, record) => {
+      requests.push(request);
+      const { response } = request;
+      rounds.push({
+        purpose: 'sheets', model: record.model ?? request.body.model, reasoning: null,
+        finishReason: response.ok ? response.finishReason : response.error.code,
+        usage: record.usage ?? (!response.ok ? normalizeUsage(response.accounting?.usage, response.accounting?.providerExtras) : null),
+      });
+    },
+  };
+  const seen = new Set<string>();
+  let body = first;
+  let narration = '';
+  let model = first.model;
+  for (let round = 0; ; round++) {
+    if (opts.signal?.aborted) return stopped(false);
+    let partial = '';
+    let thinking = '';
+    const prior = joinReasoning(rounds);
+    const calling = new Map<number, string>();
+    const progress = (complete = false) => opts.onProgress?.({
+      round, purpose: 'narration', complete, content: partial,
+      reasoning: prior ? `${prior}${thinking ? `\n\n${thinking}` : ''}` : thinking,
+      ...(calling.size || ctx.receipts.length ? { activity: { calling: [...calling.values()], staged: [...ctx.receipts] } } : {}),
     });
-  } catch (e) {
-    res = opts.signal?.aborted ? { aborted: true }
-      : { ok: false, error: { code: 'network_error', message: 'The narration request was interrupted.', detail: e instanceof Error ? e.message : undefined } };
+    opts.onRequest?.(body, requests.length, 'narration');
+    progress();
+    let res: TransportResult;
+    try {
+      res = await transport(body, opts.signal, delta => {
+        if (delta.tool && !partial.trim()) calling.set(delta.tool.index, delta.tool.name);
+        partial += delta.content ?? '';
+        thinking += delta.reasoning ?? '';
+        progress();
+      });
+    } catch (e) {
+      res = opts.signal?.aborted ? { aborted: true }
+        : { ok: false, error: { code: 'network_error', message: 'The narration request was interrupted.', detail: e instanceof Error ? e.message : undefined } };
+    }
+    if ('aborted' in res) {
+      if (!res.accounting) return stopped(true);
+      requests.push({ body, purpose: 'narration', response: { ok: false, error: { code: 'aborted', message: 'Generation stopped.' }, accounting: res.accounting } });
+      return stopped(false);
+    }
+    const request: RunRequest = { body, response: res, purpose: 'narration' };
+    requests.push(request);
+    if (opts.signal?.aborted) return stopped(false);
+    const outputLimit = () => `The provider stopped at its output token limit (finish_reason: length; ${first.max_tokens ? `requested maximum: ${first.max_tokens} tokens` : 'no maximum requested by SillyNexus'}). Reasoning can use this budget before narration. Check Chat settings → Output token limit or choose a model with more output capacity. No automatic retry was sent.`;
+    if (!res.ok) return fail(res.error.code === 'length' ? outputLimit() : res.error.message, res.error.detail);
+    const calls = first.tools?.length ? res.toolCalls ?? [] : [];
+    model = res.model ?? first.model;
+    const reasoning = res.reasoning?.trim() ? res.reasoning : null;
+    if (first.tools?.length) request.mechanics = {
+      catalogueChars: JSON.stringify(first.tools).length, sheetsChars: opts.sheetsChars ?? 0, omittedSheets: 0,
+      calls: calls.length, resultsChars: body.messages.reduce((n, m) => n + (m.role === 'tool' ? m.content.length : 0), 0),
+    };
+    rounds.push({
+      usage: normalizeUsage(res.usage, res.providerExtras), finishReason: res.finishReason, reasoning, purpose: 'narration', model,
+      ...(request.mechanics ? { toolCalls: calls.length, toolChoice: first.tool_choice, mechanics: request.mechanics } : {}),
+    });
+    if ((calls.length || ctx.receipts.length) && res.finishReason === 'length') return fail(outputLimit());
+    if (!calls.length) {
+      narration = repairReplyMarkup(res.content.trim());
+      if (!narration) return fail('The model returned no narration. Nothing was saved; try again.');
+      if (ctx.receipts.length && !visibleProseOnly(narration).trim()) {
+        return fail('The narrator returned only private notes after the calls. Nothing was saved; retry the turn.');
+      }
+      partial = narration;
+      thinking = reasoning ?? '';
+      calling.clear();
+      progress(true);
+      break;
+    }
+    if (partial.trim() || res.content.trim()) return fail('The narrator mixed prose and tool calls. Calls must come before narration. Nothing was saved; retry the turn.');
+    if (round >= MAX_TOOL_ROUNDS || calls.length > MAX_CALLS_PER_ROUND) return fail('The narrator exceeded the tool limit. No changes were saved. Try a simpler action.');
+    for (const call of calls) {
+      if (!call.id.trim() || !call.function.name.trim() || seen.has(call.id)) return fail('The provider returned incomplete or repeated tool IDs. Nothing was saved.');
+      seen.add(call.id);
+    }
+    const messages: ChatMessage[] = [...body.messages, toolContinuation(res, calls)];
+    request.receipts = [];
+    calling.clear();
+    calls.forEach((c, i) => calling.set(i, c.function.name));
+    progress();
+    for (const [i, call] of calls.entries()) {
+      if (opts.signal?.aborted) return stopped(false);
+      const receipt = await executeNarratorCall(work, call, round + 1, ctx);
+      request.receipts.push(receipt);
+      messages.push({ role: 'tool', tool_call_id: call.id, content: receipt.result });
+      calling.delete(i);
+      progress();
+    }
+    if (round + 1 === MAX_TOOL_ROUNDS) messages.push({ role: 'user', content: '[Tool phase closed. Write the complete passage now without any more calls.]' });
+    body = { ...first, messages };
   }
-  if ('aborted' in res) {
-    if (!res.accounting) return stopped(true);
-    requests.push({ body: first, purpose: 'narration', response: { ok: false, error: { code: 'aborted', message: 'Generation stopped.' }, accounting: res.accounting } });
-    return stopped(false);
+  if (ctx.readIds.size) work.codex = applyCodexTriggers(work.codex, [...ctx.readIds]);
+  const edits = codexEdits(story.codex, work.codex);
+  if (work.sheets && first.tools?.some(t => t.function.name === 'sheet_ai')) {
+    const rec = ctx.sheetUpdate;
+    if (rec?.status === 'updated') {
+      const changes = rec.changes.filter(c => ['added', 'changed', 'created', 'removed', 'moved'].includes(c.result));
+      work.sheets.history = [...work.sheets.history, ...changes].slice(-MAX_HISTORY_ENTRIES);
+    }
+    if (rec?.status !== 'failed' && rec?.status !== 'review') {
+      work.sheets.readToTurn = work.turns.length + 1;
+      if (rec) work.sheets.manualFixes = [];
+    }
   }
-  requests.push({ body: first, response: res, purpose: 'narration' });
-  if (opts.signal?.aborted) return stopped(false);
-  const outputLimit = () => `The provider stopped at its output token limit (finish_reason: length; ${first.max_tokens ? `requested maximum: ${first.max_tokens} tokens` : 'no maximum requested by SillyNexus'}). Reasoning can use this budget before narration. Check Chat settings → Output token limit or choose a model with more output capacity. No automatic retry was sent.`;
-  if (!res.ok) {
-    const message = res.error.code === 'length' ? outputLimit() : res.error.message;
-    return fail(message, res.error.detail);
-  }
-  const model = res.model ?? first.model;
-  const reasoning = typeof res.reasoning === 'string' && res.reasoning.trim() ? res.reasoning : null;
-  rounds.push({
-    usage: normalizeUsage(res.usage, res.providerExtras),
-    finishReason: res.finishReason,
-    reasoning,
-    purpose: 'narration',
-    model,
-  });
-  const narration = repairReplyMarkup(res.content.trim());
-  if (!narration) return fail('The model returned no narration. Nothing was saved; try again.');
-  partial = narration;
-  thinking = reasoning ?? '';
-  progress(true);
 
   // FIC-16: Wake any waiting sheets mentioned in the completed reply (zero AI).
   if (work.sheets?.settings.enabled && work.sheets.list.some((s) => s.status === 'waiting')) {
@@ -273,7 +349,18 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
         ? { status: 'error', message: `${result.error.message} Your previous visuals were kept.` }
         : { status: 'error', message: mediaFailureMessage(mediaBody.model, result.error, mediaBody.max_tokens) };
   }
-  return { ok: true, work, narration, reasoning: joinReasoning(rounds), rounds, model, requests, lastBody: first, media, receipts: [] };
+  return { ok: true, work, narration, reasoning: joinReasoning(rounds), rounds, model, requests, lastBody: first, media, receipts: ctx.receipts,
+    ...(ctx.sheetUpdate ? { sheetUpdate: ctx.sheetUpdate } : {}), ...(edits.length ? { codexEdits: edits } : {}) };
+}
+
+export function rewindEffects(story: Story, from: number): void {
+  const reverted = new Set<string>();
+  for (let i = story.turns.length - 1; i >= from; i--) {
+    const turn = story.turns[i]!;
+    story.codex = replayCodexEdits(story.codex, turn.codexEdits, false);
+    if (turn.receipts?.some(r => r.tool === 'sheet_ai')) reverted.add(turn.id);
+  }
+  if (story.sheets && reverted.size) story.sheets.history = story.sheets.history.filter(c => !c.turnId || !reverted.has(c.turnId));
 }
 
 /** Rewind values and scene activation, but never roll back the author's current sharing choices. */
@@ -281,10 +368,10 @@ export function restoredSheets(current: readonly TextSheet[], saved: readonly Te
   const byId = new Map(current.map((sh) => [sh.id, sh]));
   return saved.map((sh) => {
     const live = byId.get(sh.id);
-    if (!live) return clone(sh);
+    if (!live) return { ...clone(sh), ...sheetContent(sh.text) };
     const { context, aliases, send, aiUpdates } = live;
     const status = live.status === 'archived' || sh.status === 'archived' ? live.status : sh.status;
-    return { ...sh, status, context, aliases, send, aiUpdates };
+    return { ...sh, ...sheetContent(sh.text), status, context, aliases, send, aiUpdates };
   });
 }
 
@@ -316,6 +403,7 @@ export function swipeOf(turn: Turn, guidance: string, after: Snapshot | null, cr
     narration: turn.narration, reasoning: turn.reasoning ?? null, toolEvents: turn.toolEvents, exchange: turn.exchange,
     rounds: turn.rounds, usage: turn.usage, model: turn.model, createdAt, guidance, after, media: turn.media,
     ...(turn.receipts ? { receipts: turn.receipts } : {}),
+    ...(turn.codexEdits ? { codexEdits: turn.codexEdits } : {}),
     ...(turn.sheetUpdate ? { sheetUpdate: turn.sheetUpdate } : {}),
     ...(turn.lore ? { lore: turn.lore } : {}),
     ...(turn.castRefs?.length ? { castRefs: turn.castRefs } : {}),
@@ -343,15 +431,17 @@ export async function runTurn(story: Story, settings: Settings, input: string | 
   // Only store preReplySheets separately when panel actions or waiting-sheet wakeups changed sheets from preTurnSnap.
   const preReplySheets = opts.preReplySheets
     ?? (sheetsWoken && prepared.sheets ? clone(prepared.sheets.list) : undefined);
-  const advance = opts.advance ? prepared.prompts.advance : undefined;
+  const advance = opts.advance ? continueRequest(prepared) : undefined;
   const built = buildRequest(prepared, settings, input, { advance, panelNote: opts.panelNote, fate: opts.fateRoll });
   if (!built.ok) return { ok: false, aborted: false, message: built.reason, requests: [] };
   const first = built.body;
-  const r = await runLoop(prepared, first, transport, { ...opts, baseUrl: settings.baseUrl });
+  const turnId = opts.turnId ?? newId('t');
+  const r = await runLoop(prepared, first, transport, { ...opts, turnId, baseUrl: settings.baseUrl, toolScan: built.toolScan,
+    triggeredCodexIds: built.triggeredCodexIds, sheetsChars: built.sceneSheets?.chars });
   if (!r.ok) return r;
   const work = r.work;
   const turn: Turn = {
-    id: opts.turnId ?? newId('t'),
+    id: turnId,
     kind: opts.advance ? 'continue' : input === null ? 'opening' : 'action',
     input: advance ?? input ?? '',
     narration: r.narration,
@@ -363,6 +453,9 @@ export async function runTurn(story: Story, settings: Settings, input: string | 
     exchange: [],
     snapshot: preTurnSnap,
     rounds: r.rounds,
+    ...(r.receipts.length ? { receipts: r.receipts } : {}),
+    ...(r.codexEdits ? { codexEdits: r.codexEdits } : {}),
+    ...(r.sheetUpdate ? { sheetUpdate: { ...r.sheetUpdate, sheets: undefined } } : {}),
     prefixHash: prefixHash(first),
     firstDiff: opts.prevBody ? firstDiff(opts.prevBody, first) : null,
     reasoning: r.reasoning,
@@ -374,12 +467,9 @@ export async function runTurn(story: Story, settings: Settings, input: string | 
     ...(opts.panelSummary ? { panelSummary: opts.panelSummary } : {}),
     ...(opts.panelPills ? { panelPills: opts.panelPills } : {}),
     ...(opts.panelActions?.length ? { panelActions: clone(opts.panelActions) } : {}),
-    ...(preReplySheets ? { preReplySheets } : {}),
+    ...(preReplySheets ? { preReplySheets: snapshotSheets(preReplySheets) } : {}),
     ...(opts.fateRoll ? { fateRoll: opts.fateRoll } : {}),
   };
-  if (built.triggeredCodexIds?.length) {
-    work.codex = applyCodexTriggers(work.codex, built.triggeredCodexIds);
-  }
   // Auto-clear one-turn temporary scene direction once the turn completes.
   if (work.sceneDirection?.scope === 'next_turn') {
     delete work.sceneDirection;
@@ -400,6 +490,7 @@ export function canUndo(story: Story): boolean {
 export function undoLast(story: Story): Story | null {
   if (!canUndo(story)) return null;
   const next = clone(story);
+  rewindEffects(next, next.turns.length - 1);
   const last = next.turns.pop() as Turn;
   restoreSnapshot(next, last.snapshot!);
   if (next.sheets) next.sheets = { ...next.sheets, readToTurn: Math.min(next.sheets.readToTurn, next.turns.length) };

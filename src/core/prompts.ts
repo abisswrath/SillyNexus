@@ -26,6 +26,7 @@ import { isPackEnabled, resolveStoryPacks } from './packs.ts';
 import { auxiliaryCast, blocked, DEFAULT_DYNAMIC_CAST, matchesTrigger } from './contextSettings.ts';
 import { describeProfiles, planCast, type CastPlan, type CastReport } from './castContext.ts';
 import { fnv1a } from './ids.ts';
+import { codexDirectory, narratorCatalogue, TOOL_INSTRUCTIONS } from './narratorTools.ts';
 
 export { describeProfiles, fnv1a };
 
@@ -73,7 +74,7 @@ export function codexChanges(story: Story): string {
   for (const e of story.codex) {
     const b = byId.get(e.id);
     const pin = e.pinned ? pinnedBlock(e, protag) : null;
-    if (pin !== null && pin !== (b?.pinned ?? null)) pinned.push(pin);
+    if (pin !== null && ((story.packs?.narratorTools && e.writable) || pin !== (b?.pinned ?? null))) pinned.push(pin);
   }
   const current = new Map(story.codex.map((e) => [e.id, e]));
   const removed = base.filter((b) => !current.has(b.id) && b.pinned !== null).map((b) => `${b.title} (${b.slug})`);
@@ -144,7 +145,7 @@ export function narrativePreferences(story: Story): string {
   const language = cleanLanguage(p.language);
   const preferences = render(story.prompts.control, {
     perspective: perspectives[p.perspective],
-    protagonistControl: controls[p.protagonistControl],
+    protagonistControl: controls[p.protagonistControl] + (p.protagonistControl === 'free' && p.continueControl === 'world' ? continueOverride : ''),
     responseLength: narrationLength(p.responseLength),
   }).trim();
   const framing = resolveStylePrompt(p, `framing:${effectiveFraming(p)}`).trim();
@@ -198,7 +199,9 @@ function narratorGuide(story: Story): string {
   if (packs.dynamicCast) lines.push(`A profile is background, not proof of presence or knowledge. ${cfg.matchNames ? 'Names, aliases and keywords' : 'Keywords'} in visible prose can bring character details into a later turn. Dialogue examples are style, not events.`);
   if (packs.codex) lines.push('Relevant Codex references can follow mentions. Do not force keywords or reveal secrets.');
   if (packs.memory) lines.push('Earlier events may arrive as chapter summaries.');
-  if (packs.sheets) lines.push('“Sheets now” gives current values. Omitted fields are unknown, not zero. The app handles updates.');
+  if (packs.sheets) lines.push('“Sheets now” gives current values. Omitted fields are unknown, not zero. ' + (story.sheets?.settings.updates === 'narrator'
+    ? 'When sheet_ai is available, send confirmed changes together before writing. There is no scheduled update afterwards.'
+    : 'The app handles updates.'));
   if (packs.menus) lines.push('Use the configured menu formats only when appropriate.');
   if (packs.theatre) lines.push('The app selects scene artwork from the finished prose.');
   if (packs.functions) lines.push('Local rules are narrative guidance, not callable tools. Never invent function calls.');
@@ -241,6 +244,7 @@ export function buildSystem(story: Story, cast?: CastPlan): string {
   const parts: string[] = [systemBase, notesOn(story) ? story.prompts.notes.trim() : '', preProsePlanSection(story), story.prompts.narrator.trim(), resolveAvoidBlock(story)];
   parts.push(narrativePreferences(story));
   parts.push(narratorGuide(story), localRules(story));
+  if (narratorCatalogue(story).length) parts.push(TOOL_INSTRUCTIONS);
   parts.push(menusSection(story));
   parts.push(
     render(story.prompts.context, {
@@ -255,7 +259,8 @@ export function buildSystem(story: Story, cast?: CastPlan): string {
   }
   // An entry that is unpinned or deleted leaves the request at once; its stored base text is not resent.
   if (isPackEnabled(story, 'codex')) {
-    const stillPinned = new Set(story.codex.filter((e) => e.pinned).map((e) => e.id));
+    // Editable pins travel once with the current state, not as a stale second copy in the cached prefix.
+    const stillPinned = new Set(story.codex.filter((e) => e.pinned && !(story.packs?.narratorTools && e.writable)).map((e) => e.id));
     const pinnedBase = codexBaseOf(story).flatMap((b) => (b.pinned !== null && stillPinned.has(b.id) ? [b.pinned] : [])).join('\n\n');
     if (pinnedBase) parts.push(tidy(render(story.prompts.codex, { pinned: pinnedBase })));
   }
@@ -273,6 +278,13 @@ export function userText(story: Story, input: string | null): string {
   return input === null ? render(story.prompts.opening, {}) : render(story.prompts.turn, { input });
 }
 
+/** The stock Continue message grants control of the protagonist. Never rewrite a custom request. */
+export function continueRequest(story: Story, request = story.prompts.advance): string {
+  return story.play?.continueControl === 'world' && request === DEFAULT_PROMPTS.advance
+    ? '[Continue the story from this instant. Advance only the world and other characters. Do not supply actions, thoughts, dialogue or decisions for the protagonist. Stop when their response is needed.]'
+    : request;
+}
+
 /** Index of the first turn not covered by a frozen chapter, arc, or middle deleted verbatim range. */
 export function liveFrom(story: Story): number {
   return memoryEndTurn(story);
@@ -285,7 +297,7 @@ export function historyTurns(story: Story, limit: number): Turn[] {
 }
 
 /** lore: keyword-lore blocks attached to the newest message; sceneSheets: inspector diagnostics for sheets sent. */
-export type BuildResult = { ok: true; body: ChatBody; sceneSheets?: SceneSheetsSelection; lore?: string[]; triggeredCodexIds?: string[]; castRefs?: CastReference[]; castReport?: CastReport } | { ok: false; reason: string };
+export type BuildResult = { ok: true; body: ChatBody; sceneSheets?: SceneSheetsSelection; lore?: string[]; triggeredCodexIds?: string[]; toolScan?: string; castRefs?: CastReference[]; castReport?: CastReport } | { ok: false; reason: string };
 
 export function sheetsBlock(story: Story, sceneSheets?: SceneSheetsSelection): string {
   if (!story.sheets?.settings.enabled || !sceneSheets?.text) return '';
@@ -298,7 +310,7 @@ function previousOverrun(story: Story, max: number): string {
   const last = story.turns.at(-1);
   // An authored opening, a direct OOC exchange or a reply built up through Extend is not an overlong single passage.
   if (!last?.narration || last.source !== 'api' || /^\s*\[OOC:/i.test(last.input)
-    || last.rounds.filter(r => r.purpose !== 'media' && !r.toolCalls).length !== 1) return '';
+    || last.rounds.filter(r => r.purpose !== 'media' && r.purpose !== 'sheets' && !r.toolCalls).length !== 1) return '';
   const count = parseNarration(visibleProseOnly(last.narration)).filter(b => b.kind === 'paragraph').length;
   return count > max ? `Previous passage: ${count} prose paragraphs. ` : '';
 }
@@ -382,7 +394,7 @@ export function buildHistoryPrefix(story: Story, settings: Settings, pending = '
   };
   for (const t of history) {
     const text = t.kind === 'continue'
-      ? t.input
+      ? (story.play?.continueControl === 'world' && t.input === DEFAULT_PROMPTS.advance ? '[The player asked to continue.]' : t.input)
       : (t.kind === 'action' && t.input === '' && t.panelNote ? '' : userText(story, t.kind === 'opening' ? null : t.input));
     appendUser([loreOn ? renderLore(t.lore) : '', text, t.panelNote ?? '', castBlock(cast?.replay.get(t.id))].filter(Boolean).join('\n\n'));
     // Notes stay out of the history: old plans would pile up, and a notes-only reply must never leak private notes as prose (F21).
@@ -397,6 +409,7 @@ export function finalizeChatBody(
   story: Story,
   settings: Settings,
   messages: ChatMessage[],
+  tools?: ChatBody['tools'],
 ): { ok: true; body: ChatBody } | { ok: false; reason: string } {
   const model = (story.play?.model || settings.model).trim();
   if (!model) return { ok: false, reason: 'Set a model ID in Settings first.' };
@@ -417,7 +430,7 @@ export function finalizeChatBody(
   Object.assign(body, reasoning.params);
   const ownProvider = story.play?.provider;
   const providerChoice = ownProvider === null ? undefined : ownProvider ?? (inherits ? settings.provider : undefined);
-  const fixed = providerParameter(providerChoice, model, settings.baseUrl);
+  const fixed = providerParameter(providerChoice, model, settings.baseUrl, tools);
   if (!fixed.ok) {
     return ownProvider || !providerChoice
       ? fixed
@@ -475,20 +488,25 @@ export function buildRequest(
   const pending = [pendingText, options.panelNote, story.sceneDirection?.text].filter(Boolean).join('\n');
   const { messages, history, appendUser, cast } = buildHistoryPrefix(story, settings, pending);
   const sceneSheets = selectSceneSheets(story, pending, cast?.active, history);
-  const newest = options.advance ?? (options.continue ? story.prompts.continue : (input === '' && options.panelNote ? '' : userText(story, input)));
+  const newest = autonomous ? continueRequest(story, options.advance)
+    : options.continue ? story.prompts.continue : input === '' && options.panelNote ? '' : userText(story, input);
   // Extend adds to the latest reply instead of starting a turn, so it brings no lore of its own.
   const scan = options.continue ? '' : [pendingText, visibleProseOnly(story.turns.at(-1)?.narration ?? '')].join('\n');
   const triggered = isPackEnabled(story, 'codex')
     ? triggeredLoreEntries(story.codex, history, scan, protagonistNameOf(story))
     : { blocks: [], ids: [] };
   const lore = triggered.blocks;
+  // Extend is already inside the passage. It and direct OOC requests cannot change the world.
+  const tools = options.continue || /^\s*\[OOC:/i.test(pendingText) ? [] : narratorCatalogue(story);
   appendUser([renderLore(lore), newest, options.panelNote ?? '', options.fate ? formatFateCue(options.fate) : '', castBlock(cast?.insert), castBlock(cast?.temporary),
-    localRules(story, `${pending}\n${visibleProseOnly(history.at(-1)?.narration ?? '')}`), ...closingParts(story, sceneSheets)].filter(Boolean).join('\n\n'));
-  const done = finalizeChatBody(story, settings, messages);
+    localRules(story, `${pending}\n${visibleProseOnly(history.at(-1)?.narration ?? '')}`),
+    tools.length ? codexDirectory(story, scan) : '', ...closingParts(story, sceneSheets)].filter(Boolean).join('\n\n'));
+  const done = finalizeChatBody(story, settings, messages, tools);
   if (!done.ok) return done;
   return {
     ok: true,
     body: done.body,
+    ...(tools.length ? { toolScan: scan } : {}),
     ...(cast ? { castReport: cast.report } : {}),
     ...(cast?.refs.length ? { castRefs: cast.refs } : {}),
     ...(story.sheets?.settings.enabled ? { sceneSheets } : {}),

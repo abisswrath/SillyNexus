@@ -710,6 +710,11 @@ html[data-motion="reduced"] .fn-card, html[data-motion="reduced"] .toast, html[d
 .settings-content > .stack > h3 { font: 600 1.25rem/1.3 var(--sans); }
 .settings-content > .stack > h3 + p { margin: -8px 0 6px; max-width: 62ch; }
 .settings-overview > h3 { margin-top: 12px; }
+.settings-overview .package-update { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; }
+.settings-overview .package-update .ui-icon { color: var(--accent); }
+.sheet-actions button { min-height: 44px; }
+.sheet-actions + .choice-field .choice-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.sheet-actions + .choice-field .choice-options label { display: grid; align-items: center; min-width: 0; min-height: 44px; }
 .settings-section { border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface-card); min-width: 0; }
 .settings-section[open] { border-color: #6187c8; }
 .settings-section > summary { padding: 15px 16px; font-size: .92rem; font-weight: 650; color: var(--paper); display: flex; align-items: center; gap: 12px; cursor: pointer; list-style: none; border-radius: 9px; }

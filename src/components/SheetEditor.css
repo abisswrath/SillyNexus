@@ -1,0 +1,30 @@
+.sheet-editor { min-width: 0; gap: 12px; overflow-wrap: anywhere; }
+.sheet-editor :is(button, input:not([type=checkbox])), .sheet-lock, .sheet-unfiled summary { min-height: 44px; }
+.sheet-categories { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.sheet-categories button.ghost { padding: 4px; font-size: .8rem; font-weight: 600; }
+.sheet-categories button[aria-pressed=true] { background: var(--accent-soft); border-color: var(--accent); }
+.sheet-records { min-width: 0; }
+.sheet-records header, .sheet-record button.ghost[aria-expanded], .sheet-lock, .sheet-records header button {
+  display: flex; align-items: center; gap: 8px;
+}
+.sheet-records header { justify-content: space-between; border-bottom: 1px solid var(--line-strong); }
+.sheet-records header strong { font-size: .94rem; color: var(--amber2); }
+.sheet-records header button.ghost, .sheet-editor-actions button.ghost:last-child { color: var(--accent); border: 0; padding: 6px 8px; }
+.sheet-record + .sheet-record { border-top: 1px solid var(--line); }
+.sheet-record button.ghost[aria-expanded] { width: 100%; text-align: left; border: 0; padding: 8px; }
+.sheet-record button[aria-expanded=true] { background: var(--ink3); }
+.sheet-record button[aria-expanded] span { flex: 1; }
+.sheet-record button[aria-expanded] strong { color: var(--ok); max-width: 44%; font-variant-numeric: tabular-nums; }
+.sheet-record .ui-icon { flex: none; color: var(--dim); }
+.sheet-edit-row { padding: 12px 4px; }
+.sheet-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(124px,100%),1fr)); gap: 8px; }
+.sheet-fields .field { min-width: 0; }
+.sheet-fields .field:has(textarea) { grid-column: 1 / -1; }
+.sheet-fields textarea { resize: vertical; }
+.sheet-lock { grid-column: 1 / -1; font-size: .94rem; color: var(--dim); cursor: pointer; }
+.sheet-editor-actions { padding-top: 12px; border-top: 1px solid var(--line-strong); }
+.sheet-editor-actions button.ghost:last-child { margin-inline-start: auto; }
+.cp-scroll:has(.cp-editor) { padding-bottom: 0; scroll-padding-bottom: 80px; }
+.cp-editor .sheet-editor-actions { position: sticky; bottom: 0; z-index: 1; padding-block: 10px; background: var(--ink2); }
+.sheet-unfiled summary { color: var(--dim); padding-block: 10px; font-size: .94rem; }
+.sheet-unfiled pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }

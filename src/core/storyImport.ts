@@ -8,7 +8,9 @@ import type { MediaExport } from './storage.ts';
 import { EXPANSION_PACK_IDS } from './types.ts';
 import type { PlayStyle, Story, StoryPacks } from './types.ts';
 import { parseStoryPacks, toggleStoryPack } from './packs.ts';
-import { MAX_UPDATE_LINE_CHARS, sheetRuleKey } from './sheets.ts';
+import { checkedSheetEntry, labelOf, MAX_UPDATE_LINE_CHARS, sheetRuleKey } from './sheets.ts';
+import { isSheetSection } from './sheetRecords.ts';
+import { packageBaseOf } from './storyUpdate.ts';
 import { SCENERIES, TIMES } from './scene.ts';
 import { BUILTIN_MENU_MAP, MAX_TEMPLATE_USE_CHARS, parseMenuHeader, type BuiltinMenuId } from './menus.ts';
 import { CARD_AVATAR, cardToStoryDocument, parseCard } from './characterCard.ts';
@@ -160,7 +162,7 @@ function sameName(list: string[], wanted: string): string | undefined {
   return list.find((x) => keyOf(x) === keyOf(wanted));
 }
 
-const CODEX_V3_KEYS = ['negativeKeywords', 'autoExpand', 'readOnce', 'unlockable', 'hiddenFromPlayer', 'spoiler', 'lockedHint'] as const;
+const CODEX_V3_KEYS = ['negativeKeywords', 'autoExpand', 'readOnce', 'unlockable', 'hiddenFromPlayer', 'spoiler', 'lockedHint', 'callWhen'] as const;
 
 /** Every field that exists only in version 3 documents, as JSON locations. Version 2 files using them are refused. */
 function versionThreeFields(story: Record<string, unknown>): string[] {
@@ -177,8 +179,9 @@ function versionThreeFields(story: Record<string, unknown>): string[] {
     'conciseReasoning', 'minimalReminder', 'compactCore', 'notesMode', 'fateRoll', 'topP', 'minP', 'stylePrompts',
   ]);
   within('story.play.sheets', play.sheets, ['model', 'temperature', 'maxTokens']);
+  if (isRecord(play.sheets) && play.sheets.updates === 'narrator') out.push('story.play.sheets.updates');
   within('story.play.media', play.media, ['maxOutputTokens']);
-  if (Array.isArray(story.cast)) story.cast.forEach((c, i) => within(`story.cast.${i}`, c, ['context', 'sheetOptions']));
+  if (Array.isArray(story.cast)) story.cast.forEach((c, i) => within(`story.cast.${i}`, c, ['context', 'sheetOptions', 'sheetRecords']));
   if (Array.isArray(story.codex)) {
     story.codex.forEach((e, i) => {
       within(`story.codex.${i}`, e, CODEX_V3_KEYS);
@@ -213,6 +216,45 @@ function recordList(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.filter(isRecord) : [];
 }
 
+/** Convert explicit records once, after schema validation and before the normal sheet import. */
+function startingRecords(character: Record<string, unknown>, path: string, errors: string[]) {
+  if (character.sheetRecords === undefined) return;
+  if (character.sheet !== undefined) {
+    errors.push(`${path}: use either sheetRecords or sheet, not both.`);
+    return;
+  }
+  const fields = new Set<string>();
+  const sections = new Map<string, string[]>();
+  recordList(character.sheetRecords).forEach((r, i) => {
+    const at = `${path}.sheetRecords.${i}`;
+    const section = r.section;
+    if (typeof section !== 'string' || !isSheetSection(section) || typeof r.name !== 'string') {
+      errors.push(`${at}: invalid section or name.`);
+      return;
+    }
+    try {
+      const line = checkedSheetEntry({
+        section, name: r.name,
+        ...(r.value !== undefined ? { value: String(r.value) } : {}),
+        ...(r.max !== undefined ? { max: String(r.max) } : {}),
+        ...(section === 'Inventory' || typeof r.quantity === 'number' ? { quantity: Number(r.quantity ?? 1) } : {}),
+        ...(typeof r.tag === 'string' ? { tag: r.tag } : {}),
+        ...(typeof r.detail === 'string' ? { detail: r.detail } : {}),
+        ...(r.locked === true ? { locked: true } : {}),
+      });
+      const key = `${section}\n${labelOf(line)}`;
+      if (fields.has(key)) { errors.push(`${at}: duplicate field in this section.`); return; }
+      fields.add(key);
+      const rows = sections.get(section) ?? [];
+      rows.push(line);
+      sections.set(section, rows);
+    } catch (error) {
+      errors.push(`${at}: ${error instanceof Error ? error.message : 'Invalid sheet record.'}`);
+    }
+  });
+  character.sheet = [...sections].map(([section, rows]) => `${section}:\n${rows.join('\n')}`).join('\n');
+}
+
 /** Checks that only exist in version 3: pack switches, Dynamic Cast, sheet options, local rules and writing. */
 function versionThreeChecks(story: Record<string, unknown>, errors: string[], warnings: string[]): void {
   const cast = recordList(story.cast);
@@ -222,6 +264,7 @@ function versionThreeChecks(story: Record<string, unknown>, errors: string[], wa
     }
   };
   cast.forEach((c, i) => {
+    startingRecords(c, `story.cast.${i}`, errors);
     if (c.sheetOptions !== undefined && (typeof c.sheet !== 'string' || !c.sheet.trim())) {
       errors.push(`story.cast.${i}.sheetOptions: requires a non-blank "sheet" on the same character`);
     }
@@ -272,6 +315,11 @@ function versionThreeChecks(story: Record<string, unknown>, errors: string[], wa
   const media = isRecord(play.media) ? play.media : {};
   const menus = isRecord(play.menus) ? play.menus : {};
   const sheets = isRecord(play.sheets) ? play.sheets : {};
+  if (packs.narratorTools) warnings.push('Narrator Tools enables dice and, with Codex on, lookups and LIVE edits. Calls can cost extra.');
+  if (sheets.updates === 'narrator') warnings.push('On-demand Sheet AI needs a tool-capable narrator and can add a paid request.');
+  if (Array.isArray(story.codex) && story.codex.some(e => isRecord(e) && typeof e.callWhen === 'string' && e.callWhen.trim()) && (!packs.narratorTools || packs.codex === false)) {
+    warnings.push('Codex callWhen cues stay inactive until both Codex and Narrator Tools are enabled.');
+  }
   const memory = isRecord(story.memory) ? story.memory : {};
   const conflict = (id: keyof StoryPacks, at: string, value: unknown) => {
     if (typeof value === 'boolean' && packs[id] !== undefined && packs[id] !== value) {
@@ -643,7 +691,7 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
   const textSheets: Array<{ castId: string; name: string; isPlayer: boolean; present: boolean; text: string; options: Record<string, unknown> }> = [];
   if (Array.isArray(story.cast)) {
     raw.cast = (story.cast as Record<string, unknown>[]).map((c, i) => {
-      const { cover, coverPrompt: _p, sheet: rawSheet, sheetOptions, ...rest } = c;
+      const { cover, coverPrompt: _p, sheet: rawSheet, sheetRecords: _rows, sheetOptions, ...rest } = c;
       // parseStory remints these temporary ids along with the references in openings[].present.
       const id = `cast_${i}`;
       castIds.set(keyOf(String(c.name)), id);
@@ -736,6 +784,7 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
   }
   // Authored function settings are kept only as inert legacy data (see parseStory); nothing executes them.
   const result = Object.keys(packs).length ? applyPacks(parsed, packs, endpoint) : parsed;
+  result.packageBase = packageBaseOf(result);
   return { ok: true, stories: [result], media: [], warnings: [...(converted?.warnings ?? []), ...(retired ? [retired] : []), ...sem.warnings] };
 }
 

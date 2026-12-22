@@ -15,6 +15,7 @@ import { hidePolicy } from './appPolicy.ts';
 import { newId } from './ids.ts';
 import { normalizeUsage } from './usage.ts';
 import { fmtUsd, usdOf } from './spend.ts';
+import { isWireToolCall } from './stream.ts';
 
 export const TELEMETRY_LEVELS: readonly StoryLogLevel[] = ['off', 'metrics', 'full'];
 export const DEFAULT_TELEMETRY_MAX = 200;
@@ -139,7 +140,7 @@ export function buildTelemetryEntry(opts: {
     return entry;
   });
 
-  const narrationRounds = rounds.filter((r) => r.purpose !== 'media');
+  const narrationRounds = rounds.filter((r) => r.purpose !== 'media' && r.purpose !== 'sheets');
   const promptTokens = sumNullable(rounds.map((r) => r.promptTokens));
   const completionTokens = sumNullable(rounds.map((r) => r.completionTokens));
   const reasoningTokens = sumNullable(rounds.map((r) => r.reasoningTokens));
@@ -149,7 +150,7 @@ export function buildTelemetryEntry(opts: {
   const narrComp = sumNullable(narrationRounds.map((r) => r.completionTokens));
   // Compute cache hit % strictly from matched (cacheRead, prompt) pairs on the same round subset so it can never exceed 100%.
   const narrCachedRounds = narrationRounds.filter((r) => r.cacheReadTokens !== null && r.promptTokens !== null && r.promptTokens > 0);
-  const matchedCacheRounds = narrCachedRounds.length
+  const matchedCacheRounds = narrationRounds.length
     ? narrCachedRounds
     : rounds.filter((r) => r.cacheReadTokens !== null && r.promptTokens !== null && r.promptTokens > 0);
   const matchedCacheRead = matchedCacheRounds.length ? sumNullable(matchedCacheRounds.map((r) => r.cacheReadTokens)) : null;
@@ -266,7 +267,7 @@ export function summarizeTelemetry(entries: readonly TelemetryEntry[]): Telemetr
   let cRead = 0;
   for (const e of entries) {
     for (const r of e.rounds) {
-      if (r.purpose === 'media') continue;
+      if (r.purpose === 'media' || r.purpose === 'sheets') continue;
       if (r.promptTokens !== null && r.cacheReadTokens !== null && r.promptTokens > 0) {
         cPrompt += r.promptTokens;
         cRead += r.cacheReadTokens;
@@ -383,7 +384,18 @@ function sanitizeParsedMessages(raw: unknown): ChatMessage[] | undefined {
     if (!isObj(m) || (m.role !== 'system' && m.role !== 'user' && m.role !== 'assistant' && m.role !== 'tool')) continue;
     const content = typeof m.content === 'string' ? m.content.slice(0, Math.max(0, MAX_MSG_CHARS - chars)) : '';
     chars += content.length;
-    out.push({ role: m.role, content } as ChatMessage);
+    if (m.role === 'tool') {
+      if (typeof m.tool_call_id === 'string') out.push({ role: 'tool', tool_call_id: m.tool_call_id.slice(0, 200), content });
+    } else if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
+      const calls = m.tool_calls.slice(0, 32).filter(isWireToolCall).map(call => {
+        const args = call.function.arguments.slice(0, Math.max(0, MAX_MSG_CHARS - chars));
+        chars += args.length;
+        return { id: call.id.slice(0, 200), type: 'function' as const, function: { name: call.function.name.slice(0, 64), arguments: args } };
+      });
+      out.push({ role: 'assistant', content, ...(calls.length ? { tool_calls: calls } : {}) });
+    } else {
+      out.push({ role: m.role, content });
+    }
     if (chars >= MAX_MSG_CHARS) break;
   }
   return out;

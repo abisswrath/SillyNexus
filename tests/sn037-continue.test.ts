@@ -66,6 +66,30 @@ describe('composer Continue vs inline Extend', () => {
     expect(undoLast(r.story)?.turns).toEqual(s.turns);
   });
 
+  it.each(['directed', 'free'] as const)('keeps world-only Continue consistent with the tool prompt and old stock instructions (%s)', async control => {
+    const s = createSampleStory();
+    s.packs = { narratorTools: true };
+    const previous = completed(await send(s, script(reply('A door creaks.')).transport)).story;
+    previous.play = { ...previous.play!, protagonistControl: control, continueControl: 'world' };
+    const before = buildRequest(previous, settings, 'Wait.');
+    if (!before.ok) throw Error(before.reason);
+    const mock = script(reply('Footsteps approach.'));
+    const step = completed(await send(previous, mock.transport));
+    const b = mock.bodies[0]!;
+    expect(b.tools?.length).toBeGreaterThan(0);
+    expect(prefixHash(b)).toEqual(prefixHash(before.body));
+    expect(b.messages[0]?.content).toContain('advance ONLY the world');
+    expect(step.turn.input).toContain('Advance only the world');
+    expect(b.messages.at(-1)?.content).toContain(step.turn.input);
+    expect(JSON.stringify(b.messages)).not.toContain('you play the protagonist freely');
+    expect(step.story.turns.at(-2)?.input).toBe(DEFAULT_PROMPTS.advance);
+    const retry = script(reply('The hinges groan.'));
+    completed(await retryLast(previous, settings, retry.transport));
+    expect(retry.bodies[0]!.messages.at(-1)?.content).toContain(step.turn.input);
+    previous.prompts.advance = '[Move the tide forward one hour.]';
+    expect(completed(await send(previous, script(reply('The tide rises.')).transport)).turn.input).toBe(previous.prompts.advance);
+  });
+
   it('replays the captured instruction on Retry and reopen, not the current prompt or an invented player action', async () => {
     const s = createSampleStory();
     s.prompts.advance = '[Take the next step as the protagonist.]';

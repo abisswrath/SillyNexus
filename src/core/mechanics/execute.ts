@@ -10,7 +10,7 @@ import { MAX_ARGS_BYTES, MAX_RECEIPTS, operationKey, ReceiptLimitError } from '.
 import { renderJournal, renderSheet } from './render.ts';
 import { insertSheet, resolveSheet, sheetLabel } from './sheets.ts';
 
-function parseArgs(raw: string): Obj {
+export function parseArgs(raw: string): Obj {
   if (raw.length > MAX_ARGS_BYTES || new TextEncoder().encode(raw).length > MAX_ARGS_BYTES) fail('invalid_json', 'Arguments exceed 16 KB');
   let parsed: unknown;
   try { parsed = JSON.parse(raw); } catch { fail('invalid_json', 'Arguments must be a JSON object'); }

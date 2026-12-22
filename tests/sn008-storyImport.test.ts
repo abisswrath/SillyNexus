@@ -4,8 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseStoryImport, collectImagePaths } from '../src/core/storyImport.ts';
 import { DEFAULT_PROMPTS } from '../src/core/defaults.ts';
-import { serializeSave } from '../src/core/storage.ts';
-import { parseStory } from '../src/core/storage.ts';
+import { hydrateStory, parseStory, serializeSave } from '../src/core/storage.ts';
+import { planStoryUpdate } from '../src/core/storyUpdate.ts';
+import { takeSnapshot } from '../src/core/factory.ts';
 
 const dir = new URL('../public/story-authoring/', import.meta.url);
 const read = (n: string) => readFileSync(new URL(n, dir), 'utf8');
@@ -19,6 +20,138 @@ const imagesFor = (text: string) => {
   return new Map(found.map((f, i) => [f.path, `${i.toString(16).padStart(32, '0')}`] as [string, string]));
 };
 const minimal = { title: 'T', premise: 'P' };
+
+describe('updating an open story from an authored package', () => {
+  const imported = (fields: Record<string, unknown>) => {
+    const text = JSON.stringify({ format: 'sillynexus.story', version: 3, story: { ...minimal, ...fields } });
+    const result = parseStoryImport(text, imagesFor(text));
+    if (!result.ok) throw new Error(result.errors.join('; '));
+    return result.stories[0]!;
+  };
+  it('accepts typed v3 fields, protects edited values across formats and refuses ambiguous or invalid rows', () => {
+    const character = { name: 'Ada', isPlayer: true, sheetRecords: [
+      { section: 'Vitals', name: 'HP', value: 8, max: 10 },
+      { section: 'Inventory', name: 'Bottle', quantity: 2, locked: true },
+      { section: 'Spells', name: 'Light', tag: 'I', detail: '2 MP' },
+      { section: 'Special actions', name: 'Roll', detail: '3 Focus' },
+    ] };
+    const s = imported({ cast: [{ ...character, sheetOptions: { send: 'always' } }] });
+    expect(s.sheets!.list[0]).toMatchObject({ send: 'always', records: {
+      stats: [{ name: 'HP', value: '8', max: '10' }],
+      inventory: [{ name: 'Bottle', quantity: 2, locked: true }],
+      abilities: [{ section: 'Spells', tag: 'I' }, { section: 'Special actions', detail: '3 Focus' }],
+    } });
+    s.sheets!.list[0]!.text = s.sheets!.list[0]!.text.replace('8/10', '4/10');
+    const next = planStoryUpdate(s, imported({ cast: [{ name: 'Ada', isPlayer: true, sheet: 'Vitals:\nHP: 10/10\nMP: 6/6' }] })).story;
+    expect(next.sheets!.list[0]!.records?.stats).toMatchObject([{ value: '4' }, { name: 'MP', value: '6' }]);
+    expect(next.sheets!.list[0]!.records?.inventory[0]).toMatchObject({ name: 'Bottle', quantity: 2 });
+    for (const extra of [
+      { sheet: 'HP 1' }, { sheetRecords: [character.sheetRecords[0], character.sheetRecords[0]] },
+      { sheetRecords: [{ section: 'Notes', name: 'Plan' }] },
+      { sheetRecords: [{ section: 'Inventory', name: 'Herb', quantity: 0 }] },
+      { sheetRecords: [{ section: 'Spells', name: 'Ward', detail: 'One\nNotes:\nother' }] },
+    ]) {
+      expect(() => imported({ cast: [{ ...character, ...extra }] })).toThrow(/sheet/i);
+    }
+    expect(parseStoryImport(doc({ ...minimal, cast: [character] })).ok).toBe(false);
+  });
+  it('overlays author changes onto saved progress, including replayable sheets, LIVE text and stable references', () => {
+    const source = imported({
+      opening: 'Keep this opening.', cast: [{ name: 'Nia', isPlayer: true, sheet: 'Vitals:\nHP: 10/10\nMP: 2/5\n!Rank: 1\nInventory:\nKey x1' }],
+      codex: [{ title: 'Toll', slug: 'toll', content: 'Pending', writable: true }, { title: 'Port', slug: 'port', content: 'Old' }],
+    });
+    source.turns[0]!.snapshot = takeSnapshot(source);
+    source.sheets!.list[0]!.text = 'Vitals:\nHP: 4/10\nMP: 2/5\n!Rank: 1';
+    source.sheets!.readToTurn = 1;
+    source.codex[0]!.content = 'Paid on day 2';
+    source.app_global_policy = { text: 'Local only', updatedAt: 123 };
+    source.chapters = [{ id: 'ch_1', number: 1, title: 'Port', fromTurn: 0, toTurn: 1, summary: 'Remember.', frozenAt: 4 }];
+    source.telemetry = { level: 'metrics', maxEntries: 200, persistToDisk: false };
+    source.play!.model = 'my-route';
+    const s = hydrateStory(structuredClone(source))!;
+    const incoming = imported({
+      title: 'Updated port', premise: 'New rules.', packs: { narratorTools: true },
+      openings: [{ title: 'First', narration: 'Not played.', present: ['Nia', 'Jo'] }],
+      cast: [
+        { name: 'Nia', isPlayer: true, role: 'Pilot', sheet: 'Vitals:\nHP: 20/20\nMP: 5/5\nRank: 9\nStamina: 6\nInventory:\nKey x1' },
+        { name: 'Jo', cover: 'jo.png', sheet: 'Vitals:\nHP: 5/5' },
+      ],
+      codex: [
+        { title: 'Harbor', slug: 'port', content: 'Updated', writable: false },
+        { title: 'Fees', slug: 'toll', content: 'New start', callWhen: 'Cross the river', writable: true },
+      ],
+    });
+    const before = structuredClone(s);
+    const plan = planStoryUpdate(s, incoming);
+    expect(s).toEqual(before);
+    const updated = hydrateStory(structuredClone(plan.story))!;
+    expect(updated).toMatchObject({ id: s.id, createdAt: s.createdAt, title: 'Updated port', premise: 'New rules.',
+      app_global_policy: s.app_global_policy, telemetry: s.telemetry, chapters: s.chapters, spend: s.spend, play: { model: 'my-route' }, packs: { narratorTools: true } });
+    expect(updated.cast[0]).toMatchObject({ id: s.cast[0]!.id, role: 'Pilot' });
+    expect(updated.turns[0]!.narration).toBe('Keep this opening.');
+    expect(updated.openings![0]!.present).toEqual(updated.cast.map(c => c.id));
+    expect(updated.sheets?.list).toHaveLength(2);
+    expect(updated.sheets!.list[0]!.text).toContain('HP: 4/10\nMP: 5/5\n!Rank: 1\nStamina: 6');
+    expect(updated.sheets!.list[0]!.text).not.toContain('Key');
+    expect(updated.sheets!.list.map(sh => sh.castId)).toEqual(updated.cast.map(c => c.id));
+    expect(updated.turns[0]!.snapshot!.sheets![0]!.text).toContain('HP: 20/20');
+    expect(updated.codex[0]).toMatchObject({ id: s.codex[0]!.id, content: 'Paid on day 2', callWhen: 'Cross the river' });
+    expect(updated.codex[1]?.content).toBe('Updated');
+    const again = planStoryUpdate(updated, incoming).story;
+    expect(again.sheets!.list).toEqual(updated.sheets!.list);
+    expect(again.codex).toEqual(updated.codex);
+  });
+
+  it('keeps an older save without a known template and refuses ambiguous identities', () => {
+    const s = imported({ opening: 'We won.', cast: [{ name: 'Alex', isPlayer: true, sheet: 'Money:\nGold: 77' }] });
+    delete s.packageBase;
+    const incoming = imported({ opening: 'Restart.', cast: [{ name: 'Hero', isPlayer: true, sheet: 'Money:\nGold: 0' }] });
+    const next = planStoryUpdate(s, incoming).story;
+    expect(next.cast[0]?.name).toBe('Alex');
+    expect(next.sheets!.list[0]!.text).toBe('Money:\nGold: 77');
+    expect(next.turns[0]!.narration).toBe('We won.');
+    s.cast.push({ ...s.cast[0]!, id: 'c_other', isPlayer: false });
+    expect(() => planStoryUpdate(s, incoming)).toThrow(/duplicate character name/);
+  });
+
+  it('applies successive editions without losing local writing, rules, permissions or protagonist changes', () => {
+    const original = imported({
+      packs: { functions: true, narratorTools: true },
+      cast: [{ name: 'Ada', isPlayer: true, role: 'Cadet', notes: 'First day' }],
+      prompts: { system: 'First system', narrator: 'First voice' },
+      play: { language: 'English', responseLength: 'short' },
+      localRules: [{ name: 'Toll', text: 'Two' }, { name: 'Weather', text: 'Clear' }, { name: 'Gone', text: 'Delete me' }],
+      codex: [{ title: 'Old harbor', content: 'Removed next edition' }, { title: 'Key', content: 'Brass', writable: true, pinned: true }],
+    });
+    original.cast[0]!.notes = 'Became a captain';
+    original.prompts.narrator = 'My voice';
+    original.play!.language = 'Spanish';
+    original.packs!.narratorTools = false;
+    original.localRules![0]!.text = 'Exempt';
+    original.codex[1]!.writable = false;
+    const revised = (edition: string) => imported({
+      packs: { functions: true, narratorTools: true },
+      cast: [{ name: 'Ada', isPlayer: true, role: edition, notes: 'Tutorial' }],
+      prompts: { system: edition, narrator: 'Package voice' },
+      play: { language: 'French', responseLength: 'long' },
+      localRules: [{ name: 'Toll', text: 'Three' }, { name: 'Weather', text: edition }],
+      codex: [{ title: 'Key', content: edition, writable: true, pinned: true }],
+    });
+    let saved = original;
+    for (const edition of ['Second', 'Third']) {
+      const copy = parseStory(JSON.parse(JSON.stringify(saved)))!;
+      const result = planStoryUpdate(copy, revised(edition));
+      saved = hydrateStory(structuredClone(result.story))!;
+      expect(saved.prompts).toMatchObject({ system: edition, narrator: 'My voice' });
+      expect(saved.play).toMatchObject({ language: 'Spanish', responseLength: 'long' });
+      expect(saved.cast[0]).toMatchObject({ role: edition, notes: 'Became a captain' });
+      expect(saved.localRules?.map(r => r.text)).toEqual(['Exempt', edition]);
+      expect(saved.codex).toMatchObject([{ title: 'Key', content: edition, writable: false }]);
+      expect(saved.packs?.narratorTools).toBe(false);
+      if (edition === 'Second') expect(result.warnings.join(' ')).toContain('Old harbor');
+    }
+  });
+});
 const fail = (text: string) => {
   const r = parseStoryImport(text);
   expect(r.ok).toBe(false);

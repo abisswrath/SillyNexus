@@ -12,6 +12,7 @@ function validToolResult(result: GenerateOk): boolean {
   return (result.toolCalls === undefined || (Array.isArray(result.toolCalls) && result.toolCalls.every(isWireToolCall)))
     && (result.reasoningDetails == null || Array.isArray(result.reasoningDetails))
     && (result.replayReasoning === undefined || typeof result.replayReasoning === 'string')
+    && (result.reasoningField === undefined || result.reasoningField === 'reasoning_content')
     && (result.reasoning == null || typeof result.reasoning === 'string');
 }
 

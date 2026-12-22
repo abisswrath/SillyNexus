@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.18.0 — Structured sheets, Narrator Tools and story updates
+
+- **Edit character records by field.** Stats, inventory and abilities have separate controls. Skills, spells and special actions each get their own list. Existing sheet text still imports; notes and unsupported fields stay available under **Unfiled text** but are no longer sent as gameplay records.
+- **Reconcile from the beginning.** Compare the selected playthrough with current sheets, including turns already summarized. Review changes by field, expand the full sheets, then apply or discard. Long stories can require multiple paid Sheet AI requests.
+- **Run tools before narration.** The optional Narrator Tools pack adds dice, Codex lookup by slug or cue, and edits to LIVE records. Sheets can independently use **When the narrator calls Sheet AI**. The app replays available reasoning only within the current turn, rejects calls mixed with prose and commits staged changes only with a completed reply. A tool-capable narrator is required; extra requests can cost money.
+- **Update an open story from a JSON or ZIP package.** Preview a revised edition without restarting. Keep turns, alternatives, chapters, saved progress and protection. With a known previous edition, local edits take priority over conflicting defaults.
+- **Inspect costs and context.** Find Telemetry under **Story settings → Overview → Inspect request**. Tool rounds and Sheet AI are identified separately, without mixing the sheet model into narrator cache percentages.
+- **Continue respects World & NPCs only.** The stock request no longer tells the narrator to play the protagonist in this mode. Custom requests are preserved.
+
 ## 0.17.1 — Open, editable prompt disclosures on every Play style control
 
 - **See and customize the exact prompt behind every slider, selector and switch.** Every control inside **Play style → Fine-tune** (Narrative framing, Anti-Slop slider, Prose clarity slider, Narrative flavor, World friction slider, Tonal stability, and all five Craft & reasoning switches) now includes an open, collapsible **Prompt sent** editor showing the exact built-in instruction and live token estimate for the currently selected option.

@@ -1,5 +1,5 @@
 /**
- * Free-text character sheets engine (phase 2: FIC-1..38, ACT-16..27, RET-8..16).
+ * Character sheet records with a lossless line format for legacy saves, templates and AI edits.
  * Pure, deterministic, zero network / zero clock assumptions where testable.
  */
 import { fold, NUM_RE_SRC, parseCells, parseLine, squash, toNumber, UNIT_RE_SRC } from './lines.ts';
@@ -10,6 +10,8 @@ import { blocked, includeField, matchesTrigger, profileMode } from './contextSet
 import { newId } from './ids.ts';
 import { initialPickerModel } from './defaults.ts';
 import { uniqueSlug } from './factory.ts';
+import { isSheetSection, sheetEntry, sheetEntryLine, sheetGroup } from './sheetRecords.ts';
+export { SHEET_SECTIONS } from './sheetRecords.ts';
 import type {
   Character,
   CodexEntry,
@@ -17,15 +19,13 @@ import type {
   Mechanics,
   MechSheet,
   SheetChangeLog,
+  SheetEntry,
+  SheetSectionName,
   Story,
   StorySheets,
   TextSheet,
   TextSheetsSettings,
 } from './types.ts';
-
-export const SHEET_SECTIONS = [
-  'Vitals', 'Attributes', 'Skills', 'Conditions', 'Equipment', 'Inventory', 'Money', 'Resources', 'Notes',
-] as const;
 
 export const WARN_SHEET_CHARS = 1500;
 export const MAX_UPDATE_LINE_CHARS = 300;
@@ -37,7 +37,9 @@ export const NARRATOR_SHEET_FORMAT = `${SHEET_FORMAT}\nNarrate the outcome, neve
 const SECTION_ALIAS: Record<string, readonly string[]> = {
   Vitals: ['vitals', 'vital', 'vitales', 'constantes'],
   Attributes: ['attributes', 'stats', 'atributos', 'estadisticas'],
-  Skills: ['skills', 'abilities', 'habilidades', 'tecnicas', 'hechizos', 'spells'],
+  Skills: ['skills', 'abilities', 'habilidades', 'destrezas', 'perks'],
+  Spells: ['spells', 'hechizos', 'conjuros', 'magia', 'magic'],
+  'Special actions': ['special actions', 'acciones especiales', 'tecnicas', 'techniques', 'special moves', 'movimientos especiales'],
   Conditions: ['conditions', 'status', 'estados', 'condiciones', 'efectos', 'effects'],
   Equipment: ['equipment', 'equipped', 'equipo', 'equipado'],
   Inventory: ['inventory', 'items', 'bag', 'inventario', 'objetos', 'mochila'],
@@ -48,7 +50,7 @@ const SECTION_ALIAS: Record<string, readonly string[]> = {
 
 const SECTION_OF = new Map<string, string>();
 for (const [canon, aliases] of Object.entries(SECTION_ALIAS)) {
-  for (const a of aliases) SECTION_OF.set(a, canon);
+  for (const a of aliases) SECTION_OF.set(squash(a), canon);
 }
 
 export function sectionKey(title: string): string {
@@ -113,6 +115,27 @@ export function parseSheet(text: string): SheetSection[] {
   return parseRows(text.split(/\r?\n/));
 }
 
+/** Keep the source for v3 and exact undo. Unrecognized material is local only, not a playable field. */
+export function sheetContent(text: string) {
+  const records: NonNullable<TextSheet['records']> = { stats: [], inventory: [], abilities: [] };
+  for (const section of parseSheet(text)) {
+    const group = sheetGroup(section.key);
+    if (!group) continue;
+    for (const line of section.lines) {
+      const entry = sheetEntry(section.key, line);
+      if (entry) records[group].push(section.locked ? { ...entry, locked: true } : entry);
+    }
+  }
+  return { text, records };
+}
+
+export function sheetSections(text: string, unfiled = false): SheetSection[] {
+  return parseSheet(text).flatMap(section => {
+    const lines = section.lines.filter(line => !!sheetEntry(section.key, line) !== unfiled);
+    return lines.length ? [{ ...section, lines }] : [];
+  });
+}
+
 export function printSheet(sections: readonly SheetSection[]): string {
   return sections
     .filter((s) => s.lines.length > 0 || !s.implicit)
@@ -158,6 +181,46 @@ function editableSheet(text: string) {
     return [...before, ...kept.slice(0, end), ...after, ...kept.slice(end)].join(newline);
   };
   return { sections, drop, print };
+}
+
+export function checkedSheetEntry(entry: SheetEntry): string {
+  const { section } = entry;
+  const line = sheetEntryLine(entry);
+  if (!entry.name.trim() || /[\r\n]/.test(line) || headingOf(line)) throw new Error('Use one entry with a name on a single line.');
+  if (line.length > MAX_UPDATE_LINE_CHARS) throw new Error(`Shorten the entry to ${MAX_UPDATE_LINE_CHARS} characters so Sheet AI can edit it.`);
+  if (section === 'Inventory' && (!Number.isInteger(entry.quantity) || !entry.quantity || entry.quantity < 1 || entry.quantity > 999999)) {
+    throw new Error('Use a whole quantity from 1 to 999999, or remove the item.');
+  }
+  const parsed = sheetEntry(section, line);
+  if (!parsed || (entry.max?.trim() && !parsed.max)) throw new Error('Check the name and value. Use a number for a stat and a positive maximum for a gauge.');
+  if (parsed.name !== entry.name.trim()) throw new Error('Put the value or rank in its own field, not in the name.');
+  for (const k of ['value', 'max', 'tag', 'detail'] as const) {
+    if (entry[k]?.trim() && entry[k]!.trim() !== parsed[k]) throw new Error(`Check the ${k} for this ${section} entry.`);
+  }
+  if (entry.quantity !== undefined && parsed.quantity !== entry.quantity) throw new Error('Use a separate quantity only for inventory items.');
+  return line;
+}
+
+/** Manual edits target a row, not a global name. Preserve other rows, original headings, locks and spacing. */
+export function editSheetEntry(text: string, section: SheetSectionName, index: number | undefined, entry: SheetEntry | null): string {
+  const editor = editableSheet(text);
+  let target = editor.sections.find(s => s.key === section);
+  if (index !== undefined && !target?.lines[index]) throw new Error('This row changed. Reopen the sheet to edit it.');
+  if (!entry) {
+    if (!target || index === undefined) throw new Error('Choose an existing entry to remove.');
+    editor.drop(target, index);
+    return editor.print();
+  }
+  if (entry.section !== section) throw new Error('Choose the matching section.');
+  const line = checkedSheetEntry(entry);
+  if (!target) {
+    target = { title: section, key: section, implicit: false, locked: false, lines: [] };
+    editor.sections.push(target);
+  }
+  if (target.lines.some((existing, i) => i !== index && labelOf(existing) === labelOf(line))) throw new Error('That name is already in this section. Edit the existing entry instead.');
+  if (index === undefined) target.lines.push(line);
+  else target.lines[index] = line;
+  return editor.print();
 }
 
 export const isLineLocked = (line: string): boolean => /^!\s*/.test(line);
@@ -348,6 +411,9 @@ function invalidEdit({ op, section, line }: SheetOp, customMenus?: readonly Cust
   if (op === 'add' && shape.kind === 'item' && shape.qty === 0) return 'cannot add zero items';
   if (op === 'remove' && (shape.kind === 'gauge' || shape.kind === 'key' || shape.kind === 'stat')) return 'use a label, not a value, for removal';
   if (op === 'set' && !section && (shape.kind === 'text' || shape.kind === 'list')) return 'expected a section or a named value';
+  if (section && (!isSheetSection(sectionKey(section)) || (op !== 'remove' && !sheetEntry(sectionKey(section), line)))) {
+    return 'not a playable stat, inventory entry or ability';
+  }
   return undefined;
 }
 
@@ -456,7 +522,7 @@ export interface OpLogEntry {
 }
 
 /** Applies operations to one text sheet. Locked lines (`!`) never change (ACT-16..25). */
-export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (key: string, line: string) => boolean): { text: string; log: OpLogEntry[] } {
+export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (key: string, line: string) => boolean, absoluteOnly = false): { text: string; log: OpLogEntry[] } {
   const editor = editableSheet(text);
   const { sections } = editor;
   const log: OpLogEntry[] = [];
@@ -550,6 +616,12 @@ export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (
       log.push({ result: 'locked', before: hit.l, section: hit.s.title });
       continue;
     }
+    // Re-reading an old gain or expenditure must never apply that transaction a second time.
+    const absoluteAmount = absoluteOnly ? amountOf(line) : null;
+    if (absoluteOnly && ((hit && o.op === 'add') || (o.op === 'remove' && absoluteAmount) || absoluteAmount?.signed)) {
+      log.push({ result: 'not applied', after: line, why: 'reconciliation requires final totals, not increments' });
+      continue;
+    }
     if (!hit && o.op === 'set') {
       if (o.section && find(line, null)) {
         log.push({ result: 'not applied', after: line, why: 'field belongs to a different section' });
@@ -558,6 +630,16 @@ export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (
       const shape = parseLine(line, 'stats');
       if (shape.kind === 'text' || shape.kind === 'list') {
         log.push({ result: 'not applied', after: line, why: 'use + to add a new text entry' });
+        continue;
+      }
+    }
+    if (hit && sheetGroup(key) === 'abilities' && o.op !== 'remove') {
+      const previous = sheetEntry(key, hit.l);
+      const revised = sheetEntry(key, line);
+      if (previous && revised) {
+        const next = sheetEntryLine({ ...previous, ...revised, name: previous.name });
+        hit.s.lines[hit.i] = next;
+        log.push({ result: next === hit.l ? 'unchanged' : 'changed', before: hit.l, after: next, section: hit.s.title });
         continue;
       }
     }
@@ -674,7 +756,7 @@ export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (
   return { text: editor.print(), log };
 }
 
-const countSheetLines = (text: string): number => parseSheet(text).reduce((n, s) => n + s.lines.length, 0);
+const countSheetLines = (text: string): number => sheetSections(text).reduce((n, s) => n + s.lines.length, 0);
 
 export interface ApplyUpdateResult {
   status: 'updated' | 'no_changes' | 'review' | 'failed';
@@ -695,7 +777,7 @@ function initialSheetText(block: ParsedSheetBlock): string {
     current = title;
     lines.push(edit.op === 'remove' ? `- ${edit.line}` : edit.line);
   }
-  return printSheet(parseSheet(lines.join('\n')));
+  return printSheet(sheetSections(lines.join('\n')));
 }
 
 /** Applies a full Sheet AI response over all story sheets (ACT-16..27). Pure — caller persists. */
@@ -708,6 +790,7 @@ export function applySheetUpdate(
     excluded?: readonly string[];
     cast?: readonly Character[];
     protagonistOnlyNew?: boolean;
+    absoluteOnly?: boolean;
     scope?: SheetEditScope;
     turnId?: string;
     now?: number;
@@ -750,19 +833,23 @@ export function applySheetUpdate(
         rejected.push({ line: b.name, why: 'character opted out of sheets' });
         continue;
       }
-      if (created >= maxNew) {
+      if (created >= maxNew || next.length >= 200) {
         rejected.push({ line: b.name, why: 'too many new sheets' });
         continue;
       }
-      created++;
       const text = initialSheetText(b);
+      if (!text) {
+        rejected.push({ line: b.name, why: 'no playable fields' });
+        continue;
+      }
+      created++;
       const createdSheet: TextSheet = {
         id: newId('sh'),
         name: castMatch?.name || b.name,
         aliases: [],
         castId: castMatch?.id ?? null,
         ...(isHero ? { isProtagonist: true } : {}),
-        text,
+        ...sheetContent(text),
         status: 'active',
         send: 'auto',
         aiUpdates: true,
@@ -780,27 +867,28 @@ export function applySheetUpdate(
       rejected.push({ line: b.name, why: 'sheet not available for this update' });
       continue;
     }
-    if (b.isNew && cur.text.trim()) {
+    const had = countSheetLines(cur.text);
+    if (b.isNew && had) {
       rejected.push({ line: b.name, why: 'sheet already exists' });
       formatError ??= 'sheet already exists; send only changed lines';
       continue;
     }
     // Filling an empty sheet (FIC-17): treat body as full initial sheet if it was empty
-    if (!cur.text.trim()) {
+    if (!had) {
       const text = sheetContextText({ ...cur, text: initialSheetText(b) }, true, opts.scope?.scan ?? '');
       if (!text) {
         rejected.push({ line: b.name, why: 'field not included' });
         continue;
       }
-      next[at] = { ...cur, text, firstReadDone: true, updatedAt: now };
-      changes.push({ id: newId('sc'), at: now, turnId: opts.turnId, sheetId: cur.id, sheetName: cur.name, by: 'ai', result: 'created', before: cur.text, after: text });
+      const combined = cur.text.trim() ? `${cur.text}\n\n${text}` : text;
+      next[at] = { ...cur, ...sheetContent(combined), firstReadDone: true, updatedAt: now };
+      changes.push({ id: newId('sc'), at: now, turnId: opts.turnId, sheetId: cur.id, sheetName: cur.name, by: 'ai', result: 'created', before: cur.text, after: combined });
       continue;
     }
-    const had = countSheetLines(cur.text);
-    const { text, log } = applySheetOps(cur.text, b.ops, sheetFieldFilter(cur, true, opts.scope?.scan ?? ''));
+    const { text, log } = applySheetOps(cur.text, b.ops, sheetFieldFilter(cur, true, opts.scope?.scan ?? ''), opts.absoluteOnly);
     const lost = log.filter((l) => l.result === 'removed').length;
     if (had >= 6 && lost > had / 2) review = true;
-    if (text !== cur.text) next[at] = { ...cur, text, firstReadDone: true, updatedAt: now };
+    if (text !== cur.text) next[at] = { ...cur, ...sheetContent(text), firstReadDone: true, updatedAt: now };
     for (const l of log) {
       if (l.result === 'not applied') {
         const why = l.why ?? 'invalid field';
@@ -849,6 +937,7 @@ export function mergeManualEdits(
   startedSheets: readonly TextSheet[],
   currentSheets: readonly TextSheet[],
   aiResultSheets: readonly TextSheet[],
+  protectTemplateLocks = false,
 ): TextSheet[] {
   const startById = new Map(startedSheets.map((s) => [s.id, s]));
   const curById = new Map(currentSheets.map((s) => [s.id, s]));
@@ -871,8 +960,8 @@ export function mergeManualEdits(
       continue;
     }
     const read = { firstReadDone: aiSheet.firstReadDone || cur.firstReadDone, updatedAt: Math.max(cur.updatedAt, aiSheet.updatedAt) };
-    if (cur.text === started.text) {
-      merged.push({ ...cur, ...read, text: aiSheet.text });
+    if (cur.text === started.text && !(protectTemplateLocks && /^\s*!/m.test(cur.text))) {
+      merged.push({ ...cur, ...read, ...sheetContent(aiSheet.text) });
       continue;
     }
     // Use the human's current layout as the base. Only patch rows that still match the snapshot.
@@ -905,7 +994,7 @@ export function mergeManualEdits(
       if (!target) editor.sections.push({ ...section, lines: additions });
       else if (!target.locked) target.lines.push(...additions);
     }
-    merged.push({ ...cur, ...read, text: editor.print() });
+    merged.push({ ...cur, ...read, ...sheetContent(editor.print()) });
   }
   // Keep any sheets created by the user in the meantime
   for (const cur of currentSheets) {
@@ -990,17 +1079,21 @@ export function sheetRuleKey(section: string, field = ''): string {
 /** Read and write the same projection. A line override beats its section. */
 function sheetFieldFilter(sheet: Pick<TextSheet, 'context'>, active: boolean, scan: string) {
   const rules = sheet.context?.rules;
-  if (!rules?.length) return undefined;
+  if (!rules?.length) return (key: string, line: string) => active && !!sheetEntry(key, line);
   const byTarget = new Map(rules.filter((r) => r.section.trim()).map((r) => [sheetRuleKey(r.section, r.field), includeField(r, active, scan)]));
   return (key: string, line: string) => {
+    if (!sheetEntry(key, line)) return false;
     const sectionId = `${key}\n`;
-    return byTarget.get(sectionId + contextLabel(line)) ?? byTarget.get(sectionId) ?? active;
+    const field = contextLabel(line);
+    // Spells and techniques used to share the Skills section; do not expose previously hidden rows.
+    const legacy = key === 'Spells' || key === 'Special actions'
+      ? byTarget.get(`Skills\n${field}`) ?? byTarget.get('Skills\n') : undefined;
+    return byTarget.get(sectionId + field) ?? byTarget.get(sectionId) ?? legacy ?? active;
   };
 }
 
 export function sheetContextText(sheet: Pick<TextSheet, 'text' | 'context'>, active: boolean, scan: string): string {
   const allowed = sheetFieldFilter(sheet, active, scan);
-  if (!allowed) return active ? sheet.text.trim() : '';
   const visible: SheetSection[] = [];
   for (const section of parseSheet(sheet.text)) {
     const lines = section.lines.filter((line) => allowed(section.key, line));
@@ -1098,7 +1191,7 @@ export function undoSheetChange(sheets: readonly TextSheet[], history: readonly 
   const target = sheets.find((s) => s.id === entry.sheetId);
   if (!target) return { ok: false, reason: 'That sheet no longer exists.' };
 
-  if (entry.result === 'created') {
+  if (entry.result === 'created' || entry.result === 'reconciled') {
     if (entry.after !== undefined && target.text !== entry.after) {
       return { ok: false, reason: 'This line changed again later.' };
     }
@@ -1106,7 +1199,7 @@ export function undoSheetChange(sheets: readonly TextSheet[], history: readonly 
       ok: true,
       sheets: entry.before === undefined
         ? sheets.filter((s) => s.id !== entry.sheetId)
-        : sheets.map((s) => s.id === entry.sheetId ? { ...s, text: entry.before!, updatedAt: Date.now() } : s),
+        : sheets.map((s) => s.id === entry.sheetId ? { ...s, ...sheetContent(entry.before!), updatedAt: Date.now() } : s),
       history: history.map((c) => (c.id === changeId ? { ...c, undone: true } : c)),
     };
   }
@@ -1138,7 +1231,7 @@ export function undoSheetChange(sheets: readonly TextSheet[], history: readonly 
   const nextText = editor.print();
   return {
     ok: true,
-    sheets: sheets.map((s) => (s.id === target.id ? { ...s, text: nextText, updatedAt: Date.now() } : s)),
+    sheets: sheets.map((s) => (s.id === target.id ? { ...s, ...sheetContent(nextText), updatedAt: Date.now() } : s)),
     history: history.map((c) => (c.id === changeId ? { ...c, undone: true } : c)),
   };
 }
@@ -1380,7 +1473,7 @@ export function migrateLegacyMechanics(story: Story, endpoint?: string): Story {
   const list: TextSheet[] = m.sheets.map((sh) => {
     const extras = [...(extraBySheet.get(sh.id) ?? []), ...(sh === heroSheet ? heroExtras : [])];
     const converted = convertOneLegacySheet(sh, m.settings.currency, extras);
-    return converted.castId ? converted : { ...converted, castId: castByName.get(fold(sh.name)) ?? null };
+    return { ...converted, ...sheetContent(converted.text), castId: converted.castId ?? castByName.get(fold(sh.name)) ?? null };
   });
   if (!heroSheet && heroExtras.length) {
     const player = story.cast.find((c) => c.isPlayer);
@@ -1390,7 +1483,7 @@ export function migrateLegacyMechanics(story: Story, endpoint?: string): Story {
       aliases: [],
       castId: player?.id ?? null,
       isProtagonist: true,
-      text: printSheet(heroExtras.map((e) => ({ title: e.title, key: sectionKey(e.title), implicit: false, locked: false, lines: e.lines }))),
+      ...sheetContent(printSheet(heroExtras.map((e) => ({ title: e.title, key: sectionKey(e.title), implicit: false, locked: false, lines: e.lines })))),
       status: 'active',
       send: 'auto',
       aiUpdates: true,

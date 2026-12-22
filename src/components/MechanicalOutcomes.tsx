@@ -73,6 +73,7 @@ function Changes({ sheet }: { sheet: SheetChangeSet }) {
 const functions = new Map<string, string>([
   ['roll_dice', 'DM roll'], ['edit_sheets', 'Sheet edit'], ['read_sheet', 'Sheet read'],
   ['create_sheet', 'Sheet creation'], ['update_journal', 'Journal update'],
+  ['read_codex', 'Codex lookup'], ['update_codex', 'LIVE record'], ['sheet_ai', 'Sheet AI'],
 ]);
 
 function Unapplied({ receipt: r }: { receipt: MechReceipt }) {
@@ -89,6 +90,12 @@ function Receipt({ receipt: r }: { receipt: MechReceipt }) {
   // A rejected receipt may quote the original successful result; it is never another roll or change.
   if (!r.ok) return <Unapplied receipt={r} />;
   switch (r.tool) {
+    case 'read_codex':
+    case 'update_codex':
+    case 'sheet_ai':
+      return <Entry title={functions.get(r.tool)!} state={r.tool === 'read_codex' ? 'Read only' : 'Recorded'}>
+        {r.lines.map((line, i) => <p key={i}>{line}</p>)}
+      </Entry>;
     case 'roll_dice':
       return r.rolls?.length ? r.rolls.map((roll, i) => <Roll key={i} roll={roll} who="DM roll" />)
         : <Entry title="DM roll" state="Recorded"><p>Roll details were not recorded.</p></Entry>;

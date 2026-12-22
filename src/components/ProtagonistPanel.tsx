@@ -1,5 +1,6 @@
 import { PROTAGONIST_LIMITS, protagonistPreset, type ProtagonistProfile } from '../core/protagonist.ts';
 import { noPreset, PresetOption, ProtectedPresetPanel, type PresetChoice, type PresetDefinition } from './ProtectedPresetPanel.tsx';
+import { StartingSheetField } from './SheetEditor.tsx';
 
 const fields = [
   ['name', 'Protagonist name', 1], ['role', 'Role (optional)', 1], ['appearance', 'Appearance (optional)', 2],
@@ -16,11 +17,7 @@ const def: PresetDefinition<ProtagonistProfile> = {
         data-autofocus={key === 'name' ? '' : undefined} autoComplete="off" />
         : <textarea rows={rows} value={value[key]} maxLength={PROTAGONIST_LIMITS[key]} onChange={e => onChange({ ...value, [key]: e.target.value })} autoComplete="off" />}
     </label>)}
-    <label className="field">
-      <span className="label">Character sheet (optional)</span>
-      <textarea rows={5} value={value.sheet ?? ''} placeholder={'Vitals:\nHP: 20/20\n\nInventory:\n- Lantern'}
-        onChange={e => onChange({ ...value, sheet: e.target.value || undefined })} autoComplete="off" />
-    </label>
+    <StartingSheetField text={value.sheet} onChange={sheet => onChange({ ...value, sheet })} />
   </>,
 };
 export const ProtagonistPanel = (p: { secure: boolean; remote: boolean }) => <ProtectedPresetPanel def={def} {...p} />;

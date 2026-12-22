@@ -31,13 +31,12 @@ export function UsageDetailsModal({ turn, sheetUpdate, onClose }: UsageDetailsMo
 
   const tabs: RequestTab[] = [];
   const rounds = turn.rounds ?? [];
+  const narrationCount = rounds.filter(r => r.purpose !== 'media' && r.purpose !== 'sheets').length;
+  let narration = 0;
   rounds.forEach((r, idx) => {
     const isMedia = r.purpose === 'media';
-    const label = isMedia
-      ? 'Media Picker'
-      : rounds.filter((x) => x.purpose !== 'media').length > 1
-        ? `Narration #${idx + 1}`
-        : 'Narration';
+    const label = isMedia ? 'Media Picker' : r.purpose === 'sheets' ? 'Sheet AI'
+      : narrationCount > 1 ? `Narration #${++narration}` : 'Narration';
     tabs.push({
       id: `round-${idx}`,
       label,
@@ -59,7 +58,7 @@ export function UsageDetailsModal({ turn, sheetUpdate, onClose }: UsageDetailsMo
   }
 
   const sheetRec = sheetUpdate ?? turn.sheetUpdate;
-  if (sheetRec?.usage) {
+  if (sheetRec?.usage && !rounds.some(r => r.purpose === 'sheets')) {
     tabs.push({
       id: 'sheet-ai',
       label: 'Sheet AI',

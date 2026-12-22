@@ -170,6 +170,7 @@
         "theatre": { "type": "boolean" },
         "notes": { "type": "boolean" },
         "functions": { "type": "boolean" },
+        "narratorTools": { "type": "boolean", "description": "Opt in to native pre-narration dice and Codex calls. Default false." },
         "impersonate": { "type": "boolean" }
       }
     },
@@ -557,8 +558,28 @@
           "maxLength": 4000
         },
         "sheet": {
-          "description": "Free-text character sheet. Starts the character's text sheet; see sheetOptions (version 3) for aliases, status, sending and update rules.",
+          "description": "Compatible line format for gameplay records. Use section headings and one field per line. Do not combine with sheetRecords.",
           "type": "string"
+        },
+        "sheetRecords": {
+          "description": "Version 3 starting stats, inventory and abilities. Use this or sheet, not both. Group rows by their section. No story notes.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["section", "name"],
+            "properties": {
+              "section": { "enum": ["Vitals", "Attributes", "Conditions", "Inventory", "Equipment", "Money", "Resources", "Skills", "Spells", "Special actions"] },
+              "name": { "type": "string", "minLength": 1, "maxLength": 60, "pattern": "\\S" },
+              "value": { "anyOf": [{ "type": "number" }, { "type": "string", "maxLength": 200 }] },
+              "max": { "anyOf": [{ "type": "number", "exclusiveMinimum": 0 }, { "type": "string", "maxLength": 24 }] },
+              "quantity": { "type": "integer", "minimum": 1, "maximum": 999999 },
+              "tag": { "type": "string", "maxLength": 28 },
+              "detail": { "type": "string", "maxLength": 280 },
+              "locked": { "type": "boolean" }
+            }
+          }
         },
         "sheetOptions": {
           "$ref": "#/definitions/recordOptions"
@@ -651,8 +672,10 @@
           ]
         },
         "writable": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "LIVE: allow the narrator to edit this pinned or called record when Narrator Tools is on."
         },
+        "callWhen": { "type": "string", "maxLength": 240, "description": "A cue for on-demand lookup by the narrator, separate from automatic keywords and the private description." },
         "origin": {
           "enum": [
             "author",
@@ -884,7 +907,7 @@
           "additionalProperties": false,
           "properties": {
             "enabled": { "type": "boolean" },
-            "updates": { "enum": ["every", "interval", "manual"] },
+            "updates": { "enum": ["every", "interval", "manual", "narrator"] },
             "every": { "type": "integer", "minimum": 2, "maximum": 5 },
             "model": { "type": "string", "maxLength": 200 },
             "temperature": { "type": "string", "maxLength": 10, "pattern": "^(?:[01](?:\\.[0-9]+)?|2(?:\\.0+)?|\\.[0-9]+)?$" },
