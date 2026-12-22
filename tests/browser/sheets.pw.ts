@@ -109,6 +109,102 @@ test('phone: edit counted items and distinct abilities by field, not by rewritin
 });
 
 for (const width of [1440, 360]) {
+  test(`direct sheet edits keep the scene roster and skip Sheet AI at ${width}px`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 820 });
+    const { read } = await openSeededSheetsStory(page, info, `direct-${width}`);
+    await openSettings(page, 'Systems');
+    const settings = page.getByTestId('character-sheets-settings');
+    await settings.locator('summary').first().click();
+    const direct = settings.getByRole('radio', { name: 'Narrator edits sheets directly' });
+    await settings.getByRole('radio', { name: 'When the narrator calls Sheet AI' }).check();
+    await expect(settings.getByLabel(/^Sheet AI model ID/)).toBeVisible();
+    await direct.check();
+    await expect(settings.getByLabel(/^Sheet AI model ID/)).toHaveCount(0);
+    await expect(settings.getByTestId('sheet-ai-estimate')).toHaveCount(0);
+    await expect(settings.getByRole('button', { name: /Reconcile|Build sheets/ })).toHaveCount(0);
+    await expect(settings.getByRole('switch', { name: 'Create sheets for other characters' })).toBeChecked();
+    await expect(settings).toContainText('No Sheet AI calls.');
+    expect(await settings.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await settings.screenshot({ path: info.outputPath(`direct-${width}.png`), animations: 'disabled' });
+    await settings.getByRole('button', { name: /^Open sheets/ }).click();
+    const sheets = page.getByRole('dialog', { name: 'Sheets', exact: true });
+    await expect(sheets.getByRole('button', { name: /Reconcile|Update now|Build sheets/ })).toHaveCount(0);
+    await sheets.getByRole('button', { name: 'New sheet', exact: true }).click();
+    await sheets.getByLabel('Sheet name', { exact: true }).fill('Iria');
+    await sheets.getByRole('button', { name: 'Add vital' }).click();
+    await sheets.getByLabel('Name', { exact: true }).fill('MP');
+    await sheets.getByLabel('Value', { exact: true }).fill('120');
+    await sheets.getByLabel('Maximum', { exact: true }).fill('120');
+    await sheets.getByRole('button', { name: 'Create sheet' }).click();
+    await expect(sheets.locator('.sp-sheet-view')).toContainText('120/120');
+    await page.keyboard.press('Escape');
+    const send = async (input: string, content: string) => {
+      await page.request.post(`${PROVIDER}/__test/tool-reply`, { data: { content, tool_calls: [] } });
+      await page.locator('#draft').fill(input);
+      await page.getByRole('button', { name: 'Send message', exact: true }).click();
+      await finishReply(page);
+      await expectSaved(page);
+    };
+    await send('Open the gate.', 'A traveler enters.\n<notes>Now: dusk\nScene cast: ["Iria"]</notes>');
+    expect(await requests(page)).toHaveLength(1);
+    const changes = [
+      { character: 'Iria', section: 'Vitals', line: 'MP: 118/120' },
+      { character: 'Ada', section: 'Money', line: 'Gold: 12' },
+      { character: 'Arlan', section: 'Vitals', line: 'HP: 8/9' },
+    ];
+    await page.request.post(`${PROVIDER}/__test/tool-reply`, { data: {
+      reasoning: 'Resolve the cost first.', tool_calls: [{ id: 'edit', type: 'function', function: { name: 'update_sheets', arguments: JSON.stringify({ create: ['Arlan'], changes }) } }],
+    } });
+    await send('Pay for the spell.', 'Two travelers arrive.\n<notes>Now: dark\nScene cast: ["Iria", "Mara", "Arlan"]</notes>');
+    const bodies = await requests(page);
+    expect(bodies).toHaveLength(3);
+    expect(bodies.every(b => b.tools?.map(t => t.function.name).join() === 'update_sheets')).toBe(true);
+    expect(bodies[0]!.messages[0]?.content).toContain('Scene cast: []');
+    expect(bodies[1]!.messages.at(-1)?.content).toContain('NPCs at start: ["Iria"]');
+    expect(bodies[1]!.messages.at(-1)?.content).toContain('MP: 120/120');
+    expect(bodies[1]!.messages.at(-1)?.content).not.toContain('Scene cast:');
+    expect(bodies[2]!.messages.slice(0, -2)).toEqual(bodies[1]!.messages);
+    const result = bodies[2]!.messages.at(-1)!;
+    expect(result).toMatchObject({ role: 'tool', tool_call_id: 'edit' });
+    expect(result.content).toContain('MP: 118/120');
+    expect(result.content).toContain('Gold: 12');
+    expect(result.content).toContain('HP: 8/9');
+    expect(result.content).not.toContain('Wool coat');
+    const saved = await read();
+    expect(saved.sheets?.settings.updates).toBe('direct');
+    expect(saved.sheets?.list.map(s => s.name)).toEqual(['Ada', 'Iria', 'Arlan']);
+    expect(saved.spend).toMatchObject({ narration: { requests: 3 }, sheets: { requests: 0 } });
+    const inspect = async () => {
+      await openSettings(page);
+      await page.getByRole('tab', { name: 'Overview', exact: true }).click();
+      await page.getByRole('button', { name: /Inspect request/ }).click();
+    };
+    await inspect();
+    const region = page.getByRole('region', { name: 'Scene and sheets' });
+    const roster = 'Iria, Arlan, Mara (name only)';
+    await expect(region.getByRole('status')).toHaveCount(0);
+    await expect(region.locator('.kv > span')).toHaveText(['NPCs at end', roster, 'Sheets sent', 'Ada, Iria', 'Sheets edited', 'Iria, Ada, Arlan']);
+    await expect(page.getByRole('region', { name: 'Next Sheet AI update preview' })).toHaveCount(0);
+    expect(await region.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await region.screenshot({ path: info.outputPath(`scene-inspector-${width}.png`), animations: 'disabled' });
+    await page.getByRole('button', { name: 'Close Request inspector', exact: true }).click();
+    await send('Wait.', 'The light fades.\n<notes>Now: night.</notes>');
+    const next = await requests(page);
+    expect(next).toHaveLength(4);
+    expect(next.at(-1)!.messages.at(-1)!.content).toContain('MP: 118/120');
+    expect(next.at(-1)!.messages.at(-1)!.content).toContain('HP: 8/9');
+    expect(next.at(-1)!.messages.at(-1)!.content).toContain('NPCs at start: ["Iria","Arlan","Mara"]');
+    await inspect();
+    await expect(region).toContainText('No new roster in this reply. Kept the last valid roster.');
+    await expect(region.locator('.kv > span')).toHaveText(['NPCs at end', roster, 'Sheets sent', 'Ada, Iria, Arlan', 'Sheets edited', 'None']);
+    await page.getByRole('button', { name: 'Close Request inspector', exact: true }).click();
+    await send('Listen.', 'Quiet.\n<notes>Scene cast: ["Iria", null]</notes>');
+    expect(await requests(page)).toHaveLength(5);
+    await inspect();
+    await expect(region.getByRole('status')).toContainText('Invalid scene cast format. Kept the last valid roster.');
+    await expect(region).toContainText(roster);
+  });
+
   test(`reconcile and call narrator tools before prose at ${width}px`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 820 });
     const { read } = await openSeededSheetsStory(page, info, `reconcile-${width}`);
@@ -181,7 +277,7 @@ for (const width of [1440, 360]) {
     expect(bodies[3]!.messages.slice(-4)).toMatchObject([
       { role: 'assistant', reasoning_content: 'Synthetic plan' },
       { role: 'tool', tool_call_id: 'a', content: expect.stringContaining('due at midnight') },
-      { role: 'tool', tool_call_id: 'b' }, { role: 'tool', tool_call_id: 'c' },
+      { role: 'tool', tool_call_id: 'b' }, { role: 'tool', tool_call_id: 'c', content: expect.stringContaining('Gold: 6') },
     ]);
     await expectSaved(page);
     const final = await read();

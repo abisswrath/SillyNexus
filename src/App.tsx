@@ -380,6 +380,7 @@ export default function App() {
   const epoch = open?.epoch ?? -1;
   const story = open?.story ?? NO_STORY;
   const sheetsOn = story.sheets?.settings.enabled === true;
+  const sheetAiOn = sheetsOn && story.sheets?.settings.updates !== 'direct';
   const protagHit = sheetsOn ? getProtagonistSheet(story) : null;
   // Spend recorded in the open story (replies, image picker, chapters, or another device via sync) rechecks the balance once it settles.
   const spendCount = open ? ledgerTotal(story.spend).requests : 0;
@@ -611,7 +612,7 @@ export default function App() {
     opts?: { force?: boolean; fromStory?: boolean },
   ) => {
     const st = baseStory.sheets;
-    if (!st?.settings.enabled) return;
+    if (!st?.settings.enabled || st.settings.updates === 'direct') return;
     const total = baseStory.turns.length;
     if (!total) return;
 
@@ -673,7 +674,7 @@ export default function App() {
       }
       if (outcome.aborted || ac.signal.aborted) return;
       const cur = openNow();
-      if (!cur || cur.epoch !== at || cur.story.id !== baseStory.id) return;
+      if (!cur || cur.epoch !== at || cur.story.id !== baseStory.id || cur.story.sheets?.settings.updates === 'direct') return;
 
       if (opts?.fromStory) {
         if (outcome.record.status === 'failed') {
@@ -2032,7 +2033,7 @@ export default function App() {
     if (r.ok) { setPanel(null); setInHome(false); } else toast.push(`The lab story could not be opened — ${r.message}`, 'error');
   }, showRecoveryKey: (key: string, label: string) => setRecoveryShown({ key, label }), busy };
   const history = <StoriesPanel {...storiesProps} />;
-  const pendingSheetPlan = sheetsOn ? planPendingSheets(story) : { fromTurn: 0, toTurn: 0, waitingTurns: 0, requestsNeeded: 0, needsConfirm: false };
+  const pendingSheetPlan = sheetAiOn ? planPendingSheets(story) : { fromTurn: 0, toTurn: 0, waitingTurns: 0, requestsNeeded: 0, needsConfirm: false };
   const body = panel === 'studio' ? studioPanel
     : panel === 'models'
     ? <ModelPicker key={settings.baseUrl} endpoint={settings.baseUrl} loadProviders={loadProviders}
@@ -2050,15 +2051,16 @@ export default function App() {
         updatingSheets={sheetUpdating?.storyId === story.id}
         busy={busy}
         onUpdateNow={pendingSheetPlan.waitingTurns > 0 ? () => void runSheetAiNow(story) : undefined}
-        onBuildFromStory={sheetsOn ? () => void runSheetAiNow(story, { fromStory: true, force: true }) : undefined}
-        onReconcile={sheetsOn ? () => setMaintenance('reconcile') : undefined}
+        onBuildFromStory={sheetAiOn ? () => void runSheetAiNow(story, { fromStory: true, force: true }) : undefined}
+        onReconcile={sheetAiOn ? () => setMaintenance('reconcile') : undefined}
       />
     )
     : !open ? connection : <StorySettings
       key={panel}
       wide={viewportW >= 900}
-      story={story} update={updateStory} settings={settings} setSettings={setSettings} initial={panel ?? undefined} onOpenSheets={(where) => openSheets(where)} onBuildSheetsFromStory={() => void runSheetAiNow(story, { fromStory: true, force: true })}
-      onReconcile={() => setMaintenance('reconcile')} onUpdatePackage={() => setMaintenance('update')}
+      story={story} update={updateStory} settings={settings} setSettings={setSettings} initial={panel ?? undefined} onOpenSheets={(where) => openSheets(where)}
+      onBuildSheetsFromStory={sheetAiOn ? () => void runSheetAiNow(story, { fromStory: true, force: true }) : undefined}
+      onReconcile={sheetAiOn ? () => setMaintenance('reconcile') : undefined} onUpdatePackage={() => setMaintenance('update')}
       sheetBusy={busy || !!sheetUpdating || !!packaging || !!buildFromStoryPreview}
       loadModels={loadModels} loadProviders={loadProviders} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} onBrowseModels={openModels} onInspect={() => setPanel('inspector')} onUndo={undo} onEditLast={editLast} undoable={!busy && undoable} policy={labOpen ? undefined : { unencrypted: localSnap.open !== null, busy }}
       panels={{
@@ -2482,7 +2484,7 @@ export default function App() {
                 sheetUpdating={sheetUpdating?.storyId === story.id && sheetUpdating.turnId === t.id}
                 sheetPendingCount={isLatestTurn ? pendingSheetPlan.waitingTurns : 0}
                 onCancelSheetUpdate={cancelSheetUpdate}
-                onRunSheetUpdate={runSheetUpdateForOpen}
+                onRunSheetUpdate={sheetAiOn ? runSheetUpdateForOpen : undefined}
                 onUndoSheetChanges={undoSheetChanges}
                 onApplyReviewSheets={needsReview ? () => applyReviewSheets(t.id) : undefined}
                 onDiscardReviewSheets={needsReview ? () => discardReviewSheets(t.id) : undefined}

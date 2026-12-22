@@ -9,6 +9,7 @@ import { buildRequest, prefixHash, summaryTurnsText } from '../src/core/prompts.
 import { runTurn, undoLast, type Transport } from '../src/core/runTurn.ts';
 import { buildSheetUpdateRequest } from '../src/core/sheetAi.ts';
 import { defaultStorySheets, sceneRoster } from '../src/core/sheets.ts';
+import { sceneCastAt } from '../src/core/sceneCast.ts';
 import { hydrateStory, parseStory } from '../src/core/storage.ts';
 import type { Story } from '../src/core/types.ts';
 import { createSampleStory } from './fixtures.ts';
@@ -56,6 +57,131 @@ async function play(s: Story, input: string, text: string) {
   expect(result.requests).toHaveLength(1);
   return result.story;
 }
+
+describe('Reported NPC presence', () => {
+  function ensemble() {
+    const s = create();
+    s.cast = [
+      newCharacter({ name: 'Alex', isPlayer: true }),
+      newCharacter({ name: 'Iria Vale', context: { aliases: ['the healer', 'Twin'] } }),
+      newCharacter({ name: 'Arlan', personality: 'ARLAN_PROFILE', context: { keywords: ['sealed letter'], aliases: ['Twin'] } }),
+      newCharacter({ name: 'Kuro', personality: 'KURO_PROFILE' }),
+    ];
+    s.sheets = { ...defaultStorySheets(true), list: s.cast.map((c, i) => ({
+      id: `sh_${i}`, castId: c.id, name: c.name, isProtagonist: c.isPlayer, aliases: i === 3 ? ['Raven'] : [],
+      text: `Vitals:\nMP: ${120 - i}/120\nInventory:\nItem ${i}\nSkills:\nSkill ${i}`,
+      send: 'auto', status: c.isPlayer ? 'active' : 'waiting', aiUpdates: true, origin: 'imported', updatedAt: 1,
+    })) };
+    return s;
+  }
+
+  it('separates mentions, profile preparation, quiet presence, exceptions and departure across the history limit', async () => {
+    const s = ensemble();
+    const enter = await play(s, 'Wait.', 'The door opens.\n<notes>Prepare: Raven\nScene cast: ["the healer"]\n \n</notes>');
+    const letter = request(enter, 'A sealed letter from Arlan.');
+    expect(letter.tail).toContain('ARLAN_PROFILE');
+    expect(letter.tail).toContain('KURO_PROFILE');
+    expect(letter.sceneSheets?.included).toEqual(['Alex', 'Iria Vale']);
+    expect(letter.tail).toContain('MP: 119/120\nInventory:\nItem 1\nSkills:\nSkill 1');
+    expect(letter.tail).not.toMatch(/Scene cast:|Prepare:|Item [23]/);
+    let quiet = await play(enter, 'A sealed letter from Arlan.', 'The wind rises.');
+    for (let i = 0; i < 4; i++) quiet = await play(quiet, 'Wait.', 'It is quiet.');
+    expect(request(quiet, 'Wait.', 1).sceneSheets?.included).toEqual(['Alex', 'Iria Vale']);
+    expect(sceneRoster(quiet).map(sh => sh.name)).toEqual(['Alex', 'Iria Vale']);
+    expect(quiet.sheets!.list[2]!.status).toBe('waiting');
+    const leave = await play(quiet, 'Look.', 'Iria leaves.\n<notes>Scene cast: []</notes>');
+    expect(sceneCastAt(leave)).toEqual({ castIds: [], sheetIds: [] });
+    expect(request(leave, 'Call Iria.').sceneSheets?.included).toEqual(['Alex']);
+    expect(request(toggleStoryPack(leave, 'notes', false), 'Call Iria.').sceneSheets?.included).toContain('Iria Vale');
+    leave.sheets!.list[0]!.send = 'never';
+    leave.sheets!.list[3]!.send = 'always';
+    expect(request(leave, '').sceneSheets?.included).toEqual(['Kuro']);
+    expect(sceneRoster(leave).map(sh => sh.name)).not.toContain('Kuro');
+    expect(request(leave, '').system).toBe(letter.system);
+  });
+
+  it('keeps arrivals and departures when a present NPC has neither a profile nor a sheet', async () => {
+    const first = await play(ensemble(), 'Wait.', 'The door opens.\n<notes>Scene cast: ["Iria"]</notes>');
+    const joined = await play(first, 'Wait.', 'Two people arrive.\n<notes>Scene cast: ["Iria", "Mara", "Arlan"]</notes>');
+    expect(joined.turns.at(-1)?.sceneCastIssue).toBeUndefined();
+    expect(joined.turns.at(-1)?.sentSheetIds).toEqual(first.sheets!.list.slice(0, 2).map(s => s.id));
+    expect(request(joined, 'Wait.').sceneSheets?.included).toEqual(['Alex', 'Iria Vale', 'Arlan']);
+    expect(joined.cast).toEqual(first.cast);
+    expect(joined.sheets!.list.map(s => s.id)).toEqual(first.sheets!.list.map(s => s.id));
+    const quiet = await play(joined, 'Wait.', 'Silence.');
+    const alone = await play(quiet, 'Wait.', 'The others leave.\n<notes>Scene cast: ["Mara", "mára"]</notes>');
+    expect(request(alone, 'Call Iria and Arlan.').sceneSheets?.included).toEqual(['Alex']);
+    expect(request(alone, '').tail).toContain('NPCs at start: ["Mara"]');
+    expect(sceneRoster(alone).map(s => s.name)).toEqual(['Alex']);
+
+    const retry = await retryLast(alone, settings, answer('Everyone leaves.\n<notes>Scene cast: []</notes>'));
+    if (!retry.ok) throw new Error('Retry failed');
+    const copy = parseStory(structuredClone(retry.story))!;
+    expect(request(copy, '').tail).toContain('NPCs at start: []');
+    const restored = selectSwipe(copy, 3, 0)!;
+    expect(request(restored, '').tail).toContain('NPCs at start: ["Mara"]');
+    const previous = undoLast(restored)!;
+    expect(request(previous, '').sceneSheets?.included).toEqual(['Alex', 'Iria Vale', 'Arlan']);
+    expect(request(previous, '').tail).toContain('"Mara"');
+  });
+
+  it('accepts more names than registered characters and links later only to a unique identity', async () => {
+    const s = ensemble();
+    s.cast = s.cast.slice(0, 1);
+    s.sheets!.list = [];
+    const entry = await play(s, 'Wait.', 'Three arrive.\n<notes>Scene cast: ["Iria", "Mara", "Arlan"]</notes>');
+    expect(request(entry, '').tail).toContain('NPCs at start: ["Iria","Mara","Arlan"]');
+    expect(entry.sheets!.list).toEqual([]);
+    const person = newCharacter({ name: 'Mara Vale', context: { aliases: ['Mara'] } });
+    entry.cast.push(person);
+    entry.sheets!.list.push({ ...ensemble().sheets!.list[1]!, castId: person.id, name: person.name });
+    expect(request(entry, '').sceneSheets?.included).toEqual(['Mara Vale']);
+    entry.cast.push(newCharacter({ name: 'Mara Drake' }));
+    expect(request(entry, '').sceneSheets?.included).toEqual([]);
+  });
+
+  it('reads the last line of the last completed notes before truncation, never prose, partial notes, plans or ambiguous lists', async () => {
+    const s = ensemble();
+    const entry = await play(s, 'Wait.', `Steps.\n<notes>Scene cast: ["Arlan"]</notes>\n<notes>${'a'.repeat(2200)}\nScene cast: ["Raven"]</notes>`);
+    expect(sceneCastAt(entry)?.castIds).toEqual([s.cast[3]!.id]);
+    for (const [tail, issue] of [
+      ['Scene cast: []', undefined], ['<plan>Scene cast: []</plan>', undefined],
+      ['<notes>Scene cast: []\nPlan: wait</notes>', undefined], ['<notes>Scene cast: []', undefined],
+      ['<notes>Scene cast: ["Iria", "Twin"]</notes>', 'ambiguous'],
+      ['<notes>Scene cast: ["Mara", "Twin"]</notes>', 'ambiguous'], ['<notes>Scene cast: ["Alex"]</notes>', 'protagonist'],
+      ['<notes>Scene cast: ["Mara", " "]</notes>', 'invalid'], ['<notes>Scene cast: ["Mara\\nNow: dusk"]</notes>', 'invalid'],
+      ['<notes>Scene cast: [null]</notes>', 'invalid'], ['<notes>Plan: wait\nScene cast: [oops]</notes>', 'invalid'],
+    ] as const) {
+      const next = await play(entry, 'Watch.', `Time passes.\n${tail}`);
+      expect(next.turns.at(-1)?.sceneCastIssue, tail).toBe(issue);
+      expect(sceneCastAt(next)).toEqual(sceneCastAt(entry));
+      expect(request(next, 'Wait.').tail).not.toContain('Scene cast:');
+      expect(request(next, 'Wait.').sceneSheets?.included).toEqual(['Alex', 'Kuro']);
+    }
+    const off = await play(toggleStoryPack(entry, 'notes', false), 'Wait.', 'Quiet.\n<notes>Scene cast: []</notes>');
+    expect(off.turns.at(-1)?.sceneCast).toBeUndefined();
+  });
+
+  it('keeps the selected roster through Retry+, save ID remapping, swipe, Extend and rewind', async () => {
+    const first = await play(ensemble(), 'Wait.', 'Footsteps.\n<notes>Scene cast: ["Iria"]</notes>');
+    const second = await play(first, 'Wait.', 'A knock.\n<notes>Hold.\nScene cast: ["Raven"]</notes>');
+    const retry = await retryLast(second, settings, answer('Another knock.\n<notes>Scene cast: []</notes>'), 'Try the other door.');
+    if (!retry.ok) throw new Error('Retry failed');
+    expect(retry.requests[0]!.body.messages.slice(1).some(m => m.content.includes('Scene cast:'))).toBe(false);
+    expect(request(retry.story, '').sceneSheets?.included).toEqual(['Alex']);
+    const reloaded = parseStory(JSON.parse(JSON.stringify(retry.story)))!;
+    expect(reloaded.cast[3]!.id).not.toBe(first.cast[3]!.id);
+    const selected = selectSwipe(reloaded, 1, 0)!;
+    expect(request(selected, '').sceneSheets?.included).toEqual(['Alex', 'Kuro']);
+    expect(selected.turns[1]!.sentSheetIds).toEqual(selected.sheets!.list.slice(0, 2).map(s => s.id));
+    const more = await continueLast(selected, settings, answer('She returns.\n<notes>Scene cast: ["Iria", "Kuro"]</notes>'));
+    if (!more.ok) throw new Error('Extend failed');
+    expect(request(more.story, '').sceneSheets?.included).toEqual(['Alex', 'Iria Vale', 'Kuro']);
+    expect(request(undoLast(more.story)!, '').sceneSheets?.included).toEqual(['Alex', 'Iria Vale']);
+    expect(request(forkStoryAtTurn(more.story, 0)!, '').sceneSheets?.included).toEqual(['Alex', 'Iria Vale']);
+    expect(request(deleteMessage(more.story, 1, 'reply')!, '').sceneSheets?.included).toEqual(['Alex', 'Iria Vale']);
+  });
+});
 
 describe('Dynamic Cast', () => {
   it('preserves legacy prompts, keeps a stable roster and separates presence from automatic and manual details', () => {

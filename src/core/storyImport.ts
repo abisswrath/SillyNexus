@@ -179,7 +179,7 @@ function versionThreeFields(story: Record<string, unknown>): string[] {
     'conciseReasoning', 'minimalReminder', 'compactCore', 'notesMode', 'fateRoll', 'topP', 'minP', 'stylePrompts',
   ]);
   within('story.play.sheets', play.sheets, ['model', 'temperature', 'maxTokens']);
-  if (isRecord(play.sheets) && play.sheets.updates === 'narrator') out.push('story.play.sheets.updates');
+  if (isRecord(play.sheets) && (play.sheets.updates === 'narrator' || play.sheets.updates === 'direct')) out.push('story.play.sheets.updates');
   within('story.play.media', play.media, ['maxOutputTokens']);
   if (Array.isArray(story.cast)) story.cast.forEach((c, i) => within(`story.cast.${i}`, c, ['context', 'sheetOptions', 'sheetRecords']));
   if (Array.isArray(story.codex)) {
@@ -317,6 +317,7 @@ function versionThreeChecks(story: Record<string, unknown>, errors: string[], wa
   const sheets = isRecord(play.sheets) ? play.sheets : {};
   if (packs.narratorTools) warnings.push('Narrator Tools enables dice and, with Codex on, lookups and LIVE edits. Calls can cost extra.');
   if (sheets.updates === 'narrator') warnings.push('On-demand Sheet AI needs a tool-capable narrator and can add a paid request.');
+  if (sheets.updates === 'direct') warnings.push('Direct edits require a tool-capable narrator. A batch adds a narrator round trip, not a Sheet AI request.');
   if (Array.isArray(story.codex) && story.codex.some(e => isRecord(e) && typeof e.callWhen === 'string' && e.callWhen.trim()) && (!packs.narratorTools || packs.codex === false)) {
     warnings.push('Codex callWhen cues stay inactive until both Codex and Narrator Tools are enabled.');
   }

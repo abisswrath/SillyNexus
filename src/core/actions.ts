@@ -1,14 +1,15 @@
-import type { Mechanics, Settings, Story, Swipe, Turn, TurnStats } from './types.ts';
+import type { Mechanics, Settings, Story, Swipe, TextSheet, Turn, TurnStats } from './types.ts';
 import type { RunOptions, RunResult, Transport } from './runTurn.ts';
 import { joinReasoning, pruneSnapshots, restoredSheets, restoreSnapshot, rewindEffects, runLoop, sumUsage, swipeOf } from './runTurn.ts';
 import { buildRequest, continueRequest, firstDiff, guidedRetry, liveFrom, prefixHash } from './prompts.ts';
 import { narratorNotes, ongoingNotes, visibleProseOnly, withNotes } from './notes.ts';
-import { clone, takeSnapshot } from './factory.ts';
+import { clone, snapshotSheets, takeSnapshot } from './factory.ts';
 import { newId } from './ids.ts';
 import { statsFromRounds, turnStats as computeTurnStats } from './stats.ts';
 import { mechanicsOn, setStatus } from './mechanics/index.ts';
 import { replayCodexEdits } from './lore.ts';
 import { MAX_HISTORY_ENTRIES } from './sheets.ts';
+import { isSheetTool } from './narratorTools.ts';
 
 export const MAX_SWIPES = 20;
 
@@ -66,10 +67,28 @@ function mirror(turn: Turn, s: Swipe): void {
   else delete turn.sheetUpdate;
   if (s.castRefs?.length) turn.castRefs = s.castRefs;
   else delete turn.castRefs;
+  if (s.sceneCast) turn.sceneCast = s.sceneCast;
+  else delete turn.sceneCast;
+  if (s.sceneCastIssue) turn.sceneCastIssue = s.sceneCastIssue;
+  else delete turn.sceneCastIssue;
+  if (s.sentSheetIds) turn.sentSheetIds = s.sentSheetIds;
+  else delete turn.sentSheetIds;
   if (s.lore !== undefined) {
     if (s.lore.length) turn.lore = s.lore;
     else delete turn.lore;
   }
+}
+
+/** A sheet born in one alternative has no live counterpart to carry its locks and sharing choices back from another. */
+function rememberCreatedSheets(swipe: Swipe | undefined, story: Story): void {
+  const record = swipe?.sheetUpdate;
+  if (!swipe?.after?.sheets || !record?.sheets || !story.sheets) return;
+  const created = new Set(record.changes.filter(c => c.result === 'created' && c.before === undefined).map(c => c.sheetId));
+  if (!created.size) return;
+  const current = new Map(story.sheets.list.filter(s => created.has(s.id)).map(s => [s.id, clone(s)]));
+  const retain = (saved: TextSheet[]) => saved.flatMap(s => created.has(s.id) ? current.get(s.id) ?? [] : s);
+  swipe.after.sheets = snapshotSheets(retain(swipe.after.sheets));
+  record.sheets = retain(record.sheets);
 }
 
 /** Keeps every authored alternative and at most MAX_SWIPES generated ones, dropping the oldest generated first. */
@@ -150,7 +169,8 @@ export async function retryLast(story: Story, settings: Settings, transport: Tra
   const g = guidance.trim();
   const first = g ? guidedRetry(before, built.body, old.narration, g) : built.body;
   const r = await runLoop(before, first, transport, { ...opts, baseUrl: settings.baseUrl, turnId: old.id, panelSummary: old.panelSummary,
-    toolScan: built.toolScan, triggeredCodexIds: built.triggeredCodexIds, sheetsChars: built.sceneSheets?.chars });
+    toolScan: built.toolScan, triggeredCodexIds: built.triggeredCodexIds, sheetsChars: built.sceneSheets?.chars,
+    sheetScope: built.sceneSheets?.scope, ooc: old.kind === 'action' && /^\s*\[OOC:/i.test(old.input) });
   if (!r.ok) return r;
   const work = r.work;
   const now = Date.now();
@@ -159,7 +179,9 @@ export async function retryLast(story: Story, settings: Settings, transport: Tra
     firstSwipe.sheetUpdate = { ...firstSwipe.sheetUpdate, sheets: clone(story.sheets.list) };
   }
   const swipes = old.swipes?.length ? clone(old.swipes) : firstSwipe ? [firstSwipe] : [];
+  rememberCreatedSheets(swipes[old.swipeIndex ?? 0], story);
   swipes.push({
+    ...r.context,
     narration: r.narration,
     reasoning: r.reasoning,
     toolEvents: [],
@@ -207,6 +229,7 @@ export function selectSwipe(story: Story, turnIndex: number, swipeIndex: number)
   if (swipeUnavailableReason(story, turnIndex, swipeIndex)) return null;
   const next = clone(story);
   const turn = next.turns[turnIndex]!;
+  rememberCreatedSheets(turn.swipes?.[turn.swipeIndex ?? 0], next);
   const chosen = turn.swipes![swipeIndex]!;
   rewindEffects(next, turnIndex);
   mirror(turn, chosen);
@@ -218,9 +241,9 @@ export function selectSwipe(story: Story, turnIndex: number, swipeIndex: number)
     if (present) for (const c of next.cast) c.present = present.includes(c.id);
   }
   next.codex = replayCodexEdits(next.codex, chosen.codexEdits, true);
-  // 7.7 & F08: Restore this alternative's saved sheets only when its Sheet AI update actually succeeded.
+  // Restore this alternative's saved sheets only when its update actually succeeded.
   if (next.sheets) {
-    if (chosen.receipts?.some(r => r.tool === 'sheet_ai') && chosen.sheetUpdate?.status === 'updated') {
+    if (chosen.receipts?.some(r => isSheetTool(r.tool)) && chosen.sheetUpdate?.status === 'updated') {
       const changes = chosen.sheetUpdate.changes.filter(c => ['added', 'changed', 'created', 'removed', 'moved'].includes(c.result));
       next.sheets.history = [...next.sheets.history, ...changes].slice(-MAX_HISTORY_ENTRIES);
     }
@@ -252,10 +275,16 @@ export async function continueLast(story: Story, settings: Settings, transport: 
   const first = built.body;
   const old = story.turns[index]!;
   if (!old.narration) return { ok: false, aborted: false, message: 'The reply was deleted; retry the turn instead.', requests: [] };
-  const r = await runLoop(story, first, transport, { ...opts, baseUrl: settings.baseUrl, mediaPrefix: visibleProseOnly(old.narration) });
+  const r = await runLoop(story, first, transport, { ...opts, baseUrl: settings.baseUrl, mediaPrefix: visibleProseOnly(old.narration), sheetScope: built.sceneSheets?.scope });
   if (!r.ok) return r;
   const work = r.work;
   const turn = work.turns[index]!;
+  if (r.context.sceneCast) {
+    turn.sceneCast = r.context.sceneCast;
+    delete turn.sceneCastIssue;
+  }
+  if (r.context.sceneCastIssue) turn.sceneCastIssue = r.context.sceneCastIssue;
+  if (r.context.sentSheetIds) turn.sentSheetIds = [...new Set([...(turn.sentSheetIds ?? []), ...r.context.sentSheetIds])];
   const extensionText = visibleProseOnly(r.narration);
   // Notes always close the reply: the new ones replace those of the part being extended.
   const notes = narratorNotes(r.narration) || ongoingNotes(story, narratorNotes(turn.narration));
@@ -412,6 +441,9 @@ export function deleteMessage(story: Story, index: number, part?: MessagePart): 
     delete turn.media;
     delete turn.sheetUpdate;
     delete turn.codexEdits;
+    delete turn.sceneCast;
+    delete turn.sceneCastIssue;
+    delete turn.sentSheetIds;
     delete turn.castRefs;
     if (latest) delete turn.receipts;
   }

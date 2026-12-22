@@ -6,6 +6,7 @@ import { visibleProseOnly, visibleTurnText } from './notes.ts';
 import { auxiliaryCast } from './contextSettings.ts';
 import { finalizeChatBody } from './prompts.ts';
 import { mentionedCast, sheetContextText } from './sheets.ts';
+import { sceneCastAt, sceneTracking } from './sceneCast.ts';
 import { requestUsd } from './spend.ts';
 
 export const IMPERSONATE_OPTION_COUNT = 3;
@@ -253,9 +254,10 @@ function buildImpersonateSystem(story: Story, instructions: string, mode: Impers
   const player = cast.find((c) => c.isPlayer);
   if (player) sections.push(`## Protagonist\n${formatProtagonistContext(player)}`);
   const nonPlayers = cast.filter((c) => !c.isPlayer);
-  const ids = mentionedCast(story, recentVisible);
+  const roster = sceneTracking(story) && sceneCastAt(story);
+  const ids = roster ? new Set(roster.castIds) : mentionedCast(story, recentVisible);
   const mentioned = nonPlayers.filter((c) => ids.has(c.id));
-  const othersPresent = mentioned.length || story.packs?.dynamicCast ? mentioned : nonPlayers.filter((c) => c.present);
+  const othersPresent = roster || mentioned.length || story.packs?.dynamicCast ? mentioned : nonPlayers.filter((c) => c.present);
   if (othersPresent.length) {
     const lines = othersPresent.map((c) => {
       const details = [c.role.trim(), c.personality.trim()].filter(Boolean).join(' — ');

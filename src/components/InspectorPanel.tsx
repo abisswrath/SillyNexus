@@ -1,4 +1,5 @@
 import { visibleNarration } from '../core/notes.ts';
+import { sceneCastAt, sceneTracking } from '../core/sceneCast.ts';
 import { useEffect, useState } from 'react';
 import type { ChatBody, ChatMessage, MechReceipt, RoundMechanics, Settings, SpendBucket, Story, ToolCall, Turn, Usage } from '../core/types.ts';
 import { formatPerM, type Catalog, type ModelDescriptor } from '../core/models.ts';
@@ -94,6 +95,45 @@ const PLACEMENT: Record<CastRow['placement'], string> = {
   identity: 'Identity only', permanent: 'Always sent', history: 'In history', insert: 'New reference',
   temporary: 'Temporary', prepared: 'Prepared', dormant: 'Dormant',
 };
+
+const sceneIssues = {
+  invalid: 'Invalid scene cast format',
+  ambiguous: 'Ambiguous character name or alias',
+  unknown: 'Unknown character in scene cast',
+  protagonist: 'Scene cast included the protagonist',
+};
+
+function SheetInspector({ story, turn }: { story: Story; turn: Turn }) {
+  const cast = sceneCastAt(story, story.turns.indexOf(turn));
+  const sheetName = (id: string) => story.sheets?.list.find(s => s.id === id)?.name ?? 'Removed sheet';
+  const present = cast ? [
+    ...cast.castIds.map(id => story.cast.find(c => c.id === id)?.name ?? 'Removed character'),
+    ...cast.sheetIds.map(sheetName),
+    ...(cast.unlinkedNames ?? []).map(name => `${name} (name only)`),
+  ] : undefined;
+  const edited = turn.sheetUpdate?.status === 'updated' ? turn.sheetUpdate.changes.filter(c =>
+    !c.undone && ['added', 'changed', 'created', 'removed', 'moved'].includes(c.result)) : [];
+  const names = [...new Set(edited.map(c => c.sheetName))];
+  const hint = !sceneTracking(story) ? 'Notes is off. Auto uses mentions.'
+    : turn.sceneCastIssue ? ''
+    : !cast ? 'No roster yet. Auto uses mentions until one is reported.'
+    : !turn.sceneCast ? 'No new roster in this reply. Kept the last valid roster.'
+    : 'Auto uses this roster for the following request.';
+  return (
+    <section className="stack tight cast-inspector" aria-label="Scene and sheets">
+      <h3>Scene and sheets</h3>
+      <div className="kv small">
+        <span>NPCs at end</span><span>{present ? present.join(', ') || 'None' : 'Not reported'}</span>
+        <span>Sheets sent</span><span>{turn.sentSheetIds ? turn.sentSheetIds.map(sheetName).join(', ') || 'None' : 'Not recorded'}</span>
+        <span>Sheets edited</span><span>{names.join(', ') || (turn.sheetUpdate?.status === 'review' ? 'Awaiting review' : 'None')}</span>
+      </div>
+      {turn.sceneCastIssue && <p className="warn" role="status">
+        {sceneIssues[turn.sceneCastIssue]}. {cast ? 'Kept the last valid roster.' : 'No previous roster. Auto uses mentions.'}
+      </p>}
+      {hint && <p className="hint">{hint}</p>}
+    </section>
+  );
+}
 
 function CastInspector({ report, model }: { report: CastReport; model?: ModelDescriptor }) {
   const { fixedTokens, historyTokens, newTokens, temporaryTokens, fullTokens } = report;
@@ -406,21 +446,21 @@ export function InspectorPanel({
   const built = buildRequest(story, settings, draft.trim());
   // What is shown, never what is sent: the app global policy appears as a placeholder.
   const shown = built.ok ? hidePolicy(built.body, story.app_global_policy?.text) : null;
-  const sheetsOn = story.sheets?.settings.enabled === true;
-  const sheetModel = sheetsOn ? sheetAiModel(story, settings.baseUrl, settings.model) : '';
+  const sheetAiOn = story.sheets?.settings.enabled === true && story.sheets.settings.updates !== 'direct';
+  const sheetModel = sheetAiOn ? sheetAiModel(story, settings.baseUrl, settings.model) : '';
   const [sheetDiscovery, setSheetDiscovery] = useState<{ key: string; data: ProviderDiscovery } | null>(null);
   const sheetDiscKey = `${settings.baseUrl}\n${sheetModel}`;
   useEffect(() => {
-    if (!sheetsOn || !sheetModel || !loadProviders || !providerSelectionApplies(settings.baseUrl)) return;
+    if (!sheetAiOn || !sheetModel || !loadProviders || !providerSelectionApplies(settings.baseUrl)) return;
     if (sheetDiscovery?.key === sheetDiscKey) return;
     const ac = new AbortController();
     void loadProviders(sheetModel, ac.signal).then((r) => {
       if (!ac.signal.aborted && r.ok) setSheetDiscovery({ key: sheetDiscKey, data: r.discovery });
     });
     return () => ac.abort();
-  }, [sheetsOn, sheetModel, settings.baseUrl, loadProviders, sheetDiscovery?.key, sheetDiscKey]);
-  const sheetDescriptor = sheetsOn ? catalog?.models.find((m) => m.id === sheetModel) : undefined;
-  const sheetEstimate = sheetsOn
+  }, [sheetAiOn, sheetModel, settings.baseUrl, loadProviders, sheetDiscovery?.key, sheetDiscKey]);
+  const sheetDescriptor = sheetAiOn ? catalog?.models.find((m) => m.id === sheetModel) : undefined;
+  const sheetEstimate = sheetAiOn
     ? estimateNextSheetUpdate(
         story,
         settings.baseUrl,
@@ -435,6 +475,7 @@ export function InspectorPanel({
     <div className="stack">
       <TelemetrySection story={story} update={update} />
       <Spending story={story} session={session} />
+      {latest && story.sheets?.settings.enabled && <SheetInspector story={story} turn={latest} />}
       <section className="stack">
         <h3>Next request (preview)</h3>
         {!built.ok && <p className="warn">Cannot build a request yet: {built.reason}</p>}
@@ -448,7 +489,7 @@ export function InspectorPanel({
               <span>Changed vs last sent</span><span>{prevBody ? firstDiff(prevBody, built.body) : 'nothing sent yet in this session'}</span>
               {built.sceneSheets && (
                 <>
-                  <span>Sheets sent</span>
+                  <span>Next sheets</span>
                   <span>
                     {built.sceneSheets.included.length
                       ? `${built.sceneSheets.included.join(', ')} (${built.sceneSheets.chars.toLocaleString()} chars)`
@@ -514,6 +555,7 @@ export function InspectorPanel({
           {story.turns.length > 1 && <Field label="Inspect saved turn"><select value={saved.id} onChange={(e) => setPicked(e.target.value)}>
             {story.turns.map((t, i) => <option key={t.id} value={t.id}>Turn {i + 1} · {(t.kind === 'action' && t.input ? t.input : visibleNarration(t.narration)).slice(0, 60)}</option>)}
           </select></Field>}
+          {saved !== latest && (saved.sentSheetIds || saved.sceneCast || saved.sceneCastIssue) && <SheetInspector story={story} turn={saved} />}
           <div className="kv small">
             <span>Requests</span><span>{saved.rounds.length}</span>
             <span>Prefix hash</span><code>{saved.prefixHash ?? 'unknown'}</code>

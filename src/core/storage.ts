@@ -3,7 +3,7 @@ import type {
   Progression, RoundInfo, RpgSchema, Swipe, Scene, SceneTime, Scenery, Settings, Sheet, SheetChange, SheetChangeLog, SheetStat, SheetUpdateRecord, Skill, SkillChange, Snapshot, StatChange, StatDef,
   StatValue, Story, StoryArc, StorySheets, SpendBucket, SpendLedger, LegacyMessage, LegacyData, TextSheet, TextSheetsSettings, ToolEvent, ToolView, Turn, Usage, PlaySettings, PresentationSettings, MediaOutcome, ReasoningPreference, ProviderChoice, ProfileBase, CodexBaseEntry,
   AuthoredOpening, ChapterSource, Mechanics, RoundMechanics, VerbatimRange, CharacterContext, ContextFieldRule,
-  CastReference, DynamicCastSettings, SheetContext, SheetOptions, LocalRule, CodexEdit,
+  CastReference, DynamicCastSettings, SheetContext, SheetOptions, LocalRule, CodexEdit, PassageContext,
 } from './types.ts';
 import { CODEX_CATEGORIES, COMPRESSION_LEVELS, MAX_CHAPTER_EVIDENCE, MAX_OPENINGS, MAX_POLICIES, OPENING_TITLE_MAX } from './types.ts';
 import type { DiceRollView, MemorySettings } from './types.ts';
@@ -12,6 +12,7 @@ import { parseMenuSettings } from './menus.ts';
 import { defaultSheetsSettings, MAX_HISTORY_ENTRIES, migrateLegacyMechanics, sheetContent } from './sheets.ts';
 import { DEFAULTS_VERSION, parseResponseLength, DEFAULT_MEDIA_MODEL, DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, LEGACY_CONTROL, LEGACY_MEDIA_PROMPT, LEGACY_MEDIA_TURN, LEGACY_OPENING, LEGACY_REMINDER, SN021_REMINDER, SN046_CONTROL, PRE_PACING_ADVANCE, PRE_PACING_CONTROL, PRE_PACING_EXTEND, PRE_PACING_REMINDER, SN060_CONTROL, SN060_REMINDER, V050_ADVANCE, V050_CONTROL, defaultPlay, validPickerLimit } from './defaults.ts';
 import { SCENERIES, TIMES } from './scene.ts';
+import { parseSceneNames } from './sceneCast.ts';
 import { newId } from './ids.ts';
 import { GALLERY_LABEL_MAX, MAX_BACKGROUNDS, MAX_CAST, MAX_FOREGROUNDS, defaultRpg, emptySheet, slugify } from './factory.ts';
 import { statsFromRounds } from './stats.ts';
@@ -1015,7 +1016,7 @@ function parseStorySheets(v: unknown, turnCount: number): StorySheets | undefine
   if (!r) return undefined;
   const sr = rec(r.settings) ?? {};
   const d = defaultSheetsSettings(sr.enabled === true);
-  const updates = sr.updates === 'interval' || sr.updates === 'manual' || sr.updates === 'narrator' ? sr.updates : 'every';
+  const updates = sr.updates === 'interval' || sr.updates === 'manual' || sr.updates === 'narrator' || sr.updates === 'direct' ? sr.updates : 'every';
   const every = Math.max(2, Math.min(5, Math.floor(fnum(sr.every, d.every))));
   const reasoning = parseReasoning(sr.reasoning);
   const provider = parseProviderChoice(sr.provider);
@@ -1080,6 +1081,30 @@ function castReferences(v: unknown): { castRefs?: CastReference[] } {
   return castRefs.length ? { castRefs } : {};
 }
 
+function passageContext(r: Record<string, unknown>): PassageContext {
+  const ids = (value: unknown, prefix: 'c' | 'sh') => {
+    if (!Array.isArray(value) || value.length > (prefix === 'c' ? MAX_CAST : 200)) return undefined;
+    const result = new Set<string>();
+    for (const raw of value) {
+      const id = refOf(raw, prefix);
+      if (!id) return undefined;
+      result.add(id);
+    }
+    return [...result];
+  };
+  const roster = rec(r.sceneCast);
+  const castIds = ids(roster?.castIds, 'c'), sheetIds = ids(roster?.sheetIds, 'sh');
+  const unlinkedNames = roster?.unlinkedNames === undefined ? [] : parseSceneNames(roster.unlinkedNames);
+  const sentSheetIds = ids(r.sentSheetIds, 'sh');
+  const issue = r.sceneCastIssue;
+  return {
+    ...(castIds && sheetIds && unlinkedNames
+      ? { sceneCast: { castIds, sheetIds, ...(unlinkedNames.length ? { unlinkedNames } : {}) } } : {}),
+    ...(issue === 'invalid' || issue === 'ambiguous' || issue === 'unknown' || issue === 'protagonist' ? { sceneCastIssue: issue } : {}),
+    ...(sentSheetIds ? { sentSheetIds } : {}),
+  };
+}
+
 function storedCodexEdits(value: unknown): { codexEdits?: CodexEdit[] } {
   const codexEdits: CodexEdit[] = [];
   for (const item of arr(value, 500)) {
@@ -1111,6 +1136,7 @@ function parseSwipes(v: unknown, keepAfter: boolean, customTools?: ReadonlySet<s
       ...(lore ? { lore } : {}),
       ...storedCodexEdits(r.codexEdits),
       ...castReferences(r.castRefs),
+      ...passageContext(r),
       narration: txt(r.narration),
       reasoning: optTxt(r.reasoning),
       toolEvents: parseToolEvents(r.toolEvents),
@@ -1173,6 +1199,7 @@ function parseTurns(v: unknown, customTools?: ReadonlySet<string>): Turn[] {
       ...(parseLore(r.lore) ? { lore: parseLore(r.lore) } : {}),
       ...storedCodexEdits(r.codexEdits),
       ...castReferences(r.castRefs),
+      ...passageContext(r),
       ...(typeof r.panelNote === 'string' && r.panelNote ? { panelNote: r.panelNote } : {}),
       ...(typeof r.panelSummary === 'string' && r.panelSummary ? { panelSummary: r.panelSummary } : {}),
       ...(typeof r.panelPills === 'string' && r.panelPills ? { panelPills: r.panelPills } : {}),

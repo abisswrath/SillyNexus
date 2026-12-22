@@ -1,8 +1,8 @@
 import { DEFAULT_DYNAMIC_CAST, includeField, profileMode, PROFILE_KEYS } from './contextSettings.ts';
 import { fnv1a } from './ids.ts';
-import { fold } from './lines.ts';
 import { mentionFinder } from './lore.ts';
 import { isNotesOnlyReply, notesOn, preparationNames, visibleProseOnly, visibleTurnText } from './notes.ts';
+import { storyDirectory } from './sceneCast.ts';
 import { castTriggers } from './sheets.ts';
 import type { CastReference, Character, ContextFieldRule, PlaySettings, ProfileBase, Story, Turn } from './types.ts';
 
@@ -94,11 +94,9 @@ function preparation(story: Story, history: readonly Turn[]): Set<string> {
   const last = history.at(-1);
   const ids = new Set<string>();
   if (!cfg.prepare || !cfg.maxPrepare || !notesOn(story) || !last?.narration || isNotesOnlyReply(last.narration)) return ids;
+  const directory = storyDirectory(story);
   for (const item of preparationNames(last.narration)) {
-    const key = fold(item.trim());
-    if (!key) continue;
-    const matches = story.cast.filter((c) => [c.name, ...(c.context?.aliases ?? [])].some((n) => fold(n.trim()) === key));
-    const c = matches.length === 1 ? matches[0] : undefined;
+    const c = directory.resolve(item)?.character;
     if (!c || c.context?.preload === false || !['auto', 'chapter'].includes(profileMode(c))) continue;
     ids.add(c.id);
     if (ids.size >= cfg.maxPrepare) break;

@@ -69,6 +69,7 @@ export async function reconcileSheets(story: Story, endpoint: string, deps: Shee
 }): Promise<ReconcileResult> {
   const st = story.sheets;
   if (!st?.settings.enabled || !story.turns.length) return { ok: false, error: 'Enable sheets and begin the story first.' };
+  if (st.settings.updates === 'direct') return { ok: false, error: 'Direct editing does not use Sheet AI. Choose a Sheet AI mode to reconcile.' };
   if (story.turns.some(t => t.sheetUpdate?.status === 'review')) {
     return { ok: false, error: 'Apply or discard the pending sheet review before reconciling.' };
   }

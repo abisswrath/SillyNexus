@@ -275,7 +275,7 @@ export interface SheetChangeSet {
 
 export const MECH_TOOLS = ['roll_dice', 'create_sheet', 'edit_sheets', 'read_sheet', 'update_journal'] as const;
 export type MechToolName = (typeof MECH_TOOLS)[number];
-export const NARRATOR_TOOLS = ['roll_dice', 'read_codex', 'update_codex', 'sheet_ai'] as const;
+export const NARRATOR_TOOLS = ['roll_dice', 'read_codex', 'update_codex', 'sheet_ai', 'update_sheets'] as const;
 
 /** Durable, lossless record of one DM function call in one version of a turn. Player rolls live in `Turn.playerRolls`. */
 export interface MechReceipt {
@@ -548,7 +548,7 @@ export interface CodexSuggestion {
 export type TextSheetStatus = 'waiting' | 'active' | 'archived';
 export type SheetSendMode = 'auto' | 'always' | 'never';
 export type SheetOrigin = 'ai' | 'user' | 'imported' | 'converted';
-export type SheetFrequency = 'every' | 'interval' | 'manual' | 'narrator';
+export type SheetFrequency = 'every' | 'interval' | 'manual' | 'narrator' | 'direct';
 
 export interface SheetFieldRule extends ContextFieldRule {
   section: string;
@@ -1125,8 +1125,24 @@ export interface TurnStats {
   costUsd: number | null;
 }
 
+/** A complete NPC roster. Standalone sheets have no cast ID. An explicit empty roster is meaningful. */
+export interface SceneCast {
+  castIds: string[];
+  sheetIds: string[];
+  /** Present NPCs without a profile or sheet yet. Never create either just to record presence. */
+  unlinkedNames?: string[];
+}
+
+export interface PassageContext {
+  /** Only completed replies that actually reported a valid roster set this. */
+  sceneCast?: SceneCast;
+  sceneCastIssue?: 'invalid' | 'unknown' | 'ambiguous' | 'protagonist';
+  /** Narrator input, not the roster reported at the end of the reply. */
+  sentSheetIds?: string[];
+}
+
 /** An alternative narration for the same turn (retry / retry+). */
-export interface Swipe {
+export interface Swipe extends PassageContext {
   narration: string;
   reasoning: string | null;
   toolEvents: ToolEvent[];
@@ -1165,7 +1181,7 @@ export interface Snapshot {
   mechanics?: Mechanics | null;
 }
 
-export interface Turn {
+export interface Turn extends PassageContext {
   id: string;
   kind: 'action' | 'opening' | 'continue';
   /** On a Continue turn this is the captured director instruction, not player dialogue. */

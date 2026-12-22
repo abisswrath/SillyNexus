@@ -7,7 +7,7 @@ import { planCast } from './castContext.ts';
 import { profileMode } from './contextSettings.ts';
 import type { BuildResult } from './prompts.ts';
 import { narrationMenus } from './menus.ts';
-import { narratorCatalogue, codexDirectory, TOOL_INSTRUCTIONS } from './narratorTools.ts';
+import { narratorCatalogue, codexDirectory, isSheetTool, TOOL_INSTRUCTIONS } from './narratorTools.ts';
 
 const approxTokens = (s: string): number => Math.ceil(s.length / 4);
 
@@ -59,7 +59,7 @@ export const EXPANSION_PACKS: readonly ExpansionPackDef[] = [
     shortName: 'Sheets',
     category: 'rpg',
     summary: 'Track stats, inventory, skills, spells and special actions by character. Review missed changes with Reconcile.',
-    callsNote: 'Scheduled, manual or called by the narrator',
+    callsNote: 'Direct edits or a separate Sheet AI',
     hasExtraCalls: true,
   },
   {
@@ -377,7 +377,7 @@ export function estimateStoryPackImpacts(story: Story, preview?: BuildResult): {
           const base = approxTokens(story.prompts.sheets) + approxTokens(NARRATOR_SHEET_FORMAT);
           const selected = preview?.ok ? preview.sceneSheets : selectSceneSheets(story, '', fallback?.active, history);
           promptTokens = base + approxTokens(selected?.text ?? '');
-          const sheetTool = tools.find(t => t.function.name === 'sheet_ai');
+          const sheetTool = tools.find(t => isSheetTool(t.function.name));
           if (sheetTool) promptTokens += approxTokens(JSON.stringify(sheetTool) + (resolved.narratorTools ? '' : TOOL_INSTRUCTIONS));
         }
         break;
@@ -413,7 +413,7 @@ export function estimateStoryPackImpacts(story: Story, preview?: BuildResult): {
         break;
       }
       case 'narratorTools': {
-        const available = tools.filter(t => t.function.name !== 'sheet_ai');
+        const available = tools.filter(t => !isSheetTool(t.function.name));
         dataSummary = resolved.codex ? 'Dice · Codex lookup & LIVE edits' : 'Dice only · Codex off';
         if (enabled) promptTokens = approxTokens(JSON.stringify(available) + TOOL_INSTRUCTIONS + codexDirectory(story, ''));
         break;

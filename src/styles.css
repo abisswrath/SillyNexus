@@ -715,6 +715,8 @@ html[data-motion="reduced"] .fn-card, html[data-motion="reduced"] .toast, html[d
 .sheet-actions button { min-height: 44px; }
 .sheet-actions + .choice-field .choice-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .sheet-actions + .choice-field .choice-options label { display: grid; align-items: center; min-width: 0; min-height: 44px; }
+.sheet-actions + .choice-field .choice-options label:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.sheet-actions + .choice-field:disabled label { cursor: not-allowed; color: var(--dim); }
 .settings-section { border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface-card); min-width: 0; }
 .settings-section[open] { border-color: #6187c8; }
 .settings-section > summary { padding: 15px 16px; font-size: .92rem; font-weight: 650; color: var(--paper); display: flex; align-items: center; gap: 12px; cursor: pointer; list-style: none; border-radius: 9px; }
