@@ -93,13 +93,13 @@ interface Fixture {
   generate(body: ChatBody, ac?: AbortController, onDelta?: (delta: GenerationDelta) => void): ReturnType<typeof requestGenerate>;
   requests: string[];
 }
-async function withProxy(reply: (res: ServerResponse) => void, check: (fixture: Fixture) => Promise<void>, kind: 'openrouter' | 'nanogpt' | 'custom' = 'custom') {
+async function withProxy(reply: (res: ServerResponse, body: string) => void, check: (fixture: Fixture) => Promise<void>, kind: 'openrouter' | 'nanogpt' | 'custom' = 'custom') {
   const requests: string[] = [];
   const upstream = createServer(async (req, res) => {
     let text = '';
     for await (const chunk of req) text += String(chunk);
     requests.push(text);
-    reply(res);
+    reply(res, text);
   });
   const baseUrl = `${await listen(upstream)}/v1`;
   const proxy = createApp(kind === 'openrouter' ? { openRouterKeyHosts: ['127.0.0.1'] } : kind === 'nanogpt' ? { serverKeyHosts: ['127.0.0.1'] } : {});
@@ -249,13 +249,48 @@ describe('tool request allowlist', () => {
       expect(requests).toEqual([JSON.stringify(body)]);
     }, 'openrouter');
   });
+  it('retries once with the provider\'s own output limit when none was set, and names it otherwise', async () => {
+    const refusal = JSON.stringify({ error: { message: 'You requested 384000 output tokens. No provider your routing settings allow for this model supports more than 128000 output tokens. Reduce max_tokens to 128000 or less, or allow another provider.', type: 'invalid_request_error', code: 'model_parameter_incompatible', param: 'max_tokens' } });
+    let seen = 0;
+    const answer = (res: ServerResponse) => {
+      if (seen++ % 2 === 0) { res.statusCode = 400; res.end(refusal); }
+      else res.end(JSON.stringify({ choices: [{ message: { content: 'After.' }, finish_reason: 'stop' }] }));
+    };
+    await withProxy(answer, async ({ send, requests }) => {
+      expect(await (await send(legacy)).json()).toMatchObject({ ok: true, content: 'After.' });
+      expect(requests.map(r => (JSON.parse(r) as ChatBody).max_tokens)).toEqual([undefined, 128000]);
+      expect(await (await send({ ...legacy, max_tokens: 200000 })).json()).toMatchObject({ ok: false, error: { message: expect.stringContaining('128,000') } });
+      expect(requests).toHaveLength(3);
+    });
+  });
+  it('asks for less output when the key cannot reserve the longest answer, and explains the budget otherwise', async () => {
+    const refuse = (remaining: number) => JSON.stringify({ error: { code: 'api_key_usd_limit', message: 'limit exceeded',
+      budget: { limit: 0.5, spent: 0.5 - remaining, remaining, period: 'daily', resets_at: '2026-12-23T00:00:00.000Z', request_estimate: 0.32 } } });
+    const tooMany = JSON.stringify({ error: { message: 'Reduce max_tokens to 128000 or less', param: 'max_tokens' } });
+    let left = 0.16;
+    const answer = (res: ServerResponse, body: string) => {
+      const max = (JSON.parse(body) as ChatBody).max_tokens;
+      if (max === undefined) { res.statusCode = 400; res.end(tooMany); }
+      else if (max > 32000 || left < 0.01) { res.statusCode = 429; res.end(refuse(left)); }
+      else res.end(JSON.stringify({ choices: [{ message: { content: 'After.' }, finish_reason: 'stop' }] }));
+    };
+    await withProxy(answer, async ({ send, requests }) => {
+      expect(await (await send(legacy)).json()).toMatchObject({ ok: true, content: 'After.' });
+      expect(requests.map(r => (JSON.parse(r) as ChatBody).max_tokens)).toEqual([undefined, 128000, 32000]);
+      left = 0.004;
+      const refused = await (await send(legacy)).json() as { error: { message: string; detail?: string } };
+      expect(refused.error.message).toMatch(/daily spending limit of \$0\.50 and has used \$0\.50.*up to \$0\.32.*2026-12-23 00:00 UTC/);
+      expect(refused.error.detail).toBeUndefined();
+      expect(requests).toHaveLength(5);
+    });
+  });
   it('rejects malformed schemas, routing, replay, choices and unsupported controls without an upstream request', async () => {
     const message = (m: unknown) => ({ ...routed, messages: [m] });
     const fn = (f: object) => ({ ...routed, tools: [{ ...tool, function: { ...tool.function, ...f } }] });
     const bad: Array<[unknown, string]> = [
       [{ ...routed, tools: Array(33).fill(tool) }, '32'], [fn({ description: 'é'.repeat(8200) }), '16 KiB'],
       [fn({ parameters: [] }), 'schema'], [fn({ strict: true }), 'schema'],
-      [{ ...routed, tool_choice: 'none' }, 'auto'], [{ ...routed, tool_choice: { type: 'function' } }, 'auto'],
+      [{ ...routed, tool_choice: 'required' }, 'auto'], [{ ...routed, tool_choice: { type: 'function' } }, 'auto'],
       [{ ...routed, parallel_tool_calls: false }, 'unsupported'], [{ ...routed, cache_control: {} }, 'unsupported'],
       [{ ...routed, reasoning: { exclude: true } }, 'invalid reasoning'], [{ ...legacy, tool_choice: 'auto' }, 'unsupported'],
       [message({ ...replay, content: null }), 'string'], [message({ ...replay, reasoning_details: {} }), 'reasoning_details'],

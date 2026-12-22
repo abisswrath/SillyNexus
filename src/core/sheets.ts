@@ -11,8 +11,8 @@ import { characterDirectory, presentSheetIds } from './sceneCast.ts';
 import { newId } from './ids.ts';
 import { initialPickerModel } from './defaults.ts';
 import { uniqueSlug } from './factory.ts';
-import { isSheetSection, sheetEntry, sheetEntryLine, sheetGroup } from './sheetRecords.ts';
-export { SHEET_SECTIONS } from './sheetRecords.ts';
+import { isSheetSection, SHEET_SECTIONS, sheetEntry, sheetEntryLine, sheetGroup } from './sheetRecords.ts';
+export { SHEET_SECTIONS };
 import type {
   Character,
   CodexEntry,
@@ -219,7 +219,10 @@ export function editSheetEntry(text: string, section: SheetSectionName, index: n
     target = { title: section, key: section, implicit: false, locked: false, lines: [] };
     editor.sections.push(target);
   }
-  if (target.lines.some((existing, i) => i !== index && labelOf(existing) === labelOf(line))) throw new Error('That name is already in this section. Edit the existing entry instead.');
+  // Arrow (fire) and Arrow (ice) are different items. Only a new or changed name can collide.
+  const nameOf = (l: string) => fold(sheetEntry(section, l)?.name ?? l);
+  const renamed = index === undefined || nameOf(target.lines[index]!) !== nameOf(line);
+  if (renamed && target.lines.some((existing, i) => i !== index && nameOf(existing) === nameOf(line))) throw new Error('That name is already in this section. Edit the existing entry instead.');
   if (index === undefined) target.lines.push(line);
   else target.lines[index] = line;
   return editor.print();
@@ -247,6 +250,11 @@ export function labelOf(line: string): string {
   }
   return fold(s.replace(/\s*\([^)]*\)\s*$/u, '').replace(RANK, '').replace(/[.,;]+$/, ''));
 }
+
+/** "50 gold" is the balance "gold: 50". One form, so a new total finds the old one. */
+const balanceRow = (key: string, line: string): string =>
+  key === 'Money' ? line.replace(/^((?:!\s*)?(?:[-*•]\s+)?)(\d[\d.,]*)\s+(\p{L}[\p{L} ]{0,30})$/u, '$1$3: $2') : line;
+export const labelIn = (key: string, line: string): string => labelOf(balanceRow(key, line));
 
 export function valueOf(line: string): string {
   const m = /^!?\s*([^:]{1,60}?)\s*:\s+(.+)$/u.exec(line);
@@ -361,6 +369,12 @@ export interface SheetOp {
   op: 'set' | 'add' | 'remove';
   section: string | null;
   line: string;
+  /** Replace the whole row, without keeping an omitted maximum or description. */
+  exact?: boolean;
+  /** The existing row this refers to, exactly as it was shown. */
+  at?: string;
+  /** A separate item, although its base name matches another row: Torch (lit) next to Torch. */
+  fresh?: boolean;
 }
 
 export interface ParsedSheetBlock {
@@ -429,6 +443,8 @@ function invalidEdit({ op, section, line }: SheetOp, customMenus?: readonly Cust
   return undefined;
 }
 
+const NO_CHANGES = /^no (?:further |other |sheet )?changes?(?: (?:are |is )?(?:needed|required|necessary|detected|found))?\.?$/i;
+
 /** Splits the Sheet AI response into per-character operations and rejections. */
 export function readSheetUpdate(
   answer: string,
@@ -438,7 +454,7 @@ export function readSheetUpdate(
   const text = answer.replace(/^```\w*\s*$/gm, '').trim();
   const out: { blocks: ParsedSheetBlock[]; rejected: Array<{ line: string; why: string }> } = { blocks: [], rejected: [] };
   if (!text) out.rejected.push({ line: '', why: 'empty response' });
-  if (!text || /^no changes\.?$/i.test(text.replace(/\*/g, ''))) return out;
+  if (!text || NO_CHANGES.test(text.replace(/\*/g, ''))) return out;
   const current = (): ParsedSheetBlock | null => out.blocks[out.blocks.length - 1] ?? null;
   let section: string | null = null;
   const open = (name: string, isNew: boolean): ParsedSheetBlock => {
@@ -477,7 +493,7 @@ export function readSheetUpdate(
       open(name, isNew);
       continue;
     }
-    if (/^no changes\.?$/i.test(line)) continue;
+    if (NO_CHANGES.test(line)) continue;
     // Skip conversational lead-in before the first heading or operation when a single sheet is present
     let active: ParsedSheetBlock | null = current();
     if (!active) {
@@ -531,6 +547,146 @@ export interface OpLogEntry {
   after?: string;
   section?: string;
   why?: string;
+  op?: SheetOp;
+}
+
+const variant = (line: string) => /\(([^)]*)\)$/.exec(sheetEntry('Inventory', line)?.name ?? '')?.[1];
+/** Arrow (fire) is not a new description of Arrow (ice). */
+function differentVariant(key: string, a: string, b: string): boolean {
+  const one = key === 'Inventory' ? variant(a) : undefined, two = variant(b);
+  return !!one && !!two && fold(one) !== fold(two);
+}
+
+const SECTION_FAMILIES: readonly (readonly string[])[] = [['Vitals', 'Attributes', 'Money', 'Resources'], ['Skills', 'Spells', 'Special actions']];
+const sameFamily = (a: string, b: string) => a === b || SECTION_FAMILIES.some(f => f.includes(a) && f.includes(b));
+const isStatSection = (key: string) => SECTION_FAMILIES[0]!.includes(key);
+const numeric = (value: string | undefined) => !!value && /^[+\-−]?[$€£¥]?\d/u.test(value);
+
+/** The narrator writes a row as it should read afterwards. Keep only what it plainly left out: a maximum or an ability's description. */
+function writtenRow(key: string, old: string, line: string, exact = false): string {
+  const bullet = /^[-*•+]\s+/.exec(old)?.[0] ?? '';
+  const previous = sheetEntry(key, old), revised = sheetEntry(key, line);
+  if (exact || !previous || !revised) return bullet + line;
+  if (sheetGroup(key) === 'abilities') return bullet + sheetEntryLine({ ...previous, ...revised, name: previous.name });
+  const said = previous.max && !revised.max ? /^([+\-−]?[$€£¥]?\d[\d.,]*%?)\s*(\p{L}{1,10})?(?:\s*\(([^()]*)\))?$/u.exec(revised.value ?? '') : null;
+  if (!said) return bullet + line;
+  const unit = said[2] ?? /\/\s*\d[\d.,]*\s*(\p{L}{1,10})$/u.exec(old)?.[1];
+  const note = revised.detail ?? said[3];
+  return `${bullet}${revised.name}: ${said[1]}/${previous.max}${unit ? ` ${unit}` : ''}${note ? ` (${note})` : ''}`;
+}
+
+export interface DirectRowInput { section?: string; line: string; remove?: boolean }
+export type DirectRowIssue = { row: number; why: string; /** Sending the same row again accepts it. */ confirm?: true };
+
+/**
+ * Reads the rows a narrator sent for one sheet. Harmless formatting is tidied; a row is refused only when it has no single
+ * meaning, and then the reason names the current value. `visible` is the projection the narrator can see: never the raw sheet.
+ */
+export function readDirectRows(visible: string, inputs: readonly DirectRowInput[], confirmed: (row: number) => boolean = () => false):
+  { ops: Array<{ row: number; op: SheetOp }>; issues: DirectRowIssue[] } {
+  const sections = parseSheet(visible);
+  const issues: DirectRowIssue[] = [];
+  const rowsIn = (key: string) => sections.filter(s => s.key === key).flatMap(s => s.lines);
+  const nameIn = (key: string, line: string) => fold(sheetEntry(key, line)?.name ?? line);
+  const bare = (line: string) => line.replace(/^!\s*/, '').replace(/^[-*•]\s+/, '');
+  const matching = (key: string, label: string, line = '') => {
+    const rows = rowsIn(key).filter(l => (labelIn(key, l) === label || (key === 'Equipment' && valueOf(l) === label)) && !(line && differentVariant(key, l, line)));
+    if (rows.length < 2 || !line) return rows;
+    for (const same of [(l: string) => fold(bare(l)) === fold(line), (l: string) => nameIn(key, l) === nameIn(key, line)]) {
+      const exact = rows.filter(same);
+      if (exact.length === 1) return exact;
+    }
+    return rows;
+  };
+  const read = inputs.flatMap((input, row) => {
+    const refuse = (why: string, confirm?: true) => { issues.push({ row, why, ...(confirm ? { confirm } : {}) }); return []; };
+    let line = input.line.trim().replace(/^!\s*/, '').replace(/^[-*•+]\s+/, '').replace(/\*\*|__/g, '').trim();
+    let key = input.section?.trim() ? sectionKey(input.section) : '';
+    if (key && !isSheetSection(key)) return refuse(`There is no section called "${input.section}". Use one of: ${SHEET_SECTIONS.join(', ')}.`);
+    if (/[\r\n]/.test(line)) return refuse('Send one row per change. This one has several lines.');
+    const own = key ? /^([^:]{1,40}):\s*(.+)$/u.exec(line) : null;
+    if (own && sectionKey(own[1]!) === key) line = own[2]!;
+    if (line.length > MAX_UPDATE_LINE_CHARS) return refuse(`The row has ${line.length} characters and the limit is ${MAX_UPDATE_LINE_CHARS}. Shorten it.`);
+    if (!line || headingOf(line) || /^[>#|<{}]|^\[\s*["{\]]/u.test(line)) return refuse('Write one plain row, such as HP: 42/50.');
+    if (!input.remove) line = newValue(line);
+    if (!key) {
+      const found = SHEET_SECTIONS.filter(k => matching(k, labelIn(k, line)).length);
+      if (found.length > 1) return refuse(`Several sections have this row (${found.join(', ')}). Add the section.`);
+      key = found[0] ?? homeOf(line);
+      if (!isSheetSection(key)) return refuse(`Add the section: ${SHEET_SECTIONS.join(', ')}.`);
+    }
+    line = balanceRow(key, line);
+    return [{ row, key, line, label: labelOf(line), remove: !!input.remove }];
+  });
+
+  const gone = new Set(read.filter(r => r.remove).map(r => `${r.key}\n${r.label}`));
+  /** The rows this batch takes out. Writing over one of them is a replacement, whatever its new name. */
+  const leaving = new Set(read.filter(r => r.remove).flatMap(r => { const m = matching(r.key, r.label, r.line); return m.length === 1 ? [`${r.key}\n${m[0]}`] : []; }));
+  const ops = new Map<string, { row: number; op: SheetOp }>();
+  for (const { row, line: sent, label, remove, ...rest } of read) {
+    let { key } = rest;
+    let line = sent;
+    const refuse = (why: string, confirm?: true) => { issues.push({ row, why, ...(confirm ? { confirm } : {}) }); };
+    // A row filed under a sibling section is the same row, unless this batch is moving it there.
+    if (!matching(key, label, line).length) {
+      const home = SHEET_SECTIONS.filter(k => k !== key && sameFamily(k, key) && matching(k, label).length && (remove || !gone.has(`${k}\n${label}`)));
+      if (home.length === 1) key = home[0]!;
+    }
+    let found = matching(key, label, line);
+    if (found.length > 1 && !remove) {
+      const replaced = found.filter(l => leaving.has(`${key}\n${l}`));
+      if (replaced.length === 1) found = replaced;
+    }
+    if (found.length > 1) { refuse(`Several rows match: ${found.map(bare).join(' | ')}. Use the full name of one.`); continue; }
+    let old = found[0];
+    // "Sword (broken)" is what became of the Sword. Part of a stack, or next to the plain item, it is another item.
+    const fresh = !remove && key === 'Inventory' && !!old && !!variant(line) && !variant(old) && !leaving.has(`${key}\n${old}`)
+      && ((qtyOf(line) ?? qtyOf(old) ?? 1) !== (qtyOf(old) ?? 1) || read.some(r => r.row !== row && !r.remove && r.key === key && nameIn(key, r.line) === nameIn(key, old!)));
+    if (fresh) old = undefined;
+    const now = old ? bare(old) : '';
+    const id = `${key}\n${old ?? (key === 'Inventory' ? nameIn(key, line) : label)}`;
+    const at = old ? { at: old } : {};
+    if (remove) {
+      if (!old) {
+        const names = rowsIn(key).flatMap(l => sheetEntry(key, l)?.name ?? []);
+        refuse(`There is no such row in ${key}, so there was nothing to remove.${names.length ? ` Rows there: ${names.slice(0, 20).join(', ')}.` : ''}`);
+        continue;
+      }
+      const said = key === 'Inventory' ? qtyOf(line) : null, have = key === 'Inventory' ? qtyOf(old) : null;
+      if (said !== null && have !== null && said < have) {
+        refuse(`There are ${have}. To use up part of a stack, send what is left without remove: ${replaceQty(now, have - said)}`);
+        continue;
+      }
+      if (!ops.has(id)) ops.set(id, { row, op: { op: 'remove', section: key, line: sheetEntry(key, old)?.name ?? line, ...at } });
+      continue;
+    }
+    const said = isStatSection(key) ? amountOf(line) : null;
+    const had = isStatSection(key) && old ? amountOf(balanceRow(key, old)) : null;
+    if (key === 'Inventory' && old && qtyOf(line) === null) line = appendQtyToUnnumbered(line, qtyOf(old) ?? 1);
+    const entry = sheetEntry(key, line);
+    if (!entry) {
+      refuse(isStatSection(key) && !/:\s*\S/.test(line)
+        ? `Add the value: Name: value.${now ? ` It is ${now} now.` : ''}`
+        : 'Sheets hold stats, belongings and abilities in short rows. Leave story notes, relationships, quests and long prose out.');
+      continue;
+    }
+    if (isStatSection(key)) {
+      if (/=>|⇒|→|➜|->|—>/u.test(entry.value ?? '')) { refuse('Send only the final value, without an arrow.'); continue; }
+      if (said?.max && toNumber(said.max) <= 0) { refuse('The maximum must be above zero.'); continue; }
+      const was = old ? sheetEntry(key, old) : null;
+      if (!confirmed(row) && was && numeric(was.value)) {
+        if (!numeric(entry.value)) { refuse(`This row holds a number (${now}). Send the new number, or repeat this exact row to save the words instead.`, true); continue; }
+        if (said?.signed && had && !had.signed && had.n !== 0) {
+          const total = Number((had.n + said.n).toFixed(4));
+          refuse(`"${line}" reads like a difference. It is ${now} now. Send the total${total >= 0 ? ` (for this difference: ${bare(had.put(total))})` : ''}, or repeat this exact row if it really is the final value.`, true);
+          continue;
+        }
+      }
+    }
+    // Removing a row and writing it again is a replacement. The last value for a row wins.
+    ops.set(id, { row, op: { op: 'set', section: key, line, ...at, ...(fresh ? { fresh } : {}), ...(old && leaving.has(`${key}\n${old}`) ? { exact: true } : {}) } });
+  }
+  return { ops: [...ops.values()], issues };
 }
 
 /** Applies operations to one text sheet. Locked lines (`!`) never change (ACT-16..25). */
@@ -538,6 +694,8 @@ export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (
   const editor = editableSheet(text);
   const { sections } = editor;
   const log: OpLogEntry[] = [];
+  let current: SheetOp | undefined;
+  const note = (entry: OpLogEntry) => { log.push(current ? { ...entry, op: current } : entry); };
 
   type Hit = { s: SheetSection; i: number; l: string };
   const find = (line: string, wanted: string | null): Hit | 'many' | null => {
@@ -545,14 +703,26 @@ export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (
     const scope = wanted ? sections.filter((s) => s.key === sectionKey(wanted)) : sections;
     const hits = (by: (l: string, s: SheetSection) => boolean): Hit[] =>
       scope.flatMap((s) => s.lines.map((l, i) => ({ s, i, l })).filter((x) => by(x.l, x.s)));
-    let found = hits((l) => labelOf(l) === label);
+    let found = hits((l, s) => (s.key === 'Money' ? labelIn(s.key, l) === labelIn(s.key, line) : labelOf(l) === label));
     if (!found.length) found = hits((l, s) => s.key === 'Equipment' && valueOf(l) === label);
+    // Items that share a base name differ in the full one.
+    const full = (s: SheetSection, l: string) => fold(sheetEntry(s.key, l)?.name ?? l);
+    if (found.length > 1) {
+      const exact = found.filter(x => full(x.s, x.l) === full(x.s, line));
+      found = exact.length === 1 ? exact : found.filter(x => !differentVariant(x.s.key, x.l, line));
+    } else if (found.length === 1 && differentVariant(found[0]!.s.key, found[0]!.l, line)) found = [];
     if (found.length > 1) {
       const kind = parseLine(line, 'stats').kind;
       const same = found.filter((x) => parseLine(x.l.replace(/^!\s*/, ''), 'stats').kind === kind);
       if (same.length === 1) found = same;
     }
     return found.length === 1 ? found[0]! : found.length ? 'many' : null;
+  };
+
+  /** The row the narrator was shown, when an earlier change of the same batch has not touched it. */
+  const at = (row: string, wanted: string | null): Hit | null => {
+    const found = sections.filter((s) => !wanted || s.key === sectionKey(wanted)).flatMap((s) => s.lines.flatMap((l, i) => (l === row ? [{ s, i, l }] : [])));
+    return found.length === 1 ? found[0]! : null;
   };
 
   const inv = (): SheetSection => {
@@ -575,7 +745,7 @@ export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (
     const incoming = box?.lines[i];
     if ((incoming && (isLineLocked(incoming) || box?.locked || (allowed && !allowed('Inventory', incoming))))
       || (outgoing && (box?.locked || (allowed && !allowed('Inventory', outgoing))))) {
-      log.push({ result: 'locked', section: 'Inventory' });
+      note({ result: 'locked', section: 'Inventory' });
       return null;
     }
     if (i >= 0 && box) {
@@ -593,12 +763,12 @@ export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (
       if (!spoken.has(labelOf(item))) {
         if (q > 1) box.lines[i] = replaceQty(l, q - 1);
         else editor.drop(box, i);
-        log.push({ result: 'moved', before: l, after: 'Equipment' });
+        note({ result: 'moved', before: l, after: 'Equipment' });
       }
     }
     if (outgoing) {
       inv().lines.push(outgoing);
-      log.push({ result: 'moved', before: outgoing, after: 'Inventory' });
+      note({ result: 'moved', before: outgoing, after: 'Inventory' });
     }
     return full;
   };
@@ -611,39 +781,57 @@ export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (
   // Values first, then removals, then additions (ACT-18).
   const ORDER: Record<SheetOp['op'], number> = { set: 0, remove: 1, add: 2 };
   for (const o of [...ops].sort((a, b) => ORDER[a.op] - ORDER[b.op])) {
+    current = o;
     const rawLine = o.line.trim().replace(/^!\s*/, '');
-    const line = o.op === 'set' ? newValue(rawLine) : rawLine;
-    const hit = find(line, o.section);
+    const sent = o.op === 'set' ? newValue(rawLine) : rawLine;
+    let line = sent;
+    const hit = o.fresh ? null : (o.at && at(o.at, o.section)) || find(line, o.section);
     if (hit === 'many') {
-      log.push({ result: 'not applied', why: 'several lines match', after: line });
+      note({ result: 'not applied', why: 'several lines match', after: line });
       continue;
     }
-    const where = hit?.s.title ?? o.section ?? homeOf(line);
+    const where = hit?.s.title ?? o.section ?? homeOf(sent);
     const key = hit?.s.key ?? sectionKey(where);
+    line = balanceRow(key, line);
     if (allowed && !allowed(key, hit?.l ?? line)) {
-      log.push({ result: 'not applied', why: 'field not included' });
+      note({ result: 'not applied', why: 'field not included' });
       continue;
     }
     if (hit && (isLineLocked(hit.l) || hit.s.locked)) {
-      log.push({ result: 'locked', before: hit.l, section: hit.s.title });
+      note({ result: 'locked', before: hit.l, section: hit.s.title });
       continue;
     }
     // Re-reading an old gain or expenditure must never apply that transaction a second time.
-    const absoluteAmount = mode !== 'standard' ? amountOf(line) : null;
-    if (mode !== 'standard' && ((hit && o.op === 'add') || (o.op === 'remove' && absoluteAmount) || absoluteAmount?.signed)) {
-      log.push({ result: 'not applied', after: line, why: 'reconciliation requires final totals, not increments' });
+    const absoluteAmount = mode === 'reconcile' ? amountOf(line) : null;
+    // Naming the whole row with its current amount has one reading: the row goes.
+    const wholeRow = o.op === 'remove' && hit && absoluteAmount && amountOf(hit.l)?.n === absoluteAmount.n;
+    if (mode === 'reconcile' && !wholeRow && ((hit && o.op === 'add') || (o.op === 'remove' && absoluteAmount) || absoluteAmount?.signed)) {
+      note({ result: 'not applied', after: line, why: 'reconciliation requires final totals, not increments' });
       continue;
     }
     if (!hit && o.op === 'set') {
-      if (o.section && find(line, null)) {
-        log.push({ result: 'not applied', after: line, why: 'field belongs to a different section' });
+      const elsewhere = o.section ? find(line, null) : null;
+      if (mode === 'direct') {
+        // Never add a visible copy of a row the player keeps private in a sibling section.
+        if (elsewhere && elsewhere !== 'many' && allowed && sameFamily(elsewhere.s.key, key) && !allowed(elsewhere.s.key, elsewhere.l)) {
+          note({ result: 'not applied', after: line, why: 'field not included' });
+          continue;
+        }
+      } else if (elsewhere) {
+        note({ result: 'not applied', after: line, why: 'field belongs to a different section' });
         continue;
       }
       const shape = parseLine(line, 'stats');
       if (mode !== 'direct' && (shape.kind === 'text' || shape.kind === 'list')) {
-        log.push({ result: 'not applied', after: line, why: 'use + to add a new text entry' });
+        note({ result: 'not applied', after: line, why: 'use + to add a new text entry' });
         continue;
       }
+    }
+    if (mode === 'direct' && hit && o.op === 'set' && key !== 'Equipment' && key !== 'Inventory') {
+      const next = writtenRow(key, hit.l, line, o.exact);
+      hit.s.lines[hit.i] = next;
+      note({ result: next === hit.l ? 'unchanged' : 'changed', before: hit.l, after: next, section: hit.s.title });
+      continue;
     }
     if (hit && sheetGroup(key) === 'abilities' && o.op !== 'remove') {
       const previous = sheetEntry(key, hit.l);
@@ -651,7 +839,7 @@ export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (
       if (previous && revised) {
         const next = sheetEntryLine({ ...previous, ...revised, name: previous.name });
         hit.s.lines[hit.i] = next;
-        log.push({ result: next === hit.l ? 'unchanged' : 'changed', before: hit.l, after: next, section: hit.s.title });
+        note({ result: next === hit.l ? 'unchanged' : 'changed', before: hit.l, after: next, section: hit.s.title });
         continue;
       }
     }
@@ -662,12 +850,12 @@ export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (
       const saidQty = isInv ? qtyOf(line) : null;
       const had: AmountInfo | null = isInv
         ? (invQty !== null ? { n: invQty, put: (v: number) => replaceQty(hit.l, v) } : null)
-        : amountOf(hit.l);
+        : amountOf(balanceRow(key, hit.l));
       const said: AmountInfo | null = isInv
         ? (saidQty !== null ? { n: saidQty, put: (v: number) => replaceQty(line, v) } : null)
         : amountOf(line);
       if ((o.op === 'set' || (o.op === 'add' && !isInv)) && had && (!said || (said.max && toNumber(said.max) <= 0))) {
-        log.push({ result: 'not applied', after: line, why: 'expected a numeric total' });
+        note({ result: 'not applied', after: line, why: 'expected a numeric total' });
         continue;
       }
       let n: number | null = null;
@@ -691,18 +879,25 @@ export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (
       }
       if (next !== undefined) {
         if (isInv && o.op === 'set') next = updateItemDetails(next, line);
+        // "Sword (broken)" names what became of the Sword. A shorter name is only shorthand, unless the row was replaced on purpose.
+        if (isInv && o.op === 'set' && mode === 'direct') {
+          const old = sheetEntry(key, hit.l), revised = sheetEntry(key, line);
+          const bullet = /^[-*•]\s+/.exec(hit.l)?.[0] ?? '';
+          if (o.exact) next = bullet + line;
+          else if (old && revised && fold(old.name) !== fold(revised.name) && variant(line) && !variant(hit.l)) next = bullet + sheetEntryLine({ ...old, ...revised });
+        }
         hit.s.lines[hit.i] = next;
-        log.push({ result: next === hit.l ? 'unchanged' : 'changed', before: hit.l, after: next, section: hit.s.title });
+        note({ result: next === hit.l ? 'unchanged' : 'changed', before: hit.l, after: next, section: hit.s.title });
         continue;
       }
     }
     if (o.op === 'remove' || (hit && qtyOf(line) === 0)) {
       if (!hit) {
-        log.push({ result: 'nothing to remove', before: line });
+        note({ result: 'nothing to remove', before: line });
         continue;
       }
       editor.drop(hit.s, hit.i);
-      log.push({ result: 'removed', before: hit.l, section: hit.s.title });
+      note({ result: 'removed', before: hit.l, section: hit.s.title });
       continue;
     }
     if (hit) {
@@ -710,7 +905,7 @@ export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (
       const old = hit.l;
       if (hit.s.key === 'Equipment') {
         if (labelOf(old) !== labelOf(line)) {
-          log.push({ result: 'unchanged', before: old });
+          note({ result: 'unchanged', before: old });
           continue;
         }
         const was = slotOf(old);
@@ -720,11 +915,11 @@ export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (
           if (item === null) continue;
           const at = hit.s.lines.indexOf(old);
           hit.s.lines[at] = `${was.slot}: ${item}`;
-          log.push({ result: 'changed', before: old, after: hit.s.lines[at], section: hit.s.title });
+          note({ result: 'changed', before: old, after: hit.s.lines[at], section: hit.s.title });
           continue;
         }
         if (!/^\[|\s[-–—]\s|\(/.test(now.item)) {
-          log.push({ result: 'unchanged', before: old });
+          note({ result: 'unchanged', before: old });
           continue;
         }
       }
@@ -735,20 +930,20 @@ export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (
       else if (!describes(next) && describes(old) && parseLine(old, 'stats').kind !== 'gauge') next = keepDescription(old, next);
       if (/^\[[^\]]+\]\s/.test(old) && !/^\[[^\]]+\]\s/.test(next)) next = `${/^\[[^\]]+\]/.exec(old)![0]} ${next}`;
       if (next === old) {
-        log.push({ result: 'unchanged', before: old });
+        note({ result: 'unchanged', before: old });
         continue;
       }
       hit.s.lines[hit.i] = next;
-      log.push({ result: 'changed', before: old, after: next, section: hit.s.title });
+      note({ result: 'changed', before: old, after: next, section: hit.s.title });
       continue;
     }
     if (qtyOf(line) === 0) {
-      log.push({ result: 'nothing to remove', before: line });
+      note({ result: 'nothing to remove', before: line });
       continue;
     }
     let s = sections.find((x) => x.key === key);
     if (s?.locked) {
-      log.push({ result: 'locked', after: line });
+      note({ result: 'locked', after: line });
       continue;
     }
     let put = line;
@@ -763,7 +958,7 @@ export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (
       sections.push(s);
     }
     s.lines.push(put);
-    log.push({ result: 'added', after: put, section: s.title });
+    note({ result: 'added', after: put, section: s.title });
   }
   return { text: editor.print(), log };
 }
@@ -776,7 +971,7 @@ export interface ApplyUpdateResult {
   sheets: TextSheet[];
   proposed: TextSheet[];
   changes: SheetChangeLog[];
-  rejected: Array<{ line: string; why: string }>;
+  rejected: Array<{ line: string; why: string; op?: SheetOp }>;
 }
 
 /** Initial sheets use the same validated rows as edits, never the model's raw block. */
@@ -790,24 +985,6 @@ function initialSheetText(block: Pick<ParsedSheetBlock, 'ops'>): string {
     lines.push(edit.op === 'remove' ? `- ${edit.line}` : edit.line);
   }
   return printSheet(sheetSections(lines.join('\n')));
-}
-
-/** Native calls are already structured. Never reparse a character name as a model-authored heading. */
-function directBlocks(batch: readonly DirectSheetBlock[], menus?: readonly CustomMenuTemplate[]) {
-  const rejected: ApplyUpdateResult['rejected'] = [];
-  for (const { sheetId, ops } of batch) {
-    const keys = new Set<string>();
-    for (const op of ops) {
-      const key = sheetRuleKey(op.section ?? '', op.line);
-      const why = invalidEdit(op, menus);
-      if (why || !op.section || !isSheetSection(op.section) || keys.has(key) || op.op === 'add' || (!sheetId && op.op === 'remove') || op.line.length > MAX_UPDATE_LINE_CHARS ||
-          /[\r\n]|^[+\-−–*•]|:\s*[+\-−]\s*\d/u.test(op.line) || amountOf(op.line)?.signed) {
-        rejected.push({ line: op.line, why: why ?? 'Use one final value per field, not a delta or a repeated row.' });
-      }
-      keys.add(key);
-    }
-  }
-  return { blocks: rejected.length ? [] : batch.map(b => ({ ...b, isNew: !b.sheetId })), rejected };
 }
 
 /** Both writers use the same field permissions, locks, row editor, history and deletion review. */
@@ -831,8 +1008,8 @@ export function applySheetUpdate(
   const base = sheets.map((s) => ({ ...s, aliases: [...s.aliases] }));
   if (opts.cutOff) return { status: 'failed', why: 'cut off', sheets: base, proposed: base, changes: [], rejected: [] };
   const direct = typeof answer !== 'string';
-  const { blocks, rejected } = direct
-    ? directBlocks(answer, opts.scope?.customMenus)
+  const { blocks, rejected }: { blocks: Array<DirectSheetBlock & { isNew: boolean }>; rejected: ApplyUpdateResult['rejected'] } = direct
+    ? { blocks: answer.map(b => ({ ...b, isNew: !b.sheetId })), rejected: [] }
     : readSheetUpdate(answer, base, opts.scope?.customMenus);
   let formatError = rejected[0]?.why;
   if (!blocks.length && !formatError) return { status: 'no_changes', sheets: base, proposed: base, changes: [], rejected };
@@ -845,7 +1022,7 @@ export function applySheetUpdate(
   let review = false;
 
   for (const b of blocks) {
-    const explicitId = 'sheetId' in b ? b.sheetId : undefined;
+    const explicitId = b.sheetId;
     const person = explicitId ? undefined : directory?.resolve(b.name);
     if (person === null || (person && person.sheets.length > 1)) {
       rejected.push({ line: b.name, why: 'ambiguous character; use a unique name' });
@@ -937,12 +1114,12 @@ export function applySheetUpdate(
     const mode = direct ? 'direct' : opts.absoluteOnly ? 'reconcile' : 'standard';
     const { text, log } = applySheetOps(cur.text, b.ops, sheetFieldFilter(cur, active, opts.scope?.scan ?? ''), mode);
     const lost = log.filter((l) => l.result === 'removed').length;
-    if (had >= 6 && lost > had / 2) review = true;
+    if (!direct && had >= 6 && lost > had / 2) review = true;
     if (text !== cur.text) next[at] = { ...cur, ...sheetContent(text), firstReadDone: true, updatedAt: now };
     for (const l of log) {
-      if (l.result === 'not applied') {
-        const why = l.why ?? 'invalid field';
-        rejected.push({ line: l.after ?? b.name, why });
+      if (l.result === 'not applied' || (direct && l.result === 'locked')) {
+        const why = l.why ?? (l.result === 'locked' ? 'locked' : 'invalid field');
+        rejected.push({ line: l.after ?? l.before ?? b.name, why, ...(direct && l.op ? { op: l.op } : {}) });
         if (why !== 'field not included') formatError ??= why;
         continue;
       }
@@ -1016,7 +1193,7 @@ export function mergeManualEdits(
     }
     // Use the human's current layout as the base. Only patch rows that still match the snapshot.
     const editor = editableSheet(cur.text);
-    const key = (sec: SheetSection, line: string) => `${sec.key}\n${labelOf(line)}`;
+    const key = (sec: SheetSection, line: string) => `${sec.key}\n${labelIn(sec.key, line)}`;
     const index = (sections: SheetSection[]) => {
       const lines = new Map<string, string>();
       for (const sec of sections) for (const line of sec.lines) lines.set(key(sec, line), line);
@@ -1121,10 +1298,11 @@ export function sceneRoster(story: Story): TextSheet[] {
   });
 }
 
-const contextLabel = (line: string) => labelOf(line.trim().replace(/:$/, '').replace(/:(?=\S)/, ': '));
+const contextLabel = (key: string, line: string) => labelIn(key, line.trim().replace(/:$/, '').replace(/:(?=\S)/, ': '));
 
 export function sheetRuleKey(section: string, field = ''): string {
-  return `${sectionKey(headingOf(section) ?? section.trim())}\n${contextLabel(field)}`;
+  const key = sectionKey(headingOf(section) ?? section.trim());
+  return `${key}\n${contextLabel(key, field)}`;
 }
 
 /** Read and write the same projection. A line override beats its section. */
@@ -1135,7 +1313,7 @@ function sheetFieldFilter(sheet: Pick<TextSheet, 'context'>, active: boolean, sc
   return (key: string, line: string) => {
     if (!sheetEntry(key, line)) return false;
     const sectionId = `${key}\n`;
-    const field = contextLabel(line);
+    const field = contextLabel(key, line);
     // Spells and techniques used to share the Skills section; do not expose previously hidden rows.
     const legacy = key === 'Spells' || key === 'Special actions'
       ? byTarget.get(`Skills\n${field}`) ?? byTarget.get('Skills\n') : undefined;
@@ -1245,7 +1423,9 @@ export function selectSceneSheets(story: Story, pendingInput: string, activeCast
     if (!Number.isFinite(rank)) inactiveIds.add(s.id);
   }
 
-  const text = blocks.join('\n\n');
+  const elsewhere = present && (st.settings.updates === 'direct' || st.settings.updates === 'narrator')
+    ? st.list.filter(s => !sheetIds.has(s.id) && s.aiUpdates && s.send !== 'never' && s.status !== 'archived' && s.name.trim() && !(s.castId && hidden.has(s.castId))).map(s => s.name.trim()) : [];
+  const text = [...blocks, elsewhere.length ? `[Also have a sheet, not shown because they are not in the scene: ${elsewhere.join(', ')}]` : ''].filter(Boolean).join('\n\n');
   return { text, included, shortened: [], omitted: [], chars: text.length, scope };
 }
 

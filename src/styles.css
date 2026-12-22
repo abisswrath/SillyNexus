@@ -91,7 +91,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .label { font-size: 0.82rem; color: var(--amber2); }
 .hint { font-size: 0.78rem; color: var(--dim); margin: 0; }
 .note { color: var(--dim); font-size: 0.88rem; margin: 0; }
-.warn { color: var(--danger); font-size: 0.88rem; margin: 0; border: 1px solid var(--danger); border-radius: 8px; padding: 6px 10px; }
+.warn { overflow-wrap: anywhere; color: var(--danger); font-size: 0.88rem; margin: 0; border: 1px solid var(--danger); border-radius: 8px; padding: 6px 10px; }
 .check { display: flex; gap: 6px; align-items: center; }
 input, select, textarea { width: 100%; min-width: 0; background: var(--ink); border: 1px solid var(--line-strong); border-radius: 8px; padding: 8px 11px; accent-color: var(--accent); }
 input::placeholder, textarea::placeholder { opacity: 1; color: #a0b3d1; }

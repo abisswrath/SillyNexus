@@ -102,7 +102,7 @@ export function ExpansionPacksPanel(props: ExpansionPacksPanelProps) {
           <span className="packs-pill accent">{activeCount}/{EXPANSION_PACKS.length} active</span>
           {impacts && (
             <span className="packs-pill" title="Estimated narration prompt tokens added by active packs">
-              ~{impacts.totalTokens.toLocaleString()} tok/turn
+              ~{impacts.totalTokens.toLocaleString('en-US')} tok/turn
             </span>
           )}
         </div>
@@ -160,7 +160,7 @@ export function ExpansionPacksPanel(props: ExpansionPacksPanelProps) {
                     <span className={`pack-badge${pack.hasExtraCalls ? ' warn' : ''}`}>{pack.callsNote}</span>
                     {impact && (
                       <>
-                        <span className="pack-badge">{enabled ? `~${impact.promptTokens.toLocaleString()} tok` : '0 tok (off)'}</span>
+                        <span className="pack-badge">{enabled ? `~${impact.promptTokens.toLocaleString('en-US')} tok` : '0 tok (off)'}</span>
                         <span className="pack-badge muted">{impact.dataSummary}</span>
                       </>
                     )}

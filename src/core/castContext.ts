@@ -2,7 +2,7 @@ import { DEFAULT_DYNAMIC_CAST, includeField, profileMode, PROFILE_KEYS } from '.
 import { fnv1a } from './ids.ts';
 import { mentionFinder } from './lore.ts';
 import { isNotesOnlyReply, notesOn, preparationNames, visibleProseOnly, visibleTurnText } from './notes.ts';
-import { storyDirectory } from './sceneCast.ts';
+import { sceneCastAt, sceneTracking, storyDirectory } from './sceneCast.ts';
 import { castTriggers } from './sheets.ts';
 import type { CastReference, Character, ContextFieldRule, PlaySettings, ProfileBase, Story, Turn } from './types.ts';
 
@@ -109,6 +109,8 @@ export function planCast(story: Story, history: readonly Turn[], pending: string
   if (!story.packs?.dynamicCast) return undefined;
   const cfg = { ...DEFAULT_DYNAMIC_CAST, ...story.dynamicCast };
   const prepared = preparation(story, history);
+  // Someone in the scene needs their voice even when the prose calls them "the girl" or they stay silent.
+  const present = new Set(sceneTracking(story) ? sceneCastAt(story)?.castIds : undefined);
   const opening = !story.turns.length || (story.turns.length === 1 && history[0]?.kind === 'opening' && history[0].source === 'author');
   const findInTurn = (t: Turn) => mentionFinder(visibleTurnText(t));
   const current = mentionFinder(pending);
@@ -140,15 +142,16 @@ export function planCast(story: Story, history: readonly Turn[], pending: string
     const veto = current(negative) >= 0;
     const limit = ctx?.keepTurns ?? cfg.keepTurns;
     const inChapter = mode === 'chapter' && (last >= 0 || earlier.some(match));
+    const here = present.has(c.id) && mode !== 'manual';
     const active = mode === 'permanent' || (mode === 'manual' ? !!ctx?.manualActive
-      : !veto && (direct || age <= limit || inChapter || (opening && c.present)));
+      : here || (!veto && (direct || age <= limit || inChapter || (opening && c.present))));
     const preload = !active && !veto && prepared.has(c.id);
     const fields = fieldsFor(c, scan, active || preload, story.play?.perspective);
     profiles.push(fields.fixed);
     if (active && mode !== 'permanent') plan.active.add(c.id);
     const row: CastRow = {
       name: c.name, placement: mode === 'permanent' ? 'permanent' : 'identity',
-      reason: mode === 'permanent' ? 'Fixed profile' : mode === 'manual' ? 'Manual' : veto ? 'Negative keyword' : active ? 'Identity only' : 'Not mentioned',
+      reason: mode === 'permanent' ? 'Fixed profile' : mode === 'manual' ? 'Manual' : veto && !here ? 'Negative keyword' : active ? 'Identity only' : 'Not mentioned',
       fixedTokens: tokens(fields.fixed), detailTokens: tokens(fields.full), sentTokens: 0, mentions: mentions.filter(Boolean).length,
     };
     report.rows.push(row);
@@ -168,15 +171,15 @@ export function planCast(story: Story, history: readonly Turn[], pending: string
       if (seen) row.reason = 'Reinjection off';
       else {
         queue.push({
-          row, rank: preload ? 3 : direct || mode === 'manual' ? 0 : 2,
+          row, rank: preload ? 3 : direct || mode === 'manual' ? 0 : here ? 1 : 2,
           placement: preload ? 'prepared' : keep ? 'insert' : 'temporary',
-          reason: preload ? 'Narrator notes' : mode === 'manual' ? 'Manual' : direct ? 'Current message' : inChapter ? 'Current chapter' : last < 0 ? 'Opening cast' : `Mentioned ${age} turn${age === 1 ? '' : 's'} ago`,
+          reason: preload ? 'Narrator notes' : mode === 'manual' ? 'Manual' : direct ? 'Current message' : here ? 'In the scene' : inChapter ? 'Current chapter' : last < 0 ? 'Opening cast' : `Mentioned ${age} turn${age === 1 ? '' : 's'} ago`,
           text: preload ? `[Possible next appearance, not present yet]\n${fields.detail}` : fields.detail,
           ...(keep && !preload ? { ref: { castId: c.id, signature } } : {}),
         });
       }
     }
-    if (fields.extra && (mode !== 'manual' || active) && !veto) {
+    if (fields.extra && (mode !== 'manual' || active) && (here || !veto)) {
       queue.push({ row, rank: 1, text: fields.extra, placement: 'temporary', reason: 'Field rule' });
     }
   }

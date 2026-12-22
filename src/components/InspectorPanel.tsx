@@ -18,13 +18,14 @@ import { hidePolicy } from '../core/appPolicy.ts';
 import { deleteStoryTelemetry, telemetryLogUrl } from '../api.ts';
 import { hasModelRequests } from './stats.ts';
 import { Field } from './common.tsx';
+import './SheetsPanel.css';
 
 export interface LastSent {
   label: string;
   requests: RunRequest[];
 }
 
-const show = (n: number | null) => (n === null ? 'unknown' : n.toLocaleString());
+const show = (n: number | null) => (n === null ? 'unknown' : n.toLocaleString('en-US'));
 const msgChars = (m: ChatMessage) => (m.content ?? '').length;
 const pretty = (s: unknown): string => {
   if (typeof s !== 'string') return JSON.stringify(s ?? null, null, 2);
@@ -77,7 +78,7 @@ function Totals({ story }: { story: Story }) {
       <tbody>
         {rows.map(([label, pick, isCost]) => {
           const s = sumKnown(used.map((t) => (t.usage ? pick(t.usage) : null)));
-          const val = s.missing === used.length ? 'unknown' : isCost ? fmtUsd(s.total) : s.total.toLocaleString();
+          const val = s.missing === used.length ? 'unknown' : isCost ? fmtUsd(s.total) : s.total.toLocaleString('en-US');
           return (
             <tr key={label}>
               <th>{label}</th>
@@ -212,12 +213,12 @@ function Spending({ story, session }: { story: Story; session: SessionSpend }) {
 function Messages({ body, calls }: { body: ChatBody; calls?: ToolCall[] }) {
   return (
     <>
-    <p className="hint mech-round-data">Tools: {body.tools === undefined ? 'absent' : `${body.tools.length} · ${JSON.stringify(body.tools).length.toLocaleString()} characters`} · Tool messages: {body.messages.filter((m) => m.role === 'tool').length}</p>
+    <p className="hint mech-round-data">Tools: {body.tools === undefined ? 'absent' : `${body.tools.length} · ${JSON.stringify(body.tools).length.toLocaleString('en-US')} characters`} · Tool messages: {body.messages.filter((m) => m.role === 'tool').length}</p>
     <ol className="msg-list small">
       {body.messages.map((m, i) => (
         <li key={i} className={`msg-${m.role}`}>
           <span className="mono">{m.role}</span>
-          {' · '}{msgChars(m).toLocaleString()} chars
+          {' · '}{msgChars(m).toLocaleString('en-US')} chars
           {m.role === 'tool' && <details><summary>Tool result · {m.tool_call_id}</summary><pre>{m.content}</pre></details>}
           {m.role === 'assistant' && !!m.tool_calls?.length && <details><summary>Replayed calls · {m.tool_calls.length}</summary><pre>{pretty(m.tool_calls)}</pre></details>}
         </li>
@@ -485,14 +486,14 @@ export function InspectorPanel({
           <>
             <div className="kv small">
               <span>Prefix hash</span><code>{prefixHash(built.body)}</code>
-              <span>Size</span><span>≈ {estimateTokens(JSON.stringify(built.body)).toLocaleString()} tokens (estimate)</span>
+              <span>Size</span><span>≈ {estimateTokens(JSON.stringify(built.body)).toLocaleString('en-US')} tokens (estimate)</span>
               <span>Changed vs last sent</span><span>{prevBody ? firstDiff(prevBody, built.body) : 'nothing sent yet in this session'}</span>
               {built.sceneSheets && (
                 <>
                   <span>Next sheets</span>
                   <span>
                     {built.sceneSheets.included.length
-                      ? `${built.sceneSheets.included.join(', ')} (${built.sceneSheets.chars.toLocaleString()} chars)`
+                      ? `${built.sceneSheets.included.join(', ')} (${built.sceneSheets.chars.toLocaleString('en-US')} chars)`
                       : 'None'}
                   </span>
                 </>
@@ -516,9 +517,9 @@ export function InspectorPanel({
                 : `Projected next update (${sheetEstimate.turnsCovered} ${sheetEstimate.turnsCovered === 1 ? 'reply' : 'replies'})`}
             </span>
             <span>Input (0% cache)</span>
-            <span>≈ {sheetEstimate.inputTokens.toLocaleString()} tok (~{sheetEstimate.systemTokens.toLocaleString()} system + ~{sheetEstimate.userTokens.toLocaleString()} sheets &amp; passage · {sheetEstimate.sheetsIncluded} {sheetEstimate.sheetsIncluded === 1 ? 'sheet' : 'sheets'})</span>
+            <span>≈ {sheetEstimate.inputTokens.toLocaleString('en-US')} tok (~{sheetEstimate.systemTokens.toLocaleString('en-US')} system + ~{sheetEstimate.userTokens.toLocaleString('en-US')} sheets &amp; passage · {sheetEstimate.sheetsIncluded} {sheetEstimate.sheetsIncluded === 1 ? 'sheet' : 'sheets'})</span>
             <span>Est. output</span>
-            <span>≈ {sheetEstimate.estimatedOutputTokens.toLocaleString()} tok ({sheetEstimate.outputBasis === 'history' ? 'story avg' : sheetEstimate.outputBasis === 'first_sheet' ? 'initial sheet' : 'typical diff'} · cap {sheetEstimate.maxOutputTokens.toLocaleString()})</span>
+            <span>≈ {sheetEstimate.estimatedOutputTokens.toLocaleString('en-US')} tok ({sheetEstimate.outputBasis === 'history' ? 'story avg' : sheetEstimate.outputBasis === 'first_sheet' ? 'initial sheet' : 'typical diff'} · cap {sheetEstimate.maxOutputTokens.toLocaleString('en-US')})</span>
             <span>Rate</span>
             <span>
               {sheetEstimate.pricing.source === 'unknown'

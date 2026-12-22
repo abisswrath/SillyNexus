@@ -69,6 +69,19 @@ export function parseSceneNames(value: unknown): string[] | undefined {
   return [...names.values()];
 }
 
+/** A strict list first, then the same list with loose quotes, no quotes or no brackets. */
+function readSceneNames(raw: string): string[] | undefined {
+  const text = raw.trim().replace(/^`+|`+$/g, '').replace(/\.$/, '').replace(/[“”„«»]/g, '"').trim();
+  try {
+    const value: unknown = JSON.parse(text);
+    return parseSceneNames(typeof value === 'string' ? [value] : value);
+  } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+  const inner = /^\[(.*)\]$/.exec(text)?.[1] ?? (/[[\]{}]/.test(text) ? undefined : text);
+  if (inner === undefined) return undefined;
+  if (!inner.trim() || /^(?:none|nobody|no one|no npcs?|ninguno|nadie|-)$/i.test(inner.trim())) return [];
+  return parseSceneNames(inner.split(/[,;]/).map(n => n.trim().replace(/^["'‘’]|["'‘’]$/g, '')).filter(Boolean));
+}
+
 function matchSceneNames(story: Story, names: string[], saved?: SceneCast) {
   const directory = storyDirectory(story);
   const castIds = new Set(saved?.castIds), sheetIds = new Set(saved?.sheetIds);
@@ -80,7 +93,7 @@ function matchSceneNames(story: Story, names: string[], saved?: SceneCast) {
       if (person === null) issue = 'ambiguous';
       unlinkedNames.push(name);
     } else if (person.character?.isPlayer || person.sheets.some(s => s.isProtagonist)) {
-      issue = 'protagonist';
+      continue; // Always present, so naming them says nothing. The others still count.
     } else if (person.character) castIds.add(person.character.id);
     else sheetIds.add(person.sheets[0]!.id);
   }
@@ -130,13 +143,7 @@ export function reportedSceneCast(story: Story, reply: string): PassageContext {
   if (!sceneTracking(story)) return {};
   const raw = sceneCastLine(reply);
   if (raw === undefined) return {};
-  let names: string[] | undefined;
-  try {
-    names = parseSceneNames(JSON.parse(raw));
-  } catch (error) {
-    if (error instanceof SyntaxError) return { sceneCastIssue: 'invalid' };
-    throw error;
-  }
+  const names = readSceneNames(raw);
   if (!names) return { sceneCastIssue: 'invalid' };
   const { sceneCast, issue } = matchSceneNames(story, names);
   return issue ? { sceneCastIssue: issue } : { sceneCast };

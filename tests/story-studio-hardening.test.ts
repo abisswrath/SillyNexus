@@ -97,13 +97,14 @@ describe('Story Studio core', () => {
     if (!parsed.ok) throw new Error(parsed.message);
     const { next } = applyDraftBatchEdits(parsed.draft, {
       core: {
-        packs: { functions: true, sheets: true }, dynamicCast: { delivery: 'temporary' }, narratorGuide: true,
+        packs: { functions: true, sheets: true }, sheetUpdates: 'direct', dynamicCast: { delivery: 'temporary' }, narratorGuide: true,
         localRules: [{ name: 'Fog', text: 'FOG_RULE', keywords: ['captain'] }], narratorPrompt: 'Terse prose.',
       },
       cast: [{ name: 'Captain Ana', context: { aliases: ['the skipper'], rules: { role: { mode: 'always' } } }, sheetOptions: { aiUpdates: false } }],
     });
     const story = hydrateStory(buildStoryFromStudio(next))!;
     expect(story.dynamicCast).toMatchObject({ delivery: 'temporary', maxPrepare: 1, budgetTokens: 800 });
+    expect(story.sheets!.settings).toMatchObject({ enabled: true, updates: 'direct' });
     expect(story.sheets!.list.find((s) => s.name === 'Captain Ana')).toMatchObject({ aiUpdates: false, status: 'waiting' });
     const cold = buildRequest(story, DEFAULT_SETTINGS, null);
     const active = buildRequest(story, DEFAULT_SETTINGS, 'Ask the skipper, our captain.');

@@ -27,10 +27,79 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.19.0',
+    headline: 'Functions that work in real play',
+    summary: 'The narrator edits sheets reliably, faster and with clear feedback. Tested by playing a long RPG story with a real thinking model.',
+    status: 'current',
+    highlights: [
+      'One bad row no longer cancels the rest, and the narrator can correct it',
+      'The narrator keeps its reasoning after a function call on NanoGPT',
+      'Retry+ saves sheet changes again instead of losing them',
+      'Sheet AI, Reconcile and chapters work with slow thinking models',
+    ],
+    items: [
+      {
+        category: 'fix', title: 'Sheet edits are saved row by row',
+        detail: 'A locked, ambiguous or misspelled row used to cancel the whole batch, and only one batch was allowed. Each row is now saved on its own. The narrator gets the exact reason and the current value, and corrects it as often as it needs.',
+        tags: ['Sheets', 'Narrator Tools'],
+      },
+      {
+        category: 'improvement', title: 'Three clear functions instead of one crowded one',
+        detail: 'update_sheets edits rows, create_character_sheet starts a record and read_character_sheet looks at someone off scene. In our tests the narrator now calls before writing instead of planning a change and forgetting it.',
+        tags: ['Sheets', 'Narrator Tools'],
+      },
+      {
+        category: 'fix', title: 'No more thinking everything twice',
+        detail: 'NanoGPT ignores the field in which the app returned the reasoning after a function call, so the model planned the scene again from zero. It now receives it. In a test fight, the second request went from about four minutes to between 33 and 89 seconds.',
+        tags: ['NanoGPT', 'Cost'],
+      },
+      {
+        category: 'fix', title: 'Retry+ no longer loses sheet changes',
+        detail: 'Rewriting a reply undid its sheet and LIVE changes without telling the narrator. It now knows which ones, saves again those that still happen, and keeps the dice and who is in the scene.',
+        tags: ['Retry+', 'Sheets'],
+      },
+      {
+        category: 'fix', title: 'Good replies are not discarded as repeated text',
+        detail: 'Quoting the same sheet row several times while thinking looked like a stuck model, so a paid reply was thrown away. Only real loops are stopped now.',
+        tags: ['Reliability'],
+      },
+      {
+        category: 'fix', title: 'Background work survives slow models',
+        detail: 'Sheet AI, Reconcile, chapter summaries and the image picker waited in silence until the connection was cut. They now stream, and Sheet AI waits up to five minutes. Reconcile keeps the parts already read if one fails.',
+        tags: ['Sheets', 'Memory', 'Visuals'],
+      },
+      {
+        category: 'fix', title: 'Keys with a spending limit work until the limit',
+        detail: 'Without an output limit, the provider reserved the price of the longest possible answer and refused requests with money left. The app now asks for less, and explains the limit in plain words when it does not fit.',
+        tags: ['NanoGPT', 'Cost'],
+      },
+      {
+        category: 'improvement', title: 'Characters in the scene keep their voice',
+        detail: 'Someone present keeps their profile in context even if nobody says their name. Scene lists with loose formatting are understood, and the narrator is reminded of its notes after using functions.',
+        tags: ['Dynamic Cast', 'Notes'],
+      },
+      {
+        category: 'improvement', title: 'Update a story without losing your edits',
+        detail: 'When the app cannot tell your edits from the old template, it asks what to keep: writing, characters, rules, Codex, settings or images. Renamed characters and entries are recognized.',
+        tags: ['Import', 'Authoring'],
+      },
+      {
+        category: 'fix', title: 'One lost image no longer blocks syncing',
+        detail: 'A story without a password never reached the server if a single image was missing on the device. The story and its other images are now sent, and it can still be exported.',
+        tags: ['Sync'],
+      },
+      {
+        category: 'improvement', title: 'Cards and results that are easy to read',
+        detail: 'Combat values written in one line appear as rows with their bars, and loot is listed item by item. Mechanical outcomes shows each change before and after, and why something was not saved.',
+        tags: ['Menus', 'Reader'],
+      },
+    ],
+  },
+  {
     version: '0.18.1',
     headline: 'Direct sheet edits and scene presence',
     summary: 'Choose who updates your sheets and keep the right NPCs in context, even when they stay silent.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Edit several characters in one batch without a separate Sheet AI request',
       'Track who is present independently of mentions and profile lookups',

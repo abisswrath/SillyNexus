@@ -1,7 +1,7 @@
-import type { CastReference, ChatBody, ChatMessage, Character, CodexBaseEntry, CodexEntry, FateRoll, ProfileBase, ResponseLength, Settings, Story, Turn } from './types.ts';
-import { DEFAULT_PROMPTS, PARAGRAPH_BUDGET, POLICY_MAX_CHARS, V015_AVOID, paragraphBounds, paragraphRange, defaultPlay } from './defaults.ts';
+import type { CastReference, ChatBody, ChatMessage, Character, CodexBaseEntry, CodexEntry, FateRoll, ProfileBase, ResponseLength, SceneCast, Settings, Story, Turn } from './types.ts';
+import { DEFAULT_PROMPTS, PARAGRAPH_BUDGET, POLICY_MAX_CHARS, PRE_PACING_ADVANCE, V015_AVOID, V050_ADVANCE, WORLD_ADVANCE, paragraphBounds, paragraphRange, defaultPlay } from './defaults.ts';
 import { parseNarration } from './markdown.ts';
-import { latestNotes, notesOn, ongoingNotes, planOn, retryNotes, visibleProseOnly } from './notes.ts';
+import { latestNotes, notesOn, ongoingNotes, planOn, retryNotes, visibleProseOnly, withNotes } from './notes.ts';
 import { sceneCastAt, sceneCastNames, sceneTracking } from './sceneCast.ts';
 import { narrationMenus } from './menus.ts';
 import { reasoningParameters } from './reasoning.ts';
@@ -27,7 +27,7 @@ import { isPackEnabled, resolveStoryPacks } from './packs.ts';
 import { auxiliaryCast, blocked, DEFAULT_DYNAMIC_CAST, matchesTrigger } from './contextSettings.ts';
 import { describeProfiles, planCast, type CastPlan, type CastReport } from './castContext.ts';
 import { fnv1a } from './ids.ts';
-import { codexDirectory, narratorCatalogue, TOOL_INSTRUCTIONS } from './narratorTools.ts';
+import { callsFirst, codexDirectory, lateCalls, narratorCatalogue, toolInstructions, undoneCalls } from './narratorTools.ts';
 
 export { describeProfiles, fnv1a };
 
@@ -162,7 +162,9 @@ export function narrativePreferences(story: Story): string {
     ? `Story language: write all narration, dialogue, System notices and OOC answers in ${language}, whatever language the user or these instructions use. Keep names as the story established them.${nonEnglish ? ` Use native idioms, cadence, and dialogue punctuation for ${language}; never translate English phrasing or clichés literally.` : ''}`
     : '';
   // Part of the cached system message: changes only when the player changes writing settings.
-  return [preferences, framing, friction, romance, tonal, floor, prose, flavor, reasoningDiscipline, langLine].filter(Boolean).join('\n\n');
+  const choices = [framing, friction, romance, tonal, floor, prose, flavor].some(Boolean)
+    ? 'The player also chose the following. Where these differ from anything above, these win; protagonist control stays as stated.' : '';
+  return [preferences, choices, framing, friction, romance, tonal, floor, prose, flavor, reasoningDiscipline, langLine].filter(Boolean).join('\n\n');
 }
 
 /** True when the user customized `prompts.avoid` (including clearing it manually), overriding the Anti-Slop slider. */
@@ -191,22 +193,19 @@ export function menusSection(story: Story): string {
 export function sheetPrompt(story: Story): string {
   const mode = story.sheets?.settings.updates;
   return (mode === 'direct' || mode === 'narrator') && story.prompts.sheets === DEFAULT_PROMPTS.sheets
-    ? '## Character sheets\nSheets now contains the current visible rows, not character knowledge. Only show a readout when the scene calls for one.'
+    ? '## Character sheets\n“Sheets now”, in the newest message, holds the current rows of the protagonist and the NPCs present. Characters do not know these numbers. Show a readout only when the scene calls for one.'
     : story.prompts.sheets;
 }
 
 export function sheetsSection(story: Story): string {
   if (!story.sheets?.settings.enabled || story.packs?.sheets === false) return '';
   const { updates, others } = story.sheets.settings;
-  const native = updates === 'direct' || updates === 'narrator';
+  const native = updates === 'direct' ? 'update_sheets' : updates === 'narrator' ? 'sheet_ai' : '';
   return [
     sheetPrompt(story).trim(), NARRATOR_SHEET_FORMAT,
-    updates === 'direct' ? 'You edit sheets directly with update_sheets. Use final rows, never deltas. No separate updater runs.'
-      : updates === 'narrator' ? 'Ask sheet_ai to update only the affected characters. List their names in characters and describe the confirmed outcomes in changes.' : '',
-    native ? 'When the function is available, batch all confirmed changes before writing. Use existing labels and maxima. Skip plans, offers and settled panel actions. Returned rows supersede earlier values. If nothing changes, narrate without a sheet call. No update runs afterwards.' : '',
-    native && (others
-      ? 'For a named recurring NPC without a sheet, include their name in create and confirmed starting values in the same call. No one-off characters. Creation does not imply presence.'
-      : 'Do not create new NPC sheets.'),
+    native && `You keep the sheets up to date with ${native}; nothing else updates them. Before writing, save what this passage settles: damage, costs, gains, losses, items, conditions, levels and abilities. Leave out plans, offers and anything Sheets now already shows. If Sheets now is behind something you already narrated, save that too.`,
+    native && (others ? `Give a new NPC a sheet only when their numbers or belongings will matter again${updates === 'direct' ? ', with create_character_sheet' : ''}.` : 'Do not create sheets for other characters.'),
+    updates === 'direct' && 'If something happens to a character whose sheet is not shown, look at it first with read_character_sheet.',
   ].filter(Boolean).join('\n');
 }
 
@@ -223,7 +222,7 @@ function narratorGuide(story: Story): string {
   }
   if (packs.menus) lines.push('Use the configured menu formats only when appropriate.');
   if (packs.theatre) lines.push('The app selects scene artwork from the finished prose.');
-  if (packs.functions) lines.push('Local rules are narrative guidance, not callable tools. Never invent function calls.');
+  if (packs.functions) lines.push('Local rules guide the narration; they are not functions.');
   if (packs.impersonate) lines.push('Action suggestions are not decisions until the player sends them.');
   if (packs.notes) lines.push('Private notes are tentative, not established facts.');
   if (packs.dynamicCast && packs.notes && notesOn(story) && cfg.prepare && cfg.maxPrepare) {
@@ -266,7 +265,8 @@ export function buildSystem(story: Story, cast?: CastPlan): string {
   if (sceneTracking(story) && story.sheets?.settings.enabled && story.packs?.sheets !== false) {
     parts.push('End every narrated reply’s <notes> with one last line in this exact format, even if unchanged: Scene cast: ["Name", "Other name"]. Keep the label in English. List ALL NPCs physically present at the end, including silent ones. Use exact profile or sheet names when available; otherwise use their name in the story. Never create a sheet just to report presence. Exclude the protagonist, mere mentions, letters and possible arrivals. Use Scene cast: [] for none. Put any profile preparation before this line. Never include it in prose or an OOC answer.');
   }
-  if (narratorCatalogue(story).length) parts.push(TOOL_INSTRUCTIONS);
+  const tools = narratorCatalogue(story);
+  if (tools.length) parts.push(toolInstructions(tools));
   parts.push(menusSection(story));
   parts.push(
     render(story.prompts.context, {
@@ -300,11 +300,17 @@ export function userText(story: Story, input: string | null): string {
   return input === null ? render(story.prompts.opening, {}) : render(story.prompts.turn, { input });
 }
 
-/** The stock Continue message grants control of the protagonist. Never rewrite a custom request. */
+const STOCK_CONTINUE: ReadonlySet<string> = new Set([DEFAULT_PROMPTS.advance, WORLD_ADVANCE, V050_ADVANCE, PRE_PACING_ADVANCE]);
+
+/** The app's own Continue message follows the current control setting, also when an older turn is retried. Never rewrite a custom request. */
 export function continueRequest(story: Story, request = story.prompts.advance): string {
-  return story.play?.continueControl === 'world' && request === DEFAULT_PROMPTS.advance
-    ? '[Continue the story from this instant. Advance only the world and other characters. Do not supply actions, thoughts, dialogue or decisions for the protagonist. Stop when their response is needed.]'
-    : request;
+  if (!STOCK_CONTINUE.has(request)) return request;
+  return story.play?.continueControl === 'world' ? WORLD_ADVANCE : DEFAULT_PROMPTS.advance;
+}
+
+/** A stock Continue order is valid for its own reply only. Later requests keep the fact, not the order. */
+export function pastContinue(input: string): string {
+  return STOCK_CONTINUE.has(input) ? '[The player asked to continue.]' : input;
 }
 
 /** Index of the first turn not covered by a frozen chapter, arc, or middle deleted verbatim range. */
@@ -337,12 +343,13 @@ function previousOverrun(story: Story, max: number): string {
   return count > max ? `Previous passage: ${count} prose paragraphs. ` : '';
 }
 
-export function outputReminder(story: Story): string {
+export function outputReminder(story: Story, advancing = false): string {
   const length = story.play?.responseLength ?? 'medium';
   const max = paragraphBounds(length)?.[1];
   const framing = effectiveFraming(story.play);
   const control = story.play?.protagonistControl ?? 'directed';
-  const safeguard = (framing === 'novel' || framing === 'simulation')
+  // An explicit Continue lends the protagonist to the narrator, unless only the world may move.
+  const safeguard = (framing === 'novel' || framing === 'simulation') && !(advancing && story.play?.continueControl !== 'world')
     ? (control === 'own'
       ? 'Write only the world and other characters; never write the protagonist.'
       : control === 'player'
@@ -385,14 +392,40 @@ function notesTail(story: Story, ooc: boolean): string {
   return [plan, check].filter(Boolean).join('\n\n');
 }
 
+const castLine = (story: Story, cast?: SceneCast) => (cast ? `Scene cast: ${JSON.stringify(sceneCastNames(story, cast))}` : '');
+const reportsCast = (story: Story) => sceneTracking(story) && !!story.sheets?.settings.enabled && story.packs?.sheets !== false;
+
+/** The closing instructions are far behind by the time a function answers. Repeat what a passage must end with. */
+export function afterCalls(story: Story): string {
+  const reply = notesOn(story)
+    ? `write your reply now. It has two parts and both are required: the whole passage, then <notes>…</notes> with your updated private notes${reportsCast(story) ? ' and, as their last line, Scene cast: [every NPC present]' : ''}.`
+    : 'write the whole passage now.';
+  return `[Everything saved above is done; do not send it again. If nothing else is missing, ${reply} You already planned this turn: use those decisions and write it out, without drafting it again first.]`;
+}
+
+/**
+ * Replies travel without their old notes, which teaches the narrator to stop writing them. Show the current ones once, in their
+ * real place, at the end of the latest narrated reply. The roster is rebuilt from the saved scene, never copied from the raw line.
+ */
+function showCurrentNotes(story: Story, history: readonly Turn[], messages: ChatMessage[]): void {
+  const notes = notesOn(story) ? ongoingNotes(story, latestNotes(story)) : '';
+  if (!notes) return;
+  const last = history.findLast(t => t.narration && !/^\s*\[OOC:/i.test(t.input) && visibleProseOnly(t.narration));
+  const prose = last && visibleProseOnly(last.narration);
+  const message = messages.findLast(m => m.role === 'assistant' && m.content === prose);
+  if (!message) return;
+  const cast = reportsCast(story) ? sceneCastAt(story) : undefined;
+  message.content = withNotes(message.content, [notes, castLine(story, cast)].filter(Boolean).join('\n'));
+}
+
 function sceneDirectionTail(story: Story): string {
   const dir = story.sceneDirection?.text?.trim();
   if (!dir) return '';
   return `[Temporary scene direction: ${dir}]`;
 }
 
-export function closingParts(story: Story, sceneSheets?: SceneSheetsSelection, ooc = false): string[] {
-  return [buildStateBlock(story), sheetsBlock(story, sceneSheets), sceneDirectionTail(story), outputReminder(story), notesTail(story, ooc)].filter(Boolean);
+export function closingParts(story: Story, sceneSheets?: SceneSheetsSelection, ooc = false, advancing = false): string[] {
+  return [buildStateBlock(story), sheetsBlock(story, sceneSheets), ooc ? '' : sceneDirectionTail(story), outputReminder(story, advancing), notesTail(story, ooc)].filter(Boolean);
 }
 
 /**
@@ -421,7 +454,7 @@ export function buildHistoryPrefix(story: Story, settings: Settings, pending = '
   };
   for (const t of history) {
     const text = t.kind === 'continue'
-      ? (story.play?.continueControl === 'world' && t.input === DEFAULT_PROMPTS.advance ? '[The player asked to continue.]' : t.input)
+      ? pastContinue(t.input)
       : (t.kind === 'action' && t.input === '' && t.panelNote ? '' : userText(story, t.kind === 'opening' ? null : t.input));
     appendUser([loreOn ? renderLore(t.lore) : '', text, t.panelNote ?? '', castBlock(cast?.replay.get(t.id))].filter(Boolean).join('\n\n'));
     // Notes stay out of the history: old plans would pile up, and a notes-only reply must never leak private notes as prose (F21).
@@ -514,6 +547,7 @@ export function buildRequest(
   const pendingText = options.advance === undefined ? (input ?? '') : '';
   const pending = [pendingText, options.panelNote, story.sceneDirection?.text].filter(Boolean).join('\n');
   const { messages, history, appendUser, cast } = buildHistoryPrefix(story, settings, pending);
+  if (!options.continue) showCurrentNotes(story, history, messages);
   const sceneSheets = selectSceneSheets(story, pending, cast?.active, history);
   const newest = autonomous ? continueRequest(story, options.advance)
     : options.continue ? story.prompts.continue : input === '' && options.panelNote ? '' : userText(story, input);
@@ -528,7 +562,7 @@ export function buildRequest(
   const tools = options.continue || ooc ? [] : narratorCatalogue(story);
   appendUser([renderLore(lore), newest, options.panelNote ?? '', options.fate ? formatFateCue(options.fate) : '', castBlock(cast?.insert), castBlock(cast?.temporary),
     localRules(story, `${pending}\n${visibleProseOnly(history.at(-1)?.narration ?? '')}`),
-    tools.length ? codexDirectory(story, scan) : '', ...closingParts(story, sceneSheets, ooc)].filter(Boolean).join('\n\n'));
+    tools.length ? codexDirectory(story, scan) : '', tools.length ? lateCalls(story) : '', ...closingParts(story, sceneSheets, ooc, autonomous), callsFirst(tools, notesOn(story))].filter(Boolean).join('\n\n'));
   const done = finalizeChatBody(story, settings, messages, tools);
   if (!done.ok) return done;
   return {
@@ -546,15 +580,19 @@ export function buildRequest(
 /**
  * Turns the request of a turn into its Retry+: the reply being rewritten goes back as the narrator's own message, then the
  * guidance. Everything before stays byte-identical to the original request. Without a reply to rewrite (it was erased),
- * the guidance is one more direction next to the player's input.
+ * the guidance is one more direction next to the player's input. The calls of that reply were undone with it, so they travel too.
  */
-export function guidedRetry(story: Story, body: ChatBody, previous: string, guidance: string): ChatBody {
-  const reply = notesOn(story) ? retryNotes(previous) : visibleProseOnly(previous);
+export function guidedRetry(story: Story, body: ChatBody, old: Pick<Turn, 'narration' | 'receipts' | 'sceneCast'>, guidance: string): ChatBody {
+  const reply = notesOn(story) ? retryNotes(old.narration, reportsCast(story) ? castLine(story, old.sceneCast) : '') : visibleProseOnly(old.narration);
   if (!reply.trim()) {
     const last = body.messages.at(-1) as ChatMessage;
     return { ...body, messages: [...body.messages.slice(0, -1), { ...last, content: `${last.content ?? ''}\n\n[${guidance}]` }] };
   }
-  const request = render(story.prompts.retry, { guidance, functions: '' }).replace(/\n{2,}/g, '\n').trim();
+  const functions = body.tools?.length ? undoneCalls(old.receipts) : '';
+  const template = story.prompts.retry;
+  const inline = template.includes('{{functions}}');
+  const request = [render(template, { guidance, functions }).replace(/\n{2,}/g, '\n').trim(),
+    functions && !inline ? `[${functions}]` : '', callsFirst(body.tools ?? [], notesOn(story))].filter(Boolean).join('\n\n');
   return { ...body, messages: [...body.messages,
     { role: 'assistant', content: reply }, { role: 'user', content: request }] };
 }

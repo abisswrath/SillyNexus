@@ -236,7 +236,7 @@ export const FRICTION_OPTIONS: readonly FrictionOption[] = [
     label: 'Forgiving',
     shortLabel: 'Forgiving',
     hint: 'Easier wins, warmer allies and recoverable setbacks—ideal for relaxed or cozy adventures.',
-    prompt: 'World friction: forgiving. Give the protagonist breathing room, cooperative allies, fair luck on reasonable plans and recoverable setbacks.',
+    prompt: 'World friction: forgiving. Give the protagonist breathing room, cooperative allies, fair luck on reasonable plans and recoverable setbacks. The world stays independent and consistent; its costs are lighter, not absent.',
   },
   {
     value: 1,

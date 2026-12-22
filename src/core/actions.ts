@@ -2,6 +2,7 @@ import type { Mechanics, Settings, Story, Swipe, TextSheet, Turn, TurnStats } fr
 import type { RunOptions, RunResult, Transport } from './runTurn.ts';
 import { joinReasoning, pruneSnapshots, restoredSheets, restoreSnapshot, rewindEffects, runLoop, sumUsage, swipeOf } from './runTurn.ts';
 import { buildRequest, continueRequest, firstDiff, guidedRetry, liveFrom, prefixHash } from './prompts.ts';
+import { MAX_RECEIPTS } from './mechanics/ledger.ts';
 import { narratorNotes, ongoingNotes, visibleProseOnly, withNotes } from './notes.ts';
 import { clone, snapshotSheets, takeSnapshot } from './factory.ts';
 import { newId } from './ids.ts';
@@ -161,18 +162,36 @@ export async function retryLast(story: Story, settings: Settings, transport: Tra
       readToTurn: Math.min(before.sheets.readToTurn, index),
     };
   }
-  const built = buildRequest(before, settings, old.kind === 'opening' ? null : old.input, {
-    advance: old.kind === 'continue' ? old.input : undefined,
-    panelNote: old.panelNote,
+  // Repeat the direction this turn used. One queued since then belongs to the next turn and stays queued.
+  const queued = story.sceneDirection;
+  const direction = old.sceneDirection ?? (queued?.scope === 'scene' ? queued : undefined);
+  if (direction) before.sceneDirection = direction;
+  else delete before.sceneDirection;
+  const input = old.kind === 'continue' ? continueRequest(before, old.input) : old.input;
+  const built = buildRequest(before, settings, old.kind === 'opening' ? null : input, {
+    advance: old.kind === 'continue' ? input : undefined,
+    panelNote: old.panelNote, fate: old.fateRoll,
   });
   if (!built.ok) return { ok: false, aborted: false, message: built.reason, requests: [] };
   const g = guidance.trim();
-  const first = g ? guidedRetry(before, built.body, old.narration, g) : built.body;
+  const first = g ? guidedRetry(before, built.body, old, g) : built.body;
   const r = await runLoop(before, first, transport, { ...opts, baseUrl: settings.baseUrl, turnId: old.id, panelSummary: old.panelSummary,
     toolScan: built.toolScan, triggeredCodexIds: built.triggeredCodexIds, sheetsChars: built.sceneSheets?.chars,
     sheetScope: built.sceneSheets?.scope, ooc: old.kind === 'action' && /^\s*\[OOC:/i.test(old.input) });
   if (!r.ok) return r;
   const work = r.work;
+  // Rolls the rewritten scene kept belong to this version too.
+  if (g && old.narration.trim() && !r.receipts.some(x => x.tool === 'roll_dice')) {
+    const kept = (old.receipts ?? []).filter(x => x.ok && x.tool === 'roll_dice');
+    // A turn holds a limited number of records. Corrected attempts give way first, then the oldest rolls.
+    let extra = kept.length + r.receipts.length - MAX_RECEIPTS;
+    const own = r.receipts.filter(x => x.ok || x.code === 'late_call' || extra-- <= 0);
+    const all = [...clone(kept).slice(Math.max(0, kept.length + own.length - MAX_RECEIPTS)).map(x => ({ ...x, id: '' })), ...own];
+    const ids = new Map(all.flatMap((x, i) => x.id ? [[x.id, String(i + 1)] as const] : []));
+    r.receipts = all.map(({ duplicateOf, ...x }, i) => ({ ...x, id: String(i + 1), ...(duplicateOf && ids.has(duplicateOf) ? { duplicateOf: ids.get(duplicateOf)! } : {}) }));
+  }
+  if (queued) work.sceneDirection = queued;
+  else delete work.sceneDirection;
   const now = Date.now();
   const firstSwipe = old.narration ? swipeOf(old, '', takeSnapshot(story)) : null;
   if (firstSwipe?.sheetUpdate && !firstSwipe.sheetUpdate.sheets && story.sheets) {
@@ -202,6 +221,7 @@ export async function retryLast(story: Story, settings: Settings, transport: Tra
   evictSwipes(swipes);
   const turn: Turn = {
     ...clone(old),
+    input,
     source: opts.source ?? 'api',
     prefixHash: prefixHash(first),
     firstDiff: opts.prevBody ? firstDiff(opts.prevBody, first) : null,
@@ -270,7 +290,9 @@ export async function continueLast(story: Story, settings: Settings, transport: 
   if (!isLive(story, index) || index !== story.turns.length - 1) {
     return { ok: false, aborted: false, message: 'Only the latest live reply can be extended.', requests: [] };
   }
-  const built = buildRequest(story, settings, '', { continue: true });
+  // "Next reply only" waits for the next reply. Extending this one neither uses it nor spends it.
+  const { sceneDirection, ...rest } = story;
+  const built = buildRequest(sceneDirection?.scope === 'next_turn' ? rest : story, settings, '', { continue: true });
   if (!built.ok) return { ok: false, aborted: false, message: built.reason, requests: [] };
   const first = built.body;
   const old = story.turns[index]!;

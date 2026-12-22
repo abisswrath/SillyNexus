@@ -17,7 +17,7 @@ const HIDDEN_NAMES = ['notes', 'hidden', 'plan', 'scene_plan'] as const;
 const LOOK_BACK = 10;
 const MAX_SENT = 2000;
 const PREPARE = /^[ \t]*(?:[-*][ \t]*)?Prepare:[ \t]*([^\r\n]*)$/gim;
-const SCENE_CAST = /^[ \t]*Scene cast:[ \t]*([^\r\n]*)$/im;
+const SCENE_CAST = /^[ \t]*(?:[-*•][ \t]+)?[*_]{0,2}Scene cast[*_]{0,2}[ \t]*:[*_]{0,2}[ \t]*([^\r\n]*)$/im;
 
 /**
  * The reply as the reader shows it. Without hidden tags the text comes back untouched. `partial`: the text is still arriving,
@@ -75,9 +75,10 @@ function withoutSceneCast(notes: string): string {
   return notes.replace(new RegExp(SCENE_CAST, 'gim'), '').trim();
 }
 
-export function retryNotes(reply: string): string {
+/** The roster comes from the saved scene, never from the raw line. */
+export function retryNotes(reply: string, cast = ''): string {
   return reply.replace(NOTES_BLOCK, (block, _tag, body: string) =>
-    SCENE_CAST.test(body) ? block.replace(body, () => withoutSceneCast(body)) : block);
+    SCENE_CAST.test(body) ? block.replace(body, () => `\n${[withoutSceneCast(body), cast].filter(Boolean).join('\n')}\n`) : block);
 }
 
 /** The pre-prose `<plan>`/`<scene_plan>` left in a reply, or ''. */
@@ -109,6 +110,16 @@ export function repairReplyMarkup(text: string): string {
     } else {
       out = `${out.trimEnd()}</t>`;
     }
+  }
+  // A plan comes before the prose. Closing it at the end would hide the whole passage and show the private text instead.
+  for (const tag of ['plan', 'scene_plan'] as const) {
+    const open = new RegExp(`<${tag}>`, 'i').exec(out);
+    if (!open || new RegExp(`<\\/${tag}>`, 'i').test(out)) continue;
+    const from = open.index + open[0].length;
+    const rest = out.slice(from);
+    const end = /\S[^\n]*\n[ \t]*\n/.exec(rest);
+    const blank = end ? rest.slice(end.index).search(/\n[ \t]*\n/) + end.index : -1;
+    if (blank >= 0 && rest.slice(blank).replace(/<(?:notes|hidden)>[\s\S]*/i, '').trim()) out = `${out.slice(0, from + blank)}\n</${tag}>${out.slice(from + blank)}`;
   }
   // Close an unclosed hidden block cleanly at the end of the reply.
   for (const tag of ['notes', 'hidden', 'plan', 'scene_plan'] as const) {

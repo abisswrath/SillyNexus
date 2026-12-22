@@ -42,8 +42,8 @@ function RouteRow({ p, selected, model, limits, onPick, readOnly = false }: {
     const now = p.prices[k], old = p.listPrices?.[k];
     return <Metric label={label} value={now === null ? dash : fmtUsd(now)} previous={old != null && now !== null && old > now ? fmtUsd(old) : undefined} />;
   };
-  const info = [p.maxInputTokens != null ? `${p.maxInputTokens.toLocaleString()} context` : null,
-    p.maxOutputTokens != null ? `${p.maxOutputTokens.toLocaleString()} max output` : null,
+  const info = [p.maxInputTokens != null ? `${p.maxInputTokens.toLocaleString('en-US')} context` : null,
+    p.maxOutputTokens != null ? `${p.maxOutputTokens.toLocaleString('en-US')} max output` : null,
     p.privacy.classification || p.privacy.training !== null || p.privacy.retainsPrompts !== null ? privacyLabel(p.privacy) : null,
     p.reasoningEfforts?.length ? `Reasoning: ${p.reasoningEfforts.join(', ')}` : null,
     p.cacheReadRate !== null ? `${(p.cacheReadRate * 100).toFixed(1)}% historical cache reads` : null].filter(Boolean).join(' · ');

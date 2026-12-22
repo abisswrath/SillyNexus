@@ -98,7 +98,7 @@ interface Props {
 
 /** Checks a story package (nothing is created), then imports it in one operation after the user chooses protection. */
 export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClose, importStories, importLocal, onImported, lab = false, masterUnlocked = false, encryptByDefault = false, remoteOn = true, secure = true }: Props) {
-  const [run, setRun] = useState<RunState>(() => newRun(!prepared, lab));
+  const [run, setRun] = useState<RunState>(() => newRun(!prepared, lab ? 'lab' : 'vault'));
   const [stage, setStage] = useState<'form' | 'import' | 'done'>('form');
   const [outcomes, setOutcomes] = useState<ImportedVaults | null>(null);
   const [result, setResult] = useState<PackageResult | null>(() => prepared ? {
@@ -255,7 +255,7 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
     setBusy(true);
     setError(null);
     const useLocal = !lab && protectionMode === 'local' && !!importLocal;
-    const baseSteps = newRun(!prepared, lab || useLocal);
+    const baseSteps = newRun(!prepared, lab ? 'lab' : useLocal ? 'plain' : 'vault');
     setRun((s) => ({ ...baseSteps, steps: baseSteps.steps.map((x) => s.steps.find((o) => o.id === x.id && ['open', 'manifest', 'validate', 'images', 'link'].includes(x.id)) ?? x) }));
     setStage('import');
     let stories = result.stories.map((s) => writing[s.id] ? { ...s, prompts: { ...s.prompts, ...writing[s.id] } } : s);
@@ -322,7 +322,9 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
       return setError(r.message);
     }
     if (useLocal) {
-      setRun((s) => ({ ...s, verified: true, now: '', steps: s.steps.map((x) => (x.status === 'pending' || x.status === 'running' ? { ...x, status: 'done' as const } : x)) }));
+      const sent = r.value.outcomes ?? [];
+      const upload = sent.some((o) => o.upload === 'warning') ? 'warning' as const : sent.every((o) => o.upload === 'local-only') ? 'skipped' as const : 'done' as const;
+      setRun((s) => ({ ...s, verified: true, now: '', steps: s.steps.map((x) => (x.status === 'pending' || x.status === 'running' ? { ...x, status: x.id === 'upload' ? upload : 'done' as const } : x)) }));
     }
     let keyringFailed = false;
     if (useAuto) {

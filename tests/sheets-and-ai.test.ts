@@ -22,7 +22,9 @@ import {
   resolveSheetAiPricing,
   shouldAutoRunSheetAi,
 } from '../src/core/sheetAi.ts';
-import { DEFAULT_SETTINGS } from '../src/core/defaults.ts';
+import { DEFAULT_SETTINGS, defaultMemory } from '../src/core/defaults.ts';
+import { buildArcRequest, buildChapterRequest } from '../src/core/chapters.ts';
+import { buildMediaRequest } from '../src/core/mediaPicker.ts';
 import { authoredOpening } from '../src/core/factory.ts';
 import { parseMenuBlock } from '../src/core/menus.ts';
 import { parseStoryImport } from '../src/core/storyImport.ts';
@@ -107,6 +109,30 @@ describe('Gameplay records', () => {
     expect(r.record.rejected.length).toBeGreaterThanOrEqual(3);
   });
 
+  it('keeps traits in words, sale marks and items that share a base name', () => {
+    const text = 'Attributes:\nRace: Human+\nResistances: None yet\nBiography: Born at sea\nInventory:\nPotion x2 (to sell)\nArrow (fire) x3\nArrow (ice) x2';
+    expect(sheetContextText({ text }, true, '')).toBe(text.replace('\nBiography: Born at sea', ''));
+    expect(sheetContent(text).records?.inventory[0]).toMatchObject({ name: 'Potion', quantity: 2, forSale: true });
+    expect(editSheetEntry(text, 'Inventory', 0, { section: 'Inventory', name: 'Potion', quantity: 5, forSale: true })).toContain('Potion x5 (to sell)');
+    expect(editSheetEntry(text, 'Inventory', 1, { section: 'Inventory', name: 'Arrow (fire)', quantity: 1 })).toContain('Arrow (fire) x1\nArrow (ice) x2');
+    expect(editSheetEntry(text, 'Inventory', undefined, { section: 'Inventory', name: 'Arrow (stone)', quantity: 1 })).toContain('Arrow (stone) x1');
+    expect(() => editSheetEntry(text, 'Inventory', undefined, { section: 'Inventory', name: 'Arrow (ice)', quantity: 1 })).toThrow(/already in this section/);
+  });
+
+  it('carries reconciled values through Undo of the last turn', async () => {
+    const story = createSampleStory();
+    story.sheets = { ...defaultStorySheets(true), list: [makeHeroSheet('Money:\nGold: 50\nVitals:\nHP: 10/10')] };
+    const turn = await runTurn(story, settings, 'Wait.', async () => okReply('Quiet.'));
+    if (!turn.ok) throw new Error('Turn failed');
+    const list = [{ ...turn.story.sheets!.list[0]!, text: 'Money:\nGold: 12\nVitals:\nHP: 4/10' }];
+    const fixed = applyReconciliation(turn.story, { sheets: list, changes: [], skipped: [] });
+    expect(undoLast(fixed)!.sheets!.list[0]!.text).toBe(list[0]!.text);
+    turn.story.sheets!.pendingActions = [{ id: 'p', type: 'drop', item: 'Map' }];
+    const refused = await reconcileSheets(turn.story, settings.baseUrl, { includeUsage: true, signal: new AbortController().signal,
+      onProgress: () => {}, onRequest: () => {}, generate: async () => { throw new Error('Paid for nothing'); } });
+    expect(refused).toMatchObject({ ok: false, error: expect.stringContaining('protagonist panel') });
+  });
+
   it('shows only changed fields in a review, retaining duplicates and grouping by section', () => {
     expect(sheetDifferences('HP: 8/10\nInventory:\nOil x2\nOil x1\nMoney:\nGold: 15', 'HP: 8/10\nInventory:\nOil x1\nMap\nMoney:\nGold: 8')).toEqual([
       { section: 'Inventory', before: 'Oil x2\nOil x1', after: 'Oil x1' },
@@ -121,7 +147,7 @@ describe('Full-story sheet reconciliation', () => {
     const story = createSampleStory(false);
     story.turns = Array.from({ length: 14 }, (_, i) => authoredOpening(`Visible part ${i}. ${'word '.repeat(740)}<notes>hidden note</notes>`));
     story.chapters = [{ id: 'ch_1', fromTurn: 0, toTurn: 7, title: 'First', number: 1, summary: 'short summary', frozenAt: 1 }];
-    story.sheets = { ...defaultStorySheets(true), readToTurn: 14, list: [makeHeroSheet('Money:\nGold: 8\n!Gems: 2\nInventory:\nApple x3')] };
+    story.sheets = { ...defaultStorySheets(true), readToTurn: 14, list: [makeHeroSheet('Money:\nGold: 8\n!Gems: 2\nInventory:\nApple x3\nRope x2')] };
     const initial = structuredClone(story);
     const pages = reconciliationPages(story);
     expect(pages).toHaveLength(2);
@@ -131,7 +157,7 @@ describe('Full-story sheet reconciliation', () => {
       generate: async body => {
         seen.push(body.messages[1]!.content);
         return okReply(seen.length === 1
-          ? '## Kael\nMoney:\nGold: 15\nGems: 0\n- Gold: 2\nInventory:\n+ Apple x3\n+ Map'
+          ? '## Kael\nMoney:\nGold: 15\nGems: 0\n- Gold: 2\nInventory:\n+ Apple x3\n+ Map\n- Rope x2'
           : '## Kael\nMoney:\nGold: 12');
       },
     });
@@ -144,14 +170,31 @@ describe('Full-story sheet reconciliation', () => {
     expect(result.preview.skipped).toHaveLength(3);
     const after = applyReconciliation(story, result.preview);
     expect(after.sheets!.list[0]!.text).toContain('Gold: 12\n!Gems: 2');
-    expect(after.sheets!.list[0]!.text).toContain('Apple x3\nMap');
+    expect(after.sheets!.list[0]!.text).toMatch(/Apple x3\nMap$/);
     expect(after.sheets!.history).toHaveLength(1);
     const reloaded = hydrateStory(structuredClone(after))!.sheets!;
     const undo = undoSheetChange(reloaded.list, reloaded.history, reloaded.history[0]!.id);
     expect(undo.ok && undo.sheets[0]!.text).toBe(story.sheets.list[0]!.text);
   });
 
-  it('returns no partial proposal on cancellation or a later failure and records each dispatched request', async () => {
+  it('leaves a part without a usable answer unread, and counts "50 gold" as the same balance', async () => {
+    const s = createSampleStory();
+    s.turns.push(authoredOpening('a'.repeat(42000)));
+    s.sheets = { ...defaultStorySheets(true), manualFixes: ['Kael: HP 3'], list: [makeHeroSheet('Money:\n50 gold')] };
+    const run = (answers: string[]) => reconcileSheets(s, settings.baseUrl, {
+      signal: new AbortController().signal, includeUsage: true, onProgress: () => {}, onRequest: () => {}, generate: async () => okReply(answers.shift()!),
+    });
+    const result = await run(['## Kael\nMoney:\nGold: 45', 'I think all is well.', '## Nobody at all\nMoney:\nGold: 1']);
+    if (!result.ok) throw new Error(result.error);
+    expect(result.preview).toMatchObject({ incomplete: { done: 1, total: 3, reason: 'Parts 2, 3 gave no usable answer.' }, changes: [{ after: 'Money:\ngold: 45' }] });
+    expect(applyReconciliation(s, result.preview).sheets).toMatchObject({ readToTurn: 0, manualFixes: ['Kael: HP 3'] });
+    expect(await run(['?', '?', '?'])).toMatchObject({ ok: false });
+    const [then, mine, theirs] = ['50 gold', '60 gold', 'gold: 45'].map(m => ({ ...s.sheets!.list[0]!, text: `Money:\n${m}` }));
+    expect(mergeManualEdits([then!], [mine!], [theirs!])[0]!.text).toBe('Money:\n60 gold');
+    expect(applySheetOps('Money:\n50 gold', [{ op: 'add', section: 'Money', line: '5 gold' }]).text).toBe('Money:\ngold: 55');
+  });
+
+  it('keeps the parts already read when a later one fails, and proposes nothing when none finished', async () => {
     const s = createSampleStory();
     s.turns.push(authoredOpening('a'.repeat(42000)));
     s.sheets = { ...defaultStorySheets(true), list: [makeHeroSheet('Money:\nGold: 8')] };
@@ -163,11 +206,34 @@ describe('Full-story sheet reconciliation', () => {
         onRequest: () => { sent++; if (cancel) controller.abort(); },
         generate: async () => sent ? { ok: false, error: { code: 'timeout', message: 'Timed out' } } : okReply('## Kael\nMoney:\nGold: 9'),
       });
-      expect(result.ok).toBe(false);
+      expect(result.ok).toBe(!cancel);
+      if (result.ok) {
+        expect(result.preview).toMatchObject({ incomplete: { done: 1, total: 3 }, changes: [{ after: 'Money:\nGold: 9' }] });
+        expect(applyReconciliation(s, result.preview).sheets).toMatchObject({ readToTurn: 0, list: [{ text: 'Money:\nGold: 9' }] });
+      }
       expect(sent).toBe(cancel ? 1 : 2);
       expect(s.sheets.list[0]!.text).toContain('Gold: 8');
       expect(s.sheets.readToTurn).toBe(0);
     }
+  });
+});
+
+describe('Background requests', () => {
+  it('stream, so a thinking model is not cut off while it is silent, unless the story turned streaming off', () => {
+    const s = createSampleStory();
+    s.sheets = { ...defaultStorySheets(true), list: [makeHeroSheet('Money:\nGold: 8')] };
+    s.play!.media = { ...s.play!.media!, enabled: true };
+    s.memory = { ...defaultMemory(), model: 'm' };
+    const bodies = () => {
+      const sheet = buildSheetUpdateRequest(s, 0, s.turns.length, settings.baseUrl, true, 'm');
+      const chapter = buildChapterRequest(s, { from: 0, to: 1 }, '', settings.baseUrl, true, 'm');
+      const part = buildArcRequest(s, [{ id: 'c', title: 'One', summary: 'S', fromTurn: 0, toTurn: 1, frozenAt: 1 }], settings.baseUrl, true, 'm');
+      if (!sheet.ok || !chapter.ok || !part.ok) throw new Error('A background request was not built');
+      return [sheet.body, chapter.body, part.body, buildMediaRequest(s, 'Dusk.', 'm', true)!];
+    };
+    for (const body of bodies()) expect(body).toMatchObject({ stream: true, stream_options: { include_usage: true } });
+    s.play!.streaming = false;
+    for (const body of bodies()) expect(body.stream).toBeUndefined();
   });
 });
 

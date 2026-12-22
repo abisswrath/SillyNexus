@@ -317,7 +317,8 @@ export interface LocalStoryController {
   mediaUrl(id: string): string | null;
   coverUrl(storyId: string, coverId?: string): string | null;
   duplicate(id: string): Promise<VaultResult<string>>;
-  readForMigration(id: string): Promise<VaultResult<{ story: Story; media: VaultMediaItem[] }>>;
+  /** `partial` also returns a story whose lost images cannot be found anywhere. Without it nothing can be deleted by mistake. */
+  readForMigration(id: string, partial?: boolean): Promise<VaultResult<{ story: Story; media: VaultMediaItem[] }>>;
   exportReadable(id: string): Promise<VaultResult<{ name: string; blob: Blob }>>;
   remove(id: string): Promise<VaultResult>;
   clearDevice(): Promise<void>;
@@ -434,7 +435,8 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
           for (const mid of miss.missing) {
             if ((deleteGen.get(story.id) ?? 0) !== startDelGen) return { ok: false };
             const item = map?.get(mid) ?? (await backend.getMedia(story.id, mid));
-            if (!item) return { ok: false };
+            // An image lost on this device must not keep the whole story off the server forever.
+            if (!item) continue;
             const uploaded = await remote.putPlainMedia(story.id, mid, item.type, item.bytes);
             if (!uploaded) return { ok: false };
           }
@@ -889,7 +891,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       return c.create(copy, media, false);
     },
 
-    async readForMigration(id) {
+    async readForMigration(id, partial = false) {
       if (snap.open?.id === id) {
         const flushed = await c.flush();
         if (!flushed.ok) return flushed;
@@ -907,14 +909,14 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       const media = await backend.listMedia(id);
       const have = new Set(media.map((m) => m.id));
       const missing = refs.filter((r) => !have.has(r));
-      if (missing.length > 0) {
+      if (missing.length > 0 && !partial) {
         return err(`${missing.length} image(s) could not be loaded for migration. Nothing was deleted.`);
       }
       return ok({ story: structuredClone(story), media });
     },
 
     async exportReadable(id) {
-      const res = await c.readForMigration(id);
+      const res = await c.readForMigration(id, true);
       if (!res.ok) return res;
       const { story, media } = res.value;
       const exportedMedia: MediaExport[] = media.map((m) => ({ id: m.id, type: m.type, data: toBase64(m.bytes) }));

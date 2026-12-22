@@ -326,6 +326,10 @@ describe('preset-inspired upgrades (Packages A, B & C)', () => {
     expect(repairReplyMarkup('<notes><notes>\nNow: dusk')).toBe('<notes>\nNow: dusk\n</notes>');
     expect(repairReplyMarkup('<t>Compact notice\n<notes>Now: dusk</notes>')).toBe('<t>Compact notice</t>\n<notes>Now: dusk</notes>');
     expect(repairReplyMarkup('Plain prose stays untouched.')).toBe('Plain prose stays untouched.');
+    // An unclosed plan ends where the prose starts, not after the private notes.
+    const open = repairReplyMarkup('<plan>\n- Intent: wait\n- Pacing: quiet\n\nRain falls.\n\nShe waits.\n<notes>Secret.</notes>');
+    expect(visibleNarration(open)).toBe('Rain falls.\n\nShe waits.');
+    expect(narratorPlan(open)).toContain('Pacing: quiet');
 
     const memStory = { ...createSampleStory(), coreMemories: ['Swore never to reveal Mara’s true name.'] };
     expect(hasMemoryContent(memStory)).toBe(true);
@@ -365,6 +369,7 @@ describe('preset-inspired upgrades (Packages A, B & C)', () => {
     if (pivots.ok) {
       expect(pivots.body.messages[0]!.content).toContain('The ferryman owes a debt.');
       expect(pivots.body.messages.at(-1)!.content).toContain('bracketed scene directions');
+      expect(pivots.body.messages[0]!.content).not.toContain('player message');
     }
 
     const v3 = parseStoryImport(JSON.stringify({

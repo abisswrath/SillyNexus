@@ -71,9 +71,18 @@ function add(b: SpendBucket, usd: number | null): SpendBucket {
     : { usd: b.usd + usd, requests: b.requests + 1, unknown: b.unknown };
 }
 
+/** Refused by this server or by the provider before anything was generated. */
+const NOT_SENT = new Set(['bad_request', 'no_key', 'invalid_key', 'forbidden', 'unauthorized', 'payload_too_large', 'invalid_endpoint', 'unsupported_media_type', 'rate_limited']);
+function refused(res: GenerateResponse | null | undefined): boolean {
+  if (!res || res.ok || res.accounting) return false;
+  const status = res.error?.upstreamStatus;
+  return status === undefined ? NOT_SENT.has(res.error?.code) : status >= 400 && status < 500 && status !== 408 && status !== 499;
+}
+
 /** A request may have reported its price before a stream error or cancellation. */
 export function requestUsd(r: SpendRequest): number | null {
   const res = r.response;
+  if (refused(res)) return 0;
   const evidence = res?.ok ? res : res?.accounting;
   return evidence ? usdFromRaw(evidence.usage, pricingOf(evidence.providerExtras)) : null;
 }

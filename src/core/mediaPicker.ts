@@ -1,4 +1,5 @@
 import type { ChatBody, MediaOutcome, Scenery, Story } from './types.ts';
+import { backgroundStream } from './providers.ts';
 import { render } from './prompts.ts';
 import { DEFAULT_PICKER_OUTPUT_LIMIT, PICKER_OUTPUT_LIMITS, pickerOutputLimit } from './defaults.ts';
 
@@ -83,6 +84,7 @@ export function buildMediaRequest(story: Story, narration: string, narrationMode
       { role: 'user', content: user },
     ],
     max_tokens: pickerOutputLimit(media.maxOutputTokens),
+    ...backgroundStream(story, includeUsage),
     ...(includeUsage ? { include_usage: true } : {}),
   };
 }

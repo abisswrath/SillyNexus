@@ -250,7 +250,7 @@ const provider = createServer(async (req, res) => {
         }
         await new Promise((resolve) => setTimeout(resolve, 18));
       }
-      emit({}, 'stop');
+      emit({}, finishReason);
     }
     res.end(`data: ${JSON.stringify({ choices: [], usage })}\n\ndata: [DONE]\n\n`);
     return;

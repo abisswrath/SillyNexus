@@ -150,25 +150,27 @@ for (const width of [1440, 360]) {
     const changes = [
       { character: 'Iria', section: 'Vitals', line: 'MP: 118/120' },
       { character: 'Ada', section: 'Money', line: 'Gold: 12' },
-      { character: 'Arlan', section: 'Vitals', line: 'HP: 8/9' },
     ];
+    const call = (id: string, name: string, args: object) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
     await page.request.post(`${PROVIDER}/__test/tool-reply`, { data: {
-      reasoning: 'Resolve the cost first.', tool_calls: [{ id: 'edit', type: 'function', function: { name: 'update_sheets', arguments: JSON.stringify({ create: ['Arlan'], changes }) } }],
+      reasoning: 'Resolve the cost first.', tool_calls: [
+        call('new', 'create_character_sheet', { character: 'Arlan', rows: [{ section: 'Vitals', line: 'HP: 8/9' }] }), call('edit', 'update_sheets', { changes }),
+      ],
     } });
     await send('Pay for the spell.', 'Two travelers arrive.\n<notes>Now: dark\nScene cast: ["Iria", "Mara", "Arlan"]</notes>');
     const bodies = await requests(page);
     expect(bodies).toHaveLength(3);
-    expect(bodies.every(b => b.tools?.map(t => t.function.name).join() === 'update_sheets')).toBe(true);
+    expect(bodies.every(b => b.tools?.map(t => t.function.name).join() === 'update_sheets,create_character_sheet,read_character_sheet')).toBe(true);
     expect(bodies[0]!.messages[0]?.content).toContain('Scene cast: []');
     expect(bodies[1]!.messages.at(-1)?.content).toContain('NPCs at start: ["Iria"]');
     expect(bodies[1]!.messages.at(-1)?.content).toContain('MP: 120/120');
     expect(bodies[1]!.messages.at(-1)?.content).not.toContain('Scene cast:');
-    expect(bodies[2]!.messages.slice(0, -2)).toEqual(bodies[1]!.messages);
-    const result = bodies[2]!.messages.at(-1)!;
+    expect(bodies[2]!.messages.slice(0, -3)).toEqual(bodies[1]!.messages);
+    const [created, result] = bodies[2]!.messages.slice(-2) as [typeof bodies[2]['messages'][0], typeof bodies[2]['messages'][0]];
+    expect(created).toMatchObject({ role: 'tool', tool_call_id: 'new', content: expect.stringContaining('HP: 8/9') });
     expect(result).toMatchObject({ role: 'tool', tool_call_id: 'edit' });
     expect(result.content).toContain('MP: 118/120');
     expect(result.content).toContain('Gold: 12');
-    expect(result.content).toContain('HP: 8/9');
     expect(result.content).not.toContain('Wool coat');
     const saved = await read();
     expect(saved.sheets?.settings.updates).toBe('direct');
@@ -183,7 +185,7 @@ for (const width of [1440, 360]) {
     const region = page.getByRole('region', { name: 'Scene and sheets' });
     const roster = 'Iria, Arlan, Mara (name only)';
     await expect(region.getByRole('status')).toHaveCount(0);
-    await expect(region.locator('.kv > span')).toHaveText(['NPCs at end', roster, 'Sheets sent', 'Ada, Iria', 'Sheets edited', 'Iria, Ada, Arlan']);
+    await expect(region.locator('.kv > span')).toHaveText(['NPCs at end', roster, 'Sheets sent', 'Ada, Iria', 'Sheets edited', 'Arlan, Iria, Ada']);
     await expect(page.getByRole('region', { name: 'Next Sheet AI update preview' })).toHaveCount(0);
     expect(await region.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     await region.screenshot({ path: info.outputPath(`scene-inspector-${width}.png`), animations: 'disabled' });

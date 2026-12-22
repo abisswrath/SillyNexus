@@ -51,6 +51,13 @@ describe('runaway guard', () => {
     expect(feedAll(passage.repeat(3))).toBeNull();
     expect(feedAll(passage.repeat(5))).toMatch(/repeated \d+ times/);
   });
+  it('does not mistake a sheet row quoted several times while thinking for a loop', () => {
+    const row = 'Lantern Oath (Family, Novice): Doors open once per night, and the light follows its bearer home. Quiet, unbreakable, unspoken; grows at Lv 12, 24, 36, 48. ';
+    const thinking = [400, 900, 650, 1200, 500, 800].map((n, i) => prose(n).replace(/Sentence/g, `Thought ${i}`) + row).join('');
+    expect(feedAll(thinking, 'reasoning')).toBeNull();
+    expect(feedAll(thinking, 'content')).toMatch(/repeated \d+ times/);
+    expect(feedAll((prose(500) + row).repeat(6), 'reasoning')).toMatch(/repeated \d+ times/);
+  });
   it('does not stop a repeated panel template with different values', () => {
     let s = '';
     for (let i = 0; i < 40; i++) s += `Health: ${60 + i} / 100\nStamina: ${i * 3} / 90\nMood: ${words[i % words.length]}\n\n`;

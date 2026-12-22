@@ -136,13 +136,13 @@ function OpeningContext({ draft, settings, opening }: { draft: StudioDraft; sett
       <p className="hint">Estimated message text {opening.trim() ? 'after the selected opening, before your first action' : 'for a generated opening'}. Includes app instructions, not output or cache discounts.</p>
       <table className="sc-token-table">
         <tbody>
-          <tr><td>System and fixed story context</td><td>{counts[0]!.toLocaleString()} tokens</td></tr>
-          <tr><td>Opening history</td><td>{counts.slice(1, -1).reduce((sum, n) => sum + n, 0).toLocaleString()} tokens</td></tr>
-          <tr><td>Next message and current details</td><td>{counts.at(-1)!.toLocaleString()} tokens</td></tr>
-          <tr className="total"><td><strong>Estimated Opening Context</strong></td><td><strong>~{counts.reduce((sum, n) => sum + n, 0).toLocaleString()} tokens</strong></td></tr>
+          <tr><td>System and fixed story context</td><td>{counts[0]!.toLocaleString('en-US')} tokens</td></tr>
+          <tr><td>Opening history</td><td>{counts.slice(1, -1).reduce((sum, n) => sum + n, 0).toLocaleString('en-US')} tokens</td></tr>
+          <tr><td>Next message and current details</td><td>{counts.at(-1)!.toLocaleString('en-US')} tokens</td></tr>
+          <tr className="total"><td><strong>Estimated Opening Context</strong></td><td><strong>~{counts.reduce((sum, n) => sum + n, 0).toLocaleString('en-US')} tokens</strong></td></tr>
         </tbody>
       </table>
-      {cast && cast.rows.length > 0 && <p className="hint">Of this, Dynamic Cast selects ~{(cast.fixedTokens + cast.newTokens + cast.temporaryTokens).toLocaleString()} of ~{cast.fullTokens.toLocaleString()} profile tokens for {cast.rows.length} {cast.rows.length === 1 ? 'character' : 'characters'}.</p>}
+      {cast && cast.rows.length > 0 && <p className="hint">Of this, Dynamic Cast selects ~{(cast.fixedTokens + cast.newTokens + cast.temporaryTokens).toLocaleString('en-US')} of ~{cast.fullTokens.toLocaleString('en-US')} profile tokens for {cast.rows.length} {cast.rows.length === 1 ? 'character' : 'characters'}.</p>}
     </>
   );
 }

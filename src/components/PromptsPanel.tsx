@@ -49,7 +49,9 @@ export function PromptsPanel({ story, update }: { story: Story; update: Update }
             <div className="stack">
             <Field label={PROMPT_LABELS[key].label} hint={key === 'sheets'
               ? 'How the narrator uses current values. The app adds the sheet format and the rules for your selected update mode.'
-              : PROMPT_LABELS[key].hint}>
+              : key === 'reminder' && story.play?.minimalReminder
+                ? 'Not sent now: Minimal reminder is on in Writing and replaces this text.'
+                : PROMPT_LABELS[key].hint}>
               <textarea
                 className="mono"
                 rows={ROWS[key] ?? 3}
@@ -60,7 +62,7 @@ export function PromptsPanel({ story, update }: { story: Story; update: Update }
             </Field>
             {key === 'turn' && !story.prompts.turn.includes('{{input}}') && <p className="warn" role="alert">The turn template needs {'{{input}}'}; sending is blocked until it is added.</p>}
             <div className="row tight">
-              <span className="hint">≈ {estimateTokens(value).toLocaleString()} tokens{suffix}</span>
+              <span className="hint">≈ {estimateTokens(value).toLocaleString('en-US')} tokens{suffix}</span>
               {key === 'narrator' && !changed
                 ? <button type="button" className="ghost small-btn" onClick={() => update((s) => ({ ...s, prompts: { ...s.prompts, narrator: FULL_STORYTELLER_PROMPT } }))}>Use full writing modes</button>
                 : <button type="button" className="ghost small-btn" disabled={!changed} onClick={() => update((s) => ({ ...s, prompts: { ...s.prompts, [key]: DEFAULT_PROMPTS[key] } }))}>{full ? 'Use compact writing modes' : isAvoid ? 'Use Anti-Slop slider' : 'Reset to default'}</button>}

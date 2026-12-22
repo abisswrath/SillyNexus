@@ -27,6 +27,7 @@ import {
 import type { Block } from '../core/chapters.ts';
 import { estimateTokens } from '../core/prompts.ts';
 import { newId } from '../core/ids.ts';
+import { isPackEnabled } from '../core/packs.ts';
 import { fmtUsd, usdOf } from '../core/spend.ts';
 import { Field } from './common.tsx';
 import { ReasoningControls } from './ReasoningControls.tsx';
@@ -263,6 +264,7 @@ export function MemoryPanel({
 
       <section className="card stack" aria-label="Core memories">
         <h3>Core memories ({coreMemories.length}/16)</h3>
+        {!isPackEnabled(story, 'memory') && <p className="warn" role="status">Not sent: the Memory pack is off for this story. Turn it on in Packs.</p>}
         <p className="hint">Cornerstone moments, oaths, nicknames or secrets that stay pinned in memory and are never merged away when chapters fold into Parts.</p>
         <div className="row tight">
           <input
@@ -336,18 +338,18 @@ export function MemoryPanel({
               <input type="radio" name="compression" checked={m.compression === level} onChange={() => setMemory({ compression: level })} />
               <span>
                 <b>{COMPRESSION_LABELS[level].label}</b>
-                <small>{COMPRESSION_LABELS[level].hint} Up to {Math.round(m.chapterTurns * COMPRESSION_LABELS[level].wordsPerTurn).toLocaleString()} words ({COMPRESSION_LABELS[level].wordsPerTurn} words/turn).</small>
+                <small>{COMPRESSION_LABELS[level].hint} Up to {Math.round(m.chapterTurns * COMPRESSION_LABELS[level].wordsPerTurn).toLocaleString('en-US')} words ({COMPRESSION_LABELS[level].wordsPerTurn} words/turn).</small>
               </span>
             </label>
           ))}
         </fieldset>
-        <Field label="Custom word budget per chapter (optional)" hint={`100 to 6,000 words. Leave blank to use the selected level (${Math.round(m.chapterTurns * COMPRESSION_LABELS[m.compression].wordsPerTurn).toLocaleString()} words).`}>
+        <Field label="Custom word budget per chapter (optional)" hint={`100 to 6,000 words. Leave blank to use the selected level (${Math.round(m.chapterTurns * COMPRESSION_LABELS[m.compression].wordsPerTurn).toLocaleString('en-US')} words).`}>
           <input inputMode="numeric" value={wordsDraft} placeholder={`${Math.round(m.chapterTurns * COMPRESSION_LABELS[m.compression].wordsPerTurn)} (level default)`}
             onChange={(e) => typeWords(e.target.value)} onBlur={commitWords}
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitWords(); } }} />
         </Field>
         <p className="hint">
-          Active budget: <strong>{maxWordsFor(m).toLocaleString()} words</strong>/chapter (≈ {Math.round(maxWordsFor(m) * 1.35).toLocaleString()} cached tokens) · Part of 5 chapters: up to {maxArcWordsFor(m).toLocaleString()} words.
+          Active budget: <strong>{maxWordsFor(m).toLocaleString('en-US')} words</strong>/chapter (≈ {Math.round(maxWordsFor(m) * 1.35).toLocaleString('en-US')} cached tokens) · Part of 5 chapters: up to {maxArcWordsFor(m).toLocaleString('en-US')} words.
         </p>
       </section>
 
@@ -430,7 +432,7 @@ export function MemoryPanel({
                 <div key={r.id} className="card row tight" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
                   <div>
                     <strong>Turns {r.fromTurn + 1}–{r.toTurn}, in full</strong>
-                    <div className="hint">Deleted summary · ~{est.toLocaleString()} tokens sent verbatim</div>
+                    <div className="hint">Deleted summary · ~{est.toLocaleString('en-US')} tokens sent verbatim</div>
                   </div>
                   {onRewrite && (
                     <button type="button" className="ghost small-btn" disabled={!!packaging} onClick={() => onRewrite({ kind: 'verbatim', range: r }, '')}>
@@ -477,7 +479,7 @@ export function MemoryPanel({
                   )}
                   {confirmDeleteId === c.id && (
                     <div className="card stack tight" role="alert">
-                      <p className="hint">Deleting returns turns {c.fromTurn + 1}–{c.toTurn} verbatim: about {rawGrowth.toLocaleString()} more tokens in every message. Threads opened or closed only by this chapter are reverted.</p>
+                      <p className="hint">Deleting returns turns {c.fromTurn + 1}–{c.toTurn} verbatim: about {rawGrowth.toLocaleString('en-US')} more tokens in every message. Threads opened or closed only by this chapter are reverted.</p>
                       <div className="row tight">
                         <button type="button" className="danger small-btn" onClick={() => { update((s) => deleteChapter(s, c.id)); setConfirmDeleteId(null); }}>Delete chapter</button>
                         <button type="button" className="ghost small-btn" onClick={() => setConfirmDeleteId(null)}>Keep</button>

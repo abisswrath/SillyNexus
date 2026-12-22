@@ -116,6 +116,19 @@ describe('Table 5.2 — Menu headers, aliases, tones, custom templates & streami
     expect(html).toContain('Tajo rápido');
   });
 
+  it('shows semicolon-separated values as rows, also when the whole card sits on its header line', () => {
+    const rows = ['between', 'text', 'stat', 'change', 'key'];
+    const card = parseMenuBlock('> [attack] Clash\n> Ada -> Oni; Axe (blind; Focus); Damage 7; HP 9/9 => 2/9; Effect: dazed');
+    expect(card).toMatchObject({ title: 'Clash', rows: rows.map(kind => ({ kind })) });
+    expect(parseMenuBlock('> [attack] Ada -> Oni; Axe (blind; Focus); Damage 7; HP 9/9 => 2/9; Effect: dazed'))
+      .toMatchObject({ title: 'Ada -> Oni', rows: rows.slice(1).map(kind => ({ kind })) });
+    expect(parseMenuBlock('> [loot] Vault\n> Ear x5 · Iron blade x5 (auto-stored), Map x1')?.rows).toMatchObject([
+      { kind: 'item', name: 'Ear', qty: 5 }, { kind: 'item', name: 'Iron blade', qty: 5, note: 'auto-stored' }, { kind: 'item', name: 'Map', qty: 1 }]);
+    expect(parseMenuBlock('> [skill] Chop\n> Effect: one heavy blow; it leaves you open.')?.rows).toHaveLength(1);
+    expect(parseMenuBlock('> [message] Mara\n> Bring rope; HP 3/4; Gold: 2')?.rows).toHaveLength(1);
+    expect(parseMenuBlock('> [notice] He waits; she leaves; they talk.')).toMatchObject({ title: 'He waits; she leaves; they talk.' });
+  });
+
   it('hides unfinished brackets and short partial lines while streaming (MEN-14, MEN-15)', () => {
     expect(partialMenuText('> [att')).toBe('');
     expect(partialMenuText('> [attack] Tajo\n> HP 64')).toBe('> [attack] Tajo');

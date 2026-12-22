@@ -6,7 +6,7 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 const say = (page: Page, text: string) => page.request.post(`${PROVIDER}/__test/say`, { data: text, headers: { 'content-type': 'text/plain' } });
 const last = async (page: Page) => {
   const body = (await requests(page)).filter((b) => String(b.messages[0]!.content).includes('STAY INSIDE THE FICTION.')).at(-1)!;
-  return { all: JSON.stringify(body), system: String(body.messages[0]!.content), newest: String(body.messages.at(-1)!.content) };
+  return { all: JSON.stringify(body), system: String(body.messages[0]!.content), newest: String(body.messages.at(-1)!.content), before: String(body.messages.at(-2)?.content) };
 };
 async function send(page: Page, text: string) {
   await page.locator('#draft').fill(text);
@@ -41,13 +41,14 @@ for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['pho
       expect(first.system).toContain('## Your notes');
       expect(first.newest).toContain('(none yet)');
 
-      // The plan goes back with the next message, and only there.
+      // The plan goes back with the next message, and once more at the end of the reply that wrote it.
       await say(page, 'Supper is quiet.\n\n<notes>PLAN-B: let the silence work.</notes>');
       await send(page, 'I set the table.');
       await finishReply(page);
       const second = await last(page);
       expect(second.newest).toContain('PLAN-A');
-      expect(second.all.split('PLAN-A')).toHaveLength(2);
+      expect(second.all.split('PLAN-A')).toHaveLength(3);
+      expect(second.before).toMatch(/"Nothing to see," he says\.\n\n<notes>\nPLAN-A[^<]*<\/notes>$/);
 
       // It is there to read and change in the editor, and it lasts.
       await expectSaved(page);

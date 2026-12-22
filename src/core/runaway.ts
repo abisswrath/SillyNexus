@@ -8,6 +8,8 @@ export const LOOP_WINDOW = 8000;
 export const LOOP_TAIL = 120;
 export const LOOP_MIN_NONSPACE = 80;
 export const LOOP_REPEATS = 4;
+/** Thinking quotes the same line many times without being stuck. Only this many copies at irregular distances is a loop. */
+export const LOOP_QUOTES = 12;
 
 const ENDERS = new Set(['.', '!', '?', '…', '。', '！', '？', '\n']);
 const LABEL: Record<RunawayChannel, string> = { content: 'the reply', reasoning: 'the reasoning' };
@@ -38,9 +40,16 @@ function loopReason(buffer: string, channel: RunawayChannel): string | null {
   const text = buffer.slice(-LOOP_WINDOW).toLowerCase().replace(/\s+/g, ' ');
   const tail = text.slice(-LOOP_TAIL);
   if (tail.replace(/ /g, '').length < LOOP_MIN_NONSPACE) return null;
-  let count = 0;
-  for (let at = text.indexOf(tail); at !== -1; at = text.indexOf(tail, at + tail.length)) count++;
-  return count >= LOOP_REPEATS ? `the same passage repeated ${count} times in ${LABEL[channel]}` : null;
+  const found: number[] = [];
+  for (let at = text.indexOf(tail); at !== -1; at = text.indexOf(tail, at + tail.length)) found.push(at);
+  if (found.length < LOOP_REPEATS) return null;
+  if (channel === 'reasoning' && found.length < LOOP_QUOTES) {
+    // A stuck model repeats at a constant distance; a sheet row quoted while deciding does not.
+    const last = found.slice(-LOOP_REPEATS);
+    const gap = last[1]! - last[0]!;
+    if (last.some((at, i) => i > 0 && at - last[i - 1]! !== gap)) return null;
+  }
+  return `the same passage repeated ${found.length} times in ${LABEL[channel]}`;
 }
 
 export function createRunawayGuard(): RunawayGuard {

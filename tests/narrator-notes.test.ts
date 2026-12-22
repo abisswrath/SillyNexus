@@ -76,9 +76,13 @@ describe('notes in the request', () => {
     const body = request(two);
     expect(text(body, -1)).toContain('Plan B');
     expect(JSON.stringify(body)).not.toContain('Plan A');
-    expect(JSON.stringify(body.messages.slice(0, -1))).not.toContain('Plan B');
-    // What the last request sent before its newest message is still there, byte for byte.
-    expect(body.messages.slice(0, m.bodies[1]!.messages.length - 1)).toEqual(m.bodies[1]!.messages.slice(0, -1));
+    // The current notes also close the latest reply, so the narrator keeps seeing where they go. Older replies stay clean.
+    expect(text(body, -2)).toBe(noted('Second.', 'Plan B'));
+    expect(JSON.stringify(body.messages.slice(0, -2))).not.toContain('Plan B');
+    // The cached prefix still holds up to the end of the previous reply's prose.
+    const before = m.bodies[1]!.messages;
+    expect(body.messages.slice(0, before.length - 2)).toEqual(before.slice(0, -2));
+    expect(before.at(-2)!.content.startsWith(body.messages[before.length - 2]!.content)).toBe(true);
     expect(summaryTurnsText(two)).not.toContain('Plan');
   });
 

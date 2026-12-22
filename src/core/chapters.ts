@@ -23,7 +23,7 @@ import { fold } from './lines.ts';
 import { cleanKeys } from './lore.ts';
 import type { TransportResult } from './runTurn.ts';
 import { reasoningParameters } from './reasoning.ts';
-import { providerParameter } from './providers.ts';
+import { backgroundStream, providerParameter } from './providers.ts';
 import { normalizeUsage } from './usage.ts';
 import { newId } from './ids.ts';
 import type { SpendRequest } from './spend.ts';
@@ -416,7 +416,7 @@ export function buildChapterRequest(
     content = `${content}\n\n${render(story.prompts.summaryGuidance, { guidance: opts.guidance.trim() }).trim()}`;
   }
 
-  const body: ChatBody = { model, messages: [{ role: 'user', content }], ...reasoning.params, ...routing.params };
+  const body: ChatBody = { model, messages: [{ role: 'user', content }], ...reasoning.params, ...routing.params, ...backgroundStream(story, includeUsage) };
   if (includeUsage) body.include_usage = true;
   const max = m.maxTokens.trim();
   if (max !== '' && Number.isInteger(Number(max)) && Number(max) > 0) body.max_tokens = Number(max);
@@ -452,7 +452,7 @@ export function buildArcRequest(
   if (guidance?.trim()) {
     content = `${content}\n\n${render(story.prompts.summaryGuidance, { guidance: guidance.trim() }).trim()}`;
   }
-  const body: ChatBody = { model, messages: [{ role: 'user', content }], ...reasoning.params, ...routing.params };
+  const body: ChatBody = { model, messages: [{ role: 'user', content }], ...reasoning.params, ...routing.params, ...backgroundStream(story, includeUsage) };
   if (includeUsage) body.include_usage = true;
   const max = m.maxTokens.trim();
   if (max !== '' && Number.isInteger(Number(max)) && Number(max) > 0) body.max_tokens = Number(max);

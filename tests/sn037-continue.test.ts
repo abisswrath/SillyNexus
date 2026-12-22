@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { continueLast, retryLast, selectSwipe } from '../src/core/actions.ts';
 import { DEFAULT_PROMPTS, DEFAULT_SETTINGS } from '../src/core/defaults.ts';
 import { buildRequest, firstDiff, prefixHash, summaryTurnsText } from '../src/core/prompts.ts';
+import { rollFate } from '../src/core/fate.ts';
 import { runTurn, undoLast, type RunResult, type Transport } from '../src/core/runTurn.ts';
 import { hydrateStory } from '../src/core/storage.ts';
 import type { ChatBody, GenerateOk, Story } from '../src/core/types.ts';
@@ -61,7 +62,9 @@ describe('composer Continue vs inline Extend', () => {
     expect(next.body.messages[0]).toEqual(b.messages[0]);
     expect(prefixHash(next.body)).toBe(prefixHash(b));
     expect(firstDiff(b, next.body)).not.toContain('messages[0]');
-    expect(next.body.messages.at(-3)).toEqual({ role: 'user', content: DEFAULT_PROMPTS.advance });
+    // The order was for that reply only: later requests keep the fact, not permission to play the protagonist.
+    expect(next.body.messages.at(-3)).toEqual({ role: 'user', content: '[The player asked to continue.]' });
+    expect(JSON.stringify(next.body.messages.slice(1))).not.toContain('you play the protagonist freely');
     expect(next.body.messages.at(-1)?.content).toContain('Spoken input: I open the case.');
     expect(undoLast(r.story)?.turns).toEqual(s.turns);
   });
@@ -117,6 +120,53 @@ describe('composer Continue vs inline Extend', () => {
     // Removing only the opening's text must not make an otherwise retained Continue snapshot unretryable.
     const firstSurvivor = { ...restored, turns: restored.turns.slice(1) };
     expect(completed(await retryLast(firstSurvivor, settings, script(reply('A different first passage.')).transport)).turn.kind).toBe('continue');
+  });
+
+  it('never tells the narrator both to play the protagonist and to leave them alone', async () => {
+    const s = createSampleStory();
+    s.play = { ...s.play!, protagonistControl: 'own', framing: 'novel' };
+    const tail = async (control: 'protagonist' | 'world') => {
+      s.play!.continueControl = control;
+      const mock = script(reply('The clock stops.'));
+      completed(await send(s, mock.transport));
+      return mock.bodies[0]!.messages.at(-1)!.content;
+    };
+    expect(await tail('protagonist')).toContain('you play the protagonist freely');
+    expect(await tail('protagonist')).not.toContain('never write the protagonist');
+    expect(await tail('world')).toContain('never write the protagonist');
+    const step = completed(await send(s, script(reply('The clock stops.')).transport)).story;
+    step.play!.continueControl = 'protagonist';
+    const retry = script(reply('It starts again.'));
+    completed(await retryLast(step, settings, retry.transport));
+    expect(retry.bodies[0]!.messages.at(-1)!.content).toContain('you play the protagonist freely');
+  });
+
+  it('repeats the Fate roll and the one-turn direction on Retry, and Undo gives the direction back', async () => {
+    const s = createSampleStory();
+    const direction = { text: 'Let the lamp fail.', scope: 'next_turn' as const };
+    s.sceneDirection = direction;
+    const fateRoll = rollFate(() => 0);
+    const first = completed(await runTurn(s, settings, 'I climb.', script(reply('She slips.')).transport, { fateRoll }));
+    expect(first.story.sceneDirection).toBeUndefined();
+    const saved = hydrateStory(structuredClone(first.story))!;
+    expect(undoLast(saved)?.sceneDirection).toEqual(direction);
+    // A nudge queued for the next turn is not this turn's.
+    saved.sceneDirection = { text: 'Bring news.', scope: 'next_turn' };
+    const retry = script(reply('She falls.'));
+    const again = completed(await retryLast(saved, settings, retry.transport));
+    const tail = retry.bodies[0]!.messages.at(-1)!.content;
+    expect(tail).toContain('Fate roll · d20 = 1');
+    expect(tail).toContain('Let the lamp fail.');
+    expect(tail).not.toContain('Bring news.');
+    expect(again.story.sceneDirection?.text).toBe('Bring news.');
+    const extend = script(reply('And lands.'));
+    const extended = completed(await continueLast(again.story, settings, extend.transport));
+    expect(extend.bodies[0]!.messages.at(-1)!.content).not.toContain('Bring news.');
+    expect(extended.story.sceneDirection?.text).toBe('Bring news.');
+    const ooc = script(reply('Because the wick is wet.'));
+    const asked = completed(await runTurn(extended.story, settings, '[OOC: Why?]', ooc.transport));
+    expect(ooc.bodies[0]!.messages.at(-1)!.content).not.toContain('Bring news.');
+    expect(asked.story.sceneDirection?.text).toBe('Bring news.');
   });
 
   it('does not open a story, send an empty instruction, or save a failed autonomous turn', async () => {

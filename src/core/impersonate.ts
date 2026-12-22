@@ -4,7 +4,7 @@ import { SCENE_PIVOTS_PROMPT, defaultPlay } from './defaults.ts';
 import { cleanLanguage } from './playStyle.ts';
 import { visibleProseOnly, visibleTurnText } from './notes.ts';
 import { auxiliaryCast } from './contextSettings.ts';
-import { finalizeChatBody } from './prompts.ts';
+import { finalizeChatBody, pastContinue } from './prompts.ts';
 import { mentionedCast, sheetContextText } from './sheets.ts';
 import { sceneCastAt, sceneTracking } from './sceneCast.ts';
 import { requestUsd } from './spend.ts';
@@ -201,7 +201,7 @@ export function parseImpersonateOptions(raw: string, opts: { partial?: boolean }
 }
 
 /** Tailored framing appended to the volatile Impersonate user message (never mutates the cached system prefix). */
-export function impersonateStyleCue(story: Story): string {
+export function impersonateStyleCue(story: Story, mode: ImpersonateMode = 'protagonist'): string {
   const play = story.play ?? defaultPlay(false);
   const tense = play.tense ?? 'present';
   const player = story.cast.find((c) => c.isPlayer);
@@ -209,7 +209,7 @@ export function impersonateStyleCue(story: Story): string {
   const perspectiveLabel = play.perspective === 'first' ? 'first person ("I")' : play.perspective === 'third' ? 'third person' : 'second person';
   const parts: string[] = [];
   if (name) parts.push(`Protagonist: ${name}.`);
-  switch (play.protagonistControl) {
+  if (mode === 'protagonist') switch (play.protagonistControl) {
     case 'own':
       parts.push(`Style: write each option as finished protagonist prose ready to post directly into the story (${perspectiveLabel}, ${tense} tense).`);
       break;
@@ -280,7 +280,7 @@ function buildImpersonateSystem(story: Story, instructions: string, mode: Impers
     }
   }
 
-  const cue = impersonateStyleCue({ ...story, cast });
+  const cue = impersonateStyleCue({ ...story, cast }, mode);
   if (cue) sections.push(`## Style & language\n${cue}`);
 
   const policy = story.app_global_policy?.text.trim();
@@ -307,7 +307,7 @@ export function buildImpersonateRequest(story: Story, settings: Settings, mode: 
 
   const recent = story.turns.slice(-IMPERSONATE_RECENT_TURNS);
   for (const t of recent) {
-    if ((t.kind === 'action' || t.kind === 'continue') && t.input.trim()) appendUser(t.input.trim());
+    if ((t.kind === 'action' || t.kind === 'continue') && t.input.trim()) appendUser(t.kind === 'continue' ? pastContinue(t.input) : t.input.trim());
     const text = visibleProseOnly(t.narration).trim();
     if (text) {
       if (messages.at(-1)?.role !== 'user') {

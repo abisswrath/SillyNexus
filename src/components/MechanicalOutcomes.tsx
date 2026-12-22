@@ -73,8 +73,13 @@ function Changes({ sheet }: { sheet: SheetChangeSet }) {
 const functions = new Map<string, string>([
   ['roll_dice', 'DM roll'], ['edit_sheets', 'Sheet edit'], ['read_sheet', 'Sheet read'],
   ['create_sheet', 'Sheet creation'], ['update_journal', 'Journal update'],
-  ['read_codex', 'Codex lookup'], ['update_codex', 'LIVE record'], ['sheet_ai', 'Sheet AI'], ['update_sheets', 'Direct sheet edits'],
+  ['read_codex', 'Codex lookup'], ['update_codex', 'LIVE record'], ['sheet_ai', 'Sheet AI'], ['update_sheets', 'Sheet changes'],
+  ['create_character_sheet', 'New character sheet'], ['read_character_sheet', 'Sheet lookup'],
 ]);
+
+function Reasons({ lines }: { lines: readonly string[] }) {
+  return lines.length ? <ul className="outcome-reasons">{lines.map((line, i) => <li key={i}>{line}</li>)}</ul> : null;
+}
 
 function Unapplied({ receipt: r }: { receipt: MechReceipt }) {
   const title = functions.get(r.tool) ?? (/^[\w.-]{1,64}$/.test(r.tool) ? `Unknown function: ${r.tool}` : 'Unknown function');
@@ -82,7 +87,8 @@ function Unapplied({ receipt: r }: { receipt: MechReceipt }) {
   return <Entry title={title} state="Not applied" rejected>
     <p>{duplicate
       ? `Duplicate${r.duplicateOf ? ` of receipt #${r.duplicateOf}` : ' call'}. Nothing was applied again.`
-      : `${rejectionReason(r.code)}${r.failureKind === 'request' ? ' The narrator needed to correct the request. This was not an event in the story.' : ''}`}</p>
+      : r.code === 'not_applied' && r.lines.length > 1 ? 'Nothing was saved:' : rejectionReason(r.code)}</p>
+    {r.code === 'not_applied' && <Reasons lines={r.lines.slice(1)} />}
   </Entry>;
 }
 
@@ -90,11 +96,19 @@ function Receipt({ receipt: r }: { receipt: MechReceipt }) {
   // A rejected receipt may quote the original successful result; it is never another roll or change.
   if (!r.ok) return <Unapplied receipt={r} />;
   switch (r.tool) {
+    case 'update_sheets':
+    case 'create_character_sheet':
+      return r.changes?.length ? <>
+        {r.changes.map(s => <Entry key={s.sheetId} title={s.created ? `New sheet: ${readableValue(s.name)}` : readableValue(s.name)} state="Saved">
+          <Changes sheet={s} />
+        </Entry>)}
+        {r.code === 'partial' && <Entry title="Other rows" state="Not saved" rejected><Reasons lines={r.lines.slice(1)} /></Entry>}
+      </> : <Entry title={functions.get(r.tool)!} state="Recorded">{r.lines.map((line, i) => <p key={i}>{line}</p>)}</Entry>;
     case 'read_codex':
+    case 'read_character_sheet':
     case 'update_codex':
     case 'sheet_ai':
-    case 'update_sheets':
-      return <Entry title={functions.get(r.tool)!} state={r.tool === 'read_codex' ? 'Read only' : 'Recorded'}>
+      return <Entry title={functions.get(r.tool)!} state={r.tool.startsWith('read_') ? 'Read only' : 'Recorded'}>
         {r.lines.map((line, i) => <p key={i}>{line}</p>)}
       </Entry>;
     case 'roll_dice':
@@ -145,10 +159,21 @@ function Receipt({ receipt: r }: { receipt: MechReceipt }) {
   }
 }
 
+/** A refused call that the narrator then got right is part of the work, not a problem to report. */
+export function correctedAttempts(receipts: readonly MechReceipt[]): Set<string> {
+  return new Set(receipts.filter((r, i) => !r.ok && r.code !== 'late_call' && r.code !== 'duplicate'
+    && receipts.slice(i + 1).some(next => next.ok && next.tool === r.tool)).map(r => r.id));
+}
+
 function OutcomeEntries({ receipts, rolls }: Props) {
+  const corrected = correctedAttempts(receipts ?? []);
   return <>
     {rolls?.map((roll, i) => <Roll key={`player-${i}`} roll={roll} who="Player roll" />)}
-    {receipts?.map((r) => <Receipt key={r.id} receipt={r} />)}
+    {receipts?.filter(r => !corrected.has(r.id)).map((r) => <Receipt key={r.id} receipt={r} />)}
+    {corrected.size > 0 && <details className="outcome-fold">
+      <summary>{corrected.size === 1 ? '1 earlier attempt, corrected' : `${corrected.size} earlier attempts, corrected`}</summary>
+      {receipts?.filter(r => corrected.has(r.id)).map((r) => <Receipt key={r.id} receipt={r} />)}
+    </details>}
   </>;
 }
 

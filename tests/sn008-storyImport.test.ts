@@ -114,6 +114,61 @@ describe('updating an open story from an authored package', () => {
     expect(() => planStoryUpdate(s, incoming)).toThrow(/duplicate character name/);
   });
 
+  it('asks before replacing what it cannot attribute, and keeps the chosen groups', () => {
+    const fields = {
+      cover: 'cover.png', cast: [{ name: 'Kael', isPlayer: true }, { name: 'Mara', cover: 'mara.png', notes: 'Old' }],
+      localRules: [{ name: 'Toll', text: 'Two' }], prompts: { narrator: 'Voice' }, codex: [{ title: 'Port', content: 'Old' }],
+    };
+    const s = imported(fields);
+    delete s.packageBase;
+    s.prompts.narrator = 'My voice';
+    s.premise = 'My premise';
+    s.cast[1]!.notes = 'My notes';
+    s.cast[1]!.portrait = 'c'.repeat(32);
+    s.codex[0]!.content = 'My port';
+    s.localRules!.push({ ...s.localRules![0]!, name: 'House rule', text: 'No PvP' });
+    s.localRules![0]!.text = 'My toll';
+    const incoming = imported(fields);
+    const plan = planStoryUpdate(s, incoming);
+    expect(plan.unknown).toMatchObject({ writing: ['Premise', expect.any(String)], characters: ['Mara'], rules: ['Toll'], codex: ['Port'], images: ['Mara'] });
+    expect(plan.story).toMatchObject({ premise: 'P', prompts: { narrator: 'Voice' }, codex: [{ content: 'Old' }] });
+    expect(plan.story.localRules?.map(r => r.name)).toEqual(['Toll', 'House rule']);
+    const kept = planStoryUpdate(s, incoming, new Set(['writing', 'characters', 'rules', 'codex', 'images'])).story;
+    expect(kept).toMatchObject({ premise: 'My premise', prompts: { narrator: 'My voice' }, codex: [{ content: 'My port' }] });
+    expect(kept.cast[1]).toMatchObject({ notes: 'My notes', portrait: 'c'.repeat(32) });
+    expect(kept.localRules?.[0]?.text).toBe('My toll');
+    // From now on the package is on record, so nothing needs asking.
+    expect(planStoryUpdate(hydrateStory(structuredClone(kept))!, incoming).unknown).toEqual({});
+  });
+
+  it('recognises renames, deletions, own images and revised memories from the last package', () => {
+    const fields = {
+      cover: 'cover.png', coreMemories: ['The king lives.', 'The bridge fell.'],
+      cast: [{ name: 'Kael', isPlayer: true, role: 'Cadet' }, { name: 'Mara', cover: 'mara.png', role: 'Clerk' }, { name: 'Tom', cover: 'tom.png', sheet: 'Vitals:\nHP: 3/3' }],
+      codex: [{ title: 'Port', content: 'Old', keywords: ['port'] }, { title: 'Mill', content: 'Grinds' }],
+    };
+    const s = imported(fields);
+    s.cast[0]!.name = 'Lyra';
+    s.cast[1]!.name = 'Mara the Bold';
+    s.cast[1]!.portrait = 'd'.repeat(32);
+    s.cast.splice(2, 1);
+    s.sheets!.list = [];
+    s.codex.splice(1, 1);
+    s.codex[0]!.pinned = true;
+    s.coreMemories = ['The king lives.', 'I swore an oath.'];
+    const plan = planStoryUpdate(hydrateStory(structuredClone(s))!, imported({ ...fields,
+      coreMemories: ['The king is dead.', 'The bridge fell.'],
+      cast: [{ name: 'Kael', isPlayer: true, role: 'Captain' }, { name: 'Mara', cover: 'mara.png', role: 'Judge' }, fields.cast[2]!],
+      codex: [{ title: 'Port', content: 'New', keywords: ['port', 'harbour'] }, fields.codex[1]!],
+    }));
+    expect(plan.story.cast).toMatchObject([{ name: 'Lyra', role: 'Captain' }, { name: 'Mara the Bold', role: 'Judge', portrait: 'd'.repeat(32) }]);
+    expect(plan.story.sheets?.list ?? []).toEqual([]);
+    expect(plan.story.codex).toMatchObject([{ title: 'Port', content: 'New', keywords: ['port', 'harbour'], pinned: true }]);
+    expect(plan.story.coreMemories).toEqual(['I swore an oath.', 'The king is dead.']);
+    expect(plan.unknown).toEqual({});
+    expect(plan.warnings.join(' ')).toMatch(/deleted this character: Tom[\s\S]*Codex · Mill/);
+  });
+
   it('applies successive editions without losing local writing, rules, permissions or protagonist changes', () => {
     const original = imported({
       packs: { functions: true, narratorTools: true },

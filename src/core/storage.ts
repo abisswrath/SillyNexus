@@ -1207,9 +1207,16 @@ function parseTurns(v: unknown, customTools?: ReadonlySet<string>): Turn[] {
       ...(preReplySheets ? { preReplySheets } : {}),
       ...(sheetUpdate ? { sheetUpdate } : {}),
       ...(parseFateRoll(r.fateRoll) ? { fateRoll: parseFateRoll(r.fateRoll) } : {}),
+      ...(parseSceneDirection(r.sceneDirection) ? { sceneDirection: parseSceneDirection(r.sceneDirection) } : {}),
     });
   });
   return out;
+}
+
+function parseSceneDirection(v: unknown): Story['sceneDirection'] {
+  const r = rec(v);
+  return typeof r?.text === 'string' && r.text.trim()
+    ? { text: r.text.trim().slice(0, 1000), scope: r.scope === 'next_turn' ? 'next_turn' : 'scene' } : undefined;
 }
 
 function parseFateRoll(v: unknown): Turn['fateRoll'] {
@@ -1428,6 +1435,9 @@ function readStory(raw: unknown, version: number): Story | null {
   const base = rec(r.packageBase);
   const fields = rec(base?.fields);
   const validMark = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}$/.test(v);
+  const marks = (source: Record<string, unknown>, limit: number, must = '') => Object.fromEntries(Object.entries(source).filter(
+    (entry): entry is [string, string] => entry[0].length <= 256 && entry[0].includes(must) && validMark(entry[1]),
+  ).slice(0, limit));
   const packageBase = base ? {
     sheets: arr(base.sheets, 200).flatMap(raw => {
       const row = rec(raw), id = refOf(row?.id, 'sh');
@@ -1435,17 +1445,23 @@ function readStory(raw: unknown, version: number): Story | null {
     }),
     codex: arr(base.codex, 500).flatMap(raw => {
       const row = rec(raw), id = refOf(row?.id, 'x');
+      const own = rec(row?.fields);
       return id && validMark(row?.signature)
-        ? [{ id, signature: row.signature, ...(validMark(row.definition) ? { definition: row.definition } : {}) }] : [];
+        ? [{ id, signature: row.signature, ...(validMark(row.definition) ? { definition: row.definition } : {}),
+          ...(typeof row.slug === 'string' && row.slug.length <= 200 ? { slug: row.slug } : {}), ...(own ? { fields: marks(own, 64) } : {}) }] : [];
     }),
-    ...(fields ? { fields: Object.fromEntries(Object.entries(fields).filter(
-      (entry): entry is [string, string] => entry[0].length <= 256 && entry[0].includes(':') && validMark(entry[1]),
-    ).slice(0, 1024)) } : {}),
+    ...(fields ? { fields: marks(fields, 1024, ':') } : {}),
+    ...(Array.isArray(base.cast) ? { cast: arr(base.cast, 200).flatMap(raw => {
+      const row = rec(raw), id = refOf(row?.id, 'c');
+      return id && typeof row?.name === 'string' && row.name.length <= 200 ? [{ id, name: row.name }] : [];
+    }) } : {}),
+    ...(rec(base.media) ? { media: Object.fromEntries(Object.entries(rec(base.media)!).flatMap(([slot, value]) => {
+      const id = media(value);
+      return id && slot.length <= 256 ? [[slot, id]] : [];
+    }).slice(0, 512)) } : {}),
+    ...(Array.isArray(base.coreMemories) ? { coreMemories: strs(base.coreMemories, 16, 300) } : {}),
   } : undefined;
-  const rawDir = rec(r.sceneDirection);
-  const sceneDirection = rawDir && typeof rawDir.text === 'string' && rawDir.text.trim()
-    ? { text: rawDir.text.trim().slice(0, 1000), scope: (rawDir.scope === 'next_turn' ? 'next_turn' : 'scene') as 'next_turn' | 'scene' }
-    : undefined;
+  const sceneDirection = parseSceneDirection(r.sceneDirection);
   // Only the app's own saved stories may carry a policy: an imported file could otherwise bring hidden instructions.
   const policy = keepIds ? parsePolicy(r.app_global_policy) : undefined;
   const telemetry = parseTelemetrySettings(r.telemetry);

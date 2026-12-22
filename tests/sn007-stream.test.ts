@@ -158,6 +158,21 @@ describe('real proxy streaming', () => {
       expect(raw).not.toContain('"ok":true');
     });
   });
+  it.each([
+    ['length', 'length', 'output limit'],
+    ['content_filter', 'content_filter', 'filtered the reply'],
+    ['stop', 'empty_response', 'returned no text'],
+  ])('says why a streamed reply came back empty: %s', async (finish, code, message) => {
+    await withProxy((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(event({ reasoning: 'Thinking.' }) + event({}, finish) + tail);
+    }, async (send) => {
+      const raw = await (await send(body)).text();
+      expect(raw).toContain(`"code":"${code}"`);
+      expect(raw).toContain(message);
+      expect(raw).toContain('"prompt_tokens":32');
+    });
+  });
   it('turns an upstream stall into a visible timeout after headers', async () => {
     await withProxy((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });

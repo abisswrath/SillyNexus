@@ -1,6 +1,6 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
-import type { Character, ChatBody, GenerateResponse, MemorySettings, PlayStyle, Settings, SheetChangeLog, SheetUpdateRecord, Story, TextSheet, Turn } from './core/types.ts';
+import type { Character, ChatBody, FateRoll, GenerateResponse, MemorySettings, PlayStyle, Settings, SheetChangeLog, SheetUpdateRecord, Story, TextSheet, Turn } from './core/types.ts';
 import type { Catalog, ModelDescriptor } from './core/models.ts';
 import type { ProviderChoice } from './core/types.ts';
 import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, defaultPlay } from './core/defaults.ts';
@@ -12,7 +12,7 @@ import type { Block, RunResult as PackageResult } from './core/chapters.ts';
 import { defaultStorySheets, mergeManualEdits, sheetContent, undoSheetChange } from './core/sheets.ts';
 import { executeSheetUpdate, planPendingSheets, shouldAutoRunSheetAi } from './core/sheetAi.ts';
 import { applyReconciliation, reconcileSheets, type SheetReconciliation } from './core/sheetReconcile.ts';
-import { planStoryUpdate } from './core/storyUpdate.ts';
+import { planStoryUpdate, type UpdateGroup } from './core/storyUpdate.ts';
 import { remapStoryMediaIds } from './core/mediaRefs.ts';
 import { buildPanelPromptNote, computeNetPanelDiff, getProtagonistSheet, hasNetPanelDiff, replayPanelActions } from './core/panelActions.ts';
 import { CharacterPanel } from './components/CharacterPanel.tsx';
@@ -352,6 +352,8 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [impersonate, setImpersonate] = useState<ImpersonateMenuState>(CLOSED_IMPERSONATE);
   const [fateArmed, setFateArmed] = useState(false);
+  /** A roll whose turn never arrived. Sending again uses the same number; it is not a free reroll. */
+  const heldFate = useRef<FateRoll | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState('');
   const [lastSent, setLastSent] = useState<LastSent | null>(null);
@@ -434,6 +436,7 @@ export default function App() {
     impersonateAbortRef.current = null;
     setImpersonate(CLOSED_IMPERSONATE);
     setFateArmed(false);
+    heldFate.current = undefined;
     packagingRef.current?.abort();
     packagingRef.current = null;
     sheetAbortRef.current?.abort();
@@ -845,7 +848,7 @@ export default function App() {
     toast.push('Sheets reconciled. See Changes to undo a correction.', 'ok');
   };
 
-  const saveStoryUpdate = async (base: Story, incoming: Story, media: MediaExport[]) => {
+  const saveStoryUpdate = async (base: Story, incoming: Story, media: MediaExport[], keep: ReadonlySet<UpdateGroup>) => {
     checkMaintenance(base);
     const target = store();
     const staged = new Map<string, string>();
@@ -862,7 +865,7 @@ export default function App() {
         staged.set(id, saved.value);
       }
       checkMaintenance(base);
-      const next = planStoryUpdate(base, remapStoryMediaIds(incoming, staged)).story;
+      const next = planStoryUpdate(base, remapStoryMediaIds(incoming, staged), keep).story;
       const result = target.update(epoch, next);
       if (!result.ok) throw new Error(result.message);
       applied = true;
@@ -1232,8 +1235,8 @@ export default function App() {
         }
       }
 
-      const fate = kind === 'action' && label !== 'OOC' && fateArmed ? rollFate() : undefined;
-      if (fate) setFateArmed(false);
+      const fate = kind === 'action' && label !== 'OOC' && fateArmed ? heldFate.current ?? rollFate() : undefined;
+      heldFate.current = fate ?? heldFate.current;
       preview = previewReply(turnBase, kind, input);
       started = Date.now();
       labTurnRef.current = preview.turnId;
@@ -1298,6 +1301,10 @@ export default function App() {
     const okRun = commitWithSpend(base, { ...res, story: finalStory }, at, rev, { label, kind, input: advance ? res.turn.input : input, started });
     logRun(preview.turnId, res, started, okRun);
     if (!okRun) return;
+    if (res.turn.fateRoll) {
+      heldFate.current = undefined;
+      setFateArmed(false);
+    }
     prevBodies.current.set(base.id, res.lastBody);
     setPendingReply(null);
     if (res.turn.media?.status === 'error') toast.push(res.turn.media.message, 'error');
@@ -1796,7 +1803,7 @@ export default function App() {
     const cur = localCtl.getSnapshot().open;
     if (!cur) return;
     const title = `${cur.story.title} (my version)`;
-    const existing = await localCtl.readForMigration(cur.id);
+    const existing = await localCtl.readForMigration(cur.id, true);
     const copy: Story = { ...structuredClone(cur.story), id: newId('s'), title, updatedAt: Date.now() };
     const r = await localCtl.create(copy, existing.ok ? existing.value.media : [], false);
     if (!r.ok) { toast.push(`Could not save a separate copy — ${r.message}`, 'error'); return; }
@@ -2167,7 +2174,7 @@ export default function App() {
                 onReadExistingStory={async (id, password) => {
                   if (snap.open?.id === id) return { ok: true, story: structuredClone(snap.open.story) };
                   if (localSnap.stories.some((ls) => ls.id === id)) {
-                    const r = await localCtl.readForMigration(id);
+                    const r = await localCtl.readForMigration(id, true);
                     return r.ok ? { ok: true, story: r.value.story } : { ok: false, reason: r.message };
                   }
                   const vs = snap.library.find((x) => x.id === id);

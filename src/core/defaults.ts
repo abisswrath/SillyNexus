@@ -446,6 +446,9 @@ export const SCENE_PIVOTS_PROMPT = [
   '<option label="Open thread">[Brief scene direction.]</option>',
 ].join('\n');
 
+/** The default Continue request when only the world may move. */
+export const WORLD_ADVANCE = '[Continue the story from this instant. Advance only the world and other characters. Do not supply actions, thoughts, dialogue or decisions for the protagonist. Stop when their response is needed.]';
+
 export const DEFAULT_PROMPTS: Prompts = {
   system: SYSTEM_PROMPT,
   narrator: STORYTELLER_PROMPT,
