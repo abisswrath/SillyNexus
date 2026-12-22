@@ -209,7 +209,25 @@ Enable these only when requested. The following is a **fragment inside `story`**
 }
 ```
 
-`packs.narratorTools` gives the narrator `roll_dice` for uncertain checks and, with Codex on, `read_codex` and `update_codex`. `play.sheets.updates: "narrator"` independently offers `sheet_ai` when Sheets is enabled. The narrator groups confirmed changes into **one** request to the separate sheet model before writing. It can affect several eligible sheets, including characters off scene, without sending those sheets back to the narrator.
+`packs.narratorTools` gives the narrator `roll_dice` for uncertain checks and, with Codex on, `read_codex` and `update_codex`. Sheet functions are independent of this switch. Choose **one** `play.sheets.updates` mode:
+
+- `"narrator"` offers `sheet_ai`. The narrator names only affected `characters` and describes confirmed `changes` for a **separate model request** before writing. An affected character can be off scene. Only the targeted AI-enabled sheets are included. The auxiliary model never receives the full roster merely because the narrator called it.
+- `"direct"` offers `update_sheets` instead. Use `"play": { "sheets": { "enabled": true, "updates": "direct" } }` and enable `packs.sheets`. The narrator edits existing visible records without a separate updater, reader function or scheduled pass. Keep the initial values in `sheetRecords`. A turn needs one narration request without a change, two with one batch, and **zero** Sheet AI requests. Other tools and the media picker are separate.
+
+The following shows a **runtime call argument**, not a field to include in a package. Submit all confirmed final rows in one batch, using unique character names or aliases. Never send a delta or a previous value.
+
+```json
+{
+  "changes": [
+    { "character": "Iria", "section": "Vitals", "line": "MP: 118/120" },
+    { "character": "Kuro", "section": "Inventory", "line": "Vial x2" }
+  ]
+}
+```
+
+Use `remove: true` and the bare field name to remove a whole row. A direct batch is rejected if a target is ambiguous, unavailable, locked or not permitted. The continuation keeps the original history and every supplied sheet, then appends only final visible changed rows. These values supersede the corresponding earlier rows. Neither tool runs during or after prose, and neither mode schedules an after-reply update.
+
+With `play.sheets.others: true`, either function can include `"create": ["Kuro"]` in the **same** call if Kuro is a recurring NPC without a sheet. Supply confirmed initial values in `changes`, not plans or a biography. Up to three names per call. A unique profile or alias is linked automatically; a new NPC can also have a standalone sheet. The app rejects duplicate sheets, excluded characters and dormant profiles. With `others: false` the narrator is not offered `create`. This permission does not grant presence, activate a profile or override a field rule.
 
 Calls are optional. They must be native, before **any** text, including `<plan>` and `<notes>`. No calls during or after narration. Do not author tool schemas, trigger scripts, reasoning, receipts or fake calls in prompts or openings. The app accepts up to four call rounds of up to eight calls each, adding up to four narrator requests plus one Sheet AI request. Repeated identical rolls are rejected. Failed operations return feedback. Mixed prose and calls, an unfinished tool phase or a failed final request discard staged outcomes; billed requests still count. Extend, direct OOC questions and Impersonate have no tools.
 
@@ -260,7 +278,7 @@ Rules for this fragment:
 
 ## 7. Plain roleplay, optional tracking and old packages
 
-For pure prose leave Sheets, Functions and Narrator Tools off. To track changing values, put *“Lamp oil costs 5 Marks”* in a rule, give the hero a `sheet` with `Resources:\nMarks: 6` and put stock on the merchant's sheet. Use **Story settings → Systems → Character sheets** to review the update schedule. A separate Sheet AI proposes edits. It is not a transaction engine: do not promise that a payment, transfer, spell or reward will be verified or applied exactly once. The player can edit the sheet, request an update or undo a change.
+For pure prose leave Sheets, Functions and Narrator Tools off. To track changing values, put *“Lamp oil costs 5 Marks”* in a rule, give the hero a `sheet` with `Resources:\nMarks: 6` and put stock on the merchant's sheet. Use **Story settings → Systems → Character sheets** to choose the writer. Neither direct edits nor a separate Sheet AI is a transaction engine: do not promise that a payment, transfer, spell or reward will be verified or applied exactly once. The player can edit the sheet or undo a change.
 
 **Turn boundaries:** **Extend** adds prose to the same reply. **Continue** starts a new turn without sending the draft. **Retry/Retry+** regenerate a version from the pre-turn state. Only the selected version supplies visible history, profile references and the latest private plan. The narrator gets current sheet values, never a series of old inventories.
 
@@ -317,7 +335,13 @@ Each `cast[].context` is a `CharacterContext`:
 
 A **field rule** is `{ mode, enabled?, keywords?, negativeKeywords? }` with `mode` one of `always` (in the fixed identity), `active` (with an active profile), `keyword` (on a keyword in the current input or latest visible reply, even without the character's name), `manual` (only when `enabled` is true) or `never`. `role` defaults to `always`; `appearance`, `personality` and `notes` default to `active`. `negativeKeywords` can suppress active or keyword fields. A character's blocking word prevents new matches, not a reference already in history. Use `never` or manual-off for secrets. Do not also put the secret in the public identity, premise, dialogue, pinned Codex or an already written summary. A context rule filters a source, not every occurrence of the same words.
 
-**Activation** uses the pending player input and visible turns, never a private thought or a past reference block. **Preparation** is optional and needs the `notes` pack: the narrator may end its `<notes>` with one line `Prepare: Name; Other Name` (up to `maxPrepare` unambiguous full names or aliases). A preparation loads eligible `auto` or `chapter` details for the **next** request only. It does not set presence, leave a history anchor, wake a sheet, unlock a secret or trigger a Codex entry. The app removes the instruction from the ongoing plan. Do not write `Prepare:` lines into authored turns or prompts: `narratorGuide` supplies the explanation when enabled. Disabling the guide removes that explanation, not the separate preparation setting.
+**Activation** uses the pending player input and visible turns, never a private thought or a past reference block. **Preparation** is optional and needs the `notes` pack: the narrator may add one line `Prepare: Name; Other Name` (up to `maxPrepare` unambiguous full names or aliases) before any `Scene cast:` line. A preparation loads eligible `auto` or `chapter` details for the **next** request only. It does not set presence, leave a history anchor, wake a sheet, unlock a secret or trigger a Codex entry. The app removes the instruction from the ongoing plan. Do not write `Prepare:` lines into authored turns or prompts: `narratorGuide` supplies the explanation when enabled. Disabling the guide removes that explanation, not the separate preparation setting.
+
+**Scene presence** is separate. With Sheets and Notes enabled, SillyNexus asks for a final line such as `Scene cast: ["Iria", "Kuro"]` in every narrated reply's `<notes>`, even if unchanged. The system message defines the format; the newest message supplies the starting roster and a closing reminder. These are built in even when `narratorGuide: false` or the story has custom prompts. Do not duplicate or translate the `Scene cast:` label in story prompts.
+
+Only the last non-empty line of the final `<notes>` block in a completed response counts. Use a complete JSON list of NPCs physically present at the end, including silent characters. Omit the protagonist and anyone merely mentioned, remembered, writing a letter or being prepared. No line keeps the previous cast; `Scene cast: []` means no NPCs. Malformed lists, ambiguous names and the protagonist leave the last valid roster intact and appear in the Inspector.
+
+Use exact names or unique aliases when possible. NPCs without a profile or sheet stay in the roster by name only. They do not block other arrivals or departures and never require creating records. If a unique match becomes available later, the app can use it while the NPC remains present. The app saves resolved IDs and unmatched names with the selected version before notes are truncated, and strips the line from forwarded notes. It never makes an extra call for the roster.
 
 **Example character fragment** (supply the portrait in the ZIP):
 
@@ -386,13 +410,13 @@ During play, Sheet AI answers `No changes` or starts each block with `## Exact n
 
 | Key | Meaning |
 |---|---|
-| `aliases` | ≤20 names of ≤80 characters that count as a mention of this sheet. |
+| `aliases` | ≤20 names of ≤80 characters. Linked profiles and sheets share aliases; no need to duplicate them. |
 | `status` | `active` (sent when relevant), `waiting` or `archived`. Default: `active` for the protagonist and for characters with `present: true`, otherwise `waiting`. |
-| `send` | `auto` (default: protagonist, current mentions, last two visible turns or an active linked character), `always` (even while waiting) or `never` (no narrator or coach delivery). Archived sheets are omitted. |
-| `aiUpdates` | Boolean, default true: **separate** permission for the background Sheet AI. Set false as well as `send: "never"` to keep a sheet out of both flows. A line's `!` lock prevents automatic edits, not reading. |
+| `send` | `auto` (default: the protagonist and reported scene cast, with field rules), `always` (even off scene) or `never` (no narrator or coach delivery). Before a valid cast report or with Notes off, Auto falls back to current mentions, recent turns and active linked characters. Archived sheets are omitted. |
+| `aiUpdates` | Boolean, default true: permission for direct narrator edits and Sheet AI. Set false as well as `send: "never"` to keep a sheet out of both flows. A line's `!` lock prevents automatic edits, not reading. |
 | `context` | `{ keywords?, negativeKeywords?, keepTurns? (0..20), rules? }`. `keywords` and `negativeKeywords` (≤32×120) decide mentions; `rules` (≤64) each `{ section ≤120 (keep ≤40 to match recognized Heading: lines), field? ≤120, mode, enabled?, keywords?, negativeKeywords? }` with the same modes as field rules. A specific line overrides its section, which overrides the sheet default. Use a label such as `Health`, not its value. Do not duplicate a target. An `always` line in an active automatic sheet can travel without the rest. |
 
-`play.sheets` configures the Sheets pack as a whole: `enabled`, `updates` (`every` turn by default, `interval`, `manual` or, in version 3, `narrator` **instead of** scheduled updates), `every` (2..5, default 3), `others` (also track other characters) and `narrate` (narrate panel changes), both true by default. Version 3 also accepts `model` (ID ≤200, empty to follow the narrator), `temperature` (0..2, default 0.2) and `maxTokens` (1..1000000, default 4096) for the separate Sheet AI. These are strings, e.g. `"0.2"` and `"4096"`. The same field filters apply to Sheet AI's visible passage; its task is tracking changes, not copying the entire cast.
+`play.sheets` configures the Sheets pack as a whole: `enabled`, `updates` (`every` turn by default, `interval`, `manual` or, in version 3, `narrator` or `direct` **instead of** scheduled updates), `every` (2..5, default 3), `others` (also create other characters' sheets) and `narrate` (narrate panel changes), both true by default. Version 3 also accepts `model` (ID ≤200, empty to follow the narrator), `temperature` (0..2, default 0.2) and `maxTokens` (1..1000000, default 4096) for the separate Sheet AI. These are strings, e.g. `"0.2"` and `"4096"`. Those settings stay saved but unused in `direct`. Switch to a Sheet AI mode to run Reconcile, the full-roster pass.
 
 If tracking started late or the model missed a change, use **Reconcile → Review all turns**. This is a player action, not a JSON flag. It reads the opening and every selected reply in order, including turns already summarized, not alternate versions, private plans or reasoning. Each paid pass compares the visible events with the current proposal. Use absolute totals, not repeated gains. Archived sheets, disabled AI updates, hidden fields and `!` locks remain protected. Compare **Current** with **Proposed** before applying, or discard. Corrections are undoable per sheet under **Changes**.
 

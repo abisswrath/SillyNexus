@@ -171,7 +171,7 @@ export function UpdateStoryDialog({ story, endpoint, playStyle, onClose, apply }
   const packs = next && resolveStoryPacks(next);
   const schedule = next?.sheets?.settings;
   const frequency = !packs?.sheets || !schedule ? 'Off' : {
-    narrator: 'On narrator request', manual: 'Manual', every: 'After every reply', interval: `Every ${schedule.every} replies`,
+    direct: 'Direct narrator edits', narrator: 'Narrator calls Sheet AI', manual: 'Manual', every: 'After every reply', interval: `Every ${schedule.every} replies`,
   }[schedule.updates];
   return (
     <VaultDialog title="Update from package" onClose={onClose} dismissible={!status} wide>

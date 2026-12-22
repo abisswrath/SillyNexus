@@ -7,6 +7,7 @@ import { isKnownBracketHeader } from './menus.ts';
 import { firstMention, mentionFinder } from './lore.ts';
 import { visibleProseOnly, visibleTurnText } from './notes.ts';
 import { blocked, includeField, matchesTrigger, profileMode } from './contextSettings.ts';
+import { characterDirectory, presentSheetIds } from './sceneCast.ts';
 import { newId } from './ids.ts';
 import { initialPickerModel } from './defaults.ts';
 import { uniqueSlug } from './factory.ts';
@@ -18,6 +19,7 @@ import type {
   CustomMenuTemplate,
   Mechanics,
   MechSheet,
+  SceneCast,
   SheetChangeLog,
   SheetEntry,
   SheetSectionName,
@@ -368,8 +370,18 @@ export interface ParsedSheetBlock {
   body: string[];
 }
 
+export interface DirectSheetBlock {
+  name: string;
+  sheetId?: string;
+  ops: SheetOp[];
+}
+
 export interface SheetEditScope {
   sheetIds: ReadonlySet<string>;
+  /** Legacy Auto can project just the explicitly shared fields of an inactive sheet. */
+  inactiveIds?: ReadonlySet<string>;
+  /** An on-demand Sheet AI call may only create records for its named targets. */
+  newNames?: ReadonlySet<string>;
   scan: string;
   customMenus?: readonly CustomMenuTemplate[];
 }
@@ -390,7 +402,7 @@ function splitSection(s: string): { section: string | null; rest: string } {
   return { section: null, rest: s };
 }
 
-const PLAYER_NAME_RE = /^(the )?(protagonist|protagonista|you|tu|player|user|jugador|jugadora)$/;
+export const PLAYER_NAME_RE = /^(the )?(protagonist|protagonista|you|tu|player|user|jugador|jugadora)$/;
 
 export function findSheetByName<T extends Pick<TextSheet, 'name' | 'aliases' | 'isProtagonist'>>(
   sheets: readonly T[],
@@ -522,7 +534,7 @@ export interface OpLogEntry {
 }
 
 /** Applies operations to one text sheet. Locked lines (`!`) never change (ACT-16..25). */
-export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (key: string, line: string) => boolean, absoluteOnly = false): { text: string; log: OpLogEntry[] } {
+export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (key: string, line: string) => boolean, mode: 'standard' | 'direct' | 'reconcile' = 'standard'): { text: string; log: OpLogEntry[] } {
   const editor = editableSheet(text);
   const { sections } = editor;
   const log: OpLogEntry[] = [];
@@ -617,8 +629,8 @@ export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (
       continue;
     }
     // Re-reading an old gain or expenditure must never apply that transaction a second time.
-    const absoluteAmount = absoluteOnly ? amountOf(line) : null;
-    if (absoluteOnly && ((hit && o.op === 'add') || (o.op === 'remove' && absoluteAmount) || absoluteAmount?.signed)) {
+    const absoluteAmount = mode !== 'standard' ? amountOf(line) : null;
+    if (mode !== 'standard' && ((hit && o.op === 'add') || (o.op === 'remove' && absoluteAmount) || absoluteAmount?.signed)) {
       log.push({ result: 'not applied', after: line, why: 'reconciliation requires final totals, not increments' });
       continue;
     }
@@ -628,7 +640,7 @@ export function applySheetOps(text: string, ops: readonly SheetOp[], allowed?: (
         continue;
       }
       const shape = parseLine(line, 'stats');
-      if (shape.kind === 'text' || shape.kind === 'list') {
+      if (mode !== 'direct' && (shape.kind === 'text' || shape.kind === 'list')) {
         log.push({ result: 'not applied', after: line, why: 'use + to add a new text entry' });
         continue;
       }
@@ -768,7 +780,7 @@ export interface ApplyUpdateResult {
 }
 
 /** Initial sheets use the same validated rows as edits, never the model's raw block. */
-function initialSheetText(block: ParsedSheetBlock): string {
+function initialSheetText(block: Pick<ParsedSheetBlock, 'ops'>): string {
   const lines: string[] = [];
   let current = '';
   for (const edit of block.ops) {
@@ -780,9 +792,27 @@ function initialSheetText(block: ParsedSheetBlock): string {
   return printSheet(sheetSections(lines.join('\n')));
 }
 
-/** Applies a full Sheet AI response over all story sheets (ACT-16..27). Pure — caller persists. */
+/** Native calls are already structured. Never reparse a character name as a model-authored heading. */
+function directBlocks(batch: readonly DirectSheetBlock[], menus?: readonly CustomMenuTemplate[]) {
+  const rejected: ApplyUpdateResult['rejected'] = [];
+  for (const { sheetId, ops } of batch) {
+    const keys = new Set<string>();
+    for (const op of ops) {
+      const key = sheetRuleKey(op.section ?? '', op.line);
+      const why = invalidEdit(op, menus);
+      if (why || !op.section || !isSheetSection(op.section) || keys.has(key) || op.op === 'add' || (!sheetId && op.op === 'remove') || op.line.length > MAX_UPDATE_LINE_CHARS ||
+          /[\r\n]|^[+\-−–*•]|:\s*[+\-−]\s*\d/u.test(op.line) || amountOf(op.line)?.signed) {
+        rejected.push({ line: op.line, why: why ?? 'Use one final value per field, not a delta or a repeated row.' });
+      }
+      keys.add(key);
+    }
+  }
+  return { blocks: rejected.length ? [] : batch.map(b => ({ ...b, isNew: !b.sheetId })), rejected };
+}
+
+/** Both writers use the same field permissions, locks, row editor, history and deletion review. */
 export function applySheetUpdate(
-  answer: string,
+  answer: string | readonly DirectSheetBlock[],
   sheets: readonly TextSheet[],
   opts: {
     maxNew?: number;
@@ -800,26 +830,43 @@ export function applySheetUpdate(
   const now = opts.now ?? Date.now();
   const base = sheets.map((s) => ({ ...s, aliases: [...s.aliases] }));
   if (opts.cutOff) return { status: 'failed', why: 'cut off', sheets: base, proposed: base, changes: [], rejected: [] };
-  const { blocks, rejected } = readSheetUpdate(answer, base, opts.scope?.customMenus);
+  const direct = typeof answer !== 'string';
+  const { blocks, rejected } = direct
+    ? directBlocks(answer, opts.scope?.customMenus)
+    : readSheetUpdate(answer, base, opts.scope?.customMenus);
   let formatError = rejected[0]?.why;
   if (!blocks.length && !formatError) return { status: 'no_changes', sheets: base, proposed: base, changes: [], rejected };
 
   const next = base.map((s) => ({ ...s, aliases: [...s.aliases] }));
   const changes: SheetChangeLog[] = [];
   const excludedSet = new Set((opts.excluded ?? []).map((x) => fold(x)));
+  const directory = opts.cast ? characterDirectory(opts.cast, next) : undefined;
   let created = 0;
   let review = false;
 
   for (const b of blocks) {
-    const matched = findSheetByName(next, b.name);
-    const at = matched ? next.indexOf(matched) : -1;
+    const explicitId = 'sheetId' in b ? b.sheetId : undefined;
+    const person = explicitId ? undefined : directory?.resolve(b.name);
+    if (person === null || (person && person.sheets.length > 1)) {
+      rejected.push({ line: b.name, why: 'ambiguous character; use a unique name' });
+      continue;
+    }
+    const castId = person?.character?.id;
+    const sheetId = explicitId ?? person?.sheets[0]?.id
+      ?? (castId && next.find(s => s.castId === castId)?.id)
+      ?? findSheetByName(next, b.name)?.id;
+    const at = sheetId ? next.findIndex(s => s.id === sheetId) : -1;
     if (at < 0) {
       if (!b.isNew) {
         rejected.push(...b.ops.map((o) => ({ line: o.line, why: 'unknown character' })));
         formatError ??= 'unknown character; use (new) to create a sheet';
         continue;
       }
-      const castMatch = (opts.cast ?? []).find((c) => fold(c.name) === fold(b.name));
+      const castMatch = person?.character ?? (opts.cast ?? []).find((c) => fold(c.name) === fold(b.name));
+      if (opts.scope?.newNames && !opts.scope.newNames.has(fold(castMatch?.name ?? b.name))) {
+        rejected.push({ line: b.name, why: 'character not targeted by this request' });
+        continue;
+      }
       if (castMatch && profileMode(castMatch) === 'dormant') {
         rejected.push({ line: b.name, why: 'character opted out of sheets' });
         continue;
@@ -829,7 +876,7 @@ export function applySheetUpdate(
         rejected.push({ line: b.name, why: 'other character sheets disabled' });
         continue;
       }
-      if (!isHero && (excludedSet.has(fold(b.name)) || (castMatch && excludedSet.has(fold(castMatch.id))))) {
+      if (!isHero && (excludedSet.has(fold(b.name)) || (castMatch && (excludedSet.has(fold(castMatch.id)) || excludedSet.has(fold(castMatch.name)))))) {
         rejected.push({ line: b.name, why: 'character opted out of sheets' });
         continue;
       }
@@ -863,12 +910,13 @@ export function applySheetUpdate(
     }
 
     const cur = next[at]!;
-    if (!cur.aiUpdates || cur.status === 'archived' || (opts.scope && !opts.scope.sheetIds.has(cur.id))) {
+    if (!cur.aiUpdates || cur.status === 'archived' || (opts.scope && !opts.scope.sheetIds.has(cur.id)) ||
+        (direct && (cur.send === 'never' || excludedSet.has(fold(cur.name)) || (cur.castId && excludedSet.has(fold(cur.castId)))))) {
       rejected.push({ line: b.name, why: 'sheet not available for this update' });
       continue;
     }
     const had = countSheetLines(cur.text);
-    if (b.isNew && had) {
+    if (b.isNew && (had || direct)) {
       rejected.push({ line: b.name, why: 'sheet already exists' });
       formatError ??= 'sheet already exists; send only changed lines';
       continue;
@@ -885,7 +933,9 @@ export function applySheetUpdate(
       changes.push({ id: newId('sc'), at: now, turnId: opts.turnId, sheetId: cur.id, sheetName: cur.name, by: 'ai', result: 'created', before: cur.text, after: combined });
       continue;
     }
-    const { text, log } = applySheetOps(cur.text, b.ops, sheetFieldFilter(cur, true, opts.scope?.scan ?? ''), opts.absoluteOnly);
+    const active = !opts.scope?.inactiveIds?.has(cur.id);
+    const mode = direct ? 'direct' : opts.absoluteOnly ? 'reconcile' : 'standard';
+    const { text, log } = applySheetOps(cur.text, b.ops, sheetFieldFilter(cur, active, opts.scope?.scan ?? ''), mode);
     const lost = log.filter((l) => l.result === 'removed').length;
     if (had >= 6 && lost > had / 2) review = true;
     if (text !== cur.text) next[at] = { ...cur, ...sheetContent(text), firstReadDone: true, updatedAt: now };
@@ -1022,17 +1072,12 @@ export function isSheetMentioned(sheet: Pick<TextSheet, 'name' | 'aliases'>, all
 
 /** Shared visible cues for narration, Sheet AI and the protagonist coach. Never look at private plans here. */
 export function castTriggers(story: Story) {
-  const names = story.cast.map((c) => c.name);
-  const aliases = new Map<string, string[]>();
-  if (story.sheets?.settings.enabled) {
-    for (const sheet of story.sheets.list) if (sheet.castId && sheet.status !== 'archived') aliases.set(sheet.castId, sheet.aliases);
-  }
+  const directory = characterDirectory(story.cast, story.sheets?.settings.enabled ? story.sheets.list.filter(s => s.status !== 'archived') : []);
   const dynamic = story.packs?.dynamicCast;
   return story.cast.map((character) => {
     const ctx = dynamic ? character.context : undefined;
-    const alsoCalled = [...(ctx?.aliases ?? []), ...(aliases.get(character.id) ?? [])];
     const keys = dynamic && story.dynamicCast?.matchNames === false
-      ? [] : sheetMentionKeys({ name: character.name, aliases: alsoCalled }, names);
+      ? [] : [...(directory.byCast.get(character.id)?.names ?? [])];
     if (ctx?.keywords) keys.push(...ctx.keywords);
     return { character, keys, negative: ctx?.negativeKeywords };
   });
@@ -1055,9 +1100,15 @@ export function sheetTriggered(sheet: TextSheet, names: readonly string[], text:
   );
 }
 
-/** Both character panels group sheets by visible mentions, not by possible future arrivals. */
+/** Without a reported cast, older stories retain their mention-based roster. */
 export function sceneRoster(story: Story): TextSheet[] {
   const list = story.sheets?.list ?? [];
+  const present = presentSheetIds(story);
+  if (present) {
+    const hero = story.cast.find(c => c.isPlayer);
+    return list.filter(s => s.status !== 'archived' && !story.cast.some(c => c.id === s.castId && profileMode(c) === 'dormant')
+      && (s.isProtagonist || s.castId === hero?.id || present.has(s.id)));
+  }
   const names = [...new Set([...story.cast.map((c) => c.name), ...list.map((s) => s.name)])];
   const hidden = new Set(story.cast.filter((c) => profileMode(c) === 'dormant').map((c) => c.id));
   const recent = story.turns.slice(-20).map((t) => visibleTurnText(t));
@@ -1105,15 +1156,16 @@ export function sheetContextText(sheet: Pick<TextSheet, 'text' | 'context'>, act
 /** FIC-16: Activates `waiting` sheets whose character appears in `scanText`. Zero AI calls. */
 export function wakeWaitingSheets(
   sheets: readonly TextSheet[], allNames: readonly string[], scanText: string,
-  story?: Story, present?: ReadonlySet<string> | null,
+  story?: Story, present?: ReadonlySet<string> | null, reported?: SceneCast,
 ): { sheets: TextSheet[]; woken: string[] } {
-  if (!scanText.trim() && !present?.size) return { sheets: [...sheets], woken: [] };
-  const linked = story?.packs?.dynamicCast ? mentionedCast(story, scanText) : undefined;
+  const roster = story && !present ? presentSheetIds(story, reported) : undefined;
+  if (!scanText.trim() && !present?.size && !roster?.size) return { sheets: [...sheets], woken: [] };
+  const linked = !roster && story?.packs?.dynamicCast ? mentionedCast(story, scanText) : undefined;
   const hidden = new Set(story?.cast.filter((c) => profileMode(c) === 'dormant').map((c) => c.id));
   const woken: string[] = [];
   const next = sheets.map((s) => {
     if (s.status !== 'waiting' || (s.castId && hidden.has(s.castId))) return s;
-    if ((s.castId && present?.has(s.castId)) || sheetTriggered(s, allNames, scanText, linked)) {
+    if (roster ? roster.has(s.id) : (s.castId && present?.has(s.castId)) || sheetTriggered(s, allNames, scanText, linked)) {
       woken.push(s.id);
       return { ...s, status: 'active' as const };
     }
@@ -1134,20 +1186,29 @@ export interface SceneSheetsSelection {
   shortened: string[];
   omitted: string[];
   chars: number;
+  scope: SheetEditScope;
 }
 
 /** Current values only, filtered by sheet, section and field. Never replay these from historical turns. */
 export function selectSceneSheets(story: Story, pendingInput: string, activeCast?: ReadonlySet<string>, history = story.turns): SceneSheetsSelection {
   const st = story.sheets;
-  if (!st?.settings.enabled || !st.list.length) return { text: '', included: [], shortened: [], omitted: [], chars: 0 };
-
-  const allNames = [...new Set([...story.cast.map((c) => c.name), ...st.list.map((s) => s.name)])];
-  const recent = history.slice(-20).reverse().map((t) => mentionFinder(visibleTurnText(t)));
+  const sheetIds = new Set<string>(), inactiveIds = new Set<string>();
   const scan = `${pendingInput}\n${visibleProseOnly(history.at(-1)?.narration ?? '')}`;
+  const scope = { sheetIds, inactiveIds, scan, customMenus: story.play?.menus?.custom };
+  if (!st?.settings.enabled || story.packs?.sheets === false || !story.prompts.sheetsTurn.trim() || !st.list.length) {
+    return { text: '', included: [], shortened: [], omitted: [], chars: 0, scope };
+  }
+
+  const present = presentSheetIds(story);
+  const allNames = [...new Set([...story.cast.map((c) => c.name), ...st.list.map((s) => s.name)])];
+  const recent = present ? [] : history.slice(-20).reverse().map((t) => mentionFinder(visibleTurnText(t)));
   const hidden = new Set(story.cast.filter((c) => profileMode(c) === 'dormant').map((c) => c.id));
-  const active = st.list.filter((s) => !(s.castId && hidden.has(s.castId)) && s.status !== 'archived' &&
-    (s.status === 'active' || s.send === 'always' || sheetTriggered(s, allNames, pendingInput, activeCast)));
-  const hero = active.find((s) => s.isProtagonist) ?? active.find((s) => s.castId && story.cast.find((c) => c.id === s.castId)?.isPlayer);
+  const player = story.cast.find(c => c.isPlayer);
+  const active = st.list.filter((s) => !(s.castId && hidden.has(s.castId)) && s.status !== 'archived' && (
+    s.send === 'always' || (present
+      ? s.isProtagonist || s.castId === player?.id || present.has(s.id)
+      : s.status === 'active' || sheetTriggered(s, allNames, pendingInput, activeCast))));
+  const hero = active.find((s) => s.isProtagonist) ?? active.find((s) => s.castId === player?.id);
 
   const blocks: string[] = [];
   const included: string[] = [];
@@ -1157,12 +1218,14 @@ export function selectSceneSheets(story: Story, pendingInput: string, activeCast
     const heroTitle = hero.name.trim() ? `${hero.name.trim()} (the protagonist)` : 'The protagonist';
     blocks.push(`### ${heroTitle}\n${heroText}`);
     included.push(hero.name || 'The protagonist');
+    sheetIds.add(hero.id);
   }
 
   // Others: Always first, then most recently mentioned in visible text (never hidden <notes>)
   const others = active.filter((s) => s !== hero && s.send !== 'never' && s.text.trim());
   const recencyRank = (s: TextSheet): number => {
     if (s.send === 'always') return -1;
+    if (present) return 0;
     if (blocked(s.context, pendingInput)) return Infinity;
     if (sheetTriggered(s, allNames, pendingInput, activeCast)) return 0;
     const keys = [...sheetMentionKeys(s, allNames), ...(s.context?.keywords ?? [])];
@@ -1178,10 +1241,12 @@ export function selectSceneSheets(story: Story, pendingInput: string, activeCast
     if (!text) continue;
     blocks.push(`### ${s.name}\n${text}`);
     included.push(s.name);
+    sheetIds.add(s.id);
+    if (!Number.isFinite(rank)) inactiveIds.add(s.id);
   }
 
   const text = blocks.join('\n\n');
-  return { text, included, shortened: [], omitted: [], chars: text.length };
+  return { text, included, shortened: [], omitted: [], chars: text.length, scope };
 }
 
 /** Undoes one SheetChangeLog entry if the target line hasn't changed again later (ACT-28, FIC-35). */

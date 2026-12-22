@@ -279,8 +279,8 @@ export function SheetContextControls({ sections, context, onChange }: {
   const setRule = (i: number, p: Partial<SheetFieldRule>) => set({ rules: rules.map((r, idx) => (idx === i ? (clean({ ...r, ...p }) as SheetFieldRule) : r)) });
   return (
     <Expander title="Sheet context" hint={`${rules.length} of ${CONTEXT_LIMITS.sheetRules} rules`}>
-      <p className="hint">Send only the lines needed now. A line rule overrides its section. The same rules filter what Sheet AI can read. Use ! to lock a line against edits.</p>
-      <NumberField label="Keep sheet for turns" hint="Default: 2 turns. Linked characters can also activate a sheet." value={context?.keepTurns} min={0} max={CONTEXT_LIMITS.keepTurns} optional onChange={(keepTurns) => set({ keepTurns })} />
+      <p className="hint">A line rule overrides its section. These rules also limit direct edits and Sheet AI. Use ! to lock a line against edits.</p>
+      <NumberField label="Keep sheet for turns" hint="Default: 2 turns. Mention triggers apply only until a scene cast is known or while Notes is off." value={context?.keepTurns} min={0} max={CONTEXT_LIMITS.keepTurns} optional onChange={(keepTurns) => set({ keepTurns })} />
       <LinesField label="Extra trigger keywords" value={context?.keywords} max={CONTEXT_LIMITS.keywords} maxLen={CONTEXT_LIMITS.keywordLen} onChange={(keywords) => set({ keywords })} />
       <LinesField label="Blocking keywords" value={context?.negativeKeywords} max={CONTEXT_LIMITS.keywords} maxLen={CONTEXT_LIMITS.keywordLen} onChange={(negativeKeywords) => set({ negativeKeywords })} />
       <datalist id={listId}>{(sections ?? []).map((s) => <option key={s} value={s} />)}</datalist>
@@ -323,7 +323,7 @@ export function StartingSheetControls({ text, options, onChange }: {
         options={[{ id: 'default', label: 'Follow starting presence' }, { id: 'active', label: 'Active' }, { id: 'waiting', label: 'Waiting for a mention' }, { id: 'archived', label: 'Archived' }]}
         onChange={(status) => patch({ status: status === 'default' ? undefined : status })} />
       <label className="check">
-        <input type="checkbox" checked={options?.aiUpdates !== false} onChange={(e) => patch({ aiUpdates: e.target.checked })} /> Let Sheet AI update this sheet
+        <input type="checkbox" checked={options?.aiUpdates !== false} onChange={(e) => patch({ aiUpdates: e.target.checked })} /> Allow direct narrator edits and Sheet AI updates
       </label>
       <SheetAliases value={options?.aliases} onChange={(aliases) => patch({ aliases: aliases.length ? aliases : undefined })} />
       <SheetContextControls sections={sheetSections(text).map((s) => s.title)} context={options?.context} onChange={(context) => patch({ context })} />

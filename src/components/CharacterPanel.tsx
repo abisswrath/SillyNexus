@@ -608,9 +608,9 @@ export function CharacterPanel({
           </button>
         )}
         <button type="button" className="ghost" onClick={() => onOpenAllSheets()}>All sheets</button>
-        <button type="button" className="ghost" disabled={busy || updatingSheets || !onUpdateSheetsNow} onClick={onUpdateSheetsNow}>
+        {st?.settings.updates !== 'direct' && <button type="button" className="ghost" disabled={busy || updatingSheets || !onUpdateSheetsNow} onClick={onUpdateSheetsNow}>
           {updatingSheets ? 'Updating…' : onUpdateSheetsNow ? 'Update now' : 'Up to date'}
-        </button>
+        </button>}
       </footer>}
 
       <span className="sr" role="status" aria-live="polite">{liveStatus}</span>

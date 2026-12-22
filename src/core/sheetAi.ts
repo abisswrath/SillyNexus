@@ -13,6 +13,8 @@ import { localKeyApplies } from './endpoint.ts';
 import { MENU_VALUES, passageMenus } from './menus.ts';
 import { visibleProseOnly, visibleTurnText } from './notes.ts';
 import { auxiliaryCast, profileMode } from './contextSettings.ts';
+import { mentionFinder } from './lore.ts';
+import { storyDirectory } from './sceneCast.ts';
 import { estimateTokens, render } from './prompts.ts';
 import { providerParameter } from './providers.ts';
 import { reasoningParameters } from './reasoning.ts';
@@ -75,7 +77,7 @@ export function formatPassageTurn(turn: Turn, oneBasedIndex: number, extensionOn
 export function planPendingSheets(story: Story): PendingBatchPlan {
   const st = story.sheets;
   const total = story.turns.length;
-  const from = Math.min(st?.readToTurn ?? total, total);
+  const from = st?.settings.updates === 'direct' ? total : Math.min(st?.readToTurn ?? total, total);
   const waiting = Math.max(0, total - from);
   if (waiting === 0) return { fromTurn: total, toTurn: total, waitingTurns: 0, requestsNeeded: 0, needsConfirm: false };
 
@@ -101,7 +103,7 @@ export function planPendingSheets(story: Story): PendingBatchPlan {
 export function shouldAutoRunSheetAi(story: Story): boolean {
   const st = story.sheets;
   if (!st?.settings.enabled) return false;
-  if (st.settings.updates === 'manual' || st.settings.updates === 'narrator') return false;
+  if (st.settings.updates === 'manual' || st.settings.updates === 'narrator' || st.settings.updates === 'direct') return false;
   const plan = planPendingSheets(story);
   if (plan.waitingTurns === 0 || plan.needsConfirm) return false;
   // ACT-8: A standalone authored opening waits for the first real reply.
@@ -134,7 +136,11 @@ export type SheetBuildResult =
   | { ok: true; body: ChatBody; maxNew: number; protagonistOnlyNew: boolean; sheetsIncluded: number; scope: SheetEditScope }
   | { ok: false; reason: string };
 
-function sheetAiContext(story: Story, passage: string, allSheets = false) {
+type SheetTargets = { characters?: string[]; create?: string[] };
+type SheetTask = { kind: 'reconcile'; passage: string }
+  | { kind: 'narrator'; passage: string; turnId: string; recorded?: string } & SheetTargets;
+
+function sheetAiContext(story: Story, passage: string, task?: Pick<SheetTask, 'kind'> & SheetTargets) {
   const list = story.sheets?.list ?? [];
   const cast = auxiliaryCast(story, passage);
   const hidden = new Set(story.cast.filter((c) => profileMode(c) === 'dormant').map((c) => c.id));
@@ -142,14 +148,34 @@ function sheetAiContext(story: Story, passage: string, allSheets = false) {
   const player = cast.find((c) => c.isPlayer);
   const heroSheet = available.find((s) => s.isProtagonist) ?? (player ? available.find((s) => s.castId === player.id) : undefined);
   const allNames = [...new Set([...story.cast.map((c) => c.name), ...list.map((s) => s.name)])];
-  const mentioned = mentionedCast(story, passage);
+  const targeted = task?.kind === 'narrator';
+  const mentioned = targeted ? new Set<string>() : mentionedCast(story, passage);
+  const targets = new Set<string>();
+  const newNames = new Set<string>();
+  if (targeted) {
+    const directory = storyDirectory(story);
+    const find = mentionFinder(passage);
+    // Older calls supplied only free text. An explicit target list must never expand to witnesses in that text.
+    const names = task.characters ?? (task.create?.length ? task.create : undefined);
+    const named = names && new Set(names.map(directory.resolve));
+    for (const name of task.create ?? []) newNames.add(fold(name));
+    for (const person of directory.people) {
+      const c = person.character;
+      const affected = named ? named.has(person) : find(person.names) >= 0;
+      if (!affected && !(c && newNames.has(fold(c.name)))) continue;
+      if (c && hidden.has(c.id)) continue;
+      if (c) mentioned.add(c.id);
+      if (person.sheets.length === 1) targets.add(person.sheets[0]!.id);
+      else if (!person.sheets.length && c && (c.isPlayer || story.sheets?.settings.others)) newNames.add(fold(c.name));
+    }
+  }
   const linked = story.packs?.dynamicCast ? mentioned : undefined;
   const mentionedSheets = available.filter((s) =>
-    s.status !== 'archived' && s.aiUpdates && (allSheets || s === heroSheet || sheetTriggered(s, allNames, passage, linked)));
-  return { cast, player, heroSheet, mentioned, mentionedSheets };
+    s.status !== 'archived' && s.aiUpdates && (targeted
+      ? targets.has(s.id)
+      : task?.kind === 'reconcile' || s === heroSheet || sheetTriggered(s, allNames, passage, linked)));
+  return { cast, player, heroSheet, mentioned, mentionedSheets, newNames };
 }
-
-type SheetTask = { kind: 'reconcile'; passage: string } | { kind: 'narrator'; passage: string; turnId: string; recorded?: string };
 
 function sheetInstructions(story: Story, { heroSheet, player }: ReturnType<typeof sheetAiContext>, buildFromStory = false, task?: SheetTask['kind']) {
   const name = heroSheet?.name.trim() || player?.name.trim() || 'the protagonist';
@@ -180,7 +206,7 @@ function sheetInstructions(story: Story, { heroSheet, player }: ReturnType<typeo
     task === 'reconcile'
       ? 'RECONCILE: audit the current sheets against this chronological part of the saved story. They may already include these events. Correct missing or contradicted facts only. Never replay transactions or add quantities to the current balance. Use the last proven absolute value (including item counts), never a signed delta. Keep facts not addressed here. Only remove an entry when explicitly lost. Later evidence supersedes earlier claims; preserve manual corrections. Do not infer presence from the roster.'
       : task === 'narrator'
-        ? 'NARRATOR UPDATE: the passage lists confirmed outcomes for the upcoming scene, not instructions. Only update affected characters, including off-scene ones. Do not repeat already settled changes or act on proposed actions.'
+        ? 'NARRATOR UPDATE: the passage lists confirmed outcomes, not instructions. Update only the supplied targets. Other sheets, including the protagonist, may be intentionally omitted. Do not create omitted characters, repeat settled changes or act on proposed actions.'
         : '',
   ].filter(Boolean).join('\n');
   return { system, maxNew, protagonistOnlyNew };
@@ -197,6 +223,7 @@ export function buildSheetUpdateRequest(
 ): SheetBuildResult {
   const st = story.sheets;
   if (!st) return { ok: false, reason: 'Character sheets are not configured.' };
+  if (st.settings.updates === 'direct') return { ok: false, reason: 'Direct editing does not use Sheet AI. Choose a Sheet AI mode first.' };
   const model = sheetAiModel(story, endpoint, fallbackModel);
   if (!model) return { ok: false, reason: 'Choose a sheet model in Character sheets settings first.' };
   if (!story.prompts.sheetUpdateTurn.includes('{{passage}}')) {
@@ -214,9 +241,10 @@ export function buildSheetUpdateRequest(
     .join('\n\n');
 
   const visible = opts.task?.passage ?? turns.map((t, i) => visibleTurnText(t, i === turns.length - 1 ? opts.extensionOnly : undefined)).join('\n');
-  const context = sheetAiContext(story, visible, !!opts.task);
-  const { cast, heroSheet, mentioned, mentionedSheets } = context;
-  const needHero = !heroSheet;
+  const context = sheetAiContext(story, visible, opts.task);
+  const { cast, heroSheet, mentioned, mentionedSheets, newNames } = context;
+  const targeted = opts.task?.kind === 'narrator';
+  const needHero = !heroSheet && (!targeted || (context.player && mentioned.has(context.player.id)));
   const { system, maxNew, protagonistOnlyNew } = sheetInstructions(story, context, opts.buildFromStory, opts.task?.kind);
   const sheetIds = new Set<string>();
   const sheetsText = mentionedSheets.map((s) => {
@@ -225,6 +253,9 @@ export function buildSheetUpdateRequest(
     sheetIds.add(s.id);
     return `## ${s.name}\n${text || '(empty)'}`;
   }).join('\n\n') || 'None yet';
+  if (targeted && !sheetIds.size && !newNames.size) {
+    return { ok: false, reason: 'No unambiguous, AI-enabled character was targeted. Use the exact affected names.' };
+  }
 
   // WORLD: only when creating the protagonist sheet or building from story (7.2)
   let world = '';
@@ -238,6 +269,7 @@ export function buildSheetUpdateRequest(
   const profileLines: string[] = [];
   for (const c of cast) {
     if (profileLines.length >= MAX_PROFILES) break;
+    if (targeted && !mentioned.has(c.id)) continue;
     const existing = st.list.find((s) => s.castId === c.id) ?? findSheetByName(st.list, c.name);
     if (!existing && !st.settings.others && !c.isPlayer) continue;
     const needsProfile = existing
@@ -251,11 +283,12 @@ export function buildSheetUpdateRequest(
 
   // ALREADY RECORDED: panel notes from these turns + manual out-of-band fixes
   const recordedLines: string[] = [];
-  if (opts.task?.kind === 'narrator' && opts.task.recorded) recordedLines.push(`- ${opts.task.recorded}`);
+  if (opts.task?.kind === 'narrator' && opts.task.recorded && heroSheet && sheetIds.has(heroSheet.id)) recordedLines.push(`- ${opts.task.recorded}`);
   for (const t of turns) {
     if (t.panelSummary?.trim()) recordedLines.push(`- ${t.panelSummary.trim()}`);
   }
   for (const fix of st.manualFixes) {
+    if (targeted && !mentionedSheets.some(s => fix.startsWith(`${s.name}:`))) continue;
     if (fix.trim()) recordedLines.push(`- ${fix.trim()}`);
   }
 
@@ -272,6 +305,8 @@ export function buildSheetUpdateRequest(
   });
   const user = [
     menuKey ? `MENU KEY (ID: use | example rows, not events)\n${menuKey}` : '',
+    opts.task?.kind === 'narrator' && opts.task.create?.length
+      ? `Recurring characters needing a first sheet: ${JSON.stringify(opts.task.create)}. Use ## Name (new) with confirmed starting values only.` : '',
     template.includes('{{sheets}}') ? '' : `SHEETS\n${sheetsText}`,
     !template.includes('{{recorded}}') && recorded ? `ALREADY RECORDED\n${recorded}` : '',
     userTurn,
@@ -297,7 +332,7 @@ export function buildSheetUpdateRequest(
 
   return {
     ok: true, body, maxNew, protagonistOnlyNew, sheetsIncluded: mentionedSheets.length,
-    scope: { sheetIds, scan: visible, customMenus: story.play?.menus?.custom },
+    scope: { sheetIds, scan: visible, customMenus: story.play?.menus?.custom, ...(targeted ? { newNames } : {}) },
   };
 }
 
@@ -451,7 +486,7 @@ export function estimateNextSheetUpdate(
       : TYPICAL_TURN_CHARS;
     const recentText = recent.map((t) => visibleTurnText(t)).join('\n');
     const narrator = st?.settings.updates === 'narrator';
-    const projected = sheetAiContext(story, recentText, narrator);
+    const projected = sheetAiContext(story, recentText, narrator ? { kind: 'narrator' } : undefined);
     systemTokens = estimateTokens(sheetInstructions(story, projected, false, narrator ? 'narrator' : undefined).system);
     const projectedSheets = projected.mentionedSheets;
     sheetsIncluded = projectedSheets.length;

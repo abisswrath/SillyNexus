@@ -111,7 +111,8 @@ function CharacterSheetsSection({
     return { ...s, sheets: { ...cur, settings: { ...cur.settings, ...patch } } };
   });
 
-  const activeModel = sheetAiModel(story, endpoint, fallbackModel);
+  const direct = cfg.updates === 'direct';
+  const activeModel = direct ? '' : sheetAiModel(story, endpoint, fallbackModel);
   const descriptor = catalog?.models.find((m) => m.id === activeModel);
   const costLines = summaryModelCost(descriptor);
   const discoveryKey = `${endpoint}\n${activeModel}`;
@@ -119,11 +120,11 @@ function CharacterSheetsSection({
 
   // Lazily fetch model catalog & provider route pricing when the section opens so estimates use live rates.
   useEffect(() => {
-    if (!sectionOpen || !cfg.enabled || catalog) return;
+    if (!sectionOpen || !cfg.enabled || direct || catalog) return;
     const ac = new AbortController();
     void loadModels(ac.signal).catch(() => {});
     return () => ac.abort();
-  }, [sectionOpen, cfg.enabled, catalog, loadModels]);
+  }, [sectionOpen, cfg.enabled, direct, catalog, loadModels]);
 
   useEffect(() => {
     if (!sectionOpen || !cfg.enabled || !activeModel || !providerSelectionApplies(endpoint)) return;
@@ -137,7 +138,7 @@ function CharacterSheetsSection({
   }, [sectionOpen, cfg.enabled, activeModel, endpoint, discovery?.key, discoveryKey, loadProviders]);
 
   const pricing = resolveSheetAiPricing(cfg.provider, activeModel, endpoint, descriptor, liveDiscovery);
-  const estimate = cfg.enabled ? estimateNextSheetUpdate(story, endpoint, fallbackModel, pricing) : null;
+  const estimate = cfg.enabled && !direct ? estimateNextSheetUpdate(story, endpoint, fallbackModel, pricing) : null;
   const hasCustomModel = cfg.model.trim() !== '';
 
   return (
@@ -149,14 +150,17 @@ function CharacterSheetsSection({
     >
       <summary>
         <span>Character sheets</span>
-        <span className="section-detail">{cfg.enabled ? (cfg.updates === 'manual' ? 'On · Manual' : cfg.updates === 'narrator' ? 'On · Narrator' : cfg.updates === 'interval' ? `On · Every ${cfg.every}` : 'On · Every reply') : 'Off'}</span>
+        <span className="section-detail">{cfg.enabled ? ({
+          direct: 'On · Direct', manual: 'On · Manual', narrator: 'On · Sheet AI on demand',
+          interval: `On · Every ${cfg.every}`, every: 'On · Every reply',
+        })[cfg.updates] : 'Off'}</span>
       </summary>
       <div className="settings-section-body stack">
         <Toggle
           label="Character sheets"
           checked={cfg.enabled}
           onChange={onToggle}
-          hint="Track stats, inventory, skills, spells and special actions. Reconcile checks the whole story, even earlier chapters."
+          hint="Track stats, inventory and abilities. Auto sheets follow the scene cast when the narrator reports it in notes."
         />
         {cfg.enabled && (
           <>
@@ -172,10 +176,15 @@ function CharacterSheetsSection({
             <Choice
               label="Update the sheets"
               value={cfg.updates}
-              options={[['every', 'After every reply'], ['interval', `Every ${cfg.every} replies`], ['manual', 'Only when I ask'], ['narrator', 'When the narrator calls Sheet AI']]}
+              options={[['every', 'After every reply'], ['interval', `Every ${cfg.every} replies`], ['manual', 'Only when I ask'], ['narrator', 'When the narrator calls Sheet AI'], ['direct', 'Narrator edits sheets directly']]}
+              disabled={sheetBusy}
               onChange={(updates) => setCfg({ updates })}
             />
-            {cfg.updates === 'narrator' && <p className="hint">The narrator can call Sheet AI once before writing instead of updating after every reply. This adds a Sheet AI request and a narrator round trip. Your model must support tools, but the Narrator Tools pack can stay off.</p>}
+            {direct && (
+              <p className="note"><strong>No Sheet AI calls.</strong> The narrator edits visible rows in one batch before writing. An edit adds one narrator request. Switch modes to use Reconcile.</p>
+            )}
+            {cfg.updates === 'narrator' && <p className="note"><strong>Uses a separate Sheet AI request.</strong> The narrator sends affected characters to the model below, then resumes writing with the visible results. No scheduled updates.</p>}
+            {(direct || cfg.updates === 'narrator') && <p className="hint">Requires native tool support. The Narrator Tools pack can stay off.</p>}
             {cfg.updates === 'interval' && (
               <Field label="Replies between updates" hint="2 to 5 replies batched into one cheap request.">
                 <input
@@ -190,6 +199,7 @@ function CharacterSheetsSection({
                 />
               </Field>
             )}
+            {!direct && <>
             {onBrowseSheetsModel && (
               <button type="button" className="model-card" onClick={onBrowseSheetsModel}>
                 <ModelBadge small id={activeModel} />
@@ -308,11 +318,12 @@ function CharacterSheetsSection({
                 </p>
               </div>
             )}
+            </>}
             <Toggle
               label="Create sheets for other characters"
               checked={cfg.others}
               onChange={(others) => setCfg({ others })}
-              hint="When off, only the protagonist and sheets you create by hand are tracked."
+              hint="Allow new sheets for recurring NPCs, not every passing character. Existing sheets keep their own edit permissions."
             />
             <Toggle
               label="Narrate changes made in the panel"
@@ -327,12 +338,12 @@ function CharacterSheetsSection({
   );
 }
 
-function Choice<T extends string>({ label, value, options, onChange }: {
-  label: string; value: T; options: Array<[T, string]>; onChange: (value: T) => void;
+function Choice<T extends string>({ label, value, options, onChange, disabled }: {
+  label: string; value: T; options: Array<[T, string]>; onChange: (value: T) => void; disabled?: boolean;
 }) {
   const id = useId();
   return (
-    <fieldset className="choice-field">
+    <fieldset className="choice-field" disabled={disabled}>
       <legend>{label}</legend>
       <div className="choice-options">
         {options.map(([key, text]) => (
@@ -482,7 +493,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
                 />
                 <p className="hint">Choose whether pressing Continue lets the narrator temporarily act for your protagonist or advances only the world and other characters.</p>
                 <Toggle label="Stream responses" checked={play.streaming !== false} onChange={(streaming) => setPlay({ streaming })} hint="Read while the provider generates. If an endpoint rejects streaming, turn this off; failed requests are never silently retried." />
-                <Toggle label="Narrator's notes" checked={play.notes === true} onChange={setPack('notes')} hint="After each reply the narrator leaves itself a short private plan (about 100 words more per reply) and gets the newest one back. The reader hides it; edit a reply to read or change it." />
+                <Toggle label="Narrator's notes" checked={play.notes === true} onChange={setPack('notes')} hint="Each reply can include a private plan of about 100 words. With Character sheets on, the narrator also gets a reminder to report who is still present. Inspect request shows the last valid cast." />
                 {play.notes === true && (
                   <>
                     <Choice

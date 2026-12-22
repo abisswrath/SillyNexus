@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.18.1 — Direct sheet edits and scene presence
+
+- Choose **Narrator edits sheets directly** for one native `update_sheets` batch before prose, without Sheet AI. **When the narrator calls Sheet AI** remains a separate, targeted helper request. Both return only the final visible changes.
+- Both tools can create sheets for recurring NPCs in the same batch when **Create sheets for other characters** is on.
+- Auto sheets follow the last valid NPC roster from narrator notes. NPCs without profiles or sheets are tracked by name without blocking other arrivals or departures. The Inspector separates presence, sent sheets and edits, and flags missing or invalid reports. Auto still uses mentions before the first report or with Notes off.
+- Undo and switching alternatives restore the corresponding roster and sheet changes. Stopping a turn before narration finishes discards staged edits.
+
 ## 0.18.0 — Structured sheets, Narrator Tools and story updates
 
 - **Edit character records by field.** Stats, inventory and abilities have separate controls. Skills, spells and special actions each get their own list. Existing sheet text still imports; notes and unsupported fields stay available under **Unfiled text** but are no longer sent as gameplay records.

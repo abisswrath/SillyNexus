@@ -1,4 +1,4 @@
-import type { ChatBody, ChatMessage, CodexEdit, FateRoll, GenerateResponse, GenerationAccounting, GenerationDelta, MechReceipt, MediaOutcome, PanelAction, RoundInfo, RoundMechanics, Settings, SheetUpdateRecord, Snapshot, Story, Swipe, TextSheet, Turn, Usage } from './types.ts';
+import type { ChatBody, ChatMessage, CodexEdit, FateRoll, GenerateResponse, GenerationAccounting, GenerationDelta, MechReceipt, MediaOutcome, PanelAction, PassageContext, RoundInfo, RoundMechanics, Settings, SheetUpdateRecord, Snapshot, Story, Swipe, TextSheet, Turn, Usage } from './types.ts';
 import { buildRequest, codexBaseOf, continueRequest, firstDiff, liveFrom, prefixHash } from './prompts.ts';
 import { clone, snapshotSheets, takeSnapshot } from './factory.ts';
 import { normalizeUsage } from './usage.ts';
@@ -6,9 +6,10 @@ import { newId } from './ids.ts';
 import { statsFromRounds } from './stats.ts';
 import { DEFAULT_PROMPTS } from './defaults.ts';
 import { repairReplyMarkup, visibleProseOnly } from './notes.ts';
+import { reportedSceneCast } from './sceneCast.ts';
 import { applyCodexTriggers, codexEdits, replayCodexEdits } from './lore.ts';
-import { MAX_HISTORY_ENTRIES, sheetContent, wakeWaitingSheets } from './sheets.ts';
-import { executeNarratorCall, MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, toolContinuation, type NarratorToolContext } from './narratorTools.ts';
+import { MAX_HISTORY_ENTRIES, sheetContent, wakeWaitingSheets, type SheetEditScope } from './sheets.ts';
+import { executeNarratorCall, isSheetTool, MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, toolContinuation, type NarratorToolContext } from './narratorTools.ts';
 import { applyMediaResponse, buildMediaRequest, mediaFailureMessage } from './mediaPicker.ts';
 import { providerParameter } from './providers.ts';
 
@@ -46,6 +47,8 @@ export interface RunOptions {
   toolScan?: string;
   triggeredCodexIds?: string[];
   sheetsChars?: number;
+  sheetScope?: SheetEditScope;
+  ooc?: boolean;
   /** Frozen panel changes attached to this turn (PAN-16..18). */
   panelNote?: string;
   panelSummary?: string;
@@ -156,6 +159,7 @@ export const CONTINUE_INSTRUCTION = DEFAULT_PROMPTS.continue;
 export interface LoopOk {
   ok: true;
   work: Story;
+  context: PassageContext;
   narration: string;
   reasoning: string | null;
   rounds: RoundInfo[];
@@ -187,6 +191,7 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
 
   const ctx: NarratorToolContext = {
     endpoint: opts.baseUrl ?? '', turnId: opts.turnId ?? newId('t'), signal: opts.signal,
+    sheetScope: opts.sheetScope,
     scan: opts.toolScan ?? '', recorded: opts.panelSummary, receipts: [], readIds: new Set(opts.triggeredCodexIds),
     sheets: {
       includeUsage: first.include_usage === true, fallbackModel: first.model,
@@ -206,6 +211,7 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
     },
   };
   const seen = new Set<string>();
+  const context: PassageContext = opts.sheetScope ? { sentSheetIds: [...opts.sheetScope.sheetIds] } : {};
   let body = first;
   let narration = '';
   let model = first.model;
@@ -255,12 +261,19 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
       usage: normalizeUsage(res.usage, res.providerExtras), finishReason: res.finishReason, reasoning, purpose: 'narration', model,
       ...(request.mechanics ? { toolCalls: calls.length, toolChoice: first.tool_choice, mechanics: request.mechanics } : {}),
     });
-    if ((calls.length || ctx.receipts.length) && res.finishReason === 'length') return fail(outputLimit());
+    const unfinished = res.finishReason === 'length' || res.finishReason === 'content_filter' ||
+      res.finishReason === 'error' || (!calls.length && res.finishReason === 'tool_calls');
+    if (unfinished && (calls.length || ctx.receipts.length)) {
+      return fail(res.finishReason === 'length' ? outputLimit() : 'The provider did not finish the passage. No changes were saved.');
+    }
     if (!calls.length) {
       narration = repairReplyMarkup(res.content.trim());
       if (!narration) return fail('The model returned no narration. Nothing was saved; try again.');
       if (ctx.receipts.length && !visibleProseOnly(narration).trim()) {
         return fail('The narrator returned only private notes after the calls. Nothing was saved; retry the turn.');
+      }
+      if (!opts.ooc && !unfinished && visibleProseOnly(narration).trim()) {
+        Object.assign(context, reportedSceneCast(work, res.content));
       }
       partial = narration;
       thinking = reasoning ?? '';
@@ -292,22 +305,24 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
   }
   if (ctx.readIds.size) work.codex = applyCodexTriggers(work.codex, [...ctx.readIds]);
   const edits = codexEdits(story.codex, work.codex);
-  if (work.sheets && first.tools?.some(t => t.function.name === 'sheet_ai')) {
+  if (work.sheets && first.tools?.some(t => isSheetTool(t.function.name))) {
     const rec = ctx.sheetUpdate;
     if (rec?.status === 'updated') {
       const changes = rec.changes.filter(c => ['added', 'changed', 'created', 'removed', 'moved'].includes(c.result));
       work.sheets.history = [...work.sheets.history, ...changes].slice(-MAX_HISTORY_ENTRIES);
+      if (ctx.receipts.some(r => r.tool === 'sheet_ai' && r.ok)) {
+        work.sheets.manualFixes = work.sheets.manualFixes.filter(fix => !changes.some(c => fix.startsWith(`${c.sheetName}:`)));
+      }
     }
     if (rec?.status !== 'failed' && rec?.status !== 'review') {
       work.sheets.readToTurn = work.turns.length + 1;
-      if (rec) work.sheets.manualFixes = [];
     }
   }
 
   // FIC-16: Wake any waiting sheets mentioned in the completed reply (zero AI).
   if (work.sheets?.settings.enabled && work.sheets.list.some((s) => s.status === 'waiting')) {
     const allNames = [...new Set([...work.cast.map((c) => c.name), ...work.sheets.list.map((s) => s.name)])];
-    const woken = wakeWaitingSheets(work.sheets.list, allNames, visibleProseOnly(narration), work);
+    const woken = wakeWaitingSheets(work.sheets.list, allNames, visibleProseOnly(narration), work, undefined, context.sceneCast);
     if (woken.woken.length) work.sheets = { ...work.sheets, list: woken.sheets };
   }
 
@@ -349,7 +364,7 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
         ? { status: 'error', message: `${result.error.message} Your previous visuals were kept.` }
         : { status: 'error', message: mediaFailureMessage(mediaBody.model, result.error, mediaBody.max_tokens) };
   }
-  return { ok: true, work, narration, reasoning: joinReasoning(rounds), rounds, model, requests, lastBody: first, media, receipts: ctx.receipts,
+  return { ok: true, work, context, narration, reasoning: joinReasoning(rounds), rounds, model, requests, lastBody: first, media, receipts: ctx.receipts,
     ...(ctx.sheetUpdate ? { sheetUpdate: ctx.sheetUpdate } : {}), ...(edits.length ? { codexEdits: edits } : {}) };
 }
 
@@ -358,7 +373,7 @@ export function rewindEffects(story: Story, from: number): void {
   for (let i = story.turns.length - 1; i >= from; i--) {
     const turn = story.turns[i]!;
     story.codex = replayCodexEdits(story.codex, turn.codexEdits, false);
-    if (turn.receipts?.some(r => r.tool === 'sheet_ai')) reverted.add(turn.id);
+    if (turn.receipts?.some(r => isSheetTool(r.tool))) reverted.add(turn.id);
   }
   if (story.sheets && reverted.size) story.sheets.history = story.sheets.history.filter(c => !c.turnId || !reverted.has(c.turnId));
 }
@@ -405,6 +420,9 @@ export function swipeOf(turn: Turn, guidance: string, after: Snapshot | null, cr
     ...(turn.receipts ? { receipts: turn.receipts } : {}),
     ...(turn.codexEdits ? { codexEdits: turn.codexEdits } : {}),
     ...(turn.sheetUpdate ? { sheetUpdate: turn.sheetUpdate } : {}),
+    ...(turn.sceneCast ? { sceneCast: turn.sceneCast } : {}),
+    ...(turn.sceneCastIssue ? { sceneCastIssue: turn.sceneCastIssue } : {}),
+    ...(turn.sentSheetIds ? { sentSheetIds: turn.sentSheetIds } : {}),
     ...(turn.lore ? { lore: turn.lore } : {}),
     ...(turn.castRefs?.length ? { castRefs: turn.castRefs } : {}),
   };
@@ -437,11 +455,13 @@ export async function runTurn(story: Story, settings: Settings, input: string | 
   const first = built.body;
   const turnId = opts.turnId ?? newId('t');
   const r = await runLoop(prepared, first, transport, { ...opts, turnId, baseUrl: settings.baseUrl, toolScan: built.toolScan,
-    triggeredCodexIds: built.triggeredCodexIds, sheetsChars: built.sceneSheets?.chars });
+    triggeredCodexIds: built.triggeredCodexIds, sheetsChars: built.sceneSheets?.chars, sheetScope: built.sceneSheets?.scope,
+    ooc: !opts.advance && /^\s*\[OOC:/i.test(input ?? '') });
   if (!r.ok) return r;
   const work = r.work;
   const turn: Turn = {
     id: turnId,
+    ...r.context,
     kind: opts.advance ? 'continue' : input === null ? 'opening' : 'action',
     input: advance ?? input ?? '',
     narration: r.narration,

@@ -73,7 +73,7 @@ function Changes({ sheet }: { sheet: SheetChangeSet }) {
 const functions = new Map<string, string>([
   ['roll_dice', 'DM roll'], ['edit_sheets', 'Sheet edit'], ['read_sheet', 'Sheet read'],
   ['create_sheet', 'Sheet creation'], ['update_journal', 'Journal update'],
-  ['read_codex', 'Codex lookup'], ['update_codex', 'LIVE record'], ['sheet_ai', 'Sheet AI'],
+  ['read_codex', 'Codex lookup'], ['update_codex', 'LIVE record'], ['sheet_ai', 'Sheet AI'], ['update_sheets', 'Direct sheet edits'],
 ]);
 
 function Unapplied({ receipt: r }: { receipt: MechReceipt }) {
@@ -93,6 +93,7 @@ function Receipt({ receipt: r }: { receipt: MechReceipt }) {
     case 'read_codex':
     case 'update_codex':
     case 'sheet_ai':
+    case 'update_sheets':
       return <Entry title={functions.get(r.tool)!} state={r.tool === 'read_codex' ? 'Read only' : 'Recorded'}>
         {r.lines.map((line, i) => <p key={i}>{line}</p>)}
       </Entry>;

@@ -261,7 +261,7 @@ export function SheetsPanel({
   const inSceneIds = new Set(sceneRoster(story).map((s) => s.id));
   const inScene = filtered.filter((s) => inSceneIds.has(s.id));
   const others = filtered.filter((s) => s.status === 'active' && !inSceneIds.has(s.id));
-  const waiting = filtered.filter((s) => s.status === 'waiting');
+  const waiting = filtered.filter((s) => s.status === 'waiting' && !inSceneIds.has(s.id));
   const archived = filtered.filter((s) => s.status === 'archived');
 
   const renderGroup = (title: string, items: TextSheet[]) =>
@@ -376,7 +376,7 @@ export function SheetsPanel({
                       <option value="never">Never</option>
                     </select>
                   </Field>
-                  <p className="hint">Never hides the sheet from the narrator and coach. Turn off AI updates as well to keep it out of Sheet AI requests.</p>
+                  <p className="hint">Choose Never to hide this sheet from the narrator and coach. Turn off AI updates to block both direct edits and Sheet AI access. Linked profiles and sheets share aliases.</p>
                   <SheetAliases value={selected.aliases} onChange={(aliases) => updateSheetOne(selected.id, { aliases })} />
                   <SheetContextControls
                     sections={sheetSections(selected.text).map((sec) => sec.title)}
@@ -458,6 +458,8 @@ export function SheetsPanel({
               <h3>No sheets yet</h3>
               <p className="hint">{!st.settings.enabled
                 ? 'Write a sheet here. Enable Character sheets in Systems to use Sheet AI.'
+                : st.settings.updates === 'direct'
+                  ? 'Create a sheet here or let the narrator start one for a recurring NPC when permitted.'
                 : st.settings.updates === 'narrator'
                   ? 'Write a sheet now or let the narrator request one before writing the next reply.'
                 : st.settings.updates !== 'manual'

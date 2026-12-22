@@ -1,7 +1,7 @@
 import type { Prompts, Story } from '../core/types.ts';
 import { DEFAULT_PROMPTS, FULL_STORYTELLER_PROMPT, PROMPT_LABELS } from '../core/defaults.ts';
 import { antiSlopOption } from '../core/playStyle.ts';
-import { continueRequest, estimateTokens, isCustomAvoid, resolveAvoidBlock } from '../core/prompts.ts';
+import { continueRequest, estimateTokens, isCustomAvoid, resolveAvoidBlock, sheetPrompt } from '../core/prompts.ts';
 import { Field } from './common.tsx';
 
 type Update = (f: (s: Story) => Story) => void;
@@ -33,7 +33,7 @@ export function PromptsPanel({ story, update }: { story: Story; update: Update }
         const isAvoid = key === 'avoid';
         const customAvoid = isAvoid && isCustomAvoid(story);
         const value = isAvoid && !customAvoid ? resolveAvoidBlock(story)
-          : key === 'advance' ? continueRequest(story) : story.prompts[key];
+          : key === 'advance' ? continueRequest(story) : key === 'sheets' ? sheetPrompt(story) : story.prompts[key];
         const changed = isAvoid ? customAvoid : story.prompts[key] !== DEFAULT_PROMPTS[key];
         const full = key === 'narrator' && story.prompts.narrator === FULL_STORYTELLER_PROMPT;
         const suffix = full
@@ -47,7 +47,9 @@ export function PromptsPanel({ story, update }: { story: Story; update: Update }
           <details key={key} className="prompt-block" open={key === 'narrator' || undefined}>
             <summary>{PROMPT_LABELS[key].label}{suffix}</summary>
             <div className="stack">
-            <Field label={PROMPT_LABELS[key].label} hint={PROMPT_LABELS[key].hint}>
+            <Field label={PROMPT_LABELS[key].label} hint={key === 'sheets'
+              ? 'How the narrator uses current values. The app adds the sheet format and the rules for your selected update mode.'
+              : PROMPT_LABELS[key].hint}>
               <textarea
                 className="mono"
                 rows={ROWS[key] ?? 3}

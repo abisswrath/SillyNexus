@@ -27,10 +27,38 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.18.1',
+    headline: 'Direct sheet edits and scene presence',
+    summary: 'Choose who updates your sheets and keep the right NPCs in context, even when they stay silent.',
+    status: 'current',
+    highlights: [
+      'Edit several characters in one batch without a separate Sheet AI request',
+      'Track who is present independently of mentions and profile lookups',
+      'Compare the scene cast, sheets sent and sheets edited in Inspect request',
+    ],
+    items: [
+      {
+        category: 'feature', title: 'Let the narrator edit sheets directly',
+        detail: 'In Systems → Character sheets, choose Narrator edits sheets directly. A tool-capable narrator sends confirmed changes in one batch before writing. An edit adds one narrator request, not a Sheet AI request. The separate “When the narrator calls Sheet AI” option sends only the affected sheets to the auxiliary model.',
+        tags: ['Sheets', 'Narrator Tools'],
+      },
+      {
+        category: 'improvement', title: 'See the final values before narration',
+        detail: 'Both tools return the changed visible rows while keeping the rest of the conversation intact. Enable Create sheets for other characters to let the narrator start records for recurring NPCs in the same batch. Stopping before the reply finishes discards staged changes.',
+        tags: ['Sheets', 'Continuity'],
+      },
+      {
+        category: 'fix', title: 'Keep silent NPCs in the scene, not the author of a letter',
+        detail: 'With Narrator’s notes on, Auto follows the last valid scene cast. A new face needs no profile or sheet. With notes off or before the first report, Auto still uses mentions. Overview → Inspect request shows missing or invalid reports. Undo and switching alternatives restore the corresponding cast and sheet changes.',
+        tags: ['Sheets', 'Notes', 'Inspector'],
+      },
+    ],
+  },
+  {
     version: '0.18.0',
     headline: 'Structured sheets, Narrator Tools and story updates',
     summary: 'Track gameplay by field, recover missed changes and install a revised story without losing your place.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Stats, inventory and abilities with separate skills, spells and special actions',
       'Review missed changes across the whole playthrough with Reconcile',

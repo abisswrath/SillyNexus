@@ -17,6 +17,7 @@ const HIDDEN_NAMES = ['notes', 'hidden', 'plan', 'scene_plan'] as const;
 const LOOK_BACK = 10;
 const MAX_SENT = 2000;
 const PREPARE = /^[ \t]*(?:[-*][ \t]*)?Prepare:[ \t]*([^\r\n]*)$/gim;
+const SCENE_CAST = /^[ \t]*Scene cast:[ \t]*([^\r\n]*)$/im;
 
 /**
  * The reply as the reader shows it. Without hidden tags the text comes back untouched. `partial`: the text is still arriving,
@@ -60,6 +61,23 @@ export function narratorNotes(text: string): string {
   if (!text.includes('<')) return '';
   const closed = [...text.matchAll(NOTES_BLOCK)].at(-1)?.[2]?.trim();
   return closed || (NOTES_OPENED.exec(text.replace(NOTES_BLOCK, '\n\n'))?.[1]?.trim() ?? '');
+}
+
+/** Only a closed final notes block can report presence. Inspect it before cropping or repairing markup. */
+export function sceneCastLine(reply: string): string | undefined {
+  const last = [...reply.matchAll(HIDDEN_BLOCK)].filter(m => m[1]?.toLowerCase() === 'notes').at(-1);
+  if (!last || /<notes>/i.test(reply.slice(last.index + last[0].length))) return undefined;
+  const line = last[2]!.trimEnd().split(/\r\n?|\n/).at(-1) ?? '';
+  return SCENE_CAST.exec(line)?.[1];
+}
+
+function withoutSceneCast(notes: string): string {
+  return notes.replace(new RegExp(SCENE_CAST, 'gim'), '').trim();
+}
+
+export function retryNotes(reply: string): string {
+  return reply.replace(NOTES_BLOCK, (block, _tag, body: string) =>
+    SCENE_CAST.test(body) ? block.replace(body, () => withoutSceneCast(body)) : block);
 }
 
 /** The pre-prose `<plan>`/`<scene_plan>` left in a reply, or ''. */
@@ -110,18 +128,21 @@ export const planOn = (story: Story): boolean => notesOn(story) && story.play?.n
 
 /** A preparation is a one-request instruction, not part of the narrator's ongoing plan. */
 export function preparationNames(narration: string): string[] {
-  return [...narratorNotes(narration).slice(0, MAX_SENT).matchAll(PREPARE)].flatMap((line) => line[1]!.split(/[;,]/));
+  return [...withoutSceneCast(narratorNotes(narration)).slice(0, MAX_SENT).matchAll(PREPARE)].flatMap((line) => line[1]!.split(/[;,]/));
 }
 
 export function ongoingNotes(story: Story, notes: string): string {
-  return story.packs?.dynamicCast === undefined ? notes : notes.replace(PREPARE, '').trim();
+  const plan = withoutSceneCast(notes);
+  return story.packs?.dynamicCast === undefined ? plan : plan.replace(PREPARE, '').trim();
 }
 
 /** The newest notes still standing; a reply without any (an OOC answer, an edit) leaves the earlier ones in force. */
 export function latestNotes(story: Story): string {
   for (let i = story.turns.length - 1; i >= Math.max(0, story.turns.length - LOOK_BACK); i--) {
-    const notes = narratorNotes(story.turns[i]!.narration);
-    if (notes) return notes.length > MAX_SENT ? `${notes.slice(0, MAX_SENT).trimEnd()}…` : notes;
+    const raw = narratorNotes(story.turns[i]!.narration);
+    if (!raw) continue;
+    const notes = withoutSceneCast(raw);
+    return notes.length > MAX_SENT ? `${notes.slice(0, MAX_SENT).trimEnd()}…` : notes;
   }
   return '';
 }

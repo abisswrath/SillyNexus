@@ -147,7 +147,7 @@ Open **Settings** inside a story. Choose a section in the side menu on desktop, 
 
 ### Systems
 
-- **Character sheets:** enable tracking, select the Sheet AI model, set its update schedule and [open the roster](#character-sheets).
+- **Character sheets:** enable tracking, choose direct narrator edits or a separate Sheet AI, and [open the roster](#character-sheets).
 - **Menus:** enable **Game-style menus**, then choose **Templates…** to select built-in formats or define your own. For example, a `[quest]` block can show a checklist in the narration.
 - **Expansion Packs:** see the active count and estimated prompt tokens. Choose **Toggle packs** to switch features on or off without removing their saved content.
 
@@ -235,7 +235,7 @@ With Dynamic Cast on, type a name or alias without sending it, then open **Next 
 
 ## Character sheets
 
-Open **Systems → Character sheets**. Choose updates after every reply, every few replies, only when requested, or **When the narrator calls Sheet AI**. Use **Open sheets → New sheet**, or select a character and choose **Edit sheet**. The same field editor is available on the protagonist panel and when creating characters.
+Open **Story settings → Systems → Character sheets**. Turn sheets on, then choose who updates them. Existing stories keep their current mode. Use **Open sheets → New sheet**, or select a character and choose **Edit sheet**. The same field editor is available on the protagonist panel and when creating characters.
 
 | Group | What belongs here |
 |---|---|
@@ -247,7 +247,43 @@ Use **Add** beside the section, enter the fields, then **Save**. Select an exist
 
 **Where did my notes go?** Sheets track gameplay, not biographies, dialogue, quests or relationships. **Unfiled text** retains unsupported lines from older sheets for reference without sending them as sheet data. Copy important story facts to the character profile, Codex or memory. **Edit text** remains available for bulk pasting and legacy formatting. A leading `!` on a line or section locks it against automatic edits.
 
-**When the narrator calls Sheet AI** replaces scheduled updates. It works independently of the general Narrator Tools pack. Before writing, the narrator can send one grouped list of confirmed outcomes to the selected sheet model. This can update multiple AI-enabled sheets, even off scene. It costs one Sheet AI request plus the narrator round trip. The narrator does not get a dump of the sheets. A tool-capable narration route is required. If the narrator misses an event, use Reconcile.
+### Who edits the sheets?
+
+| Update mode | What happens in a normal turn |
+|---|---|
+| **Narrator edits sheets directly** (`direct`) | The narrator calls `update_sheets` once for all confirmed changes, before writing. No changes: one narrator request. One batch: two narrator requests. **No Sheet AI request** in either case. |
+| **When the narrator calls Sheet AI** (`narrator`) | The narrator calls `sheet_ai` before writing. The auxiliary model receives only the affected sheets, not the entire roster. One batch: two narrator requests and one Sheet AI request, even if both use the same model ID. |
+| **After every reply**, **Every N replies**, **Only when I ask** | The separate Sheet AI reads the completed passages on the selected schedule or on your request. |
+
+The first two modes require native tool support, not the general Narrator Tools pack. Neither schedules an update after narration. Images and other tools are independent of the counts above. Select a Sheet AI mode to use **Build sheets from the story** or **Reconcile**. Switching modes keeps your auxiliary settings.
+
+Direct edits require a visible sheet with **AI updates** enabled. A batch with ambiguous names, invalid values, hidden fields or locks is rejected rather than partly applied. Both tools return just the changed rows the narrator is allowed to see. For example, `Iria → Vitals → MP: 118/120` replaces the earlier MP value for this reply; other rows and the conversation stay in place. If narration fails or is stopped, staged changes are discarded.
+
+**Create sheets for other characters** lets either tool start sheets for up to three recurring NPCs in the same batch as ordinary edits. The narrator supplies names and confirmed starting values. A unique profile or alias links the sheet; without a profile the sheet can stand alone. Creating a sheet does not put anyone in the scene. Turn the switch off to prevent new NPC sheets without disabling edits to existing ones.
+
+### Who is present?
+
+With **Character sheets** and **Narrator's notes** on, SillyNexus asks for the **complete** list of NPCs present at the end of every narrated reply, even when nobody moved. The protagonist is handled separately. The last non-empty line of the final notes block looks like this:
+
+```text
+<notes>
+Now: dusk at the gate.
+Prepare: Arlan
+Scene cast: ["Iria", "Kuro"]
+</notes>
+```
+
+**How the narrator knows:** the system message gives the exact format, the active function describes how to edit sheets, and the newest message includes **NPCs at start** plus a reminder to check arrivals, exits and silent characters. These instructions are independent of the optional **Narrator guide** and your writing prompts. The app builds the reminder from the saved roster, not from raw notes. In **Overview → Inspect request → Next request (preview)** you can see the system message and the reminder.
+
+The model can still miss a change. A missing line keeps the last valid cast; `Scene cast: []` clears it. The app strips the line from forwarded notes and does not ask another model or retry the reply.
+
+On the **next** request, Auto sends the present characters' eligible fields under **Sheets now**. Iria stays there while silent and leaves when the roster changes. A letter from Arlan can bring in his profile without bringing his sheet. Keywords and `Prepare:` are not evidence of presence. A profile and its linked sheet share names and aliases. You need to enter each alias only once.
+
+**NPCs need no profile or sheet to be present.** If Iria is joined by Mara and Arlan, `Scene cast: ["Iria", "Mara", "Arlan"]` keeps all three. If only Iria and Arlan have sheets, Auto sends those two NPC sheets. Mara appears as **Mara (name only)** until her name uniquely matches a profile or sheet. No record is created just for being present. If only Mara stays, neither of the other two Auto sheets is sent.
+
+In **Overview → Inspect request → Scene and sheets**, compare **NPCs at end**, **Sheets sent** and **Sheets edited**. The inspector distinguishes a fresh report from a carried-over roster. A malformed list, an ambiguous name or including the protagonist leaves the previous roster intact and shows a warning. **Next sheets** previews the following request. Undo and switching alternatives also restore the corresponding roster. Before the first valid report, or with Notes off, Auto still uses mentions, recent turns and active linked profiles.
+
+### Recovering missed changes with Sheet AI
 
 **Reconcile** is for a late start or incorrect records. **Update now** reads only waiting turns and **Build sheets from the story** uses the most recent ten plus memory. Instead, **Reconcile → Review all turns** reads the opening and every selected turn in order, even those covered by chapters or outside the chat history limit. It excludes alternate versions, private plans and reasoning. Long histories use multiple paid requests (up to 40,000 passage characters per request). Check the count and model before starting.
 
@@ -266,7 +302,7 @@ The narrator gets a short example for each enabled template. Custom templates us
 
 Write one fact per line. Keep labels consistent and use `x2` for an item count. When updating totals the app keeps the existing headings, spacing, maximum, item tags and descriptions. Sheet AI skips malformed edits and keeps valid ones without repeating the update. If it cannot read any changes, **Try again** below the reply requests only a new sheet update.
 
-Open a sheet's **Sheet options → Sheet context**. **Auto** uses the protagonist, mentions in the current input or recent turns (default 2) and linked active characters. **Always** keeps a sheet available; **Never** hides it from the narrator and coach. **AI updates** is separate: switch it off too to exclude the sheet from Sheet AI. Archived sheets are omitted. Field rules filter the text sent without changing your saved values.
+Open a sheet's **Sheet options → Sheet context**. The protagonist stays available in **Auto**. **Always** includes a sheet even off scene; **Never** hides it from the narrator and coach. **AI updates** controls direct edits and auxiliary access separately from visibility: switch it off too to exclude a sheet from both writers. Archived sheets are omitted. Field rules still apply to present characters without changing saved values.
 
 For `Vitals:` followed by `Health: 8/8`, enter **Vitals** as the section and **Health** as the line label. Leave the label empty to cover an entire section. A line rule takes priority over the section rule. For example, keep Inventory out of the prompt except when *bag* appears. Only current values travel, at the end of the newest message. A `!` lock prevents edits, not disclosure.
 
