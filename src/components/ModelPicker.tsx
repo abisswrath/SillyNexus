@@ -8,6 +8,7 @@ import {
 } from './modelBrands.ts';
 import type { BrowserFilters, Facet } from './modelBrands.ts';
 import type { ProviderChoice } from '../core/types.ts';
+import { listsRoutes } from '../core/providers.ts';
 import type { ProviderResult, StoryLimits } from '../core/providers.ts';
 import { ModelBadge } from './ModelBadge.tsx';
 import { NO_ROUTE_LIMITS, ProviderPicker } from './ProviderPicker.tsx';
@@ -57,11 +58,11 @@ function Icon({ kind }: { kind: 'filter' | 'star' | 'cache' | 'reasoning' }) {
 }
 
 interface CardProps {
-  m: ModelDescriptor; id: string; active: boolean; selected: boolean; favorite: boolean;
+  m: ModelDescriptor; id: string; active: boolean; selected: boolean; favorite: boolean; routes: boolean;
   onPick: (m: ModelDescriptor) => void; onFavorite: (id: string) => void;
 }
 
-const ModelCard = memo(function ModelCard({ m, id, active, selected, favorite, onPick, onFavorite }: CardProps) {
+const ModelCard = memo(function ModelCard({ m, id, active, selected, favorite, routes, onPick, onFavorite }: CardProps) {
   const brand = resolveBrand(m);
   const otherCaps = CAPABILITY_KEYS.filter((k) => k !== 'reasoning' && k !== 'toolCalling' && m.capabilities[k] === true);
   const providers = m.providers ?? [];
@@ -123,7 +124,7 @@ const ModelCard = memo(function ModelCard({ m, id, active, selected, favorite, o
           </div>
         </details>
         <div className="mp-card-actions">
-          <button type="button" className="mp-choose" onClick={() => onPick(m)} aria-label={`Use ${m.name} (${m.id}): compare providers`}>Compare providers<span aria-hidden="true">→</span></button>
+          <button type="button" className="mp-choose" onClick={() => onPick(m)} aria-label={`Use ${m.name} (${m.id})${routes ? ': compare providers' : ''}`}>{routes ? 'Compare providers' : 'Use this model'}<span aria-hidden="true">→</span></button>
           <button type="button" className="mp-favorite" aria-label={`Favorite ${m.name}`} aria-pressed={favorite} onClick={() => onFavorite(m.id)}><Icon kind="star" /></button>
         </div>
       </article>
@@ -181,6 +182,10 @@ export function ModelPicker({ selected, endpoint, provider, limits = NO_ROUTE_LI
   loadRef.current = load;
   const catalogRef = useRef(onCatalog);
   catalogRef.current = onCatalog;
+  const selectRef = useRef(onSelect);
+  selectRef.current = onSelect;
+  // Without routes to compare, the model is the whole choice.
+  const routes = listsRoutes(endpoint);
 
   useEffect(() => {
     let cancelled = false;
@@ -242,10 +247,12 @@ export function ModelPicker({ selected, endpoint, provider, limits = NO_ROUTE_LI
   }, []);
   const listToggle = (key: 'creators' | 'providers' | 'categories' | 'inputModalities' | 'outputModalities') =>
     (value: string) => update({ [key]: toggleInList(f[key], value) });
-  const pick = useCallback((model: ModelDescriptor) => {
+  const choose = useCallback((id: string, model?: ModelDescriptor) => {
+    if (!routes) return selectRef.current(id, model);
     previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setRoute({ id: model.id, model });
-  }, []);
+    setRoute({ id, model });
+  }, [routes]);
+  const pick = useCallback((model: ModelDescriptor) => choose(model.id, model), [choose]);
   const toggleFavorite = useCallback((id: string) => {
     setFavorites((prev) => {
       const next = new Set(prev);
@@ -358,7 +365,7 @@ export function ModelPicker({ selected, endpoint, provider, limits = NO_ROUTE_LI
             <button type="button" className="mp-text-button" aria-expanded={showManual} aria-controls={`${uid}-manual`} onClick={() => setShowManual((value) => !value)}>Custom ID</button>
           </div>
         </div>
-        {showManual && <form id={`${uid}-manual`} className="mp-manual" onSubmit={(event) => { event.preventDefault(); if (manualId) setRoute({ id: manualId, model: allModels.find(m => m.id === manualId) }); }}>
+        {showManual && <form id={`${uid}-manual`} className="mp-manual" onSubmit={(event) => { event.preventDefault(); if (manualId) choose(manualId, allModels.find(m => m.id === manualId)); }}>
           <label><span>Model ID</span><input value={manual} maxLength={200} spellCheck={false} autoComplete="off" placeholder="provider/model-name" onChange={(event) => setManual(event.target.value)} /></label>
           <button type="submit" disabled={!manualId}>Use ID</button>
         </form>}
@@ -394,7 +401,7 @@ export function ModelPicker({ selected, endpoint, provider, limits = NO_ROUTE_LI
           {cat && <>
             <ul className="mp-list" id={listId} aria-label="Models">
               {visible.map((model, i) => <ModelCard key={model.id} m={model} id={optId(i)} active={keyboardActive && i === safeActive}
-                selected={model.id === selected} favorite={favorites.has(model.id)} onPick={pick} onFavorite={toggleFavorite} />)}
+                selected={model.id === selected} favorite={favorites.has(model.id)} routes={routes} onPick={pick} onFavorite={toggleFavorite} />)}
             </ul>
             {!shown.length && <div className="mp-empty"><h3>No matching models</h3><p>Try a different search or relax your filters.</p><button type="button" onClick={reset}>Reset search and filters</button></div>}
             {shown.length > visible.length && <button type="button" className="mp-more" onClick={() => setLimit((n) => n + PAGE)}>Show more ({shown.length - visible.length} left)</button>}

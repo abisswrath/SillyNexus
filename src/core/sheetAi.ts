@@ -10,6 +10,7 @@ import type { RunRequest, TransportResult } from './runTurn.ts';
 import type { SpendRequest } from './spend.ts';
 import { DEFAULT_MEDIA_MODEL } from './defaults.ts';
 import { localKeyApplies } from './endpoint.ts';
+import { storyOnConnection } from './modelChoice.ts';
 import { MENU_VALUES, passageMenus } from './menus.ts';
 import { visibleProseOnly, visibleTurnText } from './notes.ts';
 import { auxiliaryCast, profileMode } from './contextSettings.ts';
@@ -46,11 +47,12 @@ const MAX_PROFILE_CHARS = 1_200;
 const MAX_PROFILES = 5;
 
 export function sheetAiModel(story: Story, endpoint: string, fallbackModel = ''): string {
-  const own = story.sheets?.settings.model.trim() ?? '';
+  const here = storyOnConnection(story, endpoint);
+  const own = here.sheets?.settings.model.trim() ?? '';
   if (own === DEFAULT_MEDIA_MODEL && !localKeyApplies(endpoint)) {
-    return story.play?.model.trim() || fallbackModel.trim();
+    return here.play?.model.trim() || fallbackModel.trim();
   }
-  return own || story.play?.model.trim() || fallbackModel.trim();
+  return own || here.play?.model.trim() || fallbackModel.trim();
 }
 
 export interface PendingBatchPlan {
@@ -223,7 +225,7 @@ export function buildSheetUpdateRequest(
   fallbackModel = '',
   opts: { extensionOnly?: string; buildFromStory?: boolean; memoryText?: string; task?: SheetTask } = {},
 ): SheetBuildResult {
-  const st = story.sheets;
+  const st = storyOnConnection(story, endpoint).sheets;
   if (!st) return { ok: false, reason: 'Character sheets are not configured.' };
   if (st.settings.updates === 'direct') return { ok: false, reason: 'Direct editing does not use Sheet AI. Choose a Sheet AI mode first.' };
   const model = sheetAiModel(story, endpoint, fallbackModel);

@@ -21,7 +21,8 @@ import {
   resolveStylePrompt,
 } from './playStyle.ts';
 import { formatFateCue } from './fate.ts';
-import { isOpenRouter } from './endpoint.ts';
+import { isOpenCode, isOpenRouter } from './endpoint.ts';
+import { narrationModel, noModelReason, settingsOnConnection, storyOnConnection } from './modelChoice.ts';
 import { renderLore, resolveCodexUser, triggeredLoreEntries } from './lore.ts';
 import { isPackEnabled, resolveStoryPacks } from './packs.ts';
 import { auxiliaryCast, blocked, DEFAULT_DYNAMIC_CAST, matchesTrigger } from './contextSettings.ts';
@@ -471,16 +472,18 @@ export function finalizeChatBody(
   messages: ChatMessage[],
   tools?: ChatBody['tools'],
 ): { ok: true; body: ChatBody } | { ok: false; reason: string } {
-  const model = (story.play?.model || settings.model).trim();
-  if (!model) return { ok: false, reason: 'Set a model ID in Settings first.' };
+  const play = storyOnConnection(story, settings.baseUrl).play;
+  const defaults = settingsOnConnection(settings);
+  const model = narrationModel(story, settings);
+  if (!model) return { ok: false, reason: noModelReason(settings) };
   // A hard stop, never a cut: part of a policy could mean something else than the whole.
   if ((story.app_global_policy?.text.length ?? 0) > POLICY_MAX_CHARS) {
     return { ok: false, reason: 'This story\'s app global policy is too long to send. Shorten it under Writing resources, or detach it in Story settings.' };
   }
   const body: ChatBody = { model, messages };
-  const inherits = !story.play?.model?.trim();
-  const ownReasoning = story.play?.reasoning;
-  const reasoningChoice = ownReasoning ?? (inherits ? settings.reasoning : undefined);
+  const inherits = !play?.model?.trim();
+  const ownReasoning = play?.reasoning;
+  const reasoningChoice = ownReasoning ?? (inherits ? defaults.reasoning : undefined);
   const reasoning = reasoningParameters(reasoningChoice, model, settings.baseUrl);
   if (!reasoning.ok) {
     return ownReasoning || !reasoningChoice
@@ -488,8 +491,8 @@ export function finalizeChatBody(
       : { ok: false, reason: 'The default reasoning in Settings belongs to another model or connection. Choose it again in Settings or reset it to Provider default.' };
   }
   Object.assign(body, reasoning.params);
-  const ownProvider = story.play?.provider;
-  const providerChoice = ownProvider === null ? undefined : ownProvider ?? (inherits ? settings.provider : undefined);
+  const ownProvider = play?.provider;
+  const providerChoice = ownProvider === null ? undefined : ownProvider ?? (inherits ? defaults.provider : undefined);
   const fixed = providerParameter(providerChoice, model, settings.baseUrl, tools);
   if (!fixed.ok) {
     return ownProvider || !providerChoice
@@ -517,7 +520,8 @@ export function finalizeChatBody(
   if (story.id) {
     // Each playthrough has its own context, so each keeps its own cache.
     const session = `sn_${story.id}${story.playthrough ? `_${story.playthrough.id}` : ''}`.slice(0, 128);
-    if (isOpenRouter(settings.baseUrl)) {
+    // The server sends OpenCode's as a header.
+    if (isOpenRouter(settings.baseUrl) || isOpenCode(settings.baseUrl)) {
       body.session_id = session;
     } else if (isStrictOpenAi) {
       body.prompt_cache_key = session;
@@ -536,8 +540,7 @@ export function buildRequest(
   input: string | null,
   options: { continue?: boolean; advance?: string; panelNote?: string; fate?: FateRoll } = {},
 ): BuildResult {
-  const model = (story.play?.model || settings.model).trim();
-  if (!model) return { ok: false, reason: 'Set a model ID in Settings first.' };
+  if (!narrationModel(story, settings)) return { ok: false, reason: noModelReason(settings) };
   if (!story.prompts.turn.includes('{{input}}')) {
     return { ok: false, reason: 'The turn template must contain {{input}}.' };
   }

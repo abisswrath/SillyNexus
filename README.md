@@ -15,7 +15,7 @@
 - **Nothing hidden.** Narrator prompts, reminders, the cast, the keyword lorebook (codex) and the play rules are all plain text you can edit. **Inspect request** shows each request exactly as it was sent to the AI.
 - **Cost you can see — or hide completely.** Context size, prompt cache use and exact provider-reported costs appear in the header and inside an expandable tab below each reply. Running a free local model (Ollama, LM Studio, llama.cpp, KoboldCpp, LAN)? Dollar figures disappear automatically from the title bar, and **Show cost ($)** and **Show context & cache** are independent toggles.
 - **Zero-friction local first — encryption when you want it.** The app is a small server on your PC. Stories and your **Character Library** work **passwordless by default** and sync automatically across your PC, tablet and phone via your server. Whenever you want encryption at rest, enable per-story AES-256-GCM passwords or a unified **Master Vault** (Argon2id + AES-256-GCM) — and convert stories freely in either direction anytime.
-- **Any AI you like.** [NanoGPT](https://nano-gpt.com), [OpenRouter](https://openrouter.ai), a model on your own PC (Ollama, LM Studio, KoboldCpp, llama.cpp…) or any OpenAI-compatible API. You pay the provider directly, or nothing at all with a local model.
+- **Any AI you like.** [NanoGPT](https://nano-gpt.com), [OpenRouter](https://openrouter.ai), [OpenCode](https://opencode.ai) (Go subscription or pay as you go), a model on your own PC (Ollama, LM Studio, KoboldCpp, llama.cpp…) or any OpenAI-compatible API. You pay the provider directly, or nothing at all with a local model.
 
 ![The library: three stories with their covers, a Continue reading card and the Story Studio button](docs/images/library.jpg)
 

@@ -1,5 +1,5 @@
 import { isServiceTier, type ChatBody, type ProviderChoice, type ReasoningEffort, type ServiceTier, type Story, type ToolSchema } from './types.ts';
-import { isOpenRouter, localKeyApplies, validateEndpoint } from './endpoint.ts';
+import { isOpenRouter, isVenice, localKeyApplies, validateEndpoint } from './endpoint.ts';
 
 /** The only provider ids the proxy forwards: short, URL- and log-safe. */
 export const PROVIDER_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -46,6 +46,9 @@ export function allowedServiceTier(value: unknown, platform: ProviderKind | null
 export function providerSelectionApplies(endpoint: string): boolean {
   return providerKind(endpoint) !== null;
 }
+
+/** Whether there is anything to compare after choosing a model: providers, or Venice's measurements. */
+export const listsRoutes = (endpoint: string): boolean => providerSelectionApplies(endpoint) || isVenice(endpoint);
 
 /** Whether a stored choice id is well formed for the connection it is bound to. */
 export function providerIdValid(id: string, endpoint: string): boolean {

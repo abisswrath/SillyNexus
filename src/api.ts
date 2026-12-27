@@ -160,6 +160,7 @@ export interface Health {
   remote: boolean;
   serverKey: boolean;
   openRouterKey: boolean;
+  openCodeKey: boolean;
   /** Endpoint that has a key saved on the server for a custom provider, or null. */
   customKeyUrl: string | null;
   /** The server's app version; null on servers older than 0.2.0. */
@@ -175,16 +176,16 @@ export async function fetchHealth(): Promise<Health> {
   try {
     const res = await call('/api/health');
     if (!res.ok) {
-      return { reachable: false, remote: false, serverKey: false, openRouterKey: false, customKeyUrl: null, version: null, updates: false, openRouterManagementKey: false, authRequired: res.status === 401 || res.status === 403, session: false };
+      return { reachable: false, remote: false, serverKey: false, openRouterKey: false, openCodeKey: false, customKeyUrl: null, version: null, updates: false, openRouterManagementKey: false, authRequired: res.status === 401 || res.status === 403, session: false };
     }
-    const json = (await res.json()) as { ok?: unknown; serverKey?: unknown; openRouterKey?: unknown; customKeyUrl?: unknown; version?: unknown; updates?: unknown; openRouterManagementKey?: unknown; remote?: unknown; auth?: unknown; session?: unknown };
+    const json = (await res.json()) as { ok?: unknown; serverKey?: unknown; openRouterKey?: unknown; openCodeKey?: unknown; customKeyUrl?: unknown; version?: unknown; updates?: unknown; openRouterManagementKey?: unknown; remote?: unknown; auth?: unknown; session?: unknown };
     if (json.ok === false) {
-      return { reachable: false, remote: false, serverKey: false, openRouterKey: false, customKeyUrl: null, version: null, updates: false, openRouterManagementKey: false, authRequired: false, session: false };
+      return { reachable: false, remote: false, serverKey: false, openRouterKey: false, openCodeKey: false, customKeyUrl: null, version: null, updates: false, openRouterManagementKey: false, authRequired: false, session: false };
     }
     const authRequired = json.auth === 'required';
-    return { reachable: true, remote: json.remote !== false, serverKey: json.serverKey === true, openRouterKey: json.openRouterKey === true, customKeyUrl: typeof json.customKeyUrl === 'string' ? json.customKeyUrl : null, version: typeof json.version === 'string' ? json.version : null, updates: json.updates === true, openRouterManagementKey: json.openRouterManagementKey === true, authRequired, session: authRequired ? json.session === true : true };
+    return { reachable: true, remote: json.remote !== false, serverKey: json.serverKey === true, openRouterKey: json.openRouterKey === true, openCodeKey: json.openCodeKey === true, customKeyUrl: typeof json.customKeyUrl === 'string' ? json.customKeyUrl : null, version: typeof json.version === 'string' ? json.version : null, updates: json.updates === true, openRouterManagementKey: json.openRouterManagementKey === true, authRequired, session: authRequired ? json.session === true : true };
   } catch {
-    return { reachable: false, remote: false, serverKey: false, openRouterKey: false, customKeyUrl: null, version: null, updates: false, openRouterManagementKey: false, authRequired: false, session: true };
+    return { reachable: false, remote: false, serverKey: false, openRouterKey: false, openCodeKey: false, customKeyUrl: null, version: null, updates: false, openRouterManagementKey: false, authRequired: false, session: true };
   }
 }
 
@@ -206,7 +207,7 @@ export async function login(passphrase: string): Promise<{ ok: true } | { ok: fa
   }
 }
 
-export type ServerKeyProvider = 'nanogpt' | 'openrouter' | 'custom';
+export type ServerKeyProvider = 'nanogpt' | 'openrouter' | 'opencode' | 'custom';
 
 /** Saves, replaces or removes (with null) a provider key in the server's .env.local. The key is never read back. */
 export async function saveServerKey(apiKey: string | null, provider: ServerKeyProvider = 'nanogpt', baseUrl?: string): Promise<{ ok: true; saved: boolean } | { ok: false; message: string }> {
@@ -248,6 +249,20 @@ export async function fetchOpenRouterCredits(): Promise<({ ok: true } & OpenRout
     const j = (await res.json()) as Partial<OpenRouterCredits>;
     if (typeof j.totalCredits !== 'number' || typeof j.totalUsage !== 'number' || typeof j.remaining !== 'number') return { ok: false, message: 'The server returned an unexpected balance.' };
     return { ok: true, totalCredits: j.totalCredits, totalUsage: j.totalUsage, remaining: j.remaining };
+  } catch {
+    return { ok: false, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+export interface OpenCodeMeter { percent: number | null; limited: boolean; resetsAt: string | null }
+export interface OpenCodeUsage { rolling: OpenCodeMeter; weekly: OpenCodeMeter; monthly: OpenCodeMeter }
+
+/** How much of an OpenCode Go subscription is used, via the server (the typed key, else the saved one). */
+export async function fetchOpenCodeUsage(apiKey: string): Promise<({ ok: true } & OpenCodeUsage) | { ok: false; message: string }> {
+  try {
+    const res = await call('/api/opencode-usage', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(apiKey ? { apiKey } : {}) });
+    if (!res.ok) return { ok: false, message: await errorOf(res, 'Could not read the usage limits.') };
+    return { ok: true, ...((await res.json()) as OpenCodeUsage) };
   } catch {
     return { ok: false, message: 'Could not reach the SillyNexus server.' };
   }

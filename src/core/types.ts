@@ -1474,7 +1474,7 @@ export interface ProfileBase {
 }
 
 export interface Settings {
-  preset: 'nanogpt' | 'openrouter' | 'custom';
+  preset: 'nanogpt' | 'openrouter' | 'opencode' | 'custom';
   baseUrl: string;
   model: string;
   temperature: string;

@@ -17,6 +17,7 @@ import type {
 } from './types.ts';
 import { COMPRESSION_LABELS, CUSTOM_WORDS_MAX, CUSTOM_WORDS_MIN, DEFAULT_SUMMARY_MODEL, PROMPT_FOR_LEVEL, RESERVED_TURNS, RESERVED_TURNS_MAX, RESERVED_TURNS_MIN, defaultMemory } from './defaults.ts';
 import { localKeyApplies } from './endpoint.ts';
+import { storyOnConnection } from './modelChoice.ts';
 import { codexOf, render, stableCodex, summaryTurnsText } from './prompts.ts';
 import { visibleProseOnly } from './notes.ts';
 import { fold } from './lines.ts';
@@ -50,8 +51,9 @@ export function reservedTurnsOf(m: Pick<MemorySettings, 'reservedTurns'> | undef
 }
 
 export function summaryModel(story: Story, endpoint: string, fallbackModel = ''): string {
-  const own = memoryOf(story).model.trim();
-  if (own === DEFAULT_SUMMARY_MODEL && !localKeyApplies(endpoint)) return story.play?.model.trim() || fallbackModel.trim();
+  const here = storyOnConnection(story, endpoint);
+  const own = memoryOf(here).model.trim();
+  if (own === DEFAULT_SUMMARY_MODEL && !localKeyApplies(endpoint)) return here.play?.model.trim() || fallbackModel.trim();
   return own;
 }
 
@@ -374,7 +376,7 @@ export function buildChapterRequest(
     threads?: readonly OpenThread[];
   } = {},
 ): SummaryBuild {
-  const m = memoryOf(story);
+  const m = memoryOf(storyOnConnection(story, endpoint));
   const model = summaryModel(story, endpoint, fallbackModel);
   if (!model) return { ok: false, reason: 'Choose a summary model in the Memory panel first.' };
   const reasoning = reasoningParameters(m.reasoning, model, endpoint);
@@ -431,7 +433,7 @@ export function buildArcRequest(
   fallbackModel = '',
   guidance?: string,
 ): SummaryBuild {
-  const m = memoryOf(story);
+  const m = memoryOf(storyOnConnection(story, endpoint));
   const model = summaryModel(story, endpoint, fallbackModel);
   if (!model) return { ok: false, reason: 'Choose a summary model in the Memory panel first.' };
   const reasoning = reasoningParameters(m.reasoning, model, endpoint);

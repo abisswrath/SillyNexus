@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { requestModelProviders, requestModels } from '../api.ts';
-import { isOpenRouter, localKeyApplies, NANOGPT_BASE_URL, OPENROUTER_BASE_URL, VENICE_BASE_URL } from '../core/endpoint.ts';
+import { isOpenCode, isOpenCodeGo, isOpenRouter, localKeyApplies, NANOGPT_BASE_URL, OPENCODE_BASE_URL, OPENCODE_GO_BASE_URL, OPENROUTER_BASE_URL, VENICE_BASE_URL } from '../core/endpoint.ts';
 import { reasoningProfile } from '../core/reasoning.ts';
 import type { ProviderChoice, Settings } from '../core/types.ts';
 import { ModelPicker } from './ModelPicker.tsx';
+import { GoNote } from './OpenCodeCard.tsx';
 import type { ModelDescriptor } from '../core/models.ts';
 
-const sources = [[NANOGPT_BASE_URL, 'NanoGPT'], [OPENROUTER_BASE_URL, 'OpenRouter'], [VENICE_BASE_URL, 'Venice']] as const;
+const sources = [[NANOGPT_BASE_URL, 'NanoGPT'], [OPENROUTER_BASE_URL, 'OpenRouter'], [OPENCODE_GO_BASE_URL, 'OpenCode Go'], [OPENCODE_BASE_URL, 'OpenCode'], [VENICE_BASE_URL, 'Venice']] as const;
 export function HomeModels({ settings, apiKey, apply }: {
   settings: Settings; apiKey: string; apply: (next: Settings) => void;
 }) {
@@ -17,7 +18,7 @@ export function HomeModels({ settings, apiKey, apply }: {
   const current = cleanEndpoint === settings.baseUrl.replace(/\/+$/, '');
   const service = sources.find(([u]) => u === cleanEndpoint)?.[1] ?? 'current connection';
   const save = ({ id, model, provider }: NonNullable<typeof pending>) => {
-    const preset = isOpenRouter(endpoint) ? 'openrouter' : localKeyApplies(endpoint) ? 'nanogpt' : 'custom';
+    const preset = isOpenRouter(endpoint) ? 'openrouter' : localKeyApplies(endpoint) ? 'nanogpt' : isOpenCode(endpoint) ? 'opencode' : 'custom';
     const cleanProvider = provider && provider.model === id && provider.endpoint === cleanEndpoint ? provider : undefined;
     const keepReasoning = current && id === settings.model
       && settings.reasoning?.model === id
@@ -43,6 +44,7 @@ export function HomeModels({ settings, apiKey, apply }: {
     {!current && <p className="note">Browsing {service}. Your connection stays unchanged until you confirm a switch.</p>}
     {pending ? <section className="card stack"><h3>Switch connection to {service}?</h3>
       <p>Use <strong>{pending.id}</strong> via {pending.provider?.name ?? 'Auto'}{pending.provider?.serviceTier ? ` · ${pending.provider.serviceTier}` : ''}. All stories use this connection. The current temporary key will be cleared, and playing may require a key for {service}.</p>
+      {isOpenCodeGo(endpoint) && <GoNote />}
       <div className="row"><button type="button" onClick={() => save(pending)}>Switch connection and apply</button>
         <button type="button" className="ghost" onClick={() => setPending(null)}>Cancel</button></div>
     </section> : <div className="home-models-frame"><ModelPicker key={endpoint} endpoint={endpoint} selected={current ? settings.model : ''} provider={current ? settings.provider : undefined}

@@ -16,7 +16,7 @@ export function usdFromRaw(usage: unknown, pricing: unknown): number | null {
   const p = rec(pricing);
   const direct = good(p?.costUsd);
   if (direct !== null) return direct;
-  // Server-set OpenRouter marker: usage.cost is the USD-credit amount charged.
+  // Server-set OpenRouter or OpenCode marker: usage.cost is the amount charged in USD.
   if (p?.costSource === 'usage.cost' && isUsd(p.currency)) return good(u?.cost);
   if (isUsd(u?.currency)) {
     const c = good(u?.cost);
@@ -26,10 +26,10 @@ export function usdFromRaw(usage: unknown, pricing: unknown): number | null {
   return null;
 }
 
-/** The pricing block of a response's provider extras: NanoGPT's x_nanogpt_pricing or the OpenRouter marker. */
+/** The pricing block of a response's provider extras: NanoGPT's x_nanogpt_pricing, or the OpenRouter or OpenCode marker. */
 export function pricingOf(extras: unknown): unknown {
   const e = rec(extras);
-  return e?.x_nanogpt_pricing ?? e?.x_openrouter;
+  return e?.x_nanogpt_pricing ?? e?.x_openrouter ?? e?.x_opencode;
 }
 
 /** Same as usdFromRaw for a stored Usage, including usage saved before costUsd existed. */

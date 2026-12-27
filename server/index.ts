@@ -46,6 +46,11 @@ async function main(): Promise<void> {
     console.error('OPENROUTER_API_KEY contains invalid characters.');
     process.exit(1);
   }
+  const openCodeApiKey = loadLocal('OPENCODE_API_KEY');
+  if (openCodeApiKey && !/^[\x21-\x7e]{1,4096}$/.test(openCodeApiKey)) {
+    console.error('OPENCODE_API_KEY contains invalid characters.');
+    process.exit(1);
+  }
   const customApiKey = loadLocal('CUSTOM_API_KEY');
   if (customApiKey && !/^[!-~]{1,4096}$/.test(customApiKey)) {
     console.error('CUSTOM_API_KEY contains invalid characters.');
@@ -66,6 +71,7 @@ async function main(): Promise<void> {
   const opts: AppOptions = {
     serverApiKey,
     openRouterApiKey,
+    openCodeApiKey,
     customApiKey,
     customBaseUrl,
     persistCustomKey: (k, url) => writeEnvKeys(envFile, [['CUSTOM_BASE_URL', url], ['CUSTOM_API_KEY', k]]),
@@ -79,6 +85,7 @@ async function main(): Promise<void> {
     allowRemoteMcpStdio: /^(1|true|yes|on)$/i.test(loadLocal('SILLYNEXUS_ALLOW_REMOTE_MCP') ?? ''),
     persistServerKey: (k) => writeEnvKey(envFile, 'NANOGPT_API_KEY', k),
     persistOpenRouterKey: (k) => writeEnvKey(envFile, 'OPENROUTER_API_KEY', k),
+    persistOpenCodeKey: (k) => writeEnvKey(envFile, 'OPENCODE_API_KEY', k),
   };
   const version = (JSON.parse(readFileSync('package.json', 'utf8')) as { version?: string }).version ?? '0.0.0';
   opts.version = version;

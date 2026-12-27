@@ -28,8 +28,8 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
     version: '0.20.0',
-    headline: 'Playthroughs and bulk import',
-    summary: 'Keep several runs of a story inside it and switch between them. Import many stories in one go.',
+    headline: 'Playthroughs, bulk import and OpenCode',
+    summary: 'Keep several runs of a story inside it and switch between them. Import many stories in one go. Connect with an OpenCode key.',
     status: 'current',
     highlights: [
       'Start a story again, or branch from a message, without another copy in your library',
@@ -37,6 +37,7 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
       'Mix story packages, JSON stories, character cards and encrypted exports',
       'See what each file holds, and why one cannot be imported, before saving anything',
       'One failure does not stop the rest, and you can stop and go on without duplicates',
+      'Use OpenCode Go or OpenCode pay as you go, without changing your stories',
     ],
     items: [
       {
@@ -83,6 +84,21 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
         category: 'fix', title: 'Dropped files are no longer ignored',
         detail: 'Dropping several files used to import only the first one without telling you.',
         tags: ['Import'],
+      },
+      {
+        category: 'feature', title: 'OpenCode, with its Go subscription or pay as you go',
+        detail: 'Settings → Connection → Provider. One key works for both plans. You see real prices for every model, what each reply cost and how much of the subscription limits is used. OpenCode designed Go for coding agents and may limit other uses; the app says so before you use it.',
+        tags: ['OpenCode', 'Cost'],
+      },
+      {
+        category: 'improvement', title: 'Change service without touching your stories',
+        detail: 'While OpenCode is connected, models, providers and reasoning chosen elsewhere step aside and your default model does the work. Every story gets its own choices back when you switch back.',
+        tags: ['OpenCode'],
+      },
+      {
+        category: 'improvement', title: 'One step less when choosing a model',
+        detail: 'Services without a choice of provider no longer show a second page with a single option.',
+        tags: ['Models'],
       },
     ],
   },

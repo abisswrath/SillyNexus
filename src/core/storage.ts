@@ -1772,7 +1772,7 @@ export function loadSettings(storage: StorageLike): Settings {
   try {
     const r = rec(JSON.parse(storage.getItem(SETTINGS_KEY) ?? 'null'));
     if (!r) return { ...DEFAULT_SETTINGS };
-    const preset = r.preset === 'custom' || r.preset === 'openrouter' ? r.preset : 'nanogpt';
+    const preset = r.preset === 'custom' || r.preset === 'openrouter' || r.preset === 'opencode' ? r.preset : 'nanogpt';
     const baseUrl = str(r.baseUrl, 500, DEFAULT_SETTINGS.baseUrl);
     const savedModel = str(r.model, 200);
     const versioned = typeof r.defaultsVersion === 'number' && r.defaultsVersion >= 1;

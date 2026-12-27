@@ -236,8 +236,10 @@ export async function closeSettings(page: Page) {
   await page.getByRole('button', { name: 'Close Story settings', exact: true }).click();
 }
 export async function selectModel(page: Page, id: string, route: RegExp = /^Auto · [^·]+ chooses/) {
-  await page.locator(`[data-model-id=${JSON.stringify(id)}]`).getByRole('button', { name: /^Use / }).click();
-  await page.getByRole('region', { name: 'Model provider selection' }).getByRole('button', { name: route }).click();
+  const use = page.locator(`[data-model-id=${JSON.stringify(id)}]`).getByRole('button', { name: /^Use / });
+  const routes = (await use.getAttribute('aria-label'))?.endsWith('compare providers');
+  await use.click();
+  if (routes) await page.getByRole('region', { name: 'Model provider selection' }).getByRole('button', { name: route }).click();
 }
 export async function finishReveal(page: Page) {
   await expect(page.getByRole('button', { name: 'Show full reply', exact: true })).toBeVisible();

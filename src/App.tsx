@@ -18,7 +18,7 @@ import { buildPanelPromptNote, computeNetPanelDiff, getProtagonistSheet, hasNetP
 import { CharacterPanel } from './components/CharacterPanel.tsx';
 import { readingColorVars } from './core/readingTheme.ts';
 import type { RewriteDraft } from './components/MemoryPanel.tsx';
-import { isLocalModelEndpoint, isOpenRouter, localKeyApplies, validateEndpoint } from './core/endpoint.ts';
+import { isLocalModelEndpoint, isOpenCode, isOpenRouter, localKeyApplies, validateEndpoint } from './core/endpoint.ts';
 import { newId } from './core/ids.ts';
 import { authoredOpening, defaultRpg, newCharacter, snapshotSheets } from './core/factory.ts';
 import { DEFAULT_PLAY_STYLE, emptyStoryHint } from './core/playStyle.ts';
@@ -73,6 +73,7 @@ import { UpdateNotice, UpdatesCard, useReleaseCheck } from './components/Updates
 import { UpdateBanner, useAppUpdate } from './components/UpdateBanner.tsx';
 import type { LastSent } from './components/InspectorPanel.tsx';
 import { reasoningProfile } from './core/reasoning.ts';
+import { narrationModel, settingsOnConnection, storyOnConnection } from './core/modelChoice.ts';
 import { useReadingScroll } from './components/useReadingScroll.ts';
 import type { ArchitectSettingsPatch, ArchitectStoryCatalogItem } from './core/storyArchitect.ts';
 import type { SettingsSection } from './components/SettingsPanel.tsx';
@@ -195,6 +196,7 @@ export default function App() {
   const [apiKey, setApiKey] = useState('');
   const [serverKey, setServerKey] = useState(false);
   const [openRouterKey, setOpenRouterKey] = useState(false);
+  const [openCodeKey, setOpenCodeKey] = useState(false);
   const [customKeyUrl, setCustomKeyUrl] = useState<string | null>(null);
   // First run: a browser that has never stored settings is offered the provider choice, once.
   const [setup, setSetup] = useState<string>(() => {
@@ -228,6 +230,7 @@ export default function App() {
     const h = await fetchHealth();
     setServerKey(h.serverKey);
     setOpenRouterKey(h.openRouterKey);
+    setOpenCodeKey(h.openCodeKey);
     setCustomKeyUrl(h.customKeyUrl);
     setAuthRequired(h.authRequired);
     setOpenRouterManagementKey(h.openRouterManagementKey);
@@ -313,7 +316,7 @@ export default function App() {
   };
   // NanoGPT and OpenRouter always need a key. Other OpenAI-compatible endpoints may not (local model servers usually
   // don't); they get the typed key, the key saved for exactly that endpoint, or none.
-  const keyReady = (url: string): boolean => apiKey.length > 0 || (localKeyApplies(url) ? serverKey : isOpenRouter(url) ? openRouterKey : true);
+  const keyReady = (url: string): boolean => apiKey.length > 0 || (localKeyApplies(url) ? serverKey : isOpenRouter(url) ? openRouterKey : isOpenCode(url) ? openCodeKey : true);
   // The NanoGPT balance is shown at the top whenever a key is available; checking it never calls a model.
   const balanceOn = auth === 'ready' && reachable && settings.preset === 'nanogpt' && (apiKey.trim() !== '' || serverKey);
   const { state: balance, refresh: refreshBalance, afterSpend: balanceAfterSpend } = useBalance(balanceOn, apiKey);
@@ -655,7 +658,7 @@ export default function App() {
         ep.url,
         {
           includeUsage: settings.includeUsage,
-          fallbackModel: settings.model,
+          fallbackModel: settingsOnConnection(settings).model,
           generate: (body, signal) => requestGenerate(ep.url, apiKey, body, signal, undefined, originLab),
           onSent: (label, body, response) => { if (stillOpen(at)) setLastBackground({ label, requests: [{ body, response, purpose: 'sheets' }] }); },
         },
@@ -821,7 +824,7 @@ export default function App() {
     const lab = labOpen ? { storyId: story.id, purpose: 'sheets' as const } : undefined;
     const result = await reconcileSheets(story, ep.url, {
       signal, onProgress, onRequest: req => requests.push(req),
-      includeUsage: settings.includeUsage, fallbackModel: settings.model,
+      includeUsage: settings.includeUsage, fallbackModel: settingsOnConnection(settings).model,
       generate: (body, abort) => requestGenerate(ep.url, apiKey, body, abort, undefined, lab),
     });
     const cur = openNow();
@@ -987,7 +990,7 @@ export default function App() {
     const original = base.turns[index];
     const id = original?.id ?? newId('t');
     const key = newId('stream');
-    const turn: Turn = { ...authoredOpening('', Date.now()), id, kind, input: kind === 'action' ? input ?? '' : '', source: 'api', model: base.play?.model || settings.model };
+    const turn: Turn = { ...authoredOpening('', Date.now()), id, kind, input: kind === 'action' ? input ?? '' : '', source: 'api', model: narrationModel(base, settings) };
     const before = extend ? visibleNarration(original?.narration ?? '').trimEnd() : '';
     turn.narration = before;
     setPendingReply({ index, turn, storyId: base.id, key, streaming: true });
@@ -1593,7 +1596,7 @@ export default function App() {
     let res: PackageResult;
     try {
       res = await packageBlocks(base, blocks, ep.url, {
-        fallbackModel: settings.model,
+        fallbackModel: settingsOnConnection(settings).model,
         includeUsage: settings.includeUsage,
         generate: (body, signal) => requestGenerate(ep.url, apiKey, body, signal, undefined, originLab),
         onProgress: (index, total, block) => { if (live()) setPackaging({ storyId: base.id, index, total, block }); },
@@ -1672,7 +1675,7 @@ export default function App() {
     setPackaging({ storyId: story.id, index: 0, total: 1, block: { from: 0, to: 0 } });
     const at = epoch;
     const res = await joinOldestFiveChapters(story, ep.url, {
-      fallbackModel: settings.model,
+      fallbackModel: settingsOnConnection(settings).model,
       includeUsage: settings.includeUsage,
       generate: (body, signal) => requestGenerate(ep.url, apiKey, body, signal),
       onSent: (label, body, response) => setLastBackground({ label, requests: [{ body, response, purpose: 'summary' }] }),
@@ -1709,7 +1712,7 @@ export default function App() {
     setPackaging({ storyId: story.id, index: 0, total: 1, block: { from: 0, to: 0 } });
     const at = epoch;
     const deps = {
-      fallbackModel: settings.model,
+      fallbackModel: settingsOnConnection(settings).model,
       includeUsage: settings.includeUsage,
       generate: (body: ChatBody, signal: AbortSignal) => requestGenerate(ep.url, apiKey, body, signal),
       onSent: (label: string, body: ChatBody, response: GenerateResponse) => setLastBackground({ label, requests: [{ body, response, purpose: 'summary' }] }),
@@ -1947,11 +1950,13 @@ export default function App() {
     }
     updateStory((s) => {
       const play = s.play ?? defaultPlay();
+      const here = storyOnConnection(s, settings.baseUrl).play ?? play;
+      const same = narrationModel(s, settings) === id;
       const inheritsMedia = !play.media.model;
       return { ...s, play: modelTarget === 'media'
         ? { ...play, media: { ...play.media, model: id, provider } }
-        : { ...play, model: id, provider, media: inheritsMedia && id !== (play.model || settings.model) ? { ...play.media, provider: undefined } : play.media,
-          reasoning: (play.model || settings.model) === id ? play.reasoning ?? (!play.model ? settings.reasoning : undefined) : model ? reasoningProfile(model, settings.baseUrl) : undefined } };
+        : { ...play, model: id, provider, media: inheritsMedia && !same ? { ...play.media, provider: undefined } : play.media,
+          reasoning: same ? here.reasoning ?? (!here.model ? settings.reasoning : undefined) : model ? reasoningProfile(model, settings.baseUrl) : undefined } };
     });
     setPanel(modelsReturnPanel);
   };
@@ -1962,7 +1967,7 @@ export default function App() {
   const panelTitle = panel === 'studio' ? 'Story Studio' : panel === 'sheets' ? 'Sheets' : panel === 'stories' ? 'Stories' : panel === 'models' ? 'Models' : panel === 'inspector' ? 'Request inspector' : open ? 'Story settings' : 'Connection';
   const settingsPanelProps = {
     updatesCard: <UpdatesCard rc={releases} version={appVersion} />,
-    settings, setSettings, apiKey, setApiKey, serverKey, setServerKey, openRouterKey, customKeyUrl, setCustomKeyUrl, setOpenRouterKey,
+    settings, setSettings, apiKey, setApiKey, serverKey, setServerKey, openCodeKey, setOpenCodeKey, openRouterKey, customKeyUrl, setCustomKeyUrl, setOpenRouterKey,
     balance, onRefreshBalance: () => refreshBalance(true),
     openRouterManagementKey, setOpenRouterManagementKey, orBalance, onRefreshOrBalance: () => refreshOrBalance(true),
     onManagementKeyChanged: () => setMgmtRevision((n) => n + 1),
@@ -2039,7 +2044,7 @@ export default function App() {
     playStyle: settings.playStyle ?? DEFAULT_PLAY_STYLE,
     intro: <>
       <UpdateNotice rc={releases} />
-      {setup === 'pending' && reachable && !serverKey && !openRouterKey && !customKeyUrl && (
+      {setup === 'pending' && reachable && !serverKey && !openRouterKey && !openCodeKey && !customKeyUrl && (
         <Suspense fallback={null}>
           <ConnectWizard compact={snap.library.length + localSnap.stories.length > 0} settings={settings} setSettings={setSettings}
             setApiKey={setApiKey} onSavedKey={() => void refreshHealth()} onDone={finishSetup} />
@@ -2097,13 +2102,14 @@ export default function App() {
   }, showRecoveryKey: (key: string, label: string) => setRecoveryShown({ key, label }), busy };
   const history = <StoriesPanel {...storiesProps} />;
   const pendingSheetPlan = sheetAiOn ? planPendingSheets(story) : { fromTurn: 0, toTurn: 0, waitingTurns: 0, requestsNeeded: 0, needsConfirm: false };
+  const here = storyOnConnection(story, settings.baseUrl);
   const body = panel === 'studio' ? studioPanel
     : panel === 'models'
     ? <ModelPicker key={settings.baseUrl} endpoint={settings.baseUrl} loadProviders={loadProviders}
-        provider={modelTarget === 'summary' ? memoryOf(story).provider : modelTarget === 'sheets' ? story.sheets?.settings.provider : modelTarget === 'media' ? story.play?.media.provider : story.play?.provider === null ? null : story.play?.provider ?? (!story.play?.model ? settings.provider : undefined)}
+        provider={modelTarget === 'summary' ? memoryOf(here).provider : modelTarget === 'sheets' ? here.sheets?.settings.provider : modelTarget === 'media' ? here.play?.media.provider : here.play?.provider === null ? null : here.play?.provider ?? (!here.play?.model ? settings.provider : undefined)}
         limits={{ maxTokens: Number(modelTarget === 'summary' ? memoryOf(story).maxTokens : modelTarget === 'sheets' ? story.sheets?.settings.maxTokens || 4096 : modelTarget === 'media' ? story.play?.media.maxOutputTokens : story.play?.maxTokens || settings.maxTokens) || null,
-          effort: modelTarget === 'summary' ? memoryOf(story).reasoning?.effort ?? '' : modelTarget === 'sheets' ? story.sheets?.settings.reasoning?.effort ?? '' : modelTarget === 'media' ? '' : story.play?.reasoning?.effort ?? '' }}
-        selected={modelTarget === 'summary' ? memoryOf(story).model : modelTarget === 'sheets' ? story.sheets?.settings.model || story.play?.model || settings.model : modelTarget === 'media' ? story.play?.media.model || story.play?.model || settings.model : story.play?.model || settings.model} load={loadModels} onSelect={selectModel} onClose={() => setPanel(modelsReturnPanel)} />
+          effort: modelTarget === 'summary' ? memoryOf(here).reasoning?.effort ?? '' : modelTarget === 'sheets' ? here.sheets?.settings.reasoning?.effort ?? '' : modelTarget === 'media' ? '' : here.play?.reasoning?.effort ?? '' }}
+        selected={modelTarget === 'summary' ? memoryOf(here).model : (modelTarget === 'sheets' ? here.sheets?.settings.model : modelTarget === 'media' ? here.play?.media.model : '') || narrationModel(story, settings)} load={loadModels} onSelect={selectModel} onClose={() => setPanel(modelsReturnPanel)} />
     : panel === 'stories' ? history : panel === 'inspector'
     ? <InspectorPanel story={story} update={updateStory} settings={settings} hasKey={keyReady(settings.baseUrl.trim())} draft={composerRef.current?.getDraft() ?? ''} lastSent={lastSent} lastBackground={lastBackground} session={session} prevBody={prevBodies.current.get(story.id) ?? null} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} loadProviders={loadProviders} />
     : panel === 'sheets' && open ? (
@@ -2134,7 +2140,7 @@ export default function App() {
         memory: <MemoryPanel story={story} update={updateStory} setMemory={setMemory}
           packaging={packaging?.storyId === story.id ? packaging : null}
           problem={pkg?.storyId === story.id ? pkg : null}
-          historyLimit={settings.historyLimit} endpoint={settings.baseUrl} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} loadModels={loadModels} loadProviders={loadProviders}
+          historyLimit={settings.historyLimit} endpoint={settings.baseUrl} fallbackModel={settingsOnConnection(settings).model} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} loadModels={loadModels} loadProviders={loadProviders}
           onPackage={packageNow} onStop={stopPackaging} onBrowseModels={() => openModels('summary')}
           onJoinNow={() => void joinArcNow()}
           onRewrite={(target, guidance) => void rewriteMemoryTarget(target, guidance)}
@@ -2636,7 +2642,7 @@ export default function App() {
       {keepMineDialog}
       {maintenance && <Suspense fallback={<p role="status">Loading…</p>}>
         {maintenance === 'reconcile'
-          ? <ReconcileDialog story={story} endpoint={settings.baseUrl} fallbackModel={settings.model} onClose={() => setMaintenance(null)} run={runReconciliation} apply={saveReconciliation} />
+          ? <ReconcileDialog story={story} endpoint={settings.baseUrl} fallbackModel={settingsOnConnection(settings).model} onClose={() => setMaintenance(null)} run={runReconciliation} apply={saveReconciliation} />
           : <UpdateStoryDialog story={story} endpoint={settings.baseUrl} playStyle={settings.playStyle ?? DEFAULT_PLAY_STYLE} onClose={() => setMaintenance(null)} apply={saveStoryUpdate} />}
       </Suspense>}
       {runsOpen && (

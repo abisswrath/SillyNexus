@@ -77,9 +77,9 @@ The header shows the story title and an optional usage meter:
 
 Select the meter to open **Request inspector**. You can also open it from **/ → Inspect request**, even with the meter hidden. The header includes **Lock** for protected stories, **Models** and **Settings** for the current story.
 
-**Models → Compare providers** shows input, output and cached-input prices in USD/M beside quantization, time to first token, output speed and uptime when reported. Picking a row applies that exact model and route; **Back to models** cancels the tentative pick. The same browser is used for defaults, narration, the media picker and summaries. Logos and fallback emblems are local.
+**Models → Compare providers** (**Use this model** where the service has no providers to choose from) shows input, output and cached-input prices in USD/M beside quantization, time to first token, output speed and uptime when reported. Picking a row applies that exact model and route; **Back to models** cancels the tentative pick. The same browser is used for defaults, narration, the media picker and summaries. Logos and fallback emblems are local.
 
-On the Library's **Models** page, the **Catalogue** selector also lets you inspect NanoGPT, OpenRouter or Venice while keeping your current connection. Switching the actual connection requires a separate confirmation and clears the previous temporary API key.
+On the Library's **Models** page, the **Catalogue** selector also lets you inspect NanoGPT, OpenRouter, OpenCode or Venice while keeping your current connection. Switching the actual connection requires a separate confirmation and clears the previous temporary API key.
 
 OpenRouter and NanoGPT expose selectable providers. On OpenRouter, authenticated latency and throughput use your regular inference key with OpenRouter only (never your management key). On NanoGPT an explicit provider is pay-as-you-go. Choose a **Flex** endpoint, or **Auto · Flex** if the model advertises a model-level tier; Flex can trade latency or availability for price. Ordinary Auto sends no tier. Venice exposes model-level speed and uptime, not a choice of upstreams; a generic endpoint may publish neither. Dash means unreported, not zero. Only the visible route panel refreshes; browsing makes no inference requests.
 
@@ -226,6 +226,8 @@ Use **Reading colors** for presets or custom colors with a live preview. You can
 ### Connection
 
 Manage provider credentials and connection defaults. To change just this story's narrator, use **Overview** instead.
+
+NanoGPT, OpenRouter and OpenCode are ready to pick, and any other OpenAI-compatible address works too. The [setup guide](SETUP.md#opencode) explains OpenCode's two plans and the rules of its Go subscription.
 
 ## Request inspector
 
@@ -395,6 +397,7 @@ Lab stories have **no password**. They are stored readable in the app's `data/la
 - Reasoning models write hidden "thinking" that is also billed. Lower or turn off reasoning if replies are slow or expensive.
 - Prompt caching (shown as **CACHE**) makes repeated context cheaper on providers that support it. The app keeps the prompt order stable so caching can work.
 - With NanoGPT, choosing a fixed provider route is billed pay-as-you-go, even with a subscription. **Auto** lets NanoGPT choose.
+- With OpenCode Go, covered replies show $0. **Settings → Connection → Check usage limits** shows how much of the subscription is left.
 
 ## Install as an app
 

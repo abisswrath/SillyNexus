@@ -30,6 +30,7 @@ services:
       # Optional: preconfigure provider API keys (environment variables override keys saved in Settings).
       # NANOGPT_API_KEY: ""
       # OPENROUTER_API_KEY: ""
+      # OPENCODE_API_KEY: ""
       # OPENROUTER_MANAGEMENT_KEY: ""
       # CUSTOM_BASE_URL: "https://api.example.com/v1"
       # CUSTOM_API_KEY: ""

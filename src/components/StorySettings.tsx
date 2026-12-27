@@ -4,6 +4,7 @@ import { formatPerM, type Catalog, type CatalogResult } from '../core/models.ts'
 import type { ExpansionPackId, PlaySettings, PresentationSettings, Settings, Story, TextSheetsSettings } from '../core/types.ts';
 import { DEFAULT_MEDIA_MODEL, DEFAULT_PICKER_OUTPUT_LIMIT, DEFAULT_PRESENTATION, DEFAULT_PROMPTS, PICKER_OUTPUT_LIMITS, defaultPlay, pickerOutputLimit } from '../core/defaults.ts';
 import { isOpenRouter } from '../core/endpoint.ts';
+import { narrationModel, settingsOnConnection, storyOnConnection } from '../core/modelChoice.ts';
 import { defaultStorySheets } from '../core/sheets.ts';
 import { SHEET_AI_DEFAULT_MAX_TOKENS, estimateNextSheetUpdate, resolveSheetAiPricing, sheetAiModel } from '../core/sheetAi.ts';
 import { summaryModelCost } from '../core/chapters.ts';
@@ -104,7 +105,8 @@ function CharacterSheetsSection({
 }) {
   const [sectionOpen, setSectionOpen] = useState(false);
   const [discovery, setDiscovery] = useState<{ key: string; data: ProviderDiscovery } | null>(null);
-  const st = story.sheets ?? defaultStorySheets(false, endpoint);
+  const here = storyOnConnection(story, endpoint);
+  const st = here.sheets ?? defaultStorySheets(false, endpoint);
   const cfg = st.settings;
   const setCfg = (patch: Partial<Omit<TextSheetsSettings, 'enabled'>>) => update((s) => {
     const cur = s.sheets ?? defaultStorySheets(false, endpoint);
@@ -217,7 +219,7 @@ function CharacterSheetsSection({
               <Field label="Sheet AI model ID" hint="Leave blank to use the story's narration model.">
                 <input
                   value={cfg.model}
-                  placeholder={story.play?.model.trim() || fallbackModel || 'Use narration model'}
+                  placeholder={here.play?.model.trim() || fallbackModel || 'Use narration model'}
                   onChange={(e) => {
                     const nextModel = e.target.value;
                     setCfg({
@@ -396,11 +398,18 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
   useEffect(() => {
     document.getElementById(`${uid}-${tab}`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [tab, uid, wide]);
-  const play = story.play ?? defaultPlay();
+  // What this connection uses. Changes are always written to the saved story.
+  const play = storyOnConnection(story, settings.baseUrl).play ?? defaultPlay();
+  const model = narrationModel(story, settings);
+  const setAside = !play.model.trim() && story.play?.model.trim();
   const inheritsModel = !play.model.trim();
   const effectiveReasoning = play.reasoning ?? (inheritsModel ? settings.reasoning : undefined);
   const view = { ...DEFAULT_PRESENTATION, ...settings.presentation };
   const setPlay = (patch: Partial<PlaySettings>) => update((s) => ({ ...s, play: { ...(s.play ?? defaultPlay()), ...patch } }));
+  const setMedia = (patch: Partial<PlaySettings['media']>) => update((s) => {
+    const saved = s.play ?? defaultPlay();
+    return { ...s, play: { ...saved, media: { ...saved.media, ...patch } } };
+  });
   const setPack = (id: ExpansionPackId) => (enabled: boolean) => update((s) => toggleStoryPack(s, id, enabled, settings.baseUrl));
   const setView = (patch: Partial<PresentationSettings>) => setSettings({ ...settings, presentation: { ...view, ...patch } });
   const request = buildRequest(story, settings, '');
@@ -444,11 +453,12 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
         {tab === 'overview' && (
           <div className="stack settings-overview">
             <button type="button" className="model-card" onClick={() => onBrowseModels('narration')}>
-              <ModelBadge small id={play.model || settings.model} />
-              <span><strong>{play.model || settings.model || 'Choose a narration model'}</strong><span>Browse models, prices &amp; capabilities</span></span>
+              <ModelBadge small id={model} />
+              <span><strong>{model || 'Choose a narration model'}</strong><span>Browse models, prices &amp; capabilities</span></span>
               <span className="model-chevron" aria-hidden="true">›</span>
             </button>
-            <ProviderPicker label="Narration" model={play.model || settings.model} endpoint={settings.baseUrl} choice={play.provider} descriptor={catalog?.models.find(m => m.id === (play.model || settings.model))} inherits={inheritsModel ? { choice: settings.provider } : undefined}
+            {setAside && <p className="hint">This story also has {setAside}, chosen on another service. OpenCode uses the model above, and that choice returns when you switch back.</p>}
+            <ProviderPicker label="Narration" model={model} endpoint={settings.baseUrl} choice={play.provider} descriptor={catalog?.models.find(m => m.id === model)} inherits={inheritsModel ? { choice: settings.provider } : undefined}
               onChange={(provider) => setPlay({ provider })} load={loadProviders}
               limits={{ maxTokens: parsePosTokens(play.maxTokens, null), effort: effectiveReasoning?.mode === 'on' ? effectiveReasoning.effort : '' }} />
             <button type="button" className="context-preview ghost" title="Inspect requests, spending and telemetry" onClick={onInspect}>
@@ -508,7 +518,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
                   </>
                 )}
                 <Toggle label="Fate roll button (d20)" checked={play.fateRoll === true} onChange={(fateRoll) => setPlay({ fateRoll })} hint="Adds a one-tap local d20 toggle to the composer toolbar for risky actions (always available under / commands). Zero extra API calls and cache-safe." />
-                <ReasoningControls modelId={play.model || settings.model} endpoint={settings.baseUrl} model={catalog?.models.find((m) => m.id === (play.model || settings.model))} preference={play.reasoning} inherits={inheritsModel ? { preference: settings.reasoning } : undefined} onChange={(reasoning) => setPlay({ reasoning })} loadModels={loadModels} />
+                <ReasoningControls modelId={model} endpoint={settings.baseUrl} model={catalog?.models.find((m) => m.id === model)} preference={play.reasoning} inherits={inheritsModel ? { preference: settings.reasoning } : undefined} onChange={(reasoning) => setPlay({ reasoning })} loadModels={loadModels} />
                 <div className="row">
                   <Field label="Temperature" hint="Blank inherits the connection default."><input inputMode="decimal" value={play.temperature} placeholder="Provider default" onChange={(e) => setPlay({ temperature: e.target.value })} onBlur={() => setPlay({ temperature: clampTempStr(play.temperature) })} /></Field>
                   <Field label="Output token limit" hint="Providers may count reasoning and narration together. Blank inherits the connection limit; if both are blank, the model uses its own limit."><input inputMode="numeric" value={play.maxTokens} placeholder="Use connection default" onChange={(e) => setPlay({ maxTokens: clampMaxTokensStr(e.target.value) })} onBlur={() => { if (play.maxTokens === '0') setPlay({ maxTokens: '' }); }} /></Field>
@@ -532,7 +542,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
               story={story}
               update={update}
               endpoint={settings.baseUrl}
-              fallbackModel={settings.model}
+              fallbackModel={settingsOnConnection(settings).model}
               catalog={catalog}
               loadModels={loadModels}
               loadProviders={loadProviders}
@@ -558,17 +568,17 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
             <p className="note">The background fills a vertical 2:3 scene. Foreground sprites of any shape sit at its bottom centre, without cropping. Simple illustrations fill in when there is no image.</p>
             <Toggle label="AI media picker" checked={play.media.enabled} onChange={setPack('theatre')} hint="One separate model request after each completed reply, including retries and continuations." />
             <button type="button" className="model-card" onClick={() => onBrowseModels('media')}>
-              <ModelBadge small id={play.media.model || play.model || settings.model} />
-              <span><strong>{play.media.model || play.model || settings.model}</strong><span>Choose the media picker model</span></span><span aria-hidden="true">›</span>
+              <ModelBadge small id={play.media.model || model} />
+              <span><strong>{play.media.model || model || 'Choose a model'}</strong><span>Choose the media picker model</span></span><span aria-hidden="true">›</span>
             </button>
             {play.media.model.trim() && (
-              <button type="button" className="ghost small-btn" onClick={() => setPlay({ media: { ...play.media, model: '', provider: undefined } })}>Use narration model for the picker</button>
+              <button type="button" className="ghost small-btn" onClick={() => setMedia({ model: '', provider: undefined })}>Use narration model for the picker</button>
             )}
             {isOpenRouter(settings.baseUrl) && play.media.model === DEFAULT_MEDIA_MODEL && <p className="hint">This story has the NanoGPT picker model selected. Choose an OpenRouter model above, or use the narration model.</p>}
-            <ProviderPicker label="Media picker" model={play.media.model || play.model || settings.model} endpoint={settings.baseUrl} choice={play.media.provider} descriptor={catalog?.models.find(m => m.id === (play.media.model || play.model || settings.model))} onChange={(provider) => setPlay({ media: { ...play.media, provider: provider ?? undefined } })} load={loadProviders}
+            <ProviderPicker label="Media picker" model={play.media.model || model} endpoint={settings.baseUrl} choice={play.media.provider} descriptor={catalog?.models.find(m => m.id === (play.media.model || model))} onChange={(provider) => setMedia({ provider: provider ?? undefined })} load={loadProviders}
               limits={{ maxTokens: pickerOutputLimit(play.media.maxOutputTokens), effort: '' }} />
             <Field label="Picker output limit" hint="A maximum, not a billed minimum. Reasoning tokens may count toward it, and raising it can allow a higher cost. It does not affect the narrator.">
-              <select value={pickerOutputLimit(play.media.maxOutputTokens)} onChange={(e) => setPlay({ media: { ...play.media, maxOutputTokens: Number(e.target.value) } })}>
+              <select value={pickerOutputLimit(play.media.maxOutputTokens)} onChange={(e) => setMedia({ maxOutputTokens: Number(e.target.value) })}>
                 {PICKER_OUTPUT_LIMITS.map((n) => <option key={n} value={n}>{n}{n === DEFAULT_PICKER_OUTPUT_LIMIT ? ' (default)' : ''}</option>)}
               </select>
             </Field>
@@ -611,13 +621,13 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
                   return missing.length > 0 && (
                     <div className="warn" role="status">
                       <p>Your prompts do not use {missing.map((v) => `{{${v}}}`).join(', ')}. Your text is left untouched; the app appends that data once, as plain data, to the end of the matching message, and a reply-format line when the instructions have none. Check the Inspector to see the exact request.</p>
-                      <button type="button" className="ghost small-btn" onClick={() => setPlay({ media: { ...play.media, prompt: defaultPlay().media.prompt, turnTemplate: defaultPlay().media.turnTemplate } })}>Use the new default</button>
+                      <button type="button" className="ghost small-btn" onClick={() => setMedia({ prompt: defaultPlay().media.prompt, turnTemplate: defaultPlay().media.turnTemplate })}>Use the new default</button>
                     </div>
                   );
                 })()}
-                <Field label="Visual selection instructions" hint="System message. Variables: {{foregroundOptions}} and {{backgroundOptions}} (optional; appended as data when absent)."><textarea className="mono" rows={12} value={play.media.prompt} onChange={(e) => setPlay({ media: { ...play.media, prompt: e.target.value } })} /></Field>
-                <Field label="Visual selection input" hint="User message. Variables: {{currentForeground}}, {{currentBackground}} and {{narration}}."><textarea className="mono" rows={4} value={play.media.turnTemplate} onChange={(e) => setPlay({ media: { ...play.media, turnTemplate: e.target.value } })} /></Field>
-                <button type="button" className="ghost" onClick={() => setPlay({ media: { ...play.media, prompt: defaultPlay().media.prompt, turnTemplate: defaultPlay().media.turnTemplate } })}>Reset visual prompts</button>
+                <Field label="Visual selection instructions" hint="System message. Variables: {{foregroundOptions}} and {{backgroundOptions}} (optional; appended as data when absent)."><textarea className="mono" rows={12} value={play.media.prompt} onChange={(e) => setMedia({ prompt: e.target.value })} /></Field>
+                <Field label="Visual selection input" hint="User message. Variables: {{currentForeground}}, {{currentBackground}} and {{narration}}."><textarea className="mono" rows={4} value={play.media.turnTemplate} onChange={(e) => setMedia({ turnTemplate: e.target.value })} /></Field>
+                <button type="button" className="ghost" onClick={() => setMedia({ prompt: defaultPlay().media.prompt, turnTemplate: defaultPlay().media.turnTemplate })}>Reset visual prompts</button>
               </div>
             </details>
           </div>

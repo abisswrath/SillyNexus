@@ -23,6 +23,19 @@ export function isOpenRouter(url: string, hosts: readonly string[] = OPENROUTER_
   return localKeyApplies(url, hosts, requireHttps);
 }
 
+/** OpenCode's OpenAI-style API. Every text model answers on it; OpenCode translates when a model speaks another one. */
+export const OPENCODE_BASE_URL = 'https://opencode.ai/inference/openai/v1';
+/** The same API paid by an OpenCode Go subscription. */
+export const OPENCODE_GO_BASE_URL = 'https://opencode.ai/inference/go/openai/v1';
+export const OPENCODE_HOSTS = ['opencode.ai'];
+
+export function isOpenCode(url: string, hosts: readonly string[] = OPENCODE_HOSTS, requireHttps = true): boolean {
+  return localKeyApplies(url, hosts, requireHttps);
+}
+export const isOpenCodeGo = (url: string): boolean => /\/inference\/go(?:\/|$)/.test(url);
+/** OpenCode lists models and usage beside its API families: .../inference/v1/models, not .../inference/openai/v1/models. */
+export const openCodeRoot = (url: string): string => url.replace(/\/+$/, '').replace(/\/openai\/v1$/, '/v1');
+
 export type EndpointResult = { ok: true; url: string } | { ok: false; reason: string };
 
 function isLoopbackHost(host: string): boolean {

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.20.0 — Playthroughs and bulk import
+## 0.20.0 — Playthroughs, bulk import and OpenCode
 
 **Several playthroughs in one story**
 
@@ -18,6 +18,17 @@
 - **One set of options for all of them.** Protection, app global policy, saved protagonist and Character Library. With the Master Vault, each story gets its own key.
 - **One failure does not stop the rest.** Stories are saved one by one, so large packages do not pile up in memory. You can stop halfway and go on later without duplicates.
 - Dropping several files used to import only the first one without a word.
+
+**OpenCode**
+
+- **Connect with an OpenCode key**, on the Go subscription or pay as you go. It is in the first-run setup, **Settings → Connection** and **Models**, with real prices, context sizes, reasoning levels and data policy for every model.
+- **What it costs is what you see.** Replies covered by Go show $0, and the connection page shows how much of the 5-hour, weekly and monthly limits is used.
+- **Your stories do not need changes.** Models, providers and reasoning chosen on another service step aside while OpenCode is connected and your default model is used, for narration, pictures, sheets and chapters. Every choice returns when you switch back.
+- **Go was designed for coding agents.** SillyNexus says so before you use it and always identifies itself by its own name, so OpenCode may limit your access. Not tested with a real key yet; the model lists and error messages were checked against the live service.
+
+**Choosing a model**
+
+- Services without a choice of provider no longer show an extra step with a single option: **Use this model** is enough.
 
 ## 0.19.0 — Functions that work in real play
 

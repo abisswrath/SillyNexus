@@ -1,4 +1,4 @@
-import { isOpenRouter, isVenice, localKeyApplies, validateEndpoint } from '../src/core/endpoint.ts';
+import { isOpenCode, isOpenRouter, isVenice, localKeyApplies, openCodeRoot, validateEndpoint } from '../src/core/endpoint.ts';
 import { parseModelList } from '../src/core/models.ts';
 import type { CatalogErrorCode, CatalogResult } from '../src/core/models.ts';
 
@@ -14,6 +14,10 @@ export interface CatalogLoadOptions {
   openRouterApiKey?: string;
   /** Mirrors AppOptions.openRouterKeyHosts (test seam that also relaxes https). */
   openRouterKeyHosts?: readonly string[];
+  /** Key from OPENCODE_API_KEY. Used only when no typed key is given and the endpoint is https://opencode.ai. */
+  openCodeApiKey?: string;
+  /** Mirrors AppOptions.openCodeHosts (test seam that also relaxes https). */
+  openCodeHosts?: readonly string[];
   /** Key saved for one custom endpoint (CUSTOM_API_KEY). Used only when no typed key is given and the endpoint is exactly customBaseUrl. */
   customApiKey?: string;
   customBaseUrl?: string;
@@ -36,11 +40,13 @@ export async function loadModelCatalog(baseUrl: string, apiKey: string, options:
   const openRouter = isOpenRouter(ep.url, options.openRouterKeyHosts, !options.openRouterKeyHosts);
   const useOpenRouter = !apiKey && !useLocal && !!options.openRouterApiKey && openRouter;
   const savedCustom = options.customBaseUrl ? validateEndpoint(options.customBaseUrl) : null;
-  const useCustom = !apiKey && !useLocal && !useOpenRouter && !!options.customApiKey && !!savedCustom?.ok && savedCustom.url === ep.url;
-  const key = useLocal ? options.serverApiKey! : useOpenRouter ? options.openRouterApiKey! : useCustom ? options.customApiKey! : apiKey;
+  const openCode = isOpenCode(ep.url, options.openCodeHosts, !options.openCodeHosts);
+  const useOpenCode = !apiKey && !!options.openCodeApiKey && openCode;
+  const useCustom = !apiKey && !useLocal && !useOpenRouter && !useOpenCode && !!options.customApiKey && !!savedCustom?.ok && savedCustom.url === ep.url;
+  const key = useLocal ? options.serverApiKey! : useOpenRouter ? options.openRouterApiKey! : useOpenCode ? options.openCodeApiKey! : useCustom ? options.customApiKey! : apiKey;
 
   const venice = isVenice(ep.url);
-  const url = `${ep.url}/models?${venice ? 'type=text' : 'detailed=true'}`;
+  const url = openCode ? `${openCodeRoot(ep.url)}/models` : `${ep.url}/models?${venice ? 'type=text' : 'detailed=true'}`;
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort('timeout'), options.timeoutMs ?? DEFAULT_CATALOG_TIMEOUT_MS);
   const onAbort = () => ac.abort('client');
@@ -71,7 +77,7 @@ export async function loadModelCatalog(baseUrl: string, apiKey: string, options:
     } catch {
       return fail('bad_upstream_response', 'The provider did not return a JSON model list. Check the endpoint URL.');
     }
-    const catalog = parseModelList(json, new URL(ep.url).host, new Date().toISOString(), openRouter ? 'openrouter' : venice ? 'venice' : 'default');
+    const catalog = parseModelList(json, new URL(ep.url).host, new Date().toISOString(), openRouter ? 'openrouter' : venice ? 'venice' : openCode ? 'opencode' : 'default');
     if (!catalog) return fail('bad_upstream_response', 'The provider response was not an OpenAI-style model list ({ "data": [...] }).');
     return { ok: true, catalog };
   } catch {

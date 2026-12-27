@@ -58,7 +58,6 @@ for (const [name, viewport] of [
     await search.fill('synthetic-cheap');
     await search.press('ArrowDown');
     await search.press('Enter');
-    await page.getByRole('region', { name: 'Model provider selection' }).getByRole('button', { name: /^Auto ·/ }).click();
     await expect(page.getByRole('button', { name: /synthetic-cheap.*Browse models/ })).toBeVisible();
 
     // media model returns to Visuals
