@@ -28,8 +28,8 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
     version: '0.20.0',
-    headline: 'Playthroughs, bulk import and OpenCode',
-    summary: 'Keep several runs of a story inside it and switch between them. Import many stories in one go. Connect with an OpenCode key.',
+    headline: 'Playthroughs, bulk import, OpenCode and a tidier library',
+    summary: 'Keep several runs of a story inside it and switch between them. Import many stories in one go. Find them by last played, name or size. Connect with an OpenCode key.',
     status: 'current',
     highlights: [
       'Start a story again, or branch from a message, without another copy in your library',
@@ -37,6 +37,7 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
       'Mix story packages, JSON stories, character cards and encrypted exports',
       'See what each file holds, and why one cannot be imported, before saving anything',
       'One failure does not stop the rest, and you can stop and go on without duplicates',
+      'See the stories you have played first, and sort the whole library both ways',
       'Use OpenCode Go or OpenCode pay as you go, without changing your stories',
     ],
     items: [
@@ -84,6 +85,21 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
         category: 'fix', title: 'Dropped files are no longer ignored',
         detail: 'Dropping several files used to import only the first one without telling you.',
         tags: ['Import'],
+      },
+      {
+        category: 'feature', title: 'The stories you are playing come first',
+        detail: 'Continue playing lists the stories you have played, the latest on top. Only a new reply counts: importing, editing or opening a story does not move it, and stories you have not played yet are left out.',
+        tags: ['Library'],
+      },
+      {
+        category: 'feature', title: 'Sort all your stories, both ways',
+        detail: 'All stories is now one list, with and without a password. Sort it by last played, name, story size in tokens, tokens used, turns or date created. Each card shows when it was played and how big it is. The numbers of protected stories stay on this device.',
+        tags: ['Library'],
+      },
+      {
+        category: 'improvement', title: 'Lighter saves with a large library',
+        detail: 'Saving a story used to read every story on the device again, twice. Now only its own entry is updated.',
+        tags: ['Library', 'Performance'],
       },
       {
         category: 'feature', title: 'OpenCode, with its Go subscription or pay as you go',

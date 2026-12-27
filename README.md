@@ -17,7 +17,7 @@
 - **Zero-friction local first — encryption when you want it.** The app is a small server on your PC. Stories and your **Character Library** work **passwordless by default** and sync automatically across your PC, tablet and phone via your server. Whenever you want encryption at rest, enable per-story AES-256-GCM passwords or a unified **Master Vault** (Argon2id + AES-256-GCM) — and convert stories freely in either direction anytime.
 - **Any AI you like.** [NanoGPT](https://nano-gpt.com), [OpenRouter](https://openrouter.ai), [OpenCode](https://opencode.ai) (Go subscription or pay as you go), a model on your own PC (Ollama, LM Studio, KoboldCpp, llama.cpp…) or any OpenAI-compatible API. You pay the provider directly, or nothing at all with a local model.
 
-![The library: three stories with their covers, a Continue reading card and the Story Studio button](docs/images/library.jpg)
+![The library: the stories you have played, latest first, and below them every story with a menu to sort them](docs/images/library.jpg)
 
 ## What's inside
 

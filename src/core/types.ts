@@ -1257,6 +1257,8 @@ export interface SpendLedger {
   summary: SpendBucket;
   /** Sheet AI requests (AJU-5). Absent on saves prior to 0.11.0 (treated as zero). */
   sheets?: SpendBucket;
+  /** Sent to and received from providers, as they reported it. Always present after loading. */
+  tokens?: number;
 }
 
 export type StoryLogLevel = 'off' | 'metrics' | 'full';
@@ -1340,6 +1342,8 @@ export interface Playthrough { id: string; name: string; createdAt: number }
 export interface StoredPlaythrough extends Playthrough {
   updatedAt: number;
   turns: number;
+  /** When its last reply was written. Absent when nobody played it. */
+  playedAt?: number;
   /** Start of its last reply. */
   last: string;
   /**

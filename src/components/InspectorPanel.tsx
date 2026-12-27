@@ -200,6 +200,7 @@ function Spending({ story, session }: { story: Story; session: SessionSpend }) {
             <tr key={label}><th>{label}</th><td>{b ? fmtTotal(b) : fmtUsd(0)}<span className="hint"> · {b?.requests ?? 0} request{b?.requests === 1 ? '' : 's'}{b?.unknown ? `, ${b.unknown} without cost` : ''}</span></td></tr>
           ))}
           <tr><th>Requests</th><td>{total.requests}{total.unknown ? ` (${total.unknown} without a reported cost)` : ''}</td></tr>
+          {!!l?.tokens && <tr><th>Tokens used</th><td>{l.tokens.toLocaleString('en-US')}<span className="hint"> · sent and received, as reported</span></td></tr>}
           <tr><th>This session</th><td>{fmtTotal(session)}</td></tr>
         </tbody>
       </table>

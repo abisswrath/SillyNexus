@@ -16,7 +16,7 @@ import { parseSceneNames } from './sceneCast.ts';
 import { newId } from './ids.ts';
 import { GALLERY_LABEL_MAX, MAX_BACKGROUNDS, MAX_CAST, MAX_FOREGROUNDS, defaultRpg, emptySheet, slugify } from './factory.ts';
 import { statsFromRounds } from './stats.ts';
-import { backfillLedger, pricingOf, usdFromRaw } from './spend.ts';
+import { backfillLedger, pricingOf, storedTokens, usdFromRaw } from './spend.ts';
 import { isReasoningEffort } from './reasoning.ts';
 import { allowedServiceTier, providerIdValid, providerKind } from './providers.ts';
 import { cleanLanguage, cleanUnitSampler, parseAntiSlop, parseFlavor, parseFraming, parseFriction, parseNotesMode, parsePlayStyle, parseProse, parseStylePrompts, parseTonalStability } from './playStyle.ts';
@@ -1422,7 +1422,7 @@ function parsePlaythroughs(v: unknown): StoredPlaythrough[] | undefined {
     const own = parsePlaythrough(x), r = rec(x);
     if (!own || seen.has(own.id) || typeof r?.data !== 'string' || !r.data) return [];
     seen.add(own.id);
-    return [{ ...own, updatedAt: nnum(r.updatedAt) ?? own.createdAt, turns: Math.max(0, int(r.turns)), last: str(r.last, 200),
+    return [{ ...own, updatedAt: nnum(r.updatedAt) ?? own.createdAt, turns: Math.max(0, int(r.turns)), ...(nnum(r.playedAt) ? { playedAt: nnum(r.playedAt)! } : {}), last: str(r.last, 200),
       // Positions matter: a damaged id is blanked, never removed.
       media: arr(r.media, 100_000).map((m) => (typeof m === 'string' && MEDIA_RE.test(m) ? m : '')), data: r.data }];
   });
@@ -1604,7 +1604,8 @@ function parseSpend(v: unknown, turns: Turn[], createdAt: number): SpendLedger {
   const summary = parseBucket(r?.summary);
   const sheets = parseBucket(r?.sheets);
   if (r && narration && media && summary) {
-    return { since: nnum(r.since) ?? createdAt, backfilled: r.backfilled === true, narration, media, summary, sheets: sheets ?? { usd: 0, requests: 0, unknown: 0 } };
+    return { since: nnum(r.since) ?? createdAt, backfilled: r.backfilled === true, narration, media, summary, sheets: sheets ?? { usd: 0, requests: 0, unknown: 0 },
+      tokens: nnum(r.tokens) ?? storedTokens(turns) };
   }
   return backfillLedger(turns, createdAt);
 }

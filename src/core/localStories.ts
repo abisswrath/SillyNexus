@@ -14,6 +14,8 @@ import type { OpenStory, VaultResult } from './vaultTypes.ts';
 import { MEDIA_ID_RE, type VaultMediaItem } from './vaultEnvelope.ts';
 import { MAX_MEDIA_BYTES, sniffImage, toBase64 } from './media.ts';
 import { remapStoryMediaIds } from './mediaRefs.ts';
+import { storyStats } from './libraryIndex.ts';
+import type { LibraryStory } from './libraryIndex.ts';
 import { collectMediaRefs, hydrateStory, SAVE_FORMAT, SAVE_VERSION, type MediaExport } from './storage.ts';
 import { newId } from './ids.ts';
 import * as api from '../api.ts';
@@ -87,14 +89,8 @@ export interface PlainStoryRemote {
   getPlainMedia: typeof api.getPlainMedia;
 }
 
-export interface LocalStoryMeta {
-  id: string;
-  title: string;
-  createdAt: number;
-  updatedAt: number;
+export interface LocalStoryMeta extends LibraryStory {
   turns: number;
-  /** Set when the story holds more than one. */
-  playthroughs?: number;
   cover?: string;
   /** Where this passwordless story is currently stored. */
   stored?: 'device' | 'both';
@@ -111,6 +107,8 @@ export interface LocalStoryBackend {
   list(): Promise<LocalStoryMeta[]>;
   getStory(id: string): Promise<Story | null>;
   putStory(story: Story): Promise<void>;
+  /** Fills in the numbers of a story saved before the library kept them. Never touches the story. */
+  recount?(id: string): Promise<void>;
   deleteStory(id: string): Promise<void>;
   getMedia(storyId: string, mediaId: string): Promise<{ type: string; bytes: Uint8Array } | null>;
   listMedia(storyId: string): Promise<Array<{ id: string; type: string; bytes: Uint8Array }>>;
@@ -134,8 +132,7 @@ function metaOf(story: Story): LocalStoryMeta {
     title: story.title.slice(0, 200) || 'Untitled story',
     createdAt: story.createdAt,
     updatedAt: story.updatedAt,
-    turns: story.turns.length,
-    ...(story.playthroughs?.length ? { playthroughs: story.playthroughs.length + 1 } : {}),
+    ...storyStats(story),
     ...(story.cover ? { cover: story.cover } : {}),
   };
 }
@@ -250,6 +247,17 @@ function createIdbLocalStoryBackend(): LocalStoryBackend {
     }).catch(() => null),
     putStory: (story) => run<void>(STORY_STORE, 'readwrite', (tx, done) => {
       tx.objectStore(STORY_STORE).put({ id: story.id, meta: metaOf(story), json: JSON.stringify(story) } satisfies StoryRow);
+      done(undefined);
+    }),
+    recount: (id) => run<void>(STORY_STORE, 'readwrite', (tx, done) => {
+      const store = tx.objectStore(STORY_STORE), g = store.get(id);
+      g.onsuccess = () => {
+        const row = g.result as StoryRow | undefined;
+        try {
+          const story = row?.json ? hydrateStory(JSON.parse(row.json)) : null;
+          if (row && story) store.put({ ...row, meta: metaOf(story) } satisfies StoryRow);
+        } catch { /* a damaged story keeps what is known about it */ }
+      };
       done(undefined);
     }),
     deleteStory: (id) => run<void>([STORY_STORE, MEDIA_STORE], 'readwrite', (tx, done) => {
@@ -595,8 +603,19 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
     } catch { /* offline: keep local copies */ }
   }
 
-  async function refreshList() {
-    const startClearGen = clearGen;
+  /** Grows with every save, so a list that was being read meanwhile does not bring old entries back. */
+  let entryGen = 0;
+  /** A save changes one entry. Reading the list again would load every story in the library. */
+  async function refreshEntry(story: Story) {
+    entryGen++;
+    const old = snap.stories.find((m) => m.id === story.id);
+    if (!old || old.cover !== story.cover) return refreshList();
+    const entry: LocalStoryMeta = { ...metaOf(story), stored: remoteOn && syncedIds.has(story.id) ? 'both' : 'device' };
+    set({ stories: [entry, ...snap.stories.filter((m) => m !== old)].sort((a, b) => b.updatedAt - a.updatedAt) });
+  }
+
+  async function refreshList(): Promise<void> {
+    const startClearGen = clearGen, startEntryGen = entryGen;
     const rawStories = await backend.list();
     if (clearGen !== startClearGen) return;
     const stories = rawStories.map((m) => ({
@@ -628,7 +647,20 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
         coverUrls.delete(k);
       }
     }
+    if (entryGen !== startEntryGen) return refreshList();
     set({ ready: true, stories });
+  }
+
+  /** One story at a time, so a large library can be used meanwhile. */
+  async function recountOld() {
+    const old = snap.stories.filter((m) => m.tokens === undefined);
+    if (!old.length || !backend.recount) return;
+    const gen = clearGen;
+    for (const m of old) {
+      if (clearGen !== gen) return;
+      await backend.recount(m.id).catch(() => undefined);
+    }
+    await refreshList();
   }
 
   function enqueueBackgroundPush(toSave: Story, at: number) {
@@ -642,7 +674,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
           patchOpen((x) => ({ ...x, newer: true, save: { state: 'saved', savedAt: Date.now() } }));
         }
         await refreshList();
-      } else if (pushed.ok) {
+      } else if (pushed.ok && snap.stories.some((m) => m.id === toSave.id && m.stored !== 'both')) {
         await refreshList();
       }
     }).catch(() => undefined);
@@ -668,7 +700,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
         if (remoteOn) setPending(toSave.id, toSave.updatedAt);
         if (epoch !== at || !snap.open) return;
         patchOpen((x) => ({ ...x, save: dirty ? { state: 'unsaved' } : { state: 'saved', savedAt: Date.now() } }));
-        await refreshList();
+        await refreshEntry(toSave);
         enqueueBackgroundPush(toSave, at);
       } catch (e) {
         const msg = e instanceof Error ? e.message : 'Could not save the story.';
@@ -696,6 +728,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       started = true;
       await refreshList();
       if (remoteOn) void c.sync();
+      void recountOld();
     },
     setRemote(enabled) {
       const next = !!enabled && !!remote;

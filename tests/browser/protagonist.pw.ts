@@ -161,7 +161,7 @@ test('import reconciles conflicting story protagonist into per-story notes witho
     await d.getByRole('button', { name: 'Import story', exact: true }).click();
     await d.getByTestId('import-done').click();
 
-    await p.getByTestId('local-story-list').locator('li').filter({ hasText: storyTitle }).getByRole('button', { name: 'Open', exact: true }).click();
+    await p.getByTestId('story-list').locator('li').filter({ hasText: storyTitle }).getByRole('button', { name: 'Open', exact: true }).click();
     await expect(p.locator('.reader-title')).toHaveText(storyTitle);
     await openSettings(p);
     await p.getByRole('tab', { name: 'Overview', exact: true }).click();
@@ -192,7 +192,7 @@ test('import reconciles conflicting story protagonist into per-story notes witho
     await bulk.getByRole('button', { name: 'Import 2 stories', exact: true }).click();
     await expect(bulk.getByTestId('bulk-result')).toContainText('Imported 2 stories.', { timeout: 30_000 });
     await bulk.getByRole('button', { name: 'Done', exact: true }).click();
-    await p.getByTestId('local-story-list').locator('li').filter({ hasText: many[1] }).getByRole('button', { name: 'Open', exact: true }).click();
+    await p.getByTestId('story-list').locator('li').filter({ hasText: many[1] }).getByRole('button', { name: 'Open', exact: true }).click();
     await inspectPlayer(p, savedName, savedLook);
 
     // Saved server protagonist must remain completely untouched.

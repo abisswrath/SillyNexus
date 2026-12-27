@@ -19,6 +19,7 @@ import {
   serializeEnvelope, VaultError, type VaultEnvelope, type VaultEnvelopeV2, type VaultMediaItem,
 } from './vaultEnvelope.ts';
 import { createVaultStore, type PutResult, type VaultJournal, type VaultRecord, type VaultStore } from './vaultStore.ts';
+import { forgetStats, rememberedStats, rememberStats } from './libraryIndex.ts';
 import { clearLibraryCovers, libraryCoversEnabled, libraryCoversSupported, recordLibraryCover, removeLibraryCover } from './libraryCovers.ts';
 import {
   clearSyncMeta, clearVerified, defaultLegacyMedia, readLegacyEntries, readSyncMeta, readVerified, removeLegacyStory, sha256Hex, updateVerified,
@@ -170,6 +171,10 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
   /** A scheduled automatic sync after local changes, or null. */
   let autoTimer: ReturnType<typeof setTimeout> | null = null;
 
+  /** What the library shows of a story once it is locked again: its cover and its numbers. */
+  const remember = (o: Open, story: Story = o.story) => { syncOpenCover(o, story); rememberStats(storage, story, o.updatedAt); };
+  const forget = (id: string) => { dropCover(id); forgetStats(storage, id); };
+
   // ---------- snapshot ----------
   const publish = (parts: Partial<VaultSnapshot>) => {
     snap = { ...snap, ...parts };
@@ -252,6 +257,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
     const remoteById = new Map(remoteList.filter((m) => m.encrypted).map((m) => [m.id, m]));
     const { base, conflicted } = readSyncMeta(storage);
     const conflictIds = new Set(conflictCopies().map((c) => c.id));
+    const stats = rememberedStats(storage);
     for (const r of recs.values()) {
       const rem = remoteById.get(r.id);
       let sync: VaultEntry['sync'];
@@ -260,11 +266,11 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
       else if (failedIds.has(r.id)) sync = 'failed';
       else if (rem && base[r.id] === r.updatedAt && rem.updatedAt === r.updatedAt) sync = 'synced';
       else sync = 'pending';
-      out.push({ id: r.id, title: r.title, createdAt: r.createdAt, updatedAt: r.updatedAt, stored: rem ? 'both' : 'device', sync, readable: readableFor(r.id) });
+      out.push({ id: r.id, title: r.title, createdAt: r.createdAt, updatedAt: r.updatedAt, stored: rem ? 'both' : 'device', sync, readable: readableFor(r.id), ...stats(r.id, r.updatedAt) });
     }
     for (const m of remoteById.values()) {
       if (recs.has(m.id)) continue;
-      out.push({ id: m.id, title: m.title, createdAt: m.updatedAt, updatedAt: m.updatedAt, stored: 'server', sync: failedIds.has(m.id) ? 'failed' : 'pending', readable: readableFor(m.id) });
+      out.push({ id: m.id, title: m.title, createdAt: m.updatedAt, updatedAt: m.updatedAt, stored: 'server', sync: failedIds.has(m.id) ? 'failed' : 'pending', readable: readableFor(m.id), ...stats(m.id, m.updatedAt) });
     }
     return out.sort((a, b) => b.updatedAt - a.updatedAt);
   }
@@ -440,7 +446,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
       // Once committed to IndexedDB, finish post-commit bookkeeping/GC even if closed mid-await.
       o.envelope = env;
       o.updatedAt = updatedAt;
-      syncOpenCover(o, story);
+      remember(o, story);
       await sweepBlobs(o.id, dead, env);
       for (const id of dead) if (!env.media.includes(id)) o.dead.delete(id);
       const info = recs.get(o.id);
@@ -509,7 +515,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
     };
     for (const m of media) urlFor(o, m);
     open = o;
-    syncOpenCover(o);
+    remember(o);
     return o;
   }
   function dropUnreferenced(o: Open, only?: Iterable<string>): number {
@@ -669,6 +675,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
     const sealedStory = hydrateText(story.id, created.storyText) ?? (JSON.parse(created.storyText) as Story);
     const sealedMedia = media.map((m) => ({ id: created.ids.get(m.id)!, type: m.type, bytes: m.bytes }));
     syncCover(story.id, rec.updatedAt, sealedStory, sealedMedia);
+    rememberStats(storage, sealedStory, rec.updatedAt);
     created.blobs.clear();
     return { ok: true as const, created, record: rec, story: sealedStory, media: sealedMedia };
   }
@@ -945,7 +952,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
           if (d.ok) {
             // Reclaim encrypted IDB blobs so remote deletions never leak up to 1 GiB/story.
             try { await store.deleteBlobs(id, (await store.listBlobIds(id)).map((b) => b.mediaId)); } catch { /* ignore */ }
-            recs.delete(id); dropCover(id); delete meta.base[id]; delete meta.conflicted[id];
+            recs.delete(id); forget(id); delete meta.base[id]; delete meta.conflicted[id];
           } else failed.add(id);
           continue;
         }
@@ -1260,7 +1267,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
           const info = recs.get(o.id);
           recs.set(o.id, { id: o.id, title: env.story.title, createdAt: info?.createdAt ?? o.createdAt, updatedAt: o.updatedAt });
           scheduleAutoSync();
-          syncOpenCover(o);
+          remember(o);
           return OK;
         });
         o.chain = run.catch(() => undefined);
@@ -1316,7 +1323,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
           try { await store.deleteBlobs(id, (await store.listBlobIds(id)).map((b) => b.mediaId)); } catch { /* unreferenced blobs are never read */ }
         } else if (!remoteOn) return fail('not-found', 'That story is not stored on this device.');
         recs.delete(id);
-        dropCover(id);
+        forget(id);
         if (serverBase !== undefined) meta.tombstones[id] = serverBase;
         else if (!remoteOn && base !== undefined) { meta.tombstones[id] = base; }
         delete meta.base[id];
@@ -1674,7 +1681,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
         o.epoch = ++epochCounter;
         o.newer = false;
         o.save = { state: 'saved' };
-        syncOpenCover(o, story);
+        remember(o, story);
         clearConflict();
         await sweepBlobs(o.id, oldIds, env2);
         publishOpen();
@@ -1751,6 +1758,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
         } catch { failures++; }
         clearSyncMeta(storage);
         clearVerified(storage);
+        forgetStats(storage);
         recs = new Map(); legacyBrowser = []; legacyRaw = new Map(); legacyIds = new Set(); serverLegacy = new Map();
         remoteList = []; remoteDeleted = new Set(); conflictNames = []; readableNames = new Set(); failedIds = new Set();
         syncState = { state: 'idle' };
@@ -1968,7 +1976,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
       await store.withLock(story.id, () => store.delete(story.id, sealed.record.updatedAt));
       await sweepBlobs(story.id, sealed.created.envelope.media, null);
       recs.delete(story.id);
-      dropCover(story.id);
+      forget(story.id);
       return out(false, false, 'The protected copy did not match the original, so nothing was changed.');
     }
     if (!(await markVerified(c, story.id, covered, sealedIds))) {

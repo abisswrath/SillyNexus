@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { APP, closeSettings, connect, createStory, openNewStory, openSettings, signIn, uniqueMarker } from './support.ts';
+import { APP, closeSettings, connect, createStory, openNewStory, openSettings, signIn, storyCard, uniqueMarker } from './support.ts';
 
 test('passwordless by default (server-synced), encrypted -> passwordless migration, and decoupled header cost/context toggles', async ({ browser }) => {
   test.setTimeout(120_000);
@@ -49,7 +49,7 @@ test('passwordless by default (server-synced), encrypted -> passwordless migrati
 
     // 3. Reload page -> passwordless story is synced on the server and re-opens in 1 click without password
     await page.reload();
-    const plainCard = page.getByTestId('local-story-list').locator('li').filter({ has: page.getByText(plainTitle, { exact: true }) });
+    const plainCard = storyCard(page, plainTitle).filter({ hasText: 'No password' });
     await expect(plainCard).toBeVisible({ timeout: 15_000 });
     await expect(plainCard).toContainText('This device and server · synced');
     await plainCard.getByRole('button', { name: 'Open', exact: true }).click();
@@ -60,16 +60,16 @@ test('passwordless by default (server-synced), encrypted -> passwordless migrati
     const encTitle = `Iron Vault ${uniqueMarker('Mig')}`;
     await createStory(page, { title: encTitle, opening: 'Behind three bronze locks sits an old ledger.' });
     await page.getByRole('button', { name: 'Open stories', exact: true }).click();
-    const encCard = page.getByTestId('story-list').locator('li').filter({ has: page.getByText(encTitle, { exact: true }) });
+    const encCard = storyCard(page, encTitle).filter({ hasNotText: 'No password' });
     await encCard.locator('details.library-more summary').click();
     await encCard.getByRole('button', { name: 'Remove password…', exact: true }).click();
     const confirmDlg = page.getByRole('dialog', { name: `Remove password from “${encTitle}”?`, exact: true });
     await confirmDlg.getByRole('button', { name: 'Remove password', exact: true }).click();
     await expect(confirmDlg).toHaveCount(0, { timeout: 20_000 });
 
-    // Encrypted card is gone and migrated story now lives in the passwordless synced shelf!
+    // The protected card is gone and the story is listed without a password.
     await expect(encCard).toHaveCount(0);
-    const migratedCard = page.getByTestId('local-story-list').locator('li').filter({ has: page.getByText(encTitle, { exact: true }) });
+    const migratedCard = storyCard(page, encTitle).filter({ hasText: 'No password' });
     await expect(migratedCard).toBeVisible({ timeout: 15_000 });
     await migratedCard.getByRole('button', { name: 'Open', exact: true }).click();
     await expect(page.locator('.turn .prose').first()).toContainText('three bronze locks');

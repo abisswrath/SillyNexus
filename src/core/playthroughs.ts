@@ -2,6 +2,7 @@
 // encrypted, synced and exported together, and images are stored once.
 import { authoredOpening, clone } from './factory.ts';
 import { newId } from './ids.ts';
+import { lastReplyAt } from './libraryIndex.ts';
 import { fromBase64, toBase64 } from './media.ts';
 import { collectStoryMediaRefs, remapStoryMediaIds } from './mediaRefs.ts';
 import { visibleProseOnly } from './notes.ts';
@@ -107,7 +108,8 @@ async function pack(story: Story, as: Playthrough): Promise<StoredPlaythrough> {
   for (const key of SHARED) delete own[key];
   const media = [...collectStoryMediaRefs(own)];
   const named = remapStoryMediaIds(own, new Map(media.map((id, i) => [id, slot(i)])));
-  return { ...as, updatedAt: story.updatedAt, turns: story.turns.length, last: lastLine(story), media, data: await squeeze(named) };
+  const playedAt = lastReplyAt(story);
+  return { ...as, updatedAt: story.updatedAt, turns: story.turns.length, ...(playedAt ? { playedAt } : {}), last: lastLine(story), media, data: await squeeze(named) };
 }
 
 /** A stored run as a full story under the shared part of `story`. */

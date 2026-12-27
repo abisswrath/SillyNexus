@@ -94,7 +94,7 @@ for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['mob
       await single.getByLabel('No password', { exact: false }).check();
       await single.getByRole('button', { name: 'Import story', exact: true }).click();
       await single.getByTestId('import-done').click();
-      const local = page.getByTestId('local-story-list').locator('li').filter({ hasText: title });
+      const local = storyCard(page, title).filter({ hasText: 'No password' });
       await expect(local).toHaveCount(1);
       await unlockStory(page, title);
       await header.click();

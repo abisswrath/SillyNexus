@@ -37,7 +37,14 @@ Set your usual style in **Settings → Play Style → How you like to play**. Ne
 
 ## The library
 
-The library is the home screen. Switch between the library, characters, creator, models, settings and changelog on the left, or along the bottom on a phone. When you have two or more stories, **Continue reading** opens the most recently updated one. You can also search by title across both local and protected stories.
+The library is the home screen. Switch between the library, characters, creator, models, settings and changelog on the left, or along the bottom on a phone. You can search by title across stories with and without a password.
+
+With two or more stories, the library has two lists:
+
+- **Continue playing** holds the stories you have played, the latest first. Only a new reply moves a story up: importing, editing or opening it does not. Stories you have not played yet are left out.
+- **All stories** holds everything. **Sort by** last played, name, story size, tokens used, turns or date created, and use the button beside it to reverse the order. This device remembers your choice.
+
+**Story size** estimates everything a story holds: its world and what has been written in the open [playthrough](#playthroughs). **Tokens used** is what was sent to and received from the AI in all of them, as your provider reported it. For stories saved before 0.20.0 it is recovered from the replies they still have. A protected story gets its numbers when you first open it on this device, and they stay on this device.
 
 - **New story** creates a story from a title, a premise, a play style and an optional opening.
 - **Story Studio** opens **Create Storyline**. On a wide screen, write the premise and the opening side by side. Use **Media** and **Casts** to add art and characters, **Advanced** to choose packs, and **Save** to review the story and its protection.

@@ -1,6 +1,14 @@
 # Changelog
 
-## 0.20.0 — Playthroughs, bulk import and OpenCode
+## 0.20.0 — Playthroughs, bulk import, OpenCode and a tidier library
+
+**A library in order**
+
+- **Continue playing** comes first: the stories you have played, the latest on top. Only a new reply counts. Importing, editing or opening a story no longer moves it up, and stories you have not played yet are left out.
+- **All stories** is one list, with and without a password. Sort it by last played, name, story size in tokens, tokens used, turns or date created, in either direction. Your choice is remembered.
+- **Each card says more.** When it was last played, turns, playthroughs and approximate size. **Request inspector → Spending** also shows the tokens a story has used.
+- Protected stories get their numbers when you first open them on a device. The numbers stay there and are never sent to the server.
+- Saving a story no longer reads the whole library again, twice. With 60 long stories that was about 130 MB for every save.
 
 **Several playthroughs in one story**
 
