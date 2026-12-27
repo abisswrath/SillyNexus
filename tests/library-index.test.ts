@@ -20,6 +20,8 @@ describe('library order', () => {
   it('dates a story by its last reply, not by its last change', async () => {
     const fresh = story();
     expect([lastReplyAt(fresh), storyStats(fresh).playedAt]).toEqual([undefined, undefined]);
+    // A package can bring turns its author wrote.
+    expect(storyStats({ ...fresh, turns: [fresh.turns[0]!, reply(5000, { source: 'author' })] }).playedAt).toBeUndefined();
     expect(lastReplyAt({ ...fresh, turns: [{ ...fresh.turns[0]!, source: 'api', createdAt: 2000 }] })).toBe(2000);
     const played = { ...fresh, turns: [fresh.turns[0]!, reply(5000)] };
     expect(storyStats(played)).toMatchObject({ turns: 2, playedAt: 5000 });
@@ -97,6 +99,14 @@ describe('library order', () => {
     hold = null; release();
     await reading;
     expect(c.getSnapshot().stories[0]).toMatchObject({ title: 'A', turns: 3, playedAt: 6000 });
+
+    // Nor does it bring a deleted story back.
+    hold = new Promise<void>((r) => { release = r; });
+    const late = c.refresh(), removed = c.remove(b.id);
+    await new Promise((r) => setTimeout(r, 5));
+    hold = null; release();
+    await Promise.all([late, removed]);
+    expect(c.getSnapshot().stories.map((s) => s.title)).toEqual(['A']);
   });
 
   it('keeps the numbers of a protected story on this device only, until it is deleted', async () => {

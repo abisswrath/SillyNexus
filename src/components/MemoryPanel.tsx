@@ -25,7 +25,7 @@ import {
   summaryModelCost,
 } from '../core/chapters.ts';
 import type { Block } from '../core/chapters.ts';
-import { storyOnConnection } from '../core/modelChoice.ts';
+import { isSetAside, storyOnConnection } from '../core/modelChoice.ts';
 import { estimateTokens } from '../core/prompts.ts';
 import { newId } from '../core/ids.ts';
 import { isPackEnabled } from '../core/packs.ts';
@@ -371,7 +371,7 @@ export function MemoryPanel({
             onChange={(provider) => setMemory({ provider: provider ?? undefined })} load={loadProviders}
             limits={{ maxTokens: m.maxTokens.trim() === '' ? null : Number(m.maxTokens), effort: m.reasoning?.effort ?? '' }} />
         )}
-        <ReasoningControls modelId={active} endpoint={endpoint} model={model} preference={m.reasoning} onChange={(reasoning) => setMemory({ reasoning })} loadModels={loadModels} />
+        <ReasoningControls modelId={active} endpoint={endpoint} model={model} preference={m.reasoning} kept={isSetAside(story.memory, m)} onChange={(reasoning) => setMemory({ reasoning })} loadModels={loadModels} />
         <Field label="Token limit" hint="Maximum summary length in tokens. Leave empty for no limit.">
           <input inputMode="numeric" value={m.maxTokens} onChange={(e) => setMemory({ maxTokens: e.target.value.replace(/[^0-9]/g, '') })} />
         </Field>

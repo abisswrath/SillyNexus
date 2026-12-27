@@ -16,8 +16,8 @@ export interface StoryStats {
 
 export interface LibraryStory extends Partial<StoryStats> { id: string; title: string; createdAt: number; updatedAt: number }
 
-/** An opening the author wrote is there before anyone plays. */
-const isPlayed = (t: Turn): boolean => t.kind !== 'opening' || t.source === 'api';
+/** A story can arrive with an opening and more turns written by its author. Those are there before anyone plays. */
+const isPlayed = (t: Turn): boolean => t.source === 'api';
 
 /** When the open playthrough was last played. A retry counts, an edit does not. */
 export function lastReplyAt(story: Story): number | undefined {

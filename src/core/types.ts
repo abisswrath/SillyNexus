@@ -1493,6 +1493,8 @@ export interface Settings {
   provider?: ProviderChoice;
   /** Default narration reasoning, with the same scope as `provider`. */
   reasoning?: ReasoningPreference;
+  /** The default last chosen on each service, by address, so going back to one does not mean choosing again. */
+  choices?: Record<string, Pick<Settings, 'model' | 'provider' | 'reasoning'>>;
   /** Which built-in defaults this settings object has adopted. */
   defaultsVersion?: number;
   /** How new stories are played, and the default for package fields a story package leaves out. */

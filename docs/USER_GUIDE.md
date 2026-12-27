@@ -41,7 +41,7 @@ The library is the home screen. Switch between the library, characters, creator,
 
 With two or more stories, the library has two lists:
 
-- **Continue playing** holds the stories you have played, the latest first. Only a new reply moves a story up: importing, editing or opening it does not. Stories you have not played yet are left out.
+- **Continue playing** holds the stories you have played, the latest first. Only a new reply moves a story up: importing, editing or opening it does not. Stories you have not played yet are left out, even when their author wrote the first turns.
 - **All stories** holds everything. **Sort by** last played, name, story size, tokens used, turns or date created, and use the button beside it to reverse the order. This device remembers your choice.
 
 **Story size** estimates everything a story holds: its world and what has been written in the open [playthrough](#playthroughs). **Tokens used** is what was sent to and received from the AI in all of them, as your provider reported it. For stories saved before 0.20.0 it is recovered from the replies they still have. A protected story gets its numbers when you first open it on this device, and they stay on this device.

@@ -6,7 +6,6 @@ import { APP, openSettings, signIn, uniqueMarker } from './support.ts';
 const MODEL = 'deepseek/test-model';
 const OPENROUTER = 'https://openrouter.ai/api/v1';
 const precision = ['DeepSeek', 'Atlas', 'North', 'Vale', 'Orbit'];
-const noOfficial = ['Atlas', 'North', 'Vale', 'DeepSeek', 'Orbit'];
 const picker = (page: Page, role: string) => page.getByRole('region', { name: `${role} provider`, exact: true });
 const rows = (region: Locator) => region.getByRole('list').getByRole('button');
 const expectOrder = (region: Locator, names: string[]) => expect(rows(region)).toHaveText(names.map(name => new RegExp(`^${name}`)));
@@ -151,11 +150,10 @@ test('story roles share the ordering without changing inherited or exact endpoin
     const region = picker(page, role);
     await region.locator('.pp-card').click();
     await expect(region.getByRole('combobox')).toHaveValue('precision');
-    // On OpenRouter the unconfigured media picker uses the narration model; summaries have their own model.
-    const usesNarrator = role === 'Media picker';
-    if (usesNarrator) await expect(page.getByRole('button', { name: /Choose the media picker model/ })).toContainText(MODEL);
-    await expectOrder(region, usesNarrator ? precision : noOfficial);
-    await expect(region.getByText('Official', { exact: true })).toHaveCount(usesNarrator ? 1 : 0);
+    // On OpenRouter an unconfigured media picker and the factory summary model both use the narration model, so its providers are listed.
+    if (role === 'Media picker') await expect(page.getByRole('button', { name: /Choose the media picker model/ })).toContainText(MODEL);
+    await expectOrder(region, precision);
+    await expect(region.getByText('Official', { exact: true })).toHaveCount(1);
   }
   expect(await savedTag(page)).toBe('north/zone-2/fp8');
   expect(unexpected).toEqual([]);

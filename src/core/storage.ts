@@ -1789,10 +1789,16 @@ export function loadSettings(storage: StorageLike): Settings {
       provider = DEFAULT_SETTINGS.provider;
       reasoning = DEFAULT_SETTINGS.reasoning;
     }
+    const choices = Object.fromEntries(Object.entries(rec(r.choices) ?? {}).slice(0, 8).flatMap(([url, v]) => {
+      const c = rec(v), chosen = str(c?.model, 200);
+      const route = parseProviderChoice(c?.provider), thinking = parseReasoning(c?.reasoning);
+      return chosen && url.length <= 500 ? [[url, { model: chosen, ...(route ? { provider: route } : {}), ...(thinking ? { reasoning: thinking } : {}) }]] : [];
+    }));
     return {
       preset,
       baseUrl,
       model,
+      ...(Object.keys(choices).length ? { choices } : {}),
       ...(provider ? { provider } : {}),
       ...(reasoning ? { reasoning } : {}),
       defaultsVersion: DEFAULTS_VERSION,

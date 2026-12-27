@@ -1,7 +1,7 @@
 import type { Settings } from '../core/types.ts';
 import { NANOGPT_BASE_URL, OPENROUTER_BASE_URL, isOpenCode, isOpenCodeGo, isOpenRouter, localKeyApplies, validateEndpoint } from '../core/endpoint.ts';
 import { GoNote, OPENCODE_PLANS, OpenCodeCard } from './OpenCodeCard.tsx';
-import { noModelReason, settingsOnConnection } from '../core/modelChoice.ts';
+import { changeConnection, noModelReason, settingsOnConnection } from '../core/modelChoice.ts';
 import { Field, handleTablistKeyDown } from './common.tsx';
 import { Icon, type IconKind } from './icons.tsx';
 import { ProviderPicker } from './ProviderPicker.tsx';
@@ -261,9 +261,11 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
   const setTargetSaved = (v: boolean) => (target === 'openrouter' ? setOpenRouterKey(v) : target === 'nanogpt' ? setServerKey(v) : target === 'opencode' ? setOpenCodeKey(v) : setCustomKeyUrl(v && ep.ok ? ep.url : null));
   const foreignModel = settings.model.trim() !== '' && !settingsOnConnection(settings).model;
   const usingSaved = (onOpenRouter && openRouterKey) || (onNanoKeyHost && serverKey) || (onOpenCode && openCodeKey) || customHere;
-  const change = (p: Partial<Settings>, endpointChanged = false) => {
-    if (endpointChanged) { setApiKey(''); setKeyMsg(null); }
-    setSettings({ ...settings, ...(endpointChanged ? { provider: undefined, reasoning: undefined } : {}), ...p });
+  const change = (p: Partial<Settings>) => setSettings({ ...settings, ...p });
+  const connect = (preset: Settings['preset'], baseUrl: string) => {
+    setApiKey('');
+    setKeyMsg(null);
+    setSettings(changeConnection(settings, preset, baseUrl));
   };
   const routeLimits = {
     maxTokens: parsePositiveTokens(settings.maxTokens),
@@ -292,11 +294,10 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
           onChange={(e) => {
             const v = e.target.value;
             const plan = OPENCODE_PLANS.find((x) => x.id === v);
-            // Both plans share one key, but not the models.
-            if (plan) return change({ preset: 'opencode', baseUrl: plan.url }, true);
-            if (v === 'nanogpt') change({ preset: v, baseUrl: NANOGPT_BASE_URL }, true);
-            else if (v === 'openrouter') change({ preset: v, baseUrl: OPENROUTER_BASE_URL }, true);
-            else change({ preset: 'custom' }, true);
+            if (plan) connect('opencode', plan.url);
+            else if (v === 'nanogpt') connect(v, NANOGPT_BASE_URL);
+            else if (v === 'openrouter') connect(v, OPENROUTER_BASE_URL);
+            else connect('custom', settings.baseUrl);
           }}
         >
           <option value="nanogpt">NanoGPT</option>
@@ -306,7 +307,7 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
         </select>
       </Field>
       <Field label="Endpoint URL" hint="HTTPS, or http:// on localhost only. Changing it clears the API key. If NanoGPT is unreachable on an IPv6-only network, try https://nano-gpt.com/api/v1.">
-        <input value={settings.baseUrl} spellCheck={false} aria-invalid={!ep.ok} onChange={(e) => change({ baseUrl: e.target.value, preset: presetOf(e.target.value) }, true)} />
+        <input value={settings.baseUrl} spellCheck={false} aria-invalid={!ep.ok} onChange={(e) => connect(presetOf(e.target.value), e.target.value)} />
       </Field>
       {!ep.ok && <p className="warn" role="alert">{ep.reason}</p>}
       {onOpenCode && isOpenCodeGo(ep.url) && <GoNote />}
@@ -321,7 +322,8 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
           });
         }} />
       </Field>
-      {foreignModel && <p className="warn" role="alert">{noModelReason(settings)}</p>}
+      {foreignModel ? <p className="warn" role="alert">{noModelReason(settings)}</p>
+        : !settings.model.trim() && <p className="warn" role="status">Choose a model for this connection. Stories without a model of their own use it.</p>}
       {settings.preset === 'nanogpt' && loadProviders && loadModels && (
         <div className="stack" data-testid="settings-defaults">
           <h4>Narration defaults</h4>

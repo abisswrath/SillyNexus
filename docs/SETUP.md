@@ -110,7 +110,7 @@ Create the key in the [OpenCode Console](https://opencode.ai/console) under **AP
 
 **Before using Go, read [its rules](https://opencode.ai/docs/console/go/#where-can-i-use-it).** It was designed for coding agents, and OpenCode expects its clients to send that kind of traffic. SillyNexus is not a coding agent and always identifies itself by its own name, so OpenCode may limit or end your Go access. The pay-as-you-go documentation does not ask for this.
 
-OpenCode names models without the vendor: `deepseek-v4-pro`, not `deepseek/deepseek-v4-pro`. You do not have to change your stories. While OpenCode is connected, a model, provider or reasoning choice made on another service steps aside and your default model is used. It counts again when you switch back.
+OpenCode names models without the vendor: `deepseek-v4-pro`, not `deepseek/deepseek-v4-pro`. You do not have to change your stories. While OpenCode is connected, a model, provider or reasoning choice made on another service steps aside and your default model is used. It counts again when you switch back, and the same happens the other way round. NanoGPT, OpenRouter and both OpenCode plans also remember their own default model, so when a Go limit is reached you can change **Provider** and go on playing.
 
 Every story can override the narrator model in **Story settings → Overview**. Choose a separate model for scene art selection in **Visuals**, or for sheet updates in **Systems → Character sheets**.
 

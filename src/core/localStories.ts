@@ -603,19 +603,28 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
     } catch { /* offline: keep local copies */ }
   }
 
-  /** Grows with every save, so a list that was being read meanwhile does not bring old entries back. */
-  let entryGen = 0;
+  let listing: Promise<void> | null = null;
+  let listStale = false;
   /** A save changes one entry. Reading the list again would load every story in the library. */
   async function refreshEntry(story: Story) {
-    entryGen++;
+    if (listing) listStale = true;
     const old = snap.stories.find((m) => m.id === story.id);
     if (!old || old.cover !== story.cover) return refreshList();
     const entry: LocalStoryMeta = { ...metaOf(story), stored: remoteOn && syncedIds.has(story.id) ? 'both' : 'device' };
     set({ stories: [entry, ...snap.stories.filter((m) => m !== old)].sort((a, b) => b.updatedAt - a.updatedAt) });
   }
 
-  async function refreshList(): Promise<void> {
-    const startClearGen = clearGen, startEntryGen = entryGen;
+  /** Resolves once a list read after this call is shown. One being read when something changes is read again, never shown. */
+  function refreshList(): Promise<void> {
+    listStale = true;
+    listing ??= (async () => {
+      try { while (listStale) { listStale = false; await readList(); } } finally { listing = null; }
+    })();
+    return listing;
+  }
+
+  async function readList(): Promise<void> {
+    const startClearGen = clearGen;
     const rawStories = await backend.list();
     if (clearGen !== startClearGen) return;
     const stories = rawStories.map((m) => ({
@@ -647,7 +656,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
         coverUrls.delete(k);
       }
     }
-    if (entryGen !== startEntryGen) return refreshList();
+    if (listStale) return;
     set({ ready: true, stories });
   }
 

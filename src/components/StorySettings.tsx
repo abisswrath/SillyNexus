@@ -4,7 +4,7 @@ import { formatPerM, type Catalog, type CatalogResult } from '../core/models.ts'
 import type { ExpansionPackId, PlaySettings, PresentationSettings, Settings, Story, TextSheetsSettings } from '../core/types.ts';
 import { DEFAULT_MEDIA_MODEL, DEFAULT_PICKER_OUTPUT_LIMIT, DEFAULT_PRESENTATION, DEFAULT_PROMPTS, PICKER_OUTPUT_LIMITS, defaultPlay, pickerOutputLimit } from '../core/defaults.ts';
 import { isOpenRouter } from '../core/endpoint.ts';
-import { narrationModel, settingsOnConnection, storyOnConnection } from '../core/modelChoice.ts';
+import { isSetAside, narrationModel, settingsOnConnection, storyOnConnection } from '../core/modelChoice.ts';
 import { defaultStorySheets } from '../core/sheets.ts';
 import { SHEET_AI_DEFAULT_MAX_TOKENS, estimateNextSheetUpdate, resolveSheetAiPricing, sheetAiModel } from '../core/sheetAi.ts';
 import { summaryModelCost } from '../core/chapters.ts';
@@ -256,6 +256,7 @@ function CharacterSheetsSection({
               endpoint={endpoint}
               model={descriptor}
               preference={cfg.reasoning}
+              kept={isSetAside(story.sheets?.settings, cfg)}
               onChange={(reasoning) => setCfg({ reasoning })}
               loadModels={loadModels}
             />
@@ -457,7 +458,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
               <span><strong>{model || 'Choose a narration model'}</strong><span>Browse models, prices &amp; capabilities</span></span>
               <span className="model-chevron" aria-hidden="true">›</span>
             </button>
-            {setAside && <p className="hint">This story also has {setAside}, chosen on another service. OpenCode uses the model above, and that choice returns when you switch back.</p>}
+            {setAside && <p className="hint">This story also has {setAside}, chosen on another service. Here it uses the model above. That choice returns when you switch back, unless you choose another model for this story.</p>}
             <ProviderPicker label="Narration" model={model} endpoint={settings.baseUrl} choice={play.provider} descriptor={catalog?.models.find(m => m.id === model)} inherits={inheritsModel ? { choice: settings.provider } : undefined}
               onChange={(provider) => setPlay({ provider })} load={loadProviders}
               limits={{ maxTokens: parsePosTokens(play.maxTokens, null), effort: effectiveReasoning?.mode === 'on' ? effectiveReasoning.effort : '' }} />
@@ -518,7 +519,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
                   </>
                 )}
                 <Toggle label="Fate roll button (d20)" checked={play.fateRoll === true} onChange={(fateRoll) => setPlay({ fateRoll })} hint="Adds a one-tap local d20 toggle to the composer toolbar for risky actions (always available under / commands). Zero extra API calls and cache-safe." />
-                <ReasoningControls modelId={model} endpoint={settings.baseUrl} model={catalog?.models.find((m) => m.id === model)} preference={play.reasoning} inherits={inheritsModel ? { preference: settings.reasoning } : undefined} onChange={(reasoning) => setPlay({ reasoning })} loadModels={loadModels} />
+                <ReasoningControls modelId={model} endpoint={settings.baseUrl} model={catalog?.models.find((m) => m.id === model)} preference={play.reasoning} inherits={inheritsModel ? { preference: settings.reasoning } : undefined} kept={isSetAside(story.play, play)} onChange={(reasoning) => setPlay({ reasoning })} loadModels={loadModels} />
                 <div className="row">
                   <Field label="Temperature" hint="Blank inherits the connection default."><input inputMode="decimal" value={play.temperature} placeholder="Provider default" onChange={(e) => setPlay({ temperature: e.target.value })} onBlur={() => setPlay({ temperature: clampTempStr(play.temperature) })} /></Field>
                   <Field label="Output token limit" hint="Providers may count reasoning and narration together. Blank inherits the connection limit; if both are blank, the model uses its own limit."><input inputMode="numeric" value={play.maxTokens} placeholder="Use connection default" onChange={(e) => setPlay({ maxTokens: clampMaxTokensStr(e.target.value) })} onBlur={() => { if (play.maxTokens === '0') setPlay({ maxTokens: '' }); }} /></Field>

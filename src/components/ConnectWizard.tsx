@@ -3,6 +3,7 @@ import type { ProviderChoice, Settings } from '../core/types.ts';
 import type { Catalog } from '../core/models.ts';
 import { NANOGPT_BASE_URL, OPENCODE_BASE_URL, OPENCODE_GO_BASE_URL, OPENROUTER_BASE_URL, isOpenCode, isOpenCodeGo, isOpenRouter, localKeyApplies, validateEndpoint } from '../core/endpoint.ts';
 import { DEFAULT_SETTINGS } from '../core/defaults.ts';
+import { changeConnection } from '../core/modelChoice.ts';
 import { applyRemote, fetchHealth, requestModelProviders, requestModels, saveServerKey } from '../api.ts';
 import { ModelPicker } from './ModelPicker.tsx';
 import { GoNote } from './OpenCodeCard.tsx';
@@ -132,8 +133,7 @@ export function ConnectWizard({ compact, settings, setSettings, setApiKey, onSav
         if (!mountedRef.current) return;
         if (!r.ok) return setStatus({ busy: false, text: r.message, warn: true });
         onSavedKey();
-        setApiKey('');
-      } else setApiKey(key.trim());
+      }
       let restartNote = false;
       if (canConfigServerPass && serverPassEnabled && serverPassTrimmed) {
         setStatus({ busy: true, text: 'Saving server access passphrase…' });
@@ -143,10 +143,10 @@ export function ConnectWizard({ compact, settings, setSettings, setApiKey, onSav
         if (!sr.restarting) restartNote = true;
       }
       const nano = preset === 'nanogpt' && model.trim() === DEFAULT_SETTINGS.model;
+      // Not before: until the address changes, a typed key would go to the provider connected so far.
+      setApiKey(remember ? '' : key.trim());
       setSettings({
-        ...settings,
-        preset,
-        baseUrl: ep.url,
+        ...changeConnection(settings, preset, ep.url),
         model: model.trim(),
         // Provider routing and reasoning defaults are NanoGPT-model specific; anything else starts on Auto.
         provider: route === null ? undefined : route ?? (nano ? DEFAULT_SETTINGS.provider : undefined),

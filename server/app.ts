@@ -379,7 +379,7 @@ const clientName = (opts: AppOptions) => `SillyNexus/${opts.version ?? 'dev'}`;
 function openCodeError(raw: string, key: string): string | null {
   try {
     const e = (JSON.parse(raw) as { error?: { message?: unknown } }).error;
-    return typeof e?.message === 'string' && e.message.trim() ? `OpenCode: ${scrub(e.message.trim().slice(0, 300), key)}` : null;
+    return typeof e?.message === 'string' && e.message.trim() ? `OpenCode: ${scrub(e.message.trim(), key).slice(0, 300)}` : null;
   } catch { return null; }
 }
 

@@ -108,7 +108,7 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
       },
       {
         category: 'improvement', title: 'Change service without touching your stories',
-        detail: 'While OpenCode is connected, models, providers and reasoning chosen elsewhere step aside and your default model does the work. Every story gets its own choices back when you switch back.',
+        detail: 'While OpenCode is connected, models, providers and reasoning chosen elsewhere step aside and your default model does the work. Every story gets its own choices back when you switch back. Each service also remembers its default model, so you can change when a Go limit is reached.',
         tags: ['OpenCode'],
       },
       {

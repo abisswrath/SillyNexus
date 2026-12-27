@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { requestModelProviders, requestModels } from '../api.ts';
 import { isOpenCode, isOpenCodeGo, isOpenRouter, localKeyApplies, NANOGPT_BASE_URL, OPENCODE_BASE_URL, OPENCODE_GO_BASE_URL, OPENROUTER_BASE_URL, VENICE_BASE_URL } from '../core/endpoint.ts';
+import { changeConnection } from '../core/modelChoice.ts';
 import { reasoningProfile } from '../core/reasoning.ts';
 import type { ProviderChoice, Settings } from '../core/types.ts';
 import { ModelPicker } from './ModelPicker.tsx';
@@ -24,11 +25,9 @@ export function HomeModels({ settings, apiKey, apply }: {
       && settings.reasoning?.model === id
       && settings.reasoning?.endpoint === cleanEndpoint;
     apply({
-      ...settings,
+      ...changeConnection(settings, preset, cleanEndpoint),
       model: id,
       provider: cleanProvider,
-      baseUrl: cleanEndpoint,
-      preset,
       includeUsage: current ? settings.includeUsage : preset !== 'custom',
       reasoning: keepReasoning ? settings.reasoning : model ? reasoningProfile(model, cleanEndpoint) : undefined,
     });

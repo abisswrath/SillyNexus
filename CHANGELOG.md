@@ -32,6 +32,7 @@
 - **Connect with an OpenCode key**, on the Go subscription or pay as you go. It is in the first-run setup, **Settings → Connection** and **Models**, with real prices, context sizes, reasoning levels and data policy for every model.
 - **What it costs is what you see.** Replies covered by Go show $0, and the connection page shows how much of the 5-hour, weekly and monthly limits is used.
 - **Your stories do not need changes.** Models, providers and reasoning chosen on another service step aside while OpenCode is connected and your default model is used, for narration, pictures, sheets and chapters. Every choice returns when you switch back.
+- **Each service remembers its default model**, provider and reasoning. When a Go limit is reached, change the provider and go on playing.
 - **Go was designed for coding agents.** SillyNexus says so before you use it and always identifies itself by its own name, so OpenCode may limit your access. Not tested with a real key yet; the model lists and error messages were checked against the live service.
 
 **Choosing a model**

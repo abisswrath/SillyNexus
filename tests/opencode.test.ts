@@ -6,13 +6,15 @@ import type { AddressInfo } from 'node:net';
 import { createApp, type AppOptions } from '../server/app.ts';
 import { buildChapterRequest } from '../src/core/chapters.ts';
 import { DEFAULT_SETTINGS, defaultPlay, defaultMemory } from '../src/core/defaults.ts';
-import { isOpenCode, isOpenCodeGo, NANOGPT_BASE_URL, OPENCODE_BASE_URL, OPENCODE_GO_BASE_URL, openCodeRoot } from '../src/core/endpoint.ts';
+import { isOpenCode, isOpenCodeGo, NANOGPT_BASE_URL, OPENCODE_BASE_URL, OPENCODE_GO_BASE_URL, openCodeRoot, OPENROUTER_BASE_URL } from '../src/core/endpoint.ts';
+import { changeConnection, narrationModel, storyOnConnection } from '../src/core/modelChoice.ts';
 import { parseModelList } from '../src/core/models.ts';
 import { buildRequest } from '../src/core/prompts.ts';
 import { providerChoice } from '../src/core/providers.ts';
 import { runTurn } from '../src/core/runTurn.ts';
 import { sheetAiModel } from '../src/core/sheetAi.ts';
 import { defaultStorySheets } from '../src/core/sheets.ts';
+import { loadSettings, saveSettings } from '../src/core/storage.ts';
 import { pricingOf, usdFromRaw } from '../src/core/spend.ts';
 import type { ReasoningPreference, Settings, Story } from '../src/core/types.ts';
 import { createSampleStory } from './fixtures.ts';
@@ -154,7 +156,38 @@ describe('OpenCode', () => {
     const picked = await run({ ...story, play: { ...story.play!, model: 'glm-5.4' } }, go);
     expect(picked.models[0]).toContain('glm-5.4');
     // An address with no model of its own yet asks for one instead of sending a name it cannot know.
-    expect(buildRequest(story, { ...go, model: own }, 'Go')).toMatchObject({ ok: false, reason: expect.stringContaining('OpenCode has no model called “deepseek/deepseek-latest”') });
+    expect(buildRequest(story, { ...go, model: own }, 'Go')).toMatchObject({ ok: false, reason: expect.stringContaining('“deepseek/deepseek-latest” belongs to another service') });
+
+    // Reasoning changed here is for the model in use, and does not turn the one set aside into one of OpenCode's.
+    const here2: ReasoningPreference = { ...reasoning, model: go.model, endpoint: OPENCODE_GO_BASE_URL };
+    const thinking = { ...story, play: { ...story.play!, reasoning: here2 } };
+    expect((await run(thinking, go)).models[0]).toBe('deepseek-v4-pro undefined high');
+    // Back on NanoGPT neither that nor a model picked from OpenCode's list gets in the way.
+    const nano: Settings = { ...go, preset: 'nanogpt', baseUrl: NANOGPT_BASE_URL, model: 'default/model' };
+    expect((await run(thinking, nano)).models[0]).toBe(`${own} routerhub undefined`);
+    expect(narrationModel({ ...thinking, play: { ...thinking.play, model: go.model, provider: undefined } }, nano)).toBe('default/model');
+    expect(storyOnConnection(story, NANOGPT_BASE_URL)).toBe(story);
+    // A local model has no vendor in its name, but the list it was picked from is on record.
+    const local = { ...story, play: { ...story.play!, model: 'llama3.1:8b', provider: undefined, reasoning: { ...reasoning, mode: 'default', model: 'llama3.1:8b', endpoint: 'http://localhost:11434/v1' } satisfies ReasoningPreference } };
+    expect(narrationModel(local, go)).toBe('deepseek-v4-pro');
+    expect(storyOnConnection(local, 'http://localhost:11434/v1')).toBe(local);
+  });
+
+  it('remembers the default model of each service', () => {
+    const map = new Map<string, string>();
+    const storage = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => { map.set(k, v); }, removeItem: (k: string) => { map.delete(k); } };
+    const reload = (s: Settings) => { saveSettings(storage, s); return loadSettings(storage); };
+    const triple = (s: Settings) => [s.model, s.provider?.id, s.reasoning?.effort];
+    const nano: Settings = { ...DEFAULT_SETTINGS, model: 'deepseek/deepseek-latest', provider: providerChoice('routerhub', 'Routerhub', 'deepseek/deepseek-latest', NANOGPT_BASE_URL), reasoning: undefined };
+    const first = reload(changeConnection(nano, 'opencode', OPENCODE_GO_BASE_URL));
+    expect([first.preset, first.baseUrl, ...triple(first)]).toEqual(['opencode', OPENCODE_GO_BASE_URL, '', undefined, undefined]);
+    const go = { ...first, model: 'deepseek-v4-pro', reasoning: { mode: 'on', effort: 'max', model: 'deepseek-v4-pro', endpoint: OPENCODE_GO_BASE_URL, supported: true, efforts: ['max'] } satisfies ReasoningPreference };
+    const back = reload(changeConnection(go, 'nanogpt', NANOGPT_BASE_URL));
+    expect(triple(back)).toEqual(['deepseek/deepseek-latest', 'routerhub', undefined]);
+    expect(triple(reload(changeConnection(back, 'opencode', `${OPENCODE_GO_BASE_URL}/`)))).toEqual(['deepseek-v4-pro', undefined, 'max']);
+    // OpenRouter shares NanoGPT's names, so the model stays as it always has. A new NanoGPT connection starts with the factory one.
+    expect(triple(changeConnection(nano, 'openrouter', OPENROUTER_BASE_URL))).toEqual(['deepseek/deepseek-latest', undefined, undefined]);
+    expect(changeConnection({ ...go, choices: undefined }, 'nanogpt', NANOGPT_BASE_URL)).toMatchObject({ model: DEFAULT_SETTINGS.model, provider: DEFAULT_SETTINGS.provider });
   });
 
   it('passes on why OpenCode refused, without the key', async () => {
@@ -163,6 +196,10 @@ describe('OpenCode', () => {
       const r = await post(app, '/api/generate', { baseUrl: base, body: ask });
       expect(r.text).toContain('OpenCode: OpenCode Go subscription required.');
       expect(r.text).not.toContain(KEY);
+      // A key repeated at the end of a long message is not left half visible.
+      refuse(403, `${'x'.repeat(285)} ${KEY}`);
+      expect((await post(app, '/api/generate', { baseUrl: base, body: ask })).text).not.toContain(KEY.slice(0, 10));
+      refuse(403, `OpenCode Go subscription required. ${KEY}`);
       const usage = await post(app, '/api/opencode-usage', {});
       expect([usage.status, usage.text.includes('subscription required'), usage.text.includes(KEY)]).toEqual([502, true, false]);
     });

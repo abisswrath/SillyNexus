@@ -316,7 +316,7 @@ export default function App() {
   };
   // NanoGPT and OpenRouter always need a key. Other OpenAI-compatible endpoints may not (local model servers usually
   // don't); they get the typed key, the key saved for exactly that endpoint, or none.
-  const keyReady = (url: string): boolean => apiKey.length > 0 || (localKeyApplies(url) ? serverKey : isOpenRouter(url) ? openRouterKey : isOpenCode(url) ? openCodeKey : true);
+  const keyReady = (url: string): boolean => apiKey.length > 0 || (localKeyApplies(url) ? serverKey : isOpenRouter(url) ? openRouterKey : isOpenCode(url) ? openCodeKey || customKeyUrl === url.replace(/\/+$/, '') : true);
   // The NanoGPT balance is shown at the top whenever a key is available; checking it never calls a model.
   const balanceOn = auth === 'ready' && reachable && settings.preset === 'nanogpt' && (apiKey.trim() !== '' || serverKey);
   const { state: balance, refresh: refreshBalance, afterSpend: balanceAfterSpend } = useBalance(balanceOn, apiKey);
