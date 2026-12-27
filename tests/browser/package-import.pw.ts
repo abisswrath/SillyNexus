@@ -115,6 +115,8 @@ test('locked jackets: visible after import and reload, a new browser must open o
   const art = portraitPng(5, { width: 640, height: 960 }), backdrop = portraitPng(7, { width: 320, height: 480 });
   const jacket = (page: Page) => storyCard(page, title).getByTestId('library-cover-preview');
   const thumbBytes = async (page: Page) => {
+    // The browser only loads a cover once it is on screen.
+    await jacket(page).scrollIntoViewIfNeeded();
     const bytes = await jacket(page).evaluate(async el => {
       if (!(el instanceof HTMLImageElement)) throw Error('Expected the cover image');
       await el.decode();

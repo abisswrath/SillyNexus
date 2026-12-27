@@ -168,7 +168,8 @@ export function ConnectWizard({ compact, settings, setSettings, setApiKey, onSav
   };
 
   return (
-    <details className="card connect-wizard" open={!compact || undefined}>
+    // Stories arriving from the server must not close it on someone who has started.
+    <details className="card connect-wizard" open={!compact || !!choice || undefined}>
       <summary>Connect your AI</summary>
       <p className="hint">SillyNexus works with any OpenAI-compatible provider. Pick where your model runs; you can change it later in Settings.</p>
       <div className="connect-choices" role="radiogroup" aria-label="Provider">

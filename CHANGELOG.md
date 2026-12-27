@@ -38,6 +38,7 @@
 **Choosing a model**
 
 - Services without a choice of provider no longer show an extra step with a single option: **Use this model** is enough.
+- **Connect your AI** no longer closes while you are filling it in because stories arrive from your server.
 
 ## 0.19.0 — Functions that work in real play
 
