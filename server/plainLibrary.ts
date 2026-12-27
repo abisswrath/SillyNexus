@@ -271,13 +271,17 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
           const existingRaw = await safeReadFile(storyFile, DEFAULT_MAX_STORY_BYTES);
           if (existingRaw) {
             try {
-              const existing = JSON.parse(existingRaw.toString('utf8')) as { playthrough?: unknown };
+              const existing = JSON.parse(existingRaw.toString('utf8')) as { playthrough?: unknown; turns?: unknown };
               const existingMeta = extractMeta(existing, id);
               if (existingMeta) {
                 const older = existingMeta.updatedAt > meta.updatedAt;
                 // A page from before playthroughs existed drops all of them but the open one.
                 const dropsRuns = !!existing.playthrough && !(body.story as { playthrough?: unknown }).playthrough;
-                if (older || dropsRuns || (base !== undefined && base !== existingMeta.updatedAt && existingRaw.toString('utf8') !== serialized)) {
+                // The same date and turns are the same version, uploaded twice.
+                const ids = (turns: unknown) => JSON.stringify((turns as { id?: unknown }[]).map((t) => t?.id));
+                const again = meta.updatedAt === existingMeta.updatedAt && ids(existing.turns) === ids((body.story as { turns: unknown }).turns);
+                const stale = base !== undefined && base !== existingMeta.updatedAt && !again;
+                if (older || dropsRuns || stale) {
                   const conflictFile = await keepRefused(dir, id, base ?? meta.updatedAt, serialized);
                   const message = older ? 'A newer version of this story is on the server.' : 'The story changed on another device.';
                   return kit.send(res, 409, { ok: false, error: { code: 'stale', message }, updatedAt: existingMeta.updatedAt, ...(conflictFile ? { conflictFile } : {}) });

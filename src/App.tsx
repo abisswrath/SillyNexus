@@ -1813,7 +1813,11 @@ export default function App() {
     setPanel(null);
     setHomeTab('library');
     if (labCtl.getSnapshot().open) { await labCtl.close(); return; }
-    if (localCtl.getSnapshot().open) { await localCtl.close(); return; }
+    if (localCtl.getSnapshot().open) {
+      const r = await localCtl.close();
+      if (!r.ok) setStale(r.message);
+      return;
+    }
     if (controller.getSnapshot().open) setInHome(true);
   };
   const lockStory = async () => {
@@ -1849,7 +1853,8 @@ export default function App() {
       abortBackgroundWork();
       if (!labCtl.getSnapshot().open && localCtl.getSnapshot().open) {
         const r = await localCtl.reloadOpen();
-        if (!r.ok) toast.push(r.message, 'error');
+        // The notice then also offers a separate copy, or giving up the changes.
+        if (!r.ok) setStale(r.message);
         else if (r.value) toast.push(r.value, 'ok');
         return;
       }
@@ -2449,7 +2454,11 @@ export default function App() {
         <button type="button" className="ghost models-open" title="Models" disabled={busy} onClick={() => openModels('narration')}><Icon kind="models" /><span className="btn-label">Models</span></button>
         <button type="button" className="ghost settings-open" title="Settings" aria-haspopup="dialog" aria-expanded={panel === 'menu'} disabled={busy} onClick={() => setPanel('menu')}><Icon kind="settings" /><span className="btn-label">Settings</span></button>
       </header>
-      {updateReady && <UpdateBanner busy={busy} beforeReload={() => store().flush()} />}
+      {updateReady && <UpdateBanner busy={busy} beforeReload={async () => {
+        const r = await store().flush();
+        // Another tab saved first, so what was played here is not stored yet.
+        if (!r.ok && localCtl.getSnapshot().open?.newer) await localCtl.reloadOpen();
+      }} />}
       {(() => {
         const failKey = stale ?? (open.save.state === 'failed' && !(localOpen && open.newer) ? `failed:${open.save.message ?? ''}` : null);
         if (failKey && staleDismissedKey !== failKey) {

@@ -26,6 +26,7 @@ These problems are older than this version and affected stories without a passwo
 - **Playing on two devices at once keeps both.** Only the version saved first survived **Reload**. The turns played on the other device now stay as a playthrough. If the story was deleted elsewhere in the meantime, your version is kept.
 - **Two tabs with the same story no longer erase each other.** A tab you come back to shows what you played in the other one. If both play at the same time, both versions are kept.
 - **A reply being written is kept**, and no longer erases what arrives from another device meanwhile.
+- **Adding a password no longer deletes turns played elsewhere.** A device that is behind catches up first, and says so if it cannot.
 - **Changes made without a connection are no longer replaced in silence.** You get the notice instead. A device whose clock runs ahead no longer causes false conflicts.
 - **Discard my changes and reopen** works when the browser cannot save, for example because its storage is full. It did nothing.
 

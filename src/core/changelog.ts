@@ -58,7 +58,7 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
       },
       {
         category: 'fix', title: 'Nothing is lost between devices and tabs',
-        detail: 'In stories without a password, two tabs could erase each other, and Reload dropped what you had played here if another device saved first. A tab now follows the other one, and turns played at the same time stay as a playthrough. The same goes for changes made without a connection or while a reply is being written.',
+        detail: 'In stories without a password, two tabs could erase each other, and Reload dropped what you had played here if another device saved first. A tab now follows the other one, and turns played at the same time stay as a playthrough. The same goes for changes made without a connection or while a reply is being written, and for adding a password on a device that is behind.',
         tags: ['Playthroughs', 'Sync'],
       },
       {

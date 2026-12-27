@@ -195,7 +195,9 @@ export async function keepUnsynced(story: Story, mine: Story): Promise<Story | n
   const stored = story.playthroughs ?? [];
   const known = [story.turns];
   for (const run of stored) known.push((await unpack(story, run).catch(() => null))?.turns ?? []);
-  const lacks = (turns: Turn[]) => !known.some((run) => turns.every((t) => run.some((k) => k.id === t.id && k.input === t.input && k.narration === t.narration)));
+  /** What is on screen and every other version of the reply. */
+  const texts = (t: Turn) => [t.narration, ...(t.swipes ?? []).map((s) => s.narration)];
+  const lacks = (turns: Turn[]) => !known.some((run) => turns.every((t) => run.some((k) => k.id === t.id && k.input === t.input && texts(t).every((x) => texts(k).includes(x)))));
   let holder = story;
   const add = (run: StoredPlaythrough) => {
     const runs = playthroughList(holder), taken = (name: string) => runs.some((r) => r.name.toLowerCase() === name.toLowerCase());

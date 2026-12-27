@@ -279,6 +279,9 @@ export function StoriesPanel(p: StoriesProps) {
     if (autoMaster && !masterVault.getSnapshot().unlocked) return 'Unlock your Master Vault first.';
     if (!autoMaster && !password) return 'Choose a password first.';
     try {
+      // Encrypting an outdated copy and deleting the other one would lose what was played on another device.
+      const seen = await p.localController.confirmSynced(entry.id);
+      if (!seen.ok) return `“${entry.title}” cannot be encrypted yet. ${seen.message}`;
       const read = await p.localController.readForMigration(entry.id);
       if (!read.ok) return read.message;
       const pw = autoMaster ? generateStorySecret() : password;
@@ -297,8 +300,12 @@ export function StoriesPanel(p: StoriesProps) {
           return 'Could not store the new story key in your Master Vault. Your local story was kept unchanged.';
         }
       }
-      const removedLocal = await p.localController.remove(entry.id);
       if (created.value.recoveryKey) p.showRecoveryKey(created.value.recoveryKey, `It unlocks “${entry.title}”.`);
+      const again = await p.localController.confirmSynced(entry.id);
+      if (!again.ok || again.value !== seen.value) {
+        return `“${entry.title}” was encrypted, but its unprotected copy was kept: ${again.ok ? 'it changed on another device in the meantime.' : again.message}`;
+      }
+      const removedLocal = await p.localController.remove(entry.id);
       if (!removedLocal.ok) {
         return `“${entry.title}” was encrypted, but removing the unencrypted local copy failed: ${removedLocal.message}`;
       }

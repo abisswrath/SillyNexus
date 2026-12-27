@@ -61,7 +61,7 @@ export function UpdateBanner({ busy, beforeReload }: Props) {
   const reload = async () => {
     setReloading(true);
     // save anything pending first, but never let a slow save block the reload
-    await Promise.race([beforeReload().catch(() => undefined), new Promise((r) => setTimeout(r, 3000))]);
+    await Promise.race([beforeReload().catch(() => undefined), new Promise((r) => setTimeout(r, 10_000))]);
     window.location.reload();
   };
   return (

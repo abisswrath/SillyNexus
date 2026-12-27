@@ -36,27 +36,26 @@ interface PlainSyncMeta {
   pending: Record<string, number>;
 }
 
+type NoteStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+const numbers = (o: unknown): Record<string, number> =>
+  o && typeof o === 'object' && !Array.isArray(o)
+    ? Object.fromEntries(Object.entries(o as Record<string, unknown>).filter(([, v]) => typeof v === 'number' && Number.isFinite(v))) as Record<string, number>
+    : {};
+const parseMeta = (raw: unknown): PlainSyncMeta => {
+  const m = (raw ?? {}) as Partial<PlainSyncMeta>;
+  return { base: numbers(m.base), conflicted: numbers(m.conflicted), pending: numbers(m.pending) };
+};
 /** Null when the browser keeps no notes. */
-function loadPlainSyncMeta(): PlainSyncMeta | null {
+function readNotes<T>(storage: () => NoteStorage | undefined, key: string, parse: (raw: unknown) => T): T | null {
   try {
-    if (!globalThis.localStorage) return null;
-    const raw = globalThis.localStorage.getItem(PLAIN_SYNC_META_KEY);
-    if (!raw) return { base: {}, conflicted: {}, pending: {} };
-    const p = JSON.parse(raw) as Partial<PlainSyncMeta> | null;
-    const nums = (o: unknown): Record<string, number> =>
-      o && typeof o === 'object' && !Array.isArray(o)
-        ? Object.fromEntries(Object.entries(o as Record<string, unknown>).filter(([, v]) => typeof v === 'number' && Number.isFinite(v))) as Record<string, number>
-        : {};
-    return { base: nums(p?.base), conflicted: nums(p?.conflicted), pending: nums(p?.pending) };
+    const at = storage();
+    return at ? parse(JSON.parse(at.getItem(key) ?? 'null')) : null;
   } catch { return null; }
 }
-function savePlainSyncMeta(meta: PlainSyncMeta): boolean {
+function writeNotes(storage: () => NoteStorage | undefined, key: string, value: object, empty: boolean): boolean {
   try {
-    if (!Object.keys(meta.base).length && !Object.keys(meta.conflicted).length && !Object.keys(meta.pending).length) {
-      globalThis.localStorage?.removeItem(PLAIN_SYNC_META_KEY);
-    } else {
-      globalThis.localStorage?.setItem(PLAIN_SYNC_META_KEY, JSON.stringify(meta));
-    }
+    if (empty) storage()?.removeItem(key);
+    else storage()?.setItem(key, JSON.stringify(value));
     return true;
   } catch { return false; }
 }
@@ -65,22 +64,6 @@ function randomHex32(): string {
   const b = new Uint8Array(16);
   crypto.getRandomValues(b);
   return [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
-}
-
-function loadPendingDeletes(): Record<string, number> {
-  try {
-    const raw = globalThis.localStorage?.getItem(PENDING_DELETES_KEY);
-    if (!raw) return {};
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    return Object.fromEntries(Object.entries(parsed as Record<string, unknown>).filter(([, v]) => typeof v === 'number' && Number.isFinite(v))) as Record<string, number>;
-  } catch { return {}; }
-}
-function savePendingDeletes(map: Record<string, number>): void {
-  try {
-    if (!Object.keys(map).length) globalThis.localStorage?.removeItem(PENDING_DELETES_KEY);
-    else globalThis.localStorage?.setItem(PENDING_DELETES_KEY, JSON.stringify(map));
-  } catch { /* ignore */ }
 }
 
 export interface PlainStoryRemote {
@@ -374,7 +357,7 @@ export interface LocalStoryController {
   clearDevice(): Promise<void>;
 }
 
-export function createLocalStoryController(opts: { backend?: LocalStoryBackend; remote?: PlainStoryRemote | null; saveDelayMs?: number } = {}): LocalStoryController {
+export function createLocalStoryController(opts: { backend?: LocalStoryBackend; remote?: PlainStoryRemote | null; saveDelayMs?: number; storage?: NoteStorage } = {}): LocalStoryController {
   const backend = opts.backend ?? createIdbLocalStoryBackend();
   const remote: PlainStoryRemote | null = opts.remote === undefined ? api : opts.remote;
   const saveDelay = opts.saveDelayMs ?? 600;
@@ -389,12 +372,16 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
   let timer: ReturnType<typeof setTimeout> | null = null;
   let remoteOn = false;
   let syncing: Promise<void> | null = null;
-  let pendingDeletes: Record<string, number> = loadPendingDeletes();
-  let syncMeta: PlainSyncMeta = loadPlainSyncMeta() ?? { base: {}, conflicted: {}, pending: {} };
+  const storage = () => opts.storage ?? globalThis.localStorage;
+  let deletions = readNotes(storage, PENDING_DELETES_KEY, numbers) ?? {};
+  let syncMeta = readNotes(storage, PLAIN_SYNC_META_KEY, parseMeta) ?? parseMeta(null);
   const syncedIds = new Set<string>(Object.keys(syncMeta.base));
   /** The stored version the open story comes from. */
   let openRev = 0;
   let held: () => boolean = () => false;
+  let reloading: Promise<VaultResult<string | undefined>> | null = null;
+  /** Something here would be lost if the open story were replaced now. */
+  const working = () => dirty || !!saving || !!reloading || held();
   const deleteGen = new Map<string, number>();
   let openSeq = 0;
   let uploadChain: Promise<void> = Promise.resolve();
@@ -404,11 +391,11 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
 
   /** Every tab of this browser writes these notes, so what is stored now counts, not what this tab remembers. */
   let shared = true;
-  const notes = () => (syncMeta = (shared ? loadPlainSyncMeta() : null) ?? syncMeta);
+  const notes = () => (syncMeta = (shared ? readNotes(storage, PLAIN_SYNC_META_KEY, parseMeta) : null) ?? syncMeta);
   const mark = (part: keyof PlainSyncMeta, id: string, rev: number | null) => {
     const all = notes(), { [id]: _old, ...rest } = all[part];
     syncMeta = { ...all, [part]: rev === null ? rest : { ...rest, [id]: rev } };
-    shared = savePlainSyncMeta(syncMeta);
+    shared = writeNotes(storage, PLAIN_SYNC_META_KEY, syncMeta, !Object.values(syncMeta).some((x) => Object.keys(x as object).length));
   };
   const baseOf = (id: string): number | undefined => notes().base[id];
   const setBase = (id: string, rev: number) => { mark('base', id, rev); syncedIds.add(id); };
@@ -427,16 +414,14 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
     for (const part of ['base', 'conflicted', 'pending'] as const) mark(part, id, null);
   };
 
-  const markPendingDelete = (id: string) => {
-    pendingDeletes = { ...pendingDeletes, [id]: Date.now() };
-    savePendingDeletes(pendingDeletes);
+  const pendingDeletes = () => (deletions = (shared ? readNotes(storage, PENDING_DELETES_KEY, numbers) : null) ?? deletions);
+  const setPendingDelete = (id: string, at: number | null) => {
+    const { [id]: _old, ...rest } = pendingDeletes();
+    deletions = at === null ? rest : { ...rest, [id]: at };
+    shared = writeNotes(storage, PENDING_DELETES_KEY, deletions, !Object.keys(deletions).length);
   };
-  const clearPendingDelete = (id: string) => {
-    if (!Object.hasOwn(pendingDeletes, id)) return;
-    const { [id]: _removed, ...rest } = pendingDeletes;
-    pendingDeletes = rest;
-    savePendingDeletes(pendingDeletes);
-  };
+  const markPendingDelete = (id: string) => setPendingDelete(id, Date.now());
+  const clearPendingDelete = (id: string) => { if (Object.hasOwn(pendingDeletes(), id)) setPendingDelete(id, null); };
 
   const emit = () => { listeners.forEach((l) => l()); };
   const set = (patch: Partial<LocalStorySnapshot>) => { snap = { ...snap, ...patch }; emit(); };
@@ -474,6 +459,8 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
         }
       }
       if ((deleteGen.get(story.id) ?? 0) !== startDelGen) return { ok: false };
+      // While this one waited, a later version may have been stored. That one has its own upload, and maybe another base.
+      if (!force && (await backend.rev(story.id)) !== story.updatedAt) return { ok: false };
       const base = force ? undefined : baseOf(story.id);
       const r = await remote.putPlainStory(story.id, story, force, base);
       if (r.ok) {
@@ -481,6 +468,8 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
           setBase(story.id, r.updatedAt);
           clearPendingIfMatches(story.id, story.updatedAt);
           clearConflicted(story.id);
+          // Accepted: nobody has a version this one does not know.
+          if (snap.open?.id === story.id && snap.open.newer && openRev === story.updatedAt) patchOpen((x) => ({ ...x, newer: false }));
         }
         return { ok: true };
       }
@@ -494,7 +483,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
   async function download(id: string, startClearGen: number): Promise<Story | null> {
     if (!remoteOn || !remote) return null;
     const startDelGen = deleteGen.get(id) ?? 0;
-    const gone = () => clearGen !== startClearGen || (deleteGen.get(id) ?? 0) !== startDelGen || Object.hasOwn(pendingDeletes, id);
+    const gone = () => clearGen !== startClearGen || (deleteGen.get(id) ?? 0) !== startDelGen || Object.hasOwn(pendingDeletes(), id);
     const got = await remote.getPlainStory(id);
     if (!got.ok || gone()) return null;
     const hydrated = hydrateStory(got.story);
@@ -515,7 +504,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
   async function pullStoryFromServer(id: string, startClearGen: number, over: number | null): Promise<Story | null> {
     const startEditGen = editGen;
     const theirs = await download(id, startClearGen);
-    if (!theirs || (snap.open?.id === id && (dirty || saving || held() || hasConflict(id) || editGen !== startEditGen))) return null;
+    if (!theirs || (snap.open?.id === id && (working() || hasConflict(id) || editGen !== startEditGen))) return null;
     if (!(await backend.putStory(theirs, over))) return null;
     setBase(id, theirs.updatedAt);
     clearPendingForce(id);
@@ -532,7 +521,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       if (u) urls.set(mid, u);
     }
     if (snap.open?.epoch !== at) return;
-    if (dirty || saving || held()) { patchOpen((x) => ({ ...x, newer: true })); return; }
+    if (working()) { patchOpen((x) => ({ ...x, newer: true })); return; }
     openRev = story.updatedAt;
     set({ open: { ...snap.open, story, newer } });
   }
@@ -540,18 +529,13 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
   /** Another tab of this browser may have saved the open story, or deleted it. */
   async function followStored(): Promise<void> {
     const o = snap.open, rev = openRev;
-    if (!o || saving) return;
+    if (!o || saving || reloading) return;
     const now = await backend.rev(o.id);
-    const moved = () => snap.open?.epoch !== o.epoch || openRev !== rev || !!saving;
-    if (now === rev || moved()) return;
-    const stored = now === null || dirty || held() ? null : await backend.getStory(o.id);
+    const moved = () => snap.open?.epoch !== o.epoch || openRev !== rev || !!saving || !!reloading;
+    // A missing copy does not prove that the story was deleted: this may be the last one. The server's list tells.
+    if (now === null || now === rev || moved()) return;
+    const stored = working() ? null : await backend.getStory(o.id);
     if (moved()) return;
-    if (now === null && !dirty && !held()) {
-      epoch++;
-      revokeOpenUrls();
-      set({ open: null });
-      return;
-    }
     // A page from before playthroughs existed saves a story without them.
     if (!stored || (snap.open!.story.playthrough && !stored.playthrough)) { patchOpen((x) => ({ ...x, newer: true })); return; }
     await show(o.epoch, stored, hasConflict(o.id));
@@ -566,11 +550,11 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       await uploadChain.catch(() => undefined);
       if (!remoteOn || clearGen !== myClearGen) return;
       // 0) Replay any offline deletions before pulling so deleted stories cannot be resurrected.
-      for (const [delId, delAt] of Object.entries(pendingDeletes)) {
+      for (const [delId, delAt] of Object.entries(pendingDeletes())) {
         if (!remoteOn || clearGen !== myClearGen) return;
         const delRes = await remote.deletePlainStory(delId);
         if (delRes.ok || delRes.status === 404) {
-          if (pendingDeletes[delId] === delAt) clearPendingDelete(delId);
+          if (pendingDeletes()[delId] === delAt) clearPendingDelete(delId);
         }
       }
 
@@ -583,15 +567,25 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       const remoteMap = new Map(listed.stories.map((m) => [m.id, m]));
       const deletedMap = new Map(listed.deleted.map((d) => [d.id, d.at]));
 
+      /** These lists can be old by the time their turn comes. */
+      const same = async (lm: { id: string; updatedAt: number }) => (await backend.rev(lm.id)) === lm.updatedAt;
+      const shown = snap.open;
+      if (shown && !localMap.has(shown.id) && !remoteMap.has(shown.id) && deletedMap.has(shown.id) && !working()) {
+        // Deleted in another tab.
+        epoch++;
+        revokeOpenUrls();
+        set({ open: null });
+      }
+
       // 1) Pull new or newer stories from server
       for (const rm of listed.stories) {
         if (!remoteOn || clearGen !== myClearGen) return;
-        if (Object.hasOwn(pendingDeletes, rm.id)) continue;
+        if (Object.hasOwn(pendingDeletes(), rm.id)) continue;
         syncedIds.add(rm.id);
         const lm = localMap.get(rm.id);
         if (!lm || rm.updatedAt > lm.updatedAt) {
           const mine = lm ? unsent(lm) : hasPending(rm.id);
-          if (mine || hasConflict(rm.id) || (snap.open?.id === rm.id && (dirty || saving || held()))) {
+          if (mine || hasConflict(rm.id) || (snap.open?.id === rm.id && working())) {
             if (lm && mine) setConflicted(rm.id, lm.updatedAt);
             if (snap.open?.id === rm.id) patchOpen((x) => ({ ...x, newer: true }));
             continue;
@@ -599,12 +593,13 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
           const pulled = await pullStoryFromServer(rm.id, myClearGen, lm?.updatedAt ?? null);
           if (!remoteOn || clearGen !== myClearGen) return;
           if (pulled && snap.open?.id === rm.id) await show(snap.open.epoch, pulled, false);
-        } else if (lm.updatedAt === rm.updatedAt) {
+        } else if (lm.updatedAt === rm.updatedAt && (baseOf(rm.id) !== rm.updatedAt || hasPending(rm.id) || hasConflict(rm.id) || (snap.open?.id === rm.id && snap.open.newer))) {
           // The same version: whatever was noted about an earlier one is settled.
-          if (baseOf(rm.id) !== rm.updatedAt) setBase(rm.id, rm.updatedAt);
+          if (!(await same(lm))) continue;
+          setBase(rm.id, rm.updatedAt);
           clearPendingForce(rm.id);
           clearConflicted(rm.id);
-          if (snap.open?.id === rm.id && snap.open.newer && !dirty && openRev === rm.updatedAt) patchOpen((x) => ({ ...x, newer: false }));
+          if (snap.open?.id === rm.id && !working() && openRev === rm.updatedAt) patchOpen((x) => ({ ...x, newer: false }));
         }
       }
 
@@ -615,8 +610,9 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
         if (!rm) {
           const delAt = deletedMap.get(lm.id);
           if (delAt !== undefined && delAt >= lm.updatedAt) {
+            if (!(await same(lm))) continue;
             // Respect server tombstone unless local has unacknowledged or conflicted edits (F01).
-            if (hasConflict(lm.id) || unsent(lm) || (snap.open?.id === lm.id && dirty)) {
+            if (hasConflict(lm.id) || unsent(lm) || (snap.open?.id === lm.id && working())) {
               setConflicted(lm.id, lm.updatedAt);
               if (snap.open?.id === lm.id) patchOpen((x) => ({ ...x, newer: true }));
               continue;
@@ -632,15 +628,16 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
           }
           const st = await backend.getStory(lm.id);
           if (st && remoteOn && clearGen === myClearGen) await pushOne(st);
-        } else if (lm.updatedAt > rm.updatedAt || (hasPending(lm.id) && !hasConflict(lm.id))) {
-          const st = await backend.getStory(lm.id);
+        } else if (lm.updatedAt > rm.updatedAt || hasPending(lm.id)) {
+          // Refused before, and the server still has another version: sending it again would change nothing.
+          let refused = hasConflict(lm.id) && baseOf(lm.id) !== rm.updatedAt;
+          const st = refused ? null : await backend.getStory(lm.id);
           if (st && remoteOn && clearGen === myClearGen) {
             const pushed = await pushOne(st);
-            if (!pushed.ok && pushed.status === 409) {
-              setConflicted(lm.id, lm.updatedAt);
-              if (snap.open?.id === lm.id) patchOpen((x) => ({ ...x, newer: true }));
-            }
+            refused = !pushed.ok && pushed.status === 409;
+            if (refused) setConflicted(lm.id, lm.updatedAt);
           }
+          if (refused && snap.open?.id === lm.id) patchOpen((x) => ({ ...x, newer: true }));
         }
       }
       if (clearGen === myClearGen) await refreshList();
@@ -724,9 +721,8 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       // Another tab may already have uploaded a version that continues this one.
       if (!pushed.ok && pushed.status === 409 && !((baseOf(toSave.id) ?? 0) > toSave.updatedAt)) {
         setConflicted(toSave.id, toSave.updatedAt);
-        if (epoch === at && snap.open?.id === toSave.id) {
-          patchOpen((x) => ({ ...x, newer: true, save: { state: 'saved', savedAt: Date.now() } }));
-        }
+        // Also when it was closed and opened again meanwhile.
+        if (snap.open?.id === toSave.id) patchOpen((x) => ({ ...x, newer: true, ...(epoch === at ? { save: { state: 'saved', savedAt: Date.now() } } : {}) }));
         await refreshList();
       } else if (pushed.ok && snap.stories.some((m) => m.id === toSave.id && m.stored !== 'both')) {
         await refreshList();
@@ -735,6 +731,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
   }
 
   async function save(): Promise<VaultResult> {
+    if (reloading) { await reloading; return save(); }
     const o = snap.open;
     if (!o) return ok(undefined);
     if (saving) { await saving; return dirty ? save() : ok(undefined); }
@@ -783,6 +780,93 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
     timer = setTimeout(() => { timer = null; void save(); }, saveDelay);
   }
 
+  async function reload(): Promise<VaultResult<string | undefined>> {
+    const o = snap.open;
+    if (!o) return err('No local story is open.', 'not-found');
+    const id = o.id, gen = clearGen;
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (saving) await saving;
+    // A reply that was just stopped needs a moment to let go of the story.
+    for (let i = 0; held() && i < 40; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    const said: string[] = [];
+    /** `into` with the turns only `other` has. */
+    const keep = async (into: Story, other: Story): Promise<Story> => {
+      let both: Story | null;
+      try { both = await keepUnsynced(into, other); } catch {
+        // No room for another playthrough.
+        const now = Date.now(), title = `${other.title.slice(0, 180)} (unsynced turns)`;
+        const made = await c.create({ ...structuredClone(other), id: newId('s'), title, createdAt: now }, await backend.listMedia(id), false);
+        if (!made.ok) throw new Error(made.message);
+        said.push(`What you played only here was kept as a separate story, “${title}”.`);
+        return into;
+      }
+      if (!both) return into;
+      const added = both.playthroughs!.filter((p) => !into.playthroughs?.some((t) => t.id === p.id)).map((p) => `“${p.name}”`);
+      said.push(`What you played only here was kept in Playthroughs: ${added.join(', ')}.`);
+      return both;
+    };
+    const here = () => snap.open?.epoch === o.epoch && clearGen === gen;
+    // Deleted in another tab, but wanted here.
+    clearPendingDelete(id);
+    let story: Story | null;
+    try {
+      const theirs = await download(id, gen);
+      const listed = !theirs && remoteOn && remote ? await remote.listPlainStories() : null;
+      const stored = await backend.getStory(id);
+      if (!here()) return err('The local story is no longer open.', 'locked');
+      const mine = snap.open!.story, edits = editGen;
+      const tab = stored && stored.updatedAt !== openRev ? stored : null;
+      // What another tab saved is the newest when the server has nothing it did not start from.
+      const newest = tab && (!theirs || baseOf(id) === theirs.updatedAt) ? tab : theirs;
+      let changed = false;
+      if (newest) {
+        story = newest;
+        if (tab && tab !== newest) story = await keep(story, tab);
+        story = await keep(story, mine);
+        changed = story !== newest;
+        if (changed) story = { ...story, updatedAt: after(newest.updatedAt) };
+      } else if (dirty || hasConflict(id) || hasPending(id)) {
+        if (!listed?.ok || listed.stories.some((s) => s.id === id)) throw new Error(AGAIN);
+        story = { ...mine, updatedAt: after(Math.max(mine.updatedAt, listed.deleted.find((d) => d.id === id)?.at ?? 0)) };
+        changed = true;
+        said.push('This story was deleted in another tab or device. The version you have here was kept.');
+      } else {
+        story = stored;
+      }
+      // An edit made meanwhile is not in this version. It stays, and so does the notice.
+      const still = () => here() && editGen === edits && !held();
+      if (!still()) throw new Error(AGAIN);
+      if (story && story !== stored && !(await backend.putStory(story, stored?.updatedAt ?? null))) throw new Error(AGAIN);
+      if (theirs) setBase(id, theirs.updatedAt);
+      clearConflicted(id);
+      if (story && changed) setPending(id, story.updatedAt);
+      else if (story === theirs) clearPendingForce(id);
+      if (!still()) throw new Error(AGAIN);
+    } catch (e) {
+      if (dirty && here()) schedule();
+      return err(e instanceof Error ? e.message : AGAIN);
+    }
+    const blobs = story ? await backend.listMedia(id) : [];
+    if (!here()) return err('The local story is no longer open.', 'locked');
+    epoch++;
+    dirty = false;
+    revokeOpenUrls();
+    if (!story) {
+      set({ open: null });
+      await refreshList();
+      return err('That story is no longer on the server.', 'not-found');
+    }
+    for (const b of blobs) {
+      const u = makeUrl(b.bytes, b.type);
+      if (u) urls.set(b.id, u);
+    }
+    openRev = story.updatedAt;
+    set({ open: { id, epoch, story, save: { state: 'saved', savedAt: Date.now() }, newer: false, conflicts: [] } });
+    await refreshList();
+    if (hasPending(id)) enqueueBackgroundPush(story, epoch);
+    return ok([...new Set(said)].join(' ') || undefined);
+  }
+
   const c: LocalStoryController = {
     subscribe(l) { listeners.add(l); return () => { listeners.delete(l); }; },
     getSnapshot: () => snap,
@@ -815,22 +899,22 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
         const flushed = await c.flush();
         if (!flushed.ok) return flushed;
       }
-      const here = async () => (await backend.list()).find((m) => m.id === id);
-      if (!remoteOn || !remote) {
-        const mine = await here();
-        if (!mine) return err('That story could not be found.', 'not-found');
-        return baseOf(id) === undefined ? ok(mine.updatedAt) : err('Your server cannot be reached, so newer turns from another device could be missed.');
-      }
+      const check = async (): Promise<VaultResult<number>> => {
+        const listed = remoteOn && remote ? await remote.listPlainStories() : null;
+        const mine = await backend.rev(id);
+        if (mine === null) return err('That story could not be found.', 'not-found');
+        if (!remoteOn && baseOf(id) === undefined) return ok(mine);
+        if (!listed?.ok) return err('Your server cannot be reached, so newer turns from another device could be missed.');
+        if (listed.stories.find((s) => s.id === id)?.updatedAt !== mine || hasConflict(id)) return err('This device and your server have different versions of it.');
+        return ok(mine);
+      };
+      await uploadChain;
+      const first = await check();
+      if (first.ok || !remoteOn) return first;
       // A sync already under way may have started before the last change.
       await c.sync();
       await c.sync();
-      const listed = await remote.listPlainStories();
-      const mine = await here();
-      if (!mine) return err('That story could not be found.', 'not-found');
-      const theirs = listed.ok ? listed.stories.find((s) => s.id === id) : undefined;
-      if (!listed.ok) return err('Your server cannot be reached, so newer turns from another device could be missed.');
-      if (theirs?.updatedAt !== mine.updatedAt || hasConflict(id)) return err('This device and your server have different versions of it.');
-      return ok(mine.updatedAt);
+      return check();
     },
 
     async create(story, media = [], openNow = true) {
@@ -905,87 +989,13 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       dirty = false;
       openRev = story.updatedAt;
       set({ open: { id, epoch, story, save: { state: 'saved', savedAt: Date.now() }, newer: hasConflict(id), conflicts: [] } });
+      // A newer version may have been stored while this one was being read.
+      await followStored().catch(() => undefined);
       return ok(undefined);
     },
 
-    async reloadOpen() {
-      const o = snap.open;
-      if (!o) return err('No local story is open.', 'not-found');
-      const id = o.id;
-      if (timer) { clearTimeout(timer); timer = null; }
-      if (saving) await saving;
-      const mine = snap.open?.id === id ? snap.open.story : o.story;
-      const unsaved = dirty, edits = editGen, gen = clearGen;
-      dirty = false;
-      const said: string[] = [];
-      /** `into` with the turns only `other` has. */
-      const keep = async (into: Story, other: Story): Promise<Story> => {
-        let both: Story | null;
-        try { both = await keepUnsynced(into, other); } catch {
-          // No room for another playthrough.
-          const now = Date.now(), title = `${other.title.slice(0, 180)} (unsynced turns)`;
-          const made = await c.create({ ...structuredClone(other), id: newId('s'), title, createdAt: now }, await backend.listMedia(id), false);
-          if (!made.ok) throw new Error(made.message);
-          said.push(`What you played only here was kept as a separate story, “${title}”.`);
-          return into;
-        }
-        if (!both) return into;
-        const added = both.playthroughs!.filter((p) => !into.playthroughs?.some((t) => t.id === p.id)).map((p) => `“${p.name}”`);
-        said.push(`What you played only here was kept in Playthroughs: ${added.join(', ')}.`);
-        return both;
-      };
-      let story: Story | null;
-      let changed = false;
-      try {
-        const stored = await backend.getStory(id);
-        const tab = stored && stored.updatedAt !== openRev ? stored : null;
-        const theirs = await download(id, gen);
-        // What another tab saved is the newest when the server has nothing it did not start from.
-        const newest = tab && (!theirs || baseOf(id) === theirs.updatedAt) ? tab : theirs;
-        if (newest) {
-          story = newest;
-          if (tab && tab !== newest) story = await keep(story, tab);
-          story = await keep(story, mine);
-          changed = story !== newest;
-          if (changed) story = { ...story, updatedAt: after(newest.updatedAt) };
-          if (editGen !== edits || clearGen !== gen || !(await backend.putStory(story, stored?.updatedAt ?? null))) throw new Error(AGAIN);
-          if (theirs) setBase(id, theirs.updatedAt);
-        } else if (unsaved || hasConflict(id) || hasPending(id)) {
-          const listed = remoteOn && remote ? await remote.listPlainStories() : null;
-          if (!listed?.ok || listed.stories.some((s) => s.id === id)) throw new Error(AGAIN);
-          story = { ...mine, updatedAt: after(Math.max(mine.updatedAt, listed.deleted.find((d) => d.id === id)?.at ?? 0)) };
-          if (!(await backend.putStory(story, stored?.updatedAt ?? null))) throw new Error(AGAIN);
-          changed = true;
-          said.push('This story was deleted on another device. The version you have here was kept.');
-        } else {
-          story = stored;
-        }
-        clearConflicted(id);
-        if (story && changed) setPending(id, story.updatedAt);
-        else if (story === theirs) clearPendingForce(id);
-      } catch (e) {
-        if (unsaved) { dirty = true; schedule(); }
-        return err(e instanceof Error ? e.message : AGAIN);
-      }
-      if (!story) {
-        epoch++;
-        revokeOpenUrls();
-        set({ open: null });
-        await refreshList();
-        return err('That story is no longer on the server.', 'not-found');
-      }
-      revokeOpenUrls();
-      const blobs = await backend.listMedia(id);
-      for (const b of blobs) {
-        const u = makeUrl(b.bytes, b.type);
-        if (u) urls.set(b.id, u);
-      }
-      epoch++;
-      openRev = story.updatedAt;
-      set({ open: { id, epoch, story, save: { state: 'saved', savedAt: Date.now() }, newer: false, conflicts: [] } });
-      await refreshList();
-      if (hasPending(id)) enqueueBackgroundPush(story, epoch);
-      return ok([...new Set(said)].join(' ') || undefined);
+    reloadOpen() {
+      return (reloading ??= reload().finally(() => { reloading = null; }));
     },
 
     update(at, story) {
@@ -1086,7 +1096,8 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
     async readForMigration(id, partial = false) {
       if (snap.open?.id === id) {
         const flushed = await c.flush();
-        if (!flushed.ok) return flushed;
+        // An export or a separate copy is the way out when this story cannot be saved.
+        if (!flushed.ok && !partial) return flushed;
       }
       const story = snap.open?.id === id ? snap.open.story : await backend.getStory(id);
       if (!story) return err('That story could not be found.', 'not-found');
@@ -1150,11 +1161,11 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       if (syncing) await syncing.catch(() => undefined);
       epoch++;
       dirty = false;
-      syncMeta = { base: {}, conflicted: {}, pending: {} };
-      savePlainSyncMeta(syncMeta);
+      syncMeta = parseMeta(null);
+      writeNotes(storage, PLAIN_SYNC_META_KEY, syncMeta, true);
       syncedIds.clear();
-      pendingDeletes = {};
-      savePendingDeletes(pendingDeletes);
+      deletions = {};
+      writeNotes(storage, PENDING_DELETES_KEY, deletions, true);
       revokeOpenUrls();
       for (const u of coverUrls.values()) { try { URL.revokeObjectURL(u); } catch { /* ignore */ } }
       coverUrls.clear();
