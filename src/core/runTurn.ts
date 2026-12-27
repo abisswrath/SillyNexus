@@ -12,6 +12,7 @@ import { MAX_HISTORY_ENTRIES, sheetContent, wakeWaitingSheets, type SheetEditSco
 import { executeNarratorCall, isSheetTool, lateReceipt, MAX_STALLED_ROUNDS, MAX_TOOL_CALLS, MAX_TOOL_ROUNDS, normalizeCalls, toolContinuation, type NarratorToolContext } from './narratorTools.ts';
 import { applyMediaResponse, buildMediaRequest, mediaFailureMessage } from './mediaPicker.ts';
 import { providerParameter } from './providers.ts';
+import { storyOnConnection } from './modelChoice.ts';
 
 export type TransportResult = GenerateResponse | { aborted: true; accounting?: GenerationAccounting };
 export type Transport = (body: ChatBody, signal?: AbortSignal, onDelta?: (delta: GenerationDelta) => void) => Promise<TransportResult>;
@@ -130,8 +131,10 @@ export function pruneSnapshots(turns: Turn[], keep = SNAPSHOT_KEEP, hasModernShe
       }
     }
   }
-  // 2. Drop pre-turn snapshots older than `keep`.
-  for (let i = 0; i < turns.length - keep; i++) turns[i]!.snapshot = null;
+  // 2. Drop pre-turn snapshots older than `keep`, except the starting state: a new playthrough begins from it.
+  //    An authored first message has no snapshot of its own; the next turn holds the state it opened with.
+  const start = turns[0]?.snapshot ? 0 : 1;
+  for (let i = 0; i < turns.length - keep; i++) if (i !== start) turns[i]!.snapshot = null;
 
   // 3. Soft byte budget for remaining pre-turn snapshots: strip redundant codex/inert-mechanics copies from modern
   //    snapshots (recovers bloated saves automatically) and keep newest first, always preserving >= MIN_SNAPSHOT_KEEP.
@@ -143,6 +146,7 @@ export function pruneSnapshots(turns: Turn[], keep = SNAPSHOT_KEEP, hasModernShe
     const inertLegacy = hasModernSheets || snap.sheets !== undefined;
     if (inertLegacy && snap.mechanics !== undefined) delete snap.mechanics;
     if (snap.codex && (inertLegacy || snap.mechanics === undefined)) delete snap.codex;
+    if (i === start) continue;
     kept++;
     const size = JSON.stringify(snap).length;
     if (kept > MIN_SNAPSHOT_KEEP && usedChars + size > MAX_SNAPSHOT_TOTAL_CHARS) {
@@ -356,9 +360,10 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
   }
 
   let media: MediaOutcome | undefined;
-  const mediaModel = work.play?.media?.model?.trim() || first.model;
-  const mediaFixed = work.play?.media?.enabled
-    ? providerParameter(work.play.media.provider, mediaModel, opts.baseUrl ?? '')
+  const picker = storyOnConnection(work, opts.baseUrl ?? '').play?.media;
+  const mediaModel = picker?.model?.trim() || first.model;
+  const mediaFixed = picker?.enabled
+    ? providerParameter(picker.provider, mediaModel, opts.baseUrl ?? '')
     : { ok: true as const, params: {} };
   if (!mediaFixed.ok) {
     media = { status: 'error', message: `${mediaFixed.reason} Your previous visuals were kept.` };
@@ -366,7 +371,7 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
   const mediaBody = mediaFixed.ok
     ? buildMediaRequest(work, [opts.mediaPrefix, visibleProseOnly(narration)].filter(Boolean).join('\n\n'), first.model, first.include_usage === true)
     : null;
-  if (mediaBody && mediaFixed.ok) Object.assign(mediaBody, mediaFixed.params);
+  if (mediaBody && mediaFixed.ok) Object.assign(mediaBody, mediaFixed.params, { model: mediaModel });
   if (mediaBody) {
     opts.onRequest?.(mediaBody, rounds.length, 'media');
     opts.onProgress?.({ content: narration, reasoning: joinReasoning(rounds) ?? '', round: rounds.length, purpose: 'media', complete: true });

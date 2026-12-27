@@ -81,23 +81,36 @@ npm run serve
 
 Open `http://127.0.0.1:5173`. Next time, `npm start` is enough unless you updated the app (then use `npm run serve` again, which rebuilds it).
 
-To save an API key permanently, copy `.env.example` to `.env.local` and fill in `NANOGPT_API_KEY=`, `OPENROUTER_API_KEY=`, or `CUSTOM_BASE_URL=` with `CUSTOM_API_KEY=`. You can also do it from the app (next step).
+To save an API key permanently, copy `.env.example` to `.env.local` and fill in `NANOGPT_API_KEY=`, `OPENROUTER_API_KEY=`, `OPENCODE_API_KEY=`, or `CUSTOM_BASE_URL=` with `CUSTOM_API_KEY=`. You can also do it from the app (next step).
 
 ## 3. Connect the app to your AI
 
 The first time you open the app, the library shows **Connect your AI**. If this device already has stories, expand that section to see the providers:
 
-1. Pick **NanoGPT**, **OpenRouter**, **A model on this PC** or **Another service**. For the last two, buttons fill in the usual address (Ollama, LM Studio, KoboldCpp, llama.cpp, text-generation-webui; OpenAI, DeepSeek, Mistral, Groq, Together, xAI), or type your own.
+1. Pick **NanoGPT**, **OpenRouter**, **OpenCode**, **A model on this PC** or **Another service**. For OpenCode, choose the **Go subscription** or **Pay as you go**. For the last two, buttons fill in the usual address (Ollama, LM Studio, KoboldCpp, llama.cpp, text-generation-webui; OpenAI, DeepSeek, Mistral, Groq, Together, xAI), or type your own.
 2. Paste your API key, if the provider needs one. Leave **Remember the key on this computer** on to save it in `.env.local` on your PC (the browser never receives it back), or turn it off to keep it only in this tab until you reload.
 3. Click **Test connection & list models**, then choose a model from the list (start typing to filter it) or type any model ID.
 4. Click **Use this connection**.
 
 **Set up later** hides the card. You can change everything at any time in **Settings → Connection**. Find Settings in the left navigation on desktop or the bottom bar on mobile:
 
-1. **Provider:** **NanoGPT**, **OpenRouter** or **Custom OpenAI-compatible** (any other endpoint, including a local model server). The endpoint URL is filled in for the first two.
+1. **Provider:** **NanoGPT**, **OpenRouter**, **OpenCode Go**, **OpenCode** or **Custom OpenAI-compatible** (any other endpoint, including a local model server). The endpoint URL is filled in for all but the last.
 2. **API key:** typed here, the key lives only in this tab. **Save key on server (permanent)** stores it in `.env.local` for the provider or endpoint shown. A key saved for a custom endpoint is sent only to that exact address.
-3. **Model ID:** type an ID or use **Browse models and providers**. Select a text model first; then select **Auto** or a specific provider. Nothing changes until you choose the route. Prices are USD per million tokens. A general chat model that also accepts images or supports batch remains available; dedicated vision, batch and non-chat variants are hidden.
-4. **NanoGPT balance** / **OpenRouter account balance** shows your remaining credit once a key is set.
+3. **Model ID:** type an ID or use **Browse models**. Where the service offers a choice of provider, select a text model first and then **Auto** or a specific provider; nothing changes until you choose the route. Prices are USD per million tokens. A general chat model that also accepts images or supports batch remains available; dedicated vision, batch and non-chat variants are hidden.
+4. **NanoGPT balance** / **OpenRouter account balance** shows your remaining credit once a key is set. **OpenCode Go** shows how much of the subscription's limits you have used.
+
+### OpenCode
+
+[OpenCode](https://opencode.ai) sells the same kind of API in two plans, and one key works for both:
+
+- **OpenCode Go** is the monthly subscription, with limits per 5 hours, week and month. Its replies cost $0; the prices in the model list decide how fast each model uses up those limits.
+- **OpenCode (pay as you go)** charges each reply to the credit you added.
+
+Create the key in the [OpenCode Console](https://opencode.ai/console) under **API keys**. DeepSeek and a few other models also need **Global** under **Settings › Privacy › Regions** there; without it they are refused.
+
+**Before using Go, read [its rules](https://opencode.ai/docs/console/go/#where-can-i-use-it).** It was designed for coding agents, and OpenCode expects its clients to send that kind of traffic. SillyNexus is not a coding agent and always identifies itself by its own name, so OpenCode may limit or end your Go access. The pay-as-you-go documentation does not ask for this.
+
+OpenCode names models without the vendor: `deepseek-v4-pro`, not `deepseek/deepseek-v4-pro`. You do not have to change your stories. While OpenCode is connected, a model, provider or reasoning choice made on another service steps aside and your default model is used. It counts again when you switch back, and the same happens the other way round. NanoGPT, OpenRouter and both OpenCode plans also remember their own default model, so when a Go limit is reached you can change **Provider** and go on playing.
 
 Every story can override the narrator model in **Story settings → Overview**. Choose a separate model for scene art selection in **Visuals**, or for sheet updates in **Systems → Character sheets**.
 

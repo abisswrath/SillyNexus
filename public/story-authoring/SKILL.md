@@ -594,7 +594,7 @@ Reasoning (“thinking”), endpoint, provider selection, credentials, history l
 ## 12. Importing into SillyNexus (tell the user)
 
 1. Open SillyNexus over HTTPS (for example its Tailscale address), or at `localhost` on the server computer. On a plain `http://` network address, protected stories cannot be created or opened.
-2. Library → **Import a story…** → choose the `.zip` package (or image-free `.json`).
+2. Library → **Import stories…** → choose the `.zip` package (or image-free `.json`). Several files can be chosen at once.
 3. SillyNexus checks the whole package, with progress and a summary of images and sizes, before anything is created. If it is rejected, the report lists each problem by field and package path; it never repeats your text. Fix those and import again. Warnings do not block the import: for example a landscape background, unused files, a scene word without a painted sky, prompts missing placeholders, or retired fields that were ignored.
 4. Expand **Writing & packs** for each story. Review active packs and the resulting System and Storyteller prompts. **Reset to package** discards manual changes. **Use app defaults** restores just those two writing prompts. Neither button changes `play`, other templates, enabled features or the source file.
 5. Choose **No password** and **Import story**, or use an unlocked Master Vault or **Story password** and **Import and protect**. For a story password use at least 12 characters, confirm it and keep the optional recovery key separately. Never give the password to an AI. The starting passage, chooser, history or empty start should match section 9.

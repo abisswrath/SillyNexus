@@ -156,7 +156,37 @@ export function parseModel(raw: unknown): ModelDescriptor | null {
 }
 
 /** `openrouter` is chosen by the server only for the OpenRouter host; any other host keeps the default parser. */
-export type CatalogDialect = 'default' | 'openrouter' | 'venice';
+export type CatalogDialect = 'default' | 'openrouter' | 'venice' | 'opencode';
+
+/** Parses one entry of OpenCode's model list (https://opencode.ai/docs/console/api/models). Go entries also carry `go`. */
+function parseOpenCodeModel(raw: unknown): ModelDescriptor | null {
+  const m = parseModel(raw);
+  if (!m || !isObj(raw)) return m;
+  const part = (v: unknown, key: string) => (isObj(v) && isObj(v[key]) ? v[key] : {});
+  const text = part(raw.cost, 'text'), input = part(text, 'input'), cache = part(input, 'cache');
+  const caps = isObj(raw.capabilities) ? raw.capabilities : {}, reasoning = part(caps, 'reasoning');
+  const limit = isObj(raw.limit) ? raw.limit : {}, modalities = isObj(raw.modalities) ? raw.modalities : {};
+  const takes = strList(modalities.input), gives = strList(modalities.output);
+  const accepts = (kind: string) => (takes ? takes.some((t) => t === kind || t.startsWith(`${kind}/`)) : null);
+  const efforts = strList(reasoning.effort);
+  const go = isObj(raw.go) ? raw.go : null;
+  const maker = str(raw.canonical_id, 200)?.split('/');
+  return {
+    ...m, name: str(raw.name, 200) ?? m.id, ownedBy: maker && maker.length > 1 ? maker[0]!.slice(0, 100) : null, description: str(raw.description),
+    contextLength: num(limit.context), maxOutputTokens: num(limit.output),
+    inputPerM: num(input.price), outputPerM: num(part(text, 'output').price), cacheReadPerM: num(cache.read), cacheWritePerM: num(cache.write),
+    // Multipliers raise the price at peak hours, so the listed one is a floor.
+    tieredPricing: isObj(raw.cost) && Array.isArray(raw.cost.multipliers) && raw.cost.multipliers.length > 0,
+    capabilities: { ...m.capabilities, toolCalling: bool(part(caps, 'tools').supported), reasoning: bool(reasoning.supported), structuredOutput: bool(caps.structured_output),
+      vision: accepts('image'), videoInput: accepts('video'), audioInput: accepts('audio'), pdfUpload: accepts('application/pdf') },
+    reasoningEfforts: efforts?.filter((e) => (REASONING_EFFORTS as readonly string[]).includes(e)) ?? null,
+    inputModalities: takes, outputModalities: gives, openWeights: bool(raw.open_weights), subscriptionIncluded: go ? true : null,
+    privacy: go?.training === true ? 'Trains on your data' : go?.zdr === true ? 'Zero data retention' : null,
+  };
+}
+
+/** OpenCode refuses its free models outside its own app, so offering them here would only end in an error. */
+const onlyInOpenCode = (raw: unknown, m: ModelDescriptor): boolean => isObj(raw) && !isObj(raw.go) && m.inputPerM === 0 && m.outputPerM === 0;
 
 function parseVeniceModel(raw: unknown): ModelDescriptor | null {
   const m = parseModel(raw);
@@ -185,7 +215,7 @@ function outsideStoryChat(raw: unknown, m: ModelDescriptor): boolean {
   const spec = isObj(raw.model_spec) ? raw.model_spec : {};
   if (raw.available === false || spec.offline === true || raw.batch_only === true) return true;
   if ([raw.type, raw.category, raw.task].some(v => typeof v === 'string' &&
-    /^(?:image|video|audio|speech|music|transcription|embedding[s]?|rerank(?:er)?|moderation|batch|ocr|image-generation)$/i.test(v))) return true;
+    /^(?:image|video|audio|speech|music|transcription|embedding[s]?|rerank(?:er)?|moderation|batch|ocr|image-generation|decision|realtime)$/i.test(v))) return true;
   const tiers = strList(raw.supported_service_tiers);
   if (tiers?.length && tiers.every(t => t.toLowerCase() === 'batch')) return true;
   if ([m.inputModalities, m.outputModalities].some(list => list?.length && !list.some(t => t.toLowerCase() === 'text'))) return true;
@@ -262,7 +292,7 @@ export function parseOpenRouterModel(raw: unknown): ModelDescriptor | null {
 /** Parses an OpenAI-style `{ data: [...] }` list (basic, NanoGPT detailed or OpenRouter). Null when the shape is wrong. */
 export function parseModelList(json: unknown, source: string, fetchedAt: string, dialect: CatalogDialect = 'default'): Catalog | null {
   if (!isObj(json) || !Array.isArray(json.data)) return null;
-  const parse = dialect === 'openrouter' ? parseOpenRouterModel : dialect === 'venice' ? parseVeniceModel : parseModel;
+  const parse = dialect === 'openrouter' ? parseOpenRouterModel : dialect === 'venice' ? parseVeniceModel : dialect === 'opencode' ? parseOpenCodeModel : parseModel;
   const seen = new Set<string>();
   const models: ModelDescriptor[] = [];
   let excluded = 0;
@@ -270,7 +300,7 @@ export function parseModelList(json: unknown, source: string, fetchedAt: string,
     const m = parse(raw);
     if (!m || seen.has(m.id)) continue;
     seen.add(m.id);
-    if (outsideStoryChat(raw, m)) { excluded++; continue; }
+    if (outsideStoryChat(raw, m) || (dialect === 'opencode' && onlyInOpenCode(raw, m))) { excluded++; continue; }
     models.push(m);
   }
   const basic = models.length > 0 && models.every((m) => m.inputPerM === null && m.outputPerM === null && m.contextLength === null && CAPABILITY_KEYS.every((k) => m.capabilities[k] === null));

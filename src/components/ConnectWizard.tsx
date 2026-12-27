@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ProviderChoice, Settings } from '../core/types.ts';
 import type { Catalog } from '../core/models.ts';
-import { NANOGPT_BASE_URL, OPENROUTER_BASE_URL, isOpenRouter, localKeyApplies, validateEndpoint } from '../core/endpoint.ts';
+import { NANOGPT_BASE_URL, OPENCODE_BASE_URL, OPENCODE_GO_BASE_URL, OPENROUTER_BASE_URL, isOpenCode, isOpenCodeGo, isOpenRouter, localKeyApplies, validateEndpoint } from '../core/endpoint.ts';
 import { DEFAULT_SETTINGS } from '../core/defaults.ts';
+import { changeConnection } from '../core/modelChoice.ts';
 import { applyRemote, fetchHealth, requestModelProviders, requestModels, saveServerKey } from '../api.ts';
 import { ModelPicker } from './ModelPicker.tsx';
+import { GoNote } from './OpenCodeCard.tsx';
 import type { ServerKeyProvider } from '../api.ts';
 import { Field } from './common.tsx';
 
@@ -23,6 +25,10 @@ const CHOICES: readonly Choice[] = [
   { id: 'nanogpt', label: 'NanoGPT', summary: 'Hundreds of models, including roleplay and uncensored ones. Subscription or pay as you go.', baseUrl: NANOGPT_BASE_URL, preset: 'nanogpt' },
   { id: 'openrouter', label: 'OpenRouter', summary: 'A large catalogue from many providers, priced in US dollars.', baseUrl: OPENROUTER_BASE_URL, preset: 'openrouter' },
   {
+    id: 'opencode', label: 'OpenCode', summary: 'The Go subscription or pay as you go, with DeepSeek, GLM, Kimi and more. One key for both.', baseUrl: OPENCODE_GO_BASE_URL, preset: 'opencode',
+    examples: [['Go subscription', OPENCODE_GO_BASE_URL], ['Pay as you go', OPENCODE_BASE_URL]],
+  },
+  {
     id: 'local', label: 'A model on this PC', summary: 'Free and private: Ollama, LM Studio, KoboldCpp, llama.cpp or text-generation-webui. Start that program first.',
     baseUrl: 'http://localhost:11434/v1', preset: 'custom', keyless: true,
     examples: [['Ollama', 'http://localhost:11434/v1'], ['LM Studio', 'http://localhost:1234/v1'], ['KoboldCpp', 'http://localhost:5001/v1'], ['llama.cpp', 'http://localhost:8080/v1'], ['text-generation-webui', 'http://127.0.0.1:5000/v1']],
@@ -34,7 +40,7 @@ const CHOICES: readonly Choice[] = [
   },
 ];
 
-const keyTarget = (url: string): ServerKeyProvider => (isOpenRouter(url) ? 'openrouter' : localKeyApplies(url) ? 'nanogpt' : 'custom');
+const keyTarget = (url: string): ServerKeyProvider => (isOpenRouter(url) ? 'openrouter' : localKeyApplies(url) ? 'nanogpt' : isOpenCode(url) ? 'opencode' : 'custom');
 
 export function ConnectWizard({ compact, settings, setSettings, setApiKey, onSavedKey, onDone }: {
   compact: boolean;
@@ -119,7 +125,7 @@ export function ConnectWizard({ compact, settings, setSettings, setApiKey, onSav
       if (serverPassTrimmed.length < 12) return setStatus({ busy: false, text: 'Server access passphrase must be at least 12 characters.', warn: true });
       if (serverPassTrimmed.length > 1024) return setStatus({ busy: false, text: 'Server access passphrase can be at most 1024 characters.', warn: true });
     }
-    const preset: Settings['preset'] = isOpenRouter(ep.url) ? 'openrouter' : localKeyApplies(ep.url) ? 'nanogpt' : 'custom';
+    const preset: Settings['preset'] = keyTarget(ep.url);
     try {
       if (key.trim() && remember) {
         setStatus({ busy: true, text: 'Saving the key on this computer…' });
@@ -127,8 +133,7 @@ export function ConnectWizard({ compact, settings, setSettings, setApiKey, onSav
         if (!mountedRef.current) return;
         if (!r.ok) return setStatus({ busy: false, text: r.message, warn: true });
         onSavedKey();
-        setApiKey('');
-      } else setApiKey(key.trim());
+      }
       let restartNote = false;
       if (canConfigServerPass && serverPassEnabled && serverPassTrimmed) {
         setStatus({ busy: true, text: 'Saving server access passphrase…' });
@@ -138,10 +143,10 @@ export function ConnectWizard({ compact, settings, setSettings, setApiKey, onSav
         if (!sr.restarting) restartNote = true;
       }
       const nano = preset === 'nanogpt' && model.trim() === DEFAULT_SETTINGS.model;
+      // Not before: until the address changes, a typed key would go to the provider connected so far.
+      setApiKey(remember ? '' : key.trim());
       setSettings({
-        ...settings,
-        preset,
-        baseUrl: ep.url,
+        ...changeConnection(settings, preset, ep.url),
         model: model.trim(),
         // Provider routing and reasoning defaults are NanoGPT-model specific; anything else starts on Auto.
         provider: route === null ? undefined : route ?? (nano ? DEFAULT_SETTINGS.provider : undefined),
@@ -163,7 +168,8 @@ export function ConnectWizard({ compact, settings, setSettings, setApiKey, onSav
   };
 
   return (
-    <details className="card connect-wizard" open={!compact || undefined}>
+    // Stories arriving from the server must not close it on someone who has started.
+    <details className="card connect-wizard" open={!compact || !!choice || undefined}>
       <summary>Connect your AI</summary>
       <p className="hint">SillyNexus works with any OpenAI-compatible provider. Pick where your model runs; you can change it later in Settings.</p>
       <div className="connect-choices" role="radiogroup" aria-label="Provider">
@@ -187,6 +193,7 @@ export function ConnectWizard({ compact, settings, setSettings, setApiKey, onSav
             <input value={baseUrl} spellCheck={false} aria-invalid={!ep.ok} onChange={(e) => resetEndpoint(e.target.value)} />
           </Field>
           {!ep.ok && <p className="warn" role="alert">{ep.reason}</p>}
+          {ep.ok && isOpenCode(ep.url) && isOpenCodeGo(ep.url) && <GoNote />}
           <Field label={choice.keyless ? 'API key (usually not needed)' : 'API key'} hint={choice.keyless ? 'Leave blank unless you set a key in that program.' : 'Create one in your account on the provider’s website.'}>
             <input type="password" autoComplete="new-password" spellCheck={false} value={key} onChange={(e) => setKey(e.target.value)} />
           </Field>
@@ -204,7 +211,7 @@ export function ConnectWizard({ compact, settings, setSettings, setApiKey, onSav
             load={async () => ({ ok: true, catalog })} loadProviders={(id, signal) => requestModelProviders(ep.url, id, signal, key)}
             onSelect={(id, _descriptor, provider) => { setModel(id); setRoute(provider ?? null); setBrowsing(false); }}
             onClose={() => setBrowsing(false)} />}
-          {!browsing && catalog && <button className="ghost" type="button" onClick={() => setBrowsing(true)}>Browse models and providers</button>}
+          {!browsing && catalog && <button className="ghost" type="button" onClick={() => setBrowsing(true)}>Browse models</button>}
           <Field label="Model" hint="Type the exact model ID, or test the connection to compare models and providers.">
             <input value={model} spellCheck={false} onChange={(e) => { setModel(e.target.value); setRoute(undefined); }} placeholder={choice.keyless ? 'for example llama3.1:8b' : ''} />
           </Field>

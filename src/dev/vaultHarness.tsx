@@ -86,7 +86,7 @@ function Reader({ save, newer }: { save: SaveStatus; newer: boolean }) {
       </header>
       {newer && (
         <div className="newer-banner" role="status">
-          <span>A newer version of this story is available from another device.</span>
+          <span>A newer version of this story was saved in another tab or device.</span>
           <button type="button" className="ghost">Reload</button>
         </div>
       )}

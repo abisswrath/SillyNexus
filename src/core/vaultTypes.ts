@@ -9,6 +9,7 @@
  * - Locked stories expose only public envelope metadata (id, title, timestamps).
  * - `message` strings are safe to show; they never quote story text or secrets.
  */
+import type { LibraryStory } from './libraryIndex.ts';
 import type { MediaExport, StorageLike } from './storage.ts';
 import type { Story } from './types.ts';
 import type { VaultMediaItem } from './vaultEnvelope.ts';
@@ -52,11 +53,8 @@ export type ReadableCopy =
   | { kind: 'server-conflict'; name: string };
 
 /** Locked library card: public metadata only. */
-export interface VaultEntry {
-  id: string;
-  title: string;
-  createdAt: number;
-  updatedAt: number;
+/** The numbers are only known for stories opened, created or saved on this device. */
+export interface VaultEntry extends LibraryStory {
   stored: 'device' | 'server' | 'both';
   sync: 'synced' | 'pending' | 'conflict' | 'failed' | 'device-only';
   /** Empty when no readable copy is known to remain. */

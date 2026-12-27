@@ -1,9 +1,10 @@
 /** Small outline icons drawn with currentColor. Decorative: the owning control carries the accessible name. */
-export type IconKind = 'settings' | 'models' | 'scene' | 'story' | 'close' | 'plus' | 'theater' | 'studio' | 'users' | 'changelog'
+export type IconKind = 'branch' | 'settings' | 'models' | 'scene' | 'story' | 'close' | 'plus' | 'theater' | 'studio' | 'users' | 'changelog'
   | 'library' | 'writing' | 'systems' | 'packs' | 'gallery' | 'connection' | 'back' | 'collapse' | 'next' | 'retry'
   | 'quote' | 'emphasis' | 'expand' | 'shrink' | 'send' | 'erase' | 'inspect' | 'import' | 'lock';
 
 const PATHS: Record<IconKind, string> = {
+  branch: 'M7 8.5v7M7 8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Zm0 12a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5ZM17 8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Zm0 0c0 4-3 5.5-7.6 7',
   library: 'M4 4v16M8 4v16m4-16v16m3-15 4-1 3 15-4 1zM4 8h4m-4 8h4',
   writing: 'm4 20 5-1L21 7l-4-4L5 15zM14 6l4 4M5 15l4 4m4 1h7',
   systems: 'M3 6h6v5H3zM15 13h6v5h-6zM9 8.5h7a2 2 0 0 1 2 2V13M6 11v2.5a2 2 0 0 0 2 2h7',

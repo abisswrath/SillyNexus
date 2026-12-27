@@ -45,6 +45,11 @@ export function collectStoryMediaRefs(
     }
   }
 
+  // Runs that are not open list their images beside the compressed data.
+  if (Array.isArray(story.playthroughs)) {
+    for (const p of story.playthroughs) if (isObj(p) && Array.isArray(p.media)) p.media.forEach(add);
+  }
+
   return out;
 }
 
@@ -68,6 +73,9 @@ export function remapStoryMediaIds<T>(story: T, map: ReadonlyMap<string, string>
   }
   if (Array.isArray(next.foregrounds)) {
     next.foregrounds = next.foregrounds.map((f) => (isObj(f) && typeof f.media === 'string' && map.has(f.media) ? { ...f, media: swap(f.media) } : f));
+  }
+  if (Array.isArray(next.playthroughs)) {
+    next.playthroughs = next.playthroughs.map((p) => (isObj(p) && Array.isArray(p.media) ? { ...p, media: p.media.map(swap) } : p));
   }
   if (isObj(next.packageBase) && isObj(next.packageBase.media)) {
     next.packageBase = { ...next.packageBase, media: Object.fromEntries(Object.entries(next.packageBase.media).map(([slot, id]) => [slot, swap(id)])) };

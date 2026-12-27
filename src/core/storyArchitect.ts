@@ -32,6 +32,7 @@ import { defaultMechanics } from './mechanics/index.ts';
 import { parseCustomFunctions, parseCustomStores } from './mechanics/custom.ts';
 import { mint } from './mechanics/common.ts';
 import { providerChoice, providerParameter } from './providers.ts';
+import { noModelReason, settingsOnConnection } from './modelChoice.ts';
 import { toolContinuation } from './narratorTools.ts';
 import { isReasoningEffort, reasoningParameters } from './reasoning.ts';
 import { normalizeUsage } from './usage.ts';
@@ -1077,11 +1078,12 @@ export async function runArchitectTurn(
   signal: AbortSignal,
 ): Promise<ArchitectTurnResult | ArchitectTurnError> {
   const chosen = deps.modelChoice?.model.trim() ? deps.modelChoice : undefined;
-  const model = (chosen?.model.trim() || deps.modelOverride?.trim() || deps.settings.model.trim());
+  const defaults = settingsOnConnection(deps.settings);
+  const model = (chosen?.model.trim() || deps.modelOverride?.trim() || defaults.model.trim());
   if (!model) {
     return {
       ok: false,
-      message: 'Select a model in Settings or the Architect header first.',
+      message: deps.settings.model.trim() ? noModelReason(deps.settings) : 'Select a model in Settings or the Architect header first.',
       history: priorHistory,
       traces: [],
       stats: { rounds: 0, toolCalls: 0, batchedOps: 0, promptTokens: 0, cacheReadTokens: 0, cacheHitPct: null, completionTokens: 0, costUsd: 0 },
@@ -1094,7 +1096,7 @@ export async function runArchitectTurn(
     ? (chosen.provider ?? undefined)
     : deps.providerOverride?.trim()
     ? providerChoice(deps.providerOverride.trim(), deps.providerOverride.trim(), model, deps.endpoint)
-    : deps.modelOverride?.trim() ? undefined : deps.settings.provider;
+    : deps.modelOverride?.trim() ? undefined : defaults.provider;
   const effectiveReasoning = deps.reasoningOverride?.trim()
     ? (deps.reasoningOverride.trim() === 'off'
       ? { mode: 'off' as const, effort: '' as const, model, endpoint: deps.endpoint, supported: true, efforts: ['none'] as const }
@@ -1102,7 +1104,7 @@ export async function runArchitectTurn(
         ? { mode: 'on' as const, effort: deps.reasoningOverride.trim() as 'low' | 'medium' | 'high' | 'max', model, endpoint: deps.endpoint, supported: true, efforts: ['low', 'medium', 'high', 'max'] as const }
         : undefined)
     : chosen ? chosen.reasoning
-    : deps.modelOverride?.trim() ? undefined : deps.settings.reasoning;
+    : deps.modelOverride?.trim() ? undefined : defaults.reasoning;
   const routing = providerParameter(effectiveProvider, model, deps.endpoint, tools);
   const reasoning = reasoningParameters(effectiveReasoning ? { ...effectiveReasoning, efforts: effectiveReasoning.efforts ? [...effectiveReasoning.efforts] : null } : undefined, model, deps.endpoint);
   if (!routing.ok) {

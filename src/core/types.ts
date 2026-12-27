@@ -1257,6 +1257,8 @@ export interface SpendLedger {
   summary: SpendBucket;
   /** Sheet AI requests (AJU-5). Absent on saves prior to 0.11.0 (treated as zero). */
   sheets?: SpendBucket;
+  /** Sent to and received from providers, as they reported it. Always present after loading. */
+  tokens?: number;
 }
 
 export type StoryLogLevel = 'off' | 'metrics' | 'full';
@@ -1331,6 +1333,26 @@ export interface SceneDirection {
   text: string;
   /** 'next_turn' auto-clears after one completed reply; 'scene' persists until manually cleared. */
   scope: 'next_turn' | 'scene';
+}
+
+/** One run of a story. */
+export interface Playthrough { id: string; name: string; createdAt: number }
+
+/** A run that is not open: everything it owns, compressed. The fields beside `data` are only for lists and image upkeep. */
+export interface StoredPlaythrough extends Playthrough {
+  updatedAt: number;
+  turns: number;
+  /** When its last reply was written. Absent when nobody played it. */
+  playedAt?: number;
+  /** Start of its last reply. */
+  last: string;
+  /**
+   * Every image it uses, so none is swept while the run is closed. `data` names images by their position in this list,
+   * so code that gives images new ids only has to rewrite the list. Its order and length must not change.
+   */
+  media: string[];
+  /** Base64 of the folded, gzipped story, without what all runs share. See playthroughs.ts. */
+  data: string;
 }
 
 export interface Story {
@@ -1410,6 +1432,10 @@ export interface Story {
   telemetry?: StoryTelemetrySettings;
   /** Bounded per-story telemetry log (stays encrypted inside encrypted vaults). */
   telemetryLog?: TelemetryEntry[];
+  /** The open run. Absent until the story has had more than one, or its name was changed. */
+  playthrough?: Playthrough;
+  /** The runs that are not open. */
+  playthroughs?: StoredPlaythrough[];
   createdAt: number;
   updatedAt: number;
 }
@@ -1452,7 +1478,7 @@ export interface ProfileBase {
 }
 
 export interface Settings {
-  preset: 'nanogpt' | 'openrouter' | 'custom';
+  preset: 'nanogpt' | 'openrouter' | 'opencode' | 'custom';
   baseUrl: string;
   model: string;
   temperature: string;
@@ -1467,6 +1493,8 @@ export interface Settings {
   provider?: ProviderChoice;
   /** Default narration reasoning, with the same scope as `provider`. */
   reasoning?: ReasoningPreference;
+  /** The default last chosen on each service, by address, so going back to one does not mean choosing again. */
+  choices?: Record<string, Pick<Settings, 'model' | 'provider' | 'reasoning'>>;
   /** Which built-in defaults this settings object has adopted. */
   defaultsVersion?: number;
   /** How new stories are played, and the default for package fields a story package leaves out. */

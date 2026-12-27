@@ -51,6 +51,8 @@ export interface PackageOptions {
   codec?: ImageCodec;
   /** Defaults to the device's "Optimise uploaded images" preference. */
   optimize?: boolean;
+  /** Validates the text and the presence of every image, without decoding any: `media` comes back empty. */
+  checkOnly?: boolean;
 }
 
 export type PackageResult =
@@ -123,7 +125,7 @@ function findManifest(files: ZipEntry[]): { entry: ZipEntry; base: string } | st
 }
 
 export async function readStoryPackage(file: Blob, opts: PackageOptions = {}): Promise<PackageResult> {
-  const { onProgress, codec, optimize = optimizeUploadsEnabled() } = opts;
+  const { onProgress, codec, optimize = optimizeUploadsEnabled(), checkOnly = false } = opts;
   onProgress?.({ phase: 'opening', done: 0, total: 1 });
   let zip: ZipArchive;
   try {
@@ -206,6 +208,12 @@ export async function readStoryPackage(file: Blob, opts: PackageOptions = {}): P
 
   if (readable.length > MAX_MEDIA_COUNT_V2) {
     errors.push(`The story uses ${readable.length} images; the limit is ${MAX_MEDIA_COUNT_V2} per story.`);
+  } else if (checkOnly) {
+    for (const { path, entry } of readable) {
+      ids.set(path, randomId());
+      stats.images += 1;
+      stats.originalBytes += entry.size;
+    }
   } else {
     let done = 0;
     let off = 0;
@@ -298,20 +306,20 @@ export const NOT_A_CARD = 'This picture holds no character card. Nothing was imp
  * story cover and the character's portrait. Plain JSON cards go through `parseStoryImport` directly.
  */
 export async function readCardImage(file: Blob, opts: PackageOptions = {}): Promise<PackageResult> {
-  const { codec, optimize = optimizeUploadsEnabled() } = opts;
+  const { codec, optimize = optimizeUploadsEnabled(), checkOnly = false } = opts;
   if (file.size > MAX_MEDIA_ITEM_BYTES * 4) return { ok: false, reason: NOT_A_CARD, errors: ['The picture is too large to be a character card.'] };
   const rawBytes = new Uint8Array(await file.arrayBuffer());
   const kind = sniffImageFormat(rawBytes);
   if (!kind.ok) return { ok: false, reason: NOT_A_CARD, errors: [kind.reason] };
   const json = readCardPng(rawBytes);
   if (!json) return { ok: false, reason: NOT_A_CARD, errors: [] };
-  const img = await optimizeImage(new Blob([rawBytes as BlobPart], { type: kind.type }), { enabled: optimize, codec });
-  if (img.bytes.length > MAX_MEDIA_ITEM_BYTES) {
+  const img = checkOnly ? { bytes: rawBytes, type: kind.type, optimized: false } : await optimizeImage(new Blob([rawBytes as BlobPart], { type: kind.type }), { enabled: optimize, codec });
+  if (!checkOnly && img.bytes.length > MAX_MEDIA_ITEM_BYTES) {
     return { ok: false, reason: PACKAGE_PROBLEMS, errors: [`The card picture is ${(img.bytes.length / 1048576).toFixed(1)} MB${optimize ? ' after optimisation' : ''}; the limit is ${MAX_MEDIA_ITEM_BYTES / 1048576} MB.`] };
   }
   const id = randomId();
   const parsed = parseStoryImport(json, new Map([[CARD_AVATAR, id]]), opts.endpoint, opts.playStyle);
   if (!parsed.ok) return { ok: false, reason: parsed.reason, errors: parsed.errors };
   const stats: PackageStats = { images: 1, optimizedImages: img.optimized ? 1 : 0, originalBytes: rawBytes.length, storedBytes: img.bytes.length, limitBytes: MAX_MEDIA_TOTAL_BYTES_V2, limitImages: MAX_MEDIA_COUNT_V2 };
-  return { ok: true, stories: parsed.stories, media: [{ id, type: img.type, data: toBase64(img.bytes) }], warnings: parsed.warnings, stats, links: [] };
+  return { ok: true, stories: parsed.stories, media: checkOnly ? [] : [{ id, type: img.type, data: toBase64(img.bytes) }], warnings: parsed.warnings, stats, links: [] };
 }

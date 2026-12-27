@@ -204,8 +204,8 @@ export async function lockStory(page: Page, title: string) {
 
 /** Unlocks from the library. Returns the dialog so callers can assert a rejected secret. */
 export async function unlockStory(page: Page, title: string, secret = PASSWORD, kind: 'password' | 'recovery' = 'password', expectOpen = true) {
-  // The library lists the most recently updated story first; with duplicate titles, that is the one just made.
-  await storyCard(page, title).first().getByRole('button', { name: 'Unlock', exact: true }).click();
+  // Stories with the same title are listed latest first, and only protected ones have an Unlock button.
+  await storyCard(page, title).getByRole('button', { name: 'Unlock', exact: true }).first().click();
   const dialog = page.getByRole('dialog', { name: `Unlock “${title}”`, exact: true });
   if (kind === 'recovery') await dialog.getByRole('button', { name: 'Use a recovery key instead', exact: true }).click();
   const input = dialog.getByLabel(kind === 'recovery' ? 'Recovery key' : 'Password', { exact: true });
@@ -236,8 +236,10 @@ export async function closeSettings(page: Page) {
   await page.getByRole('button', { name: 'Close Story settings', exact: true }).click();
 }
 export async function selectModel(page: Page, id: string, route: RegExp = /^Auto · [^·]+ chooses/) {
-  await page.locator(`[data-model-id=${JSON.stringify(id)}]`).getByRole('button', { name: /^Use / }).click();
-  await page.getByRole('region', { name: 'Model provider selection' }).getByRole('button', { name: route }).click();
+  const use = page.locator(`[data-model-id=${JSON.stringify(id)}]`).getByRole('button', { name: /^Use / });
+  const routes = (await use.getAttribute('aria-label'))?.endsWith('compare providers');
+  await use.click();
+  if (routes) await page.getByRole('region', { name: 'Model provider selection' }).getByRole('button', { name: route }).click();
 }
 export async function finishReveal(page: Page) {
   await expect(page.getByRole('button', { name: 'Show full reply', exact: true })).toBeVisible();

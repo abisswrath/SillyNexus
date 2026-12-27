@@ -102,7 +102,7 @@ SILLYNEXUS_PASSPHRASE=a long phrase only you know
 
 ## Security notes
 
-- Each story and its original images are encrypted with the story password (Argon2id, AES-256-GCM) before storage, sync or export. Story passwords and keys stay in memory, so reloading or signing out locks the story. Titles and dates are public metadata. A cover thumbnail can be displayed on the browser that imported or unlocked the story, independently of its password; this device-local cache has its own encryption key and never syncs. On another browser, unlock the story once to make its preview there. A forgotten story password cannot be reset; an optional recovery key is the only other way to open the story.
+- Each story and its original images are encrypted with the story password (Argon2id, AES-256-GCM) before storage, sync or export. Story passwords and keys stay in memory, so reloading or signing out locks the story. Titles, dates and whether a story has used playthroughs are public metadata. A cover thumbnail can be displayed on the browser that imported or unlocked the story, independently of its password; this device-local cache has its own encryption key and never syncs. On another browser, unlock the story once to make its preview there. To sort your library, the browser also remembers when each protected story opened there was last played, its turns, its size and the tokens it used. That never syncs either. A forgotten story password cannot be reset; an optional recovery key is the only other way to open the story.
 - While a story is open its text is decrypted in that tab and sent to your AI provider for each reply. Encryption does not protect against a compromised device, a malicious browser extension or a malicious app update while a story is unlocked.
 - Keys saved on the server stay there. They are stripped from synced files, and a save containing one is rejected.
 - Sessions use an `HttpOnly`, `SameSite=Strict` cookie that lasts 30 days. The cookie is marked `Secure` behind HTTPS, and signing out ends the session.
@@ -123,10 +123,11 @@ SILLYNEXUS_PASSPHRASE=a long phrase only you know
 
   A failed sync is retried by the next of these triggers. Sync never needs a password; it moves encrypted copies only. Each upload sends the whole encrypted story file, which grows with every turn, plus any image not yet on the server.
 - Each address you open SillyNexus at (this computer, the home-network address, the Tailscale name) keeps its own copies, like a separate device.
-- If two devices edit the same story from the same synced version, the newest edit wins. The other version is kept on the server as an encrypted `<id>.conflict-<time>.json`.
+- If two devices edit the same **protected** story from the same synced version, the newest edit wins. The other version is kept on the server as an encrypted `<id>.conflict-<time>.json`.
   - The Stories panel lets you review it, keep it as a separate story or delete it.
   - A copy whose story was deleted shows as **Copy of a deleted story**. It can only be deleted, which also frees its images.
   - An open story is never replaced silently: a newer version from another device shows a reload notice. Reload before you continue, or your next change becomes a conflict copy.
+- In a story **without a password**, the first device to save wins and the other shows a notice. **Reload** there opens the saved version and adds the turns played only on that device as another [playthrough](USER_GUIDE.md#playthroughs). Tabs of the same browser follow each other, and do the same when both play at once. As a safety net, the server also keeps the last few refused versions as `plain/<id>.conflict-<time>.json`. Deleting the story deletes them.
 - Deleting a protected story deletes it everywhere, together with its conflict copies, unless another device changed it after you last synced.
 - **Clear all data** only clears this browser (its encrypted copies and any old readable copies). Synced copies come back on the next sync; delete stories individually to remove them from the server.
 - Images travel inside each story's encrypted copy. They are never sent to the visual-selection model; it receives labels only.

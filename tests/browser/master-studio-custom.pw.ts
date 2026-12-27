@@ -105,6 +105,31 @@ test('desktop: Master Vault + Story Studio + Character Panel + Theater VN mode +
     await reUnlock.getByLabel('Password', { exact: true }).fill('master-vault-aurora-2026');
     await reUnlock.getByRole('button', { name: 'Unlock', exact: true }).click();
     await expect(page.getByText('0 stories linked')).toBeVisible();
+
+    // 8. Several files at once: each story gets its own key in the vault, and opens after locking everything.
+    const titles = ['Harbor', 'Orchard'].map((t) => `${t} ${Date.now().toString(36)}`);
+    await page.getByTestId('import-drop').locator('input[type=file]').setInputFiles(titles.map((title) => ({ name: `${title}.json`, mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({ format: 'sillynexus.story', version: 2, story: { title, premise: 'Synthetic.', opening: `${title} wakes.`, cast: [{ name: `Keeper of ${title}`, isPlayer: true }] } })) })));
+    const bulk = page.getByRole('dialog', { name: 'Import several stories', exact: true });
+    await expect(bulk.getByRole('radio', { name: 'Master Vault' })).toBeChecked();
+    await bulk.getByRole('button', { name: 'Import 2 stories', exact: true }).click();
+    await expect(bulk.getByTestId('bulk-result')).toContainText('Imported 2 stories.', { timeout: 60_000 });
+    await bulk.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect(page.getByText('2 stories linked')).toBeVisible();
+    await page.reload();
+    await page.getByRole('button', { name: 'Unlock Master Vault' }).click();
+    await reUnlock.getByLabel('Password', { exact: true }).fill('master-vault-aurora-2026');
+    await reUnlock.getByRole('button', { name: 'Unlock', exact: true }).click();
+    for (const title of titles) {
+      const imported = page.locator('[data-testid="story-list"] li').filter({ hasText: title });
+      await imported.getByRole('button', { name: 'Open', exact: true }).click();
+      await expect(page.locator('.turn .prose').first()).toContainText(`${title} wakes.`);
+      await page.getByRole('button', { name: 'Lock story', exact: true }).click();
+      await imported.locator('details.library-more summary').click();
+      await imported.getByRole('button', { name: 'Delete…', exact: true }).click();
+      await page.getByRole('dialog', { name: `Delete “${title}”?` }).getByRole('button', { name: 'Delete story', exact: true }).click();
+      await expect(imported).toHaveCount(0);
+    }
     expect(errors).toEqual([]);
   } finally {
     await context.close();

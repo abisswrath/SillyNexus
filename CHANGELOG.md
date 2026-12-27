@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.20.0 — Playthroughs, bulk import, OpenCode and a tidier library
+
+**A library in order**
+
+- **Continue playing** comes first: the stories you have played, the latest on top. Only a new reply counts. Importing, editing or opening a story no longer moves it up, and stories you have not played yet are left out.
+- **All stories** is one list, with and without a password. Sort it by last played, name, story size in tokens, tokens used, turns or date created, in either direction. Your choice is remembered.
+- **Each card says more.** When it was last played, turns, playthroughs and approximate size. **Request inspector → Spending** also shows the tokens a story has used.
+- Protected stories get their numbers when you first open them on a device. The numbers stay there and are never sent to the server.
+- Saving a story no longer reads the whole library again, twice. With 60 long stories that was about 130 MB for every save.
+
+**Several playthroughs in one story**
+
+- **Start again without losing where you were.** **Story settings → Overview → Playthroughs…** keeps every run of a story inside it: one cover, one password, and each image stored once. Switch between them at any time.
+- **Each run is complete.** Turns, characters, sheets, Codex, memory, scene and settings never mix. A new one starts from the opening with your current prompts and artwork, and can use your saved protagonist.
+- **New playthrough from here** on any message whose state is kept replaces **Branch story from here**. It used to add another story to the library, with its own password and a copy of all its images.
+- **Bring in another story** turns a duplicate you already have into a playthrough. The separate copy is removed only once everything is saved here and your server confirms that no other device has newer turns.
+- The state before the first turn is no longer discarded after 20 turns, so starting again is exact in long stories.
+- A page left open from before this update cannot save a story over its playthroughs. Reload it. For the same reason, 0.19.0 and earlier cannot open a protected story once it has several.
+
+**Nothing is lost between devices and tabs**
+
+These problems are older than this version and affected stories without a password.
+
+- **Playing on two devices at once keeps both.** Only the version saved first survived **Reload**. The turns played on the other device now stay as a playthrough. If the story was deleted elsewhere in the meantime, your version is kept.
+- **Two tabs with the same story no longer erase each other.** A tab you come back to shows what you played in the other one. If both play at the same time, both versions are kept.
+- **A reply being written is kept**, and no longer erases what arrives from another device meanwhile.
+- **Adding a password no longer deletes turns played elsewhere.** A device that is behind catches up first, and says so if it cannot.
+- **Changes made without a connection are no longer replaced in silence.** You get the notice instead. A device whose clock runs ahead no longer causes false conflicts.
+- **Discard my changes and reopen** works when the browser cannot save, for example because its storage is full. It did nothing.
+
+**Import many stories at once**
+
+- **Choose or drop several files, or a whole folder.** Story packages, JSON stories, character cards and encrypted exports can be mixed.
+- **Everything is checked before anything is saved.** The list shows each title, its characters and images, and the exact reason when a file cannot be imported. Stories already in your library start unticked, and importing one of them suggests a new playthrough instead.
+- **One set of options for all of them.** Protection, app global policy, saved protagonist and Character Library. With the Master Vault, each story gets its own key.
+- **One failure does not stop the rest.** Stories are saved one by one, so large packages do not pile up in memory. You can stop halfway and go on later without duplicates.
+- Dropping several files used to import only the first one without a word.
+
+**OpenCode**
+
+- **Connect with an OpenCode key**, on the Go subscription or pay as you go. It is in the first-run setup, **Settings → Connection** and **Models**, with real prices, context sizes, reasoning levels and data policy for every model.
+- **What it costs is what you see.** Replies covered by Go show $0, and the connection page shows how much of the 5-hour, weekly and monthly limits is used.
+- **Your stories do not need changes.** Models, providers and reasoning chosen on another service step aside while OpenCode is connected and your default model is used, for narration, pictures, sheets and chapters. Every choice returns when you switch back.
+- **Each service remembers its default model**, provider and reasoning. When a Go limit is reached, change the provider and go on playing.
+- **Go was designed for coding agents.** SillyNexus says so before you use it and always identifies itself by its own name, so OpenCode may limit your access. Not tested with a real key yet; the model lists and error messages were checked against the live service.
+
+**Choosing a model**
+
+- Services without a choice of provider no longer show an extra step with a single option: **Use this model** is enough.
+- **Connect your AI** no longer closes while you are filling it in because stories arrive from your server.
+
 ## 0.19.0 — Functions that work in real play
 
 Tested by playing a long RPG story with a real thinking model, reading its reasoning whenever something went wrong.

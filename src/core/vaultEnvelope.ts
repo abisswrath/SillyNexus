@@ -68,6 +68,8 @@ export interface VaultEnvelopeV2 {
   wraps: KeyWrap[];
   parts: { story: Sealed };
   media: string[];
+  /** The story knows playthroughs. A version that does not refuses this file, instead of saving it back without them. */
+  playthroughs?: true;
 }
 export type VaultEnvelope = VaultEnvelopeV1 | VaultEnvelopeV2;
 export interface VaultBundle {
@@ -224,7 +226,8 @@ export function assertEnvelope(value: unknown): VaultEnvelope {
 }
 
 function assertEnvelopeV2(value: Record<string, unknown>): VaultEnvelopeV2 {
-  const o = exact(value, ['format', 'version', 'story', 'wraps', 'parts', 'media'], 'envelope');
+  const runs = value.playthroughs === true;
+  const o = exact(value, ['format', 'version', 'story', 'wraps', 'parts', 'media', ...(runs ? ['playthroughs'] : [])], 'envelope');
   const story = validateMeta(o.story);
   const wraps = parseWraps(o.wraps);
   const p = exact(o.parts, ['story'], 'parts');
@@ -235,7 +238,7 @@ function assertEnvelopeV2(value: Record<string, unknown>): VaultEnvelopeV2 {
     if (typeof id !== 'string' || !MEDIA_ID_RE.test(id) || seen.has(id)) fail('invalid-envelope', 'Invalid vault: malformed or duplicated media id.');
     seen.add(id as string);
   }
-  return { format: VAULT_FORMAT, version: VAULT_VERSION_2, story, wraps, parts: { story: storyPart }, media: [...seen] };
+  return { format: VAULT_FORMAT, version: VAULT_VERSION_2, story, wraps, parts: { story: storyPart }, media: [...seen], ...(runs ? { playthroughs: true } : {}) };
 }
 
 /** Exact UTF-8 byte length without allocating a full Uint8Array copy (avoids 50–100 MB peak spikes on parse/save). */

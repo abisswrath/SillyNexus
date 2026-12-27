@@ -16,7 +16,7 @@ export function usdFromRaw(usage: unknown, pricing: unknown): number | null {
   const p = rec(pricing);
   const direct = good(p?.costUsd);
   if (direct !== null) return direct;
-  // Server-set OpenRouter marker: usage.cost is the USD-credit amount charged.
+  // Server-set OpenRouter or OpenCode marker: usage.cost is the amount charged in USD.
   if (p?.costSource === 'usage.cost' && isUsd(p.currency)) return good(u?.cost);
   if (isUsd(u?.currency)) {
     const c = good(u?.cost);
@@ -26,10 +26,10 @@ export function usdFromRaw(usage: unknown, pricing: unknown): number | null {
   return null;
 }
 
-/** The pricing block of a response's provider extras: NanoGPT's x_nanogpt_pricing or the OpenRouter marker. */
+/** The pricing block of a response's provider extras: NanoGPT's x_nanogpt_pricing, or the OpenRouter or OpenCode marker. */
 export function pricingOf(extras: unknown): unknown {
   const e = rec(extras);
-  return e?.x_nanogpt_pricing ?? e?.x_openrouter;
+  return e?.x_nanogpt_pricing ?? e?.x_openrouter ?? e?.x_opencode;
 }
 
 /** Same as usdFromRaw for a stored Usage, including usage saved before costUsd existed. */
@@ -55,7 +55,20 @@ export function fmtUsd(usd: number | null | undefined): string {
 const bucket = (): SpendBucket => ({ usd: 0, requests: 0, unknown: 0 });
 
 export function emptyLedger(since: number): SpendLedger {
-  return { since, backfilled: false, narration: bucket(), media: bucket(), summary: bucket(), sheets: bucket() };
+  return { since, backfilled: false, narration: bucket(), media: bucket(), summary: bucket(), sheets: bucket(), tokens: 0 };
+}
+
+function rawTokens(usage: unknown): number {
+  const u = rec(usage);
+  return good(u?.total_tokens) ?? (good(u?.prompt_tokens) ?? 0) + (good(u?.completion_tokens) ?? 0);
+}
+
+/** What two stories spent, when one becomes part of the other. */
+export function addLedgers(a: SpendLedger | undefined, b: SpendLedger | undefined): SpendLedger | undefined {
+  if (!a || !b) return a ?? b;
+  const sum = (x = bucket(), y = bucket()): SpendBucket => ({ usd: x.usd + y.usd, requests: x.requests + y.requests, unknown: x.unknown + y.unknown });
+  return { since: Math.min(a.since, b.since), backfilled: a.backfilled || b.backfilled, narration: sum(a.narration, b.narration),
+    media: sum(a.media, b.media), summary: sum(a.summary, b.summary), sheets: sum(a.sheets, b.sheets), tokens: (a.tokens ?? 0) + (b.tokens ?? 0) };
 }
 
 export type SpendKind = 'narration' | 'media' | 'summary' | 'sheets';
@@ -93,8 +106,9 @@ export function requestUsd(r: SpendRequest): number | null {
  */
 export function recordSpend(ledger: SpendLedger | undefined, since: number, requests: SpendRequest[], inFlight = false, kind?: SpendKind): SpendLedger {
   const base = ledger ?? emptyLedger(since);
-  const out: SpendLedger = { ...base, sheets: base.sheets ?? bucket() };
+  const out: SpendLedger = { ...base, sheets: base.sheets ?? bucket(), tokens: base.tokens ?? 0 };
   for (const r of requests) {
+    out.tokens! += rawTokens((r.response?.ok ? r.response : r.response?.accounting)?.usage);
     const k: SpendKind = kind ?? (r.purpose === 'media' ? 'media' : r.purpose === 'sheets' ? 'sheets' : r.purpose === 'summary' ? 'summary' : 'narration');
     out[k] = add(out[k] ?? bucket(), requestUsd(r));
   }
@@ -148,6 +162,17 @@ export function sessionAdd(s: SessionSpend, requests: SpendRequest[], inFlight =
   return next;
 }
 
+/** Tokens of every stored version of every reply, for stories saved before the ledger counted them. */
+export function storedTokens(turns: TurnLike[]): number {
+  let n = 0;
+  for (const t of turns) {
+    for (const { rounds } of t.swipes?.length ? t.swipes : [t]) {
+      for (const { usage: u } of rounds ?? []) n += u?.totalTokens ?? (u?.promptTokens ?? 0) + (u?.completionTokens ?? 0);
+    }
+  }
+  return n;
+}
+
 interface RoundLike { usage: Usage | null; purpose?: 'narration' | 'media' | 'sheets' }
 interface SwipeLike { rounds?: RoundLike[] }
 interface TurnLike { source?: string; rounds?: RoundLike[]; swipes?: SwipeLike[] }
@@ -188,5 +213,6 @@ export function backfillLedger(turns: TurnLike[], createdAt: number): SpendLedge
     else take(t.rounds);
   }
   l.backfilled = any;
+  l.tokens = storedTokens(turns);
   return l;
 }

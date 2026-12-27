@@ -5,6 +5,7 @@ import type { ChatBody, ChatMessage, MechReceipt, RoundMechanics, Settings, Spen
 import { formatPerM, type Catalog, type ModelDescriptor } from '../core/models.ts';
 import type { CastReport, CastRow } from '../core/castContext.ts';
 import { providerSelectionApplies, type ProviderDiscovery, type ProviderResult } from '../core/providers.ts';
+import { settingsOnConnection, storyOnConnection } from '../core/modelChoice.ts';
 import { estimateNextSheetUpdate, resolveSheetAiPricing, sheetAiModel } from '../core/sheetAi.ts';
 import { MechanicalOutcomes } from './MechanicalOutcomes.tsx';
 import { fmtTotal, fmtUsd, ledgerTotal, usdOf } from '../core/spend.ts';
@@ -199,6 +200,7 @@ function Spending({ story, session }: { story: Story; session: SessionSpend }) {
             <tr key={label}><th>{label}</th><td>{b ? fmtTotal(b) : fmtUsd(0)}<span className="hint"> · {b?.requests ?? 0} request{b?.requests === 1 ? '' : 's'}{b?.unknown ? `, ${b.unknown} without cost` : ''}</span></td></tr>
           ))}
           <tr><th>Requests</th><td>{total.requests}{total.unknown ? ` (${total.unknown} without a reported cost)` : ''}</td></tr>
+          {!!l?.tokens && <tr><th>Tokens used</th><td>{l.tokens.toLocaleString('en-US')}<span className="hint"> · sent and received, as reported</span></td></tr>}
           <tr><th>This session</th><td>{fmtTotal(session)}</td></tr>
         </tbody>
       </table>
@@ -448,7 +450,8 @@ export function InspectorPanel({
   // What is shown, never what is sent: the app global policy appears as a placeholder.
   const shown = built.ok ? hidePolicy(built.body, story.app_global_policy?.text) : null;
   const sheetAiOn = story.sheets?.settings.enabled === true && story.sheets.settings.updates !== 'direct';
-  const sheetModel = sheetAiOn ? sheetAiModel(story, settings.baseUrl, settings.model) : '';
+  const fallbackModel = settingsOnConnection(settings).model;
+  const sheetModel = sheetAiOn ? sheetAiModel(story, settings.baseUrl, fallbackModel) : '';
   const [sheetDiscovery, setSheetDiscovery] = useState<{ key: string; data: ProviderDiscovery } | null>(null);
   const sheetDiscKey = `${settings.baseUrl}\n${sheetModel}`;
   useEffect(() => {
@@ -465,8 +468,8 @@ export function InspectorPanel({
     ? estimateNextSheetUpdate(
         story,
         settings.baseUrl,
-        settings.model,
-        resolveSheetAiPricing(story.sheets?.settings.provider, sheetModel, settings.baseUrl, sheetDescriptor, sheetDiscovery?.key === sheetDiscKey ? sheetDiscovery.data : null),
+        fallbackModel,
+        resolveSheetAiPricing(storyOnConnection(story, settings.baseUrl).sheets?.settings.provider, sheetModel, settings.baseUrl, sheetDescriptor, sheetDiscovery?.key === sheetDiscKey ? sheetDiscovery.data : null),
       )
     : null;
   const [picked, setPicked] = useState('');

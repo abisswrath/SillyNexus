@@ -25,6 +25,7 @@ import {
   summaryModelCost,
 } from '../core/chapters.ts';
 import type { Block } from '../core/chapters.ts';
+import { isSetAside, storyOnConnection } from '../core/modelChoice.ts';
 import { estimateTokens } from '../core/prompts.ts';
 import { newId } from '../core/ids.ts';
 import { isPackEnabled } from '../core/packs.ts';
@@ -55,6 +56,7 @@ export function MemoryPanel({
   problem,
   historyLimit,
   endpoint,
+  fallbackModel,
   catalog,
   loadModels,
   loadProviders,
@@ -73,6 +75,7 @@ export function MemoryPanel({
   problem: { error: string | null; paused: boolean } | null;
   historyLimit: number;
   endpoint: string;
+  fallbackModel: string;
   catalog: Catalog | undefined;
   loadModels: (signal: AbortSignal) => Promise<CatalogResult>;
   loadProviders?: (model: string, signal: AbortSignal) => Promise<ProviderResult>;
@@ -84,14 +87,15 @@ export function MemoryPanel({
   rewriteDraft?: RewriteDraft | null;
   onClearRewriteDraft?: () => void;
 }) {
-  const m = memoryOf(story);
+  const m = memoryOf(storyOnConnection(story, endpoint));
   const reservedTurns = reservedTurnsOf(m);
   const plan = planBlocks(story, m.chapterTurns, reservedTurns);
   const pendingTurns = plan.blocks.length * m.chapterTurns;
   const total = Math.max(1, story.turns.length);
   const pct = (n: number) => `${(n / total) * 100}%`;
   const warning = historyLimitWarning(historyLimit, m.chapterTurns, reservedTurns);
-  const model = catalog?.models.find((x) => x.id === m.model);
+  const active = summaryModel(story, endpoint, fallbackModel);
+  const model = catalog?.models.find((x) => x.id === active);
   const cost = summaryModelCost(model);
   const [sizeDraft, setSizeDraft] = useState(String(m.chapterTurns));
   useEffect(() => setSizeDraft(String(m.chapterTurns)), [m.chapterTurns]);
@@ -356,17 +360,18 @@ export function MemoryPanel({
       <section className="card stack">
         <h3>Summary model</h3>
         <button type="button" className="model-card" onClick={onBrowseModels}>
-          <ModelBadge small id={m.model} />
-          <b>{summaryModel(story, endpoint) || (m.model && m.model !== summaryModel(story, endpoint) ? 'Same as the narration model' : 'Choose a model')}</b>
+          <ModelBadge small id={active} />
+          <b>{active || 'Choose a model'}</b>
+          {active && active !== m.model.trim() && <small>Same as the narration model</small>}
           {cost.map((line) => <small key={line} className="mem-cost">{line}</small>)}
           <small>Each chapter is one extra request, listed in the Inspector.</small>
         </button>
         {loadProviders && (
-          <ProviderPicker label="Summary" model={m.model} endpoint={endpoint} choice={m.provider} descriptor={model}
+          <ProviderPicker label="Summary" model={active} endpoint={endpoint} choice={m.provider} descriptor={model}
             onChange={(provider) => setMemory({ provider: provider ?? undefined })} load={loadProviders}
             limits={{ maxTokens: m.maxTokens.trim() === '' ? null : Number(m.maxTokens), effort: m.reasoning?.effort ?? '' }} />
         )}
-        <ReasoningControls modelId={m.model} endpoint={endpoint} model={model} preference={m.reasoning} onChange={(reasoning) => setMemory({ reasoning })} loadModels={loadModels} />
+        <ReasoningControls modelId={active} endpoint={endpoint} model={model} preference={m.reasoning} kept={isSetAside(story.memory, m)} onChange={(reasoning) => setMemory({ reasoning })} loadModels={loadModels} />
         <Field label="Token limit" hint="Maximum summary length in tokens. Leave empty for no limit.">
           <input inputMode="numeric" value={m.maxTokens} onChange={(e) => setMemory({ maxTokens: e.target.value.replace(/[^0-9]/g, '') })} />
         </Field>

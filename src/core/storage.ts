@@ -1,5 +1,5 @@
 import type {
-  AppGlobalPolicy, Background, Chapter, Character, CodexCategory, CodexEntry, CodexSuggestion, CodexViewEntry, Engine, Foreground, InventoryItem, ItemChange, OpenThread, PanelAction, Prompts,
+  AppGlobalPolicy, Playthrough, StoredPlaythrough, Background, Chapter, Character, CodexCategory, CodexEntry, CodexSuggestion, CodexViewEntry, Engine, Foreground, InventoryItem, ItemChange, OpenThread, PanelAction, Prompts,
   Progression, RoundInfo, RpgSchema, Swipe, Scene, SceneTime, Scenery, Settings, Sheet, SheetChange, SheetChangeLog, SheetStat, SheetUpdateRecord, Skill, SkillChange, Snapshot, StatChange, StatDef,
   StatValue, Story, StoryArc, StorySheets, SpendBucket, SpendLedger, LegacyMessage, LegacyData, TextSheet, TextSheetsSettings, ToolEvent, ToolView, Turn, Usage, PlaySettings, PresentationSettings, MediaOutcome, ReasoningPreference, ProviderChoice, ProfileBase, CodexBaseEntry,
   AuthoredOpening, ChapterSource, Mechanics, RoundMechanics, VerbatimRange, CharacterContext, ContextFieldRule,
@@ -16,7 +16,7 @@ import { parseSceneNames } from './sceneCast.ts';
 import { newId } from './ids.ts';
 import { GALLERY_LABEL_MAX, MAX_BACKGROUNDS, MAX_CAST, MAX_FOREGROUNDS, defaultRpg, emptySheet, slugify } from './factory.ts';
 import { statsFromRounds } from './stats.ts';
-import { backfillLedger, pricingOf, usdFromRaw } from './spend.ts';
+import { backfillLedger, pricingOf, storedTokens, usdFromRaw } from './spend.ts';
 import { isReasoningEffort } from './reasoning.ts';
 import { allowedServiceTier, providerIdValid, providerKind } from './providers.ts';
 import { cleanLanguage, cleanUnitSampler, parseAntiSlop, parseFlavor, parseFraming, parseFriction, parseNotesMode, parsePlayStyle, parseProse, parseStylePrompts, parseTonalStability } from './playStyle.ts';
@@ -1162,6 +1162,8 @@ function parseTurns(v: unknown, customTools?: ReadonlySet<string>): Turn[] {
   const out: Turn[] = [];
   // No cap: slicing would silently drop turns on the next save. The import size limit is the only bound.
   const list = Array.isArray(v) ? v : [];
+  // The starting state survives too: a new playthrough begins from it.
+  const start = rec(rec(list[0])?.snapshot) ? 0 : 1;
   list.forEach((raw, i) => {
     const r = rec(raw);
     if (!r || typeof r.narration !== 'string') return;
@@ -1187,7 +1189,7 @@ function parseTurns(v: unknown, customTools?: ReadonlySet<string>): Turn[] {
       usage: parseUsage(r.usage),
       toolEvents: parseToolEvents(r.toolEvents),
       exchange: parseExchange(r.exchange),
-      snapshot: keep ? parseSnapshot(r.snapshot) : null,
+      snapshot: keep || i === start ? parseSnapshot(r.snapshot) : null,
       rounds,
       prefixHash: typeof r.prefixHash === 'string' ? r.prefixHash.slice(0, 32) : null,
       firstDiff: typeof r.firstDiff === 'string' ? r.firstDiff.slice(0, 300) : null,
@@ -1408,6 +1410,25 @@ function parsePolicy(v: unknown): AppGlobalPolicy | undefined {
   return r && typeof r.text === 'string' && r.text.trim() && updatedAt !== null ? { text: r.text, updatedAt } : undefined;
 }
 
+function parsePlaythrough(v: unknown): Playthrough | undefined {
+  const r = rec(v);
+  if (!r || typeof r.id !== 'string' || !STORED_ID_RE.test(r.id)) return undefined;
+  return { id: r.id, name: str(r.name, 80, 'Playthrough') || 'Playthrough', createdAt: nnum(r.createdAt) ?? 0 };
+}
+
+function parsePlaythroughs(v: unknown): StoredPlaythrough[] | undefined {
+  const seen = new Set<string>();
+  const list = arr(v, 200).flatMap((x): StoredPlaythrough[] => {
+    const own = parsePlaythrough(x), r = rec(x);
+    if (!own || seen.has(own.id) || typeof r?.data !== 'string' || !r.data) return [];
+    seen.add(own.id);
+    return [{ ...own, updatedAt: nnum(r.updatedAt) ?? own.createdAt, turns: Math.max(0, int(r.turns)), ...(nnum(r.playedAt) ? { playedAt: nnum(r.playedAt)! } : {}), last: str(r.last, 200),
+      // Positions matter: a damaged id is blanked, never removed.
+      media: arr(r.media, 100_000).map((m) => (typeof m === 'string' && MEDIA_RE.test(m) ? m : '')), data: r.data }];
+  });
+  return list.length ? list : undefined;
+}
+
 function readStory(raw: unknown, version: number): Story | null {
   const r = rec(raw);
   if (!r) return null;
@@ -1466,6 +1487,8 @@ function readStory(raw: unknown, version: number): Story | null {
   const policy = keepIds ? parsePolicy(r.app_global_policy) : undefined;
   const telemetry = parseTelemetrySettings(r.telemetry);
   const telemetryLog = parseTelemetryLog(r.telemetryLog);
+  const playthrough = parsePlaythrough(r.playthrough);
+  const playthroughs = parsePlaythroughs(r.playthroughs);
   const createdAt = nnum(r.createdAt) ?? now;
   migrateForegrounds(foregrounds, scene, cast, legacy, !Array.isArray(r.foregrounds));
   const built: Story = {
@@ -1504,6 +1527,8 @@ function readStory(raw: unknown, version: number): Story | null {
     ...(mechanics ? { mechanics } : {}),
     ...(telemetry ? { telemetry } : {}),
     ...(telemetryLog ? { telemetryLog } : {}),
+    ...(playthrough ? { playthrough } : {}),
+    ...(playthroughs ? { playthroughs } : {}),
     createdAt,
     updatedAt: nnum(r.updatedAt) ?? now,
   };
@@ -1579,7 +1604,8 @@ function parseSpend(v: unknown, turns: Turn[], createdAt: number): SpendLedger {
   const summary = parseBucket(r?.summary);
   const sheets = parseBucket(r?.sheets);
   if (r && narration && media && summary) {
-    return { since: nnum(r.since) ?? createdAt, backfilled: r.backfilled === true, narration, media, summary, sheets: sheets ?? { usd: 0, requests: 0, unknown: 0 } };
+    return { since: nnum(r.since) ?? createdAt, backfilled: r.backfilled === true, narration, media, summary, sheets: sheets ?? { usd: 0, requests: 0, unknown: 0 },
+      tokens: nnum(r.tokens) ?? storedTokens(turns) };
   }
   return backfillLedger(turns, createdAt);
 }
@@ -1747,7 +1773,7 @@ export function loadSettings(storage: StorageLike): Settings {
   try {
     const r = rec(JSON.parse(storage.getItem(SETTINGS_KEY) ?? 'null'));
     if (!r) return { ...DEFAULT_SETTINGS };
-    const preset = r.preset === 'custom' || r.preset === 'openrouter' ? r.preset : 'nanogpt';
+    const preset = r.preset === 'custom' || r.preset === 'openrouter' || r.preset === 'opencode' ? r.preset : 'nanogpt';
     const baseUrl = str(r.baseUrl, 500, DEFAULT_SETTINGS.baseUrl);
     const savedModel = str(r.model, 200);
     const versioned = typeof r.defaultsVersion === 'number' && r.defaultsVersion >= 1;
@@ -1763,10 +1789,16 @@ export function loadSettings(storage: StorageLike): Settings {
       provider = DEFAULT_SETTINGS.provider;
       reasoning = DEFAULT_SETTINGS.reasoning;
     }
+    const choices = Object.fromEntries(Object.entries(rec(r.choices) ?? {}).slice(0, 8).flatMap(([url, v]) => {
+      const c = rec(v), chosen = str(c?.model, 200);
+      const route = parseProviderChoice(c?.provider), thinking = parseReasoning(c?.reasoning);
+      return chosen && url.length <= 500 ? [[url, { model: chosen, ...(route ? { provider: route } : {}), ...(thinking ? { reasoning: thinking } : {}) }]] : [];
+    }));
     return {
       preset,
       baseUrl,
       model,
+      ...(Object.keys(choices).length ? { choices } : {}),
       ...(provider ? { provider } : {}),
       ...(reasoning ? { reasoning } : {}),
       defaultsVersion: DEFAULTS_VERSION,

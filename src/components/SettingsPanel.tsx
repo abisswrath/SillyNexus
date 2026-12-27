@@ -1,5 +1,7 @@
 import type { Settings } from '../core/types.ts';
-import { NANOGPT_BASE_URL, OPENROUTER_BASE_URL, isOpenRouter, localKeyApplies, validateEndpoint } from '../core/endpoint.ts';
+import { NANOGPT_BASE_URL, OPENROUTER_BASE_URL, isOpenCode, isOpenCodeGo, isOpenRouter, localKeyApplies, validateEndpoint } from '../core/endpoint.ts';
+import { GoNote, OPENCODE_PLANS, OpenCodeCard } from './OpenCodeCard.tsx';
+import { changeConnection, noModelReason, settingsOnConnection } from '../core/modelChoice.ts';
 import { Field, handleTablistKeyDown } from './common.tsx';
 import { Icon, type IconKind } from './icons.tsx';
 import { ProviderPicker } from './ProviderPicker.tsx';
@@ -185,6 +187,8 @@ interface Props {
   serverKey: boolean;
   setServerKey: (v: boolean) => void;
   openRouterKey: boolean;
+  openCodeKey: boolean;
+  setOpenCodeKey: (v: boolean) => void;
   setOpenRouterKey: (v: boolean) => void;
   /** Endpoint with a key saved on the server for a custom provider. */
   customKeyUrl?: string | null;
@@ -220,7 +224,7 @@ export interface SyncView {
 const presetOf = (url: string): Settings['preset'] => {
   const v = url.trim();
   if (v === NANOGPT_BASE_URL) return 'nanogpt';
-  return isOpenRouter(v) ? 'openrouter' : 'custom';
+  return isOpenRouter(v) ? 'openrouter' : isOpenCode(v) ? 'opencode' : 'custom';
 };
 
 export type SettingsSection = 'connection' | 'play-style' | 'sync' | 'updates';
@@ -232,7 +236,7 @@ const SETTINGS_SECTIONS: ReadonlyArray<{ id: SettingsSection; label: string; ico
   { id: 'updates', label: 'Updates & Privacy', icon: 'lock' },
 ];
 
-export function SettingsPanel({ updatesCard, pageMode = false, initialSection, onOpenChangelog, onBackToLibrary, settings, setSettings, apiKey, setApiKey, serverKey, setServerKey, openRouterKey, setOpenRouterKey, customKeyUrl = null, setCustomKeyUrl = () => {}, balance, onRefreshBalance, openRouterManagementKey, setOpenRouterManagementKey, orBalance, onRefreshOrBalance, onManagementKeyChanged, clearData, sync, onSyncNow, onLogout, loadModels, loadProviders, catalog }: Props) {
+export function SettingsPanel({ updatesCard, pageMode = false, initialSection, onOpenChangelog, onBackToLibrary, settings, setSettings, apiKey, setApiKey, serverKey, setServerKey, openRouterKey, setOpenRouterKey, openCodeKey, setOpenCodeKey, customKeyUrl = null, setCustomKeyUrl = () => {}, balance, onRefreshBalance, openRouterManagementKey, setOpenRouterManagementKey, orBalance, onRefreshOrBalance, onManagementKeyChanged, clearData, sync, onSyncNow, onLogout, loadModels, loadProviders, catalog }: Props) {
   const [keyBusy, setKeyBusy] = useState(false);
   const [keyMsg, setKeyMsg] = useState<{ text: string; warn?: boolean } | null>(null);
   const [browsing, setBrowsing] = useState(false);
@@ -249,15 +253,19 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
   const onOpenRouter = ep.ok && isOpenRouter(ep.url);
   const onNanoKeyHost = ep.ok && localKeyApplies(ep.url);
   // Each provider has its own saved key; a custom key belongs to exactly one endpoint URL.
-  const target: ServerKeyProvider = onOpenRouter ? 'openrouter' : onNanoKeyHost ? 'nanogpt' : 'custom';
-  const targetName = target === 'openrouter' ? 'OpenRouter' : target === 'nanogpt' ? 'NanoGPT' : 'endpoint';
+  const onOpenCode = ep.ok && isOpenCode(ep.url);
+  const target: ServerKeyProvider = onOpenRouter ? 'openrouter' : onNanoKeyHost ? 'nanogpt' : onOpenCode ? 'opencode' : 'custom';
+  const targetName = { openrouter: 'OpenRouter', nanogpt: 'NanoGPT', opencode: 'OpenCode', custom: 'endpoint' }[target];
   const customHere = ep.ok && customKeyUrl === ep.url;
-  const targetSaved = target === 'openrouter' ? openRouterKey : target === 'nanogpt' ? serverKey : customHere;
-  const setTargetSaved = (v: boolean) => (target === 'openrouter' ? setOpenRouterKey(v) : target === 'nanogpt' ? setServerKey(v) : setCustomKeyUrl(v && ep.ok ? ep.url : null));
-  const usingSaved = (onOpenRouter && openRouterKey) || (onNanoKeyHost && serverKey) || customHere;
-  const change = (p: Partial<Settings>, endpointChanged = false) => {
-    if (endpointChanged) { setApiKey(''); setKeyMsg(null); }
-    setSettings({ ...settings, ...(endpointChanged ? { provider: undefined, reasoning: undefined } : {}), ...p });
+  const targetSaved = target === 'openrouter' ? openRouterKey : target === 'nanogpt' ? serverKey : target === 'opencode' ? openCodeKey : customHere;
+  const setTargetSaved = (v: boolean) => (target === 'openrouter' ? setOpenRouterKey(v) : target === 'nanogpt' ? setServerKey(v) : target === 'opencode' ? setOpenCodeKey(v) : setCustomKeyUrl(v && ep.ok ? ep.url : null));
+  const foreignModel = settings.model.trim() !== '' && !settingsOnConnection(settings).model;
+  const usingSaved = (onOpenRouter && openRouterKey) || (onNanoKeyHost && serverKey) || (onOpenCode && openCodeKey) || customHere;
+  const change = (p: Partial<Settings>) => setSettings({ ...settings, ...p });
+  const connect = (preset: Settings['preset'], baseUrl: string) => {
+    setApiKey('');
+    setKeyMsg(null);
+    setSettings(changeConnection(settings, preset, baseUrl));
   };
   const routeLimits = {
     maxTokens: parsePositiveTokens(settings.maxTokens),
@@ -282,25 +290,29 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
       <h3>Model connection</h3>
       <Field label="Provider">
         <select
-          value={settings.preset}
+          value={settings.preset === 'opencode' ? (isOpenCodeGo(settings.baseUrl) ? 'opencode-go' : 'opencode') : settings.preset}
           onChange={(e) => {
             const v = e.target.value;
-            if (v === 'nanogpt') change({ preset: v, baseUrl: NANOGPT_BASE_URL }, true);
-            else if (v === 'openrouter') change({ preset: v, baseUrl: OPENROUTER_BASE_URL }, true);
-            else change({ preset: 'custom' }, true);
+            const plan = OPENCODE_PLANS.find((x) => x.id === v);
+            if (plan) connect('opencode', plan.url);
+            else if (v === 'nanogpt') connect(v, NANOGPT_BASE_URL);
+            else if (v === 'openrouter') connect(v, OPENROUTER_BASE_URL);
+            else connect('custom', settings.baseUrl);
           }}
         >
           <option value="nanogpt">NanoGPT</option>
           <option value="openrouter">OpenRouter</option>
+          {OPENCODE_PLANS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
           <option value="custom">Custom OpenAI-compatible</option>
         </select>
       </Field>
       <Field label="Endpoint URL" hint="HTTPS, or http:// on localhost only. Changing it clears the API key. If NanoGPT is unreachable on an IPv6-only network, try https://nano-gpt.com/api/v1.">
-        <input value={settings.baseUrl} spellCheck={false} aria-invalid={!ep.ok} onChange={(e) => change({ baseUrl: e.target.value, preset: presetOf(e.target.value) }, true)} />
+        <input value={settings.baseUrl} spellCheck={false} aria-invalid={!ep.ok} onChange={(e) => connect(presetOf(e.target.value), e.target.value)} />
       </Field>
       {!ep.ok && <p className="warn" role="alert">{ep.reason}</p>}
-      {loadModels && loadProviders && <button className="ghost" type="button" disabled={!ep.ok} onClick={() => setBrowsing(true)}>Browse models and providers</button>}
-      <Field label="Model ID" hint="The exact model ID from your provider. Default: z-ai/glm-5.3-flash-uncensored (NanoGPT). OpenRouter IDs look like vendor/model; browse them from a story's model card.">
+      {onOpenCode && isOpenCodeGo(ep.url) && <GoNote />}
+      {loadModels && loadProviders && <button className="ghost" type="button" disabled={!ep.ok} onClick={() => setBrowsing(true)}>Browse models</button>}
+      <Field label="Model ID" hint="The exact model ID from your provider. Default: z-ai/glm-5.3-flash-uncensored (NanoGPT). OpenRouter IDs look like vendor/model; OpenCode leaves the vendor out, as in deepseek-v4-pro.">
         <input value={settings.model} spellCheck={false} onChange={(e) => {
           const v = e.target.value;
           change({
@@ -310,6 +322,8 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
           });
         }} />
       </Field>
+      {foreignModel ? <p className="warn" role="alert">{noModelReason(settings)}</p>
+        : !settings.model.trim() && <p className="warn" role="status">Choose a model for this connection. Stories without a model of their own use it.</p>}
       {settings.preset === 'nanogpt' && loadProviders && loadModels && (
         <div className="stack" data-testid="settings-defaults">
           <h4>Narration defaults</h4>
@@ -321,17 +335,17 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
           <p className="hint">Used by stories that use this model by default and have not chosen their own.</p>
         </div>
       )}
-      {settings.preset === 'openrouter' && loadModels && (
+      {(settings.preset === 'openrouter' || settings.preset === 'opencode') && loadModels && !foreignModel && (
         <div className="stack" data-testid="settings-defaults">
           <h4>Narration defaults</h4>
-          {loadProviders && (
+          {loadProviders && settings.preset === 'openrouter' && (
             <ProviderPicker label="Default" model={settings.model} endpoint={settings.baseUrl} choice={settings.provider} descriptor={catalog?.models.find(m => m.id === settings.model)}
               onChange={(provider) => change({ provider: provider ?? undefined })} load={loadProviders}
               limits={routeLimits} />
           )}
           <ReasoningControls modelId={settings.model} endpoint={settings.baseUrl} model={catalog?.models.find((m) => m.id === settings.model)}
             preference={settings.reasoning} onChange={(reasoning) => change({ reasoning })} loadModels={loadModels} />
-          <p className="hint">Used by stories that use this model by default and have not chosen their own. Auto lets OpenRouter choose the upstream provider.</p>
+          <p className="hint">Used by stories that use this model by default and have not chosen their own.{settings.preset === 'openrouter' ? ' Auto lets OpenRouter choose the upstream provider.' : ''}</p>
         </div>
       )}
       <Field label="API key" hint="Held in memory only. It is lost on reload and cleared when the endpoint changes or a save is imported.">
@@ -352,14 +366,15 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
               : 'Many local model servers (Ollama, LM Studio, KoboldCpp, llama.cpp) need no key: leave it blank. For a hosted service, paste its key here and save it on the server.'}
         </p>
       )}
-      {serverKey && target !== 'custom' && (
+      {onOpenCode && openCodeKey && <p className="muted" role="status">An OpenCode key saved on the server (.env.local) will be used when this is blank; a key typed here overrides it. It is only sent to https://opencode.ai.</p>}
+      {serverKey && target !== 'custom' && target !== 'opencode' && (
         <p className="muted" role="status">
           {onNanoKeyHost
             ? 'A NanoGPT key saved on the server (.env.local) will be used when this is blank; a key typed here overrides it. It has not been checked with NanoGPT.'
             : 'A NanoGPT key is saved on the server, but it is only used for NanoGPT endpoints.'}
         </p>
       )}
-      {openRouterKey && target !== 'custom' && (
+      {openRouterKey && target !== 'custom' && target !== 'opencode' && (
         <p className="muted" role="status">
           {onOpenRouter
             ? 'An OpenRouter key saved on the server (.env.local) will be used when this is blank; a key typed here overrides it. It has not been checked with OpenRouter.'
@@ -421,7 +436,7 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
           </button>
         )}
       </div>
-      <p className="hint">Saving writes the key to <code>.env.local</code> ({target === 'openrouter' ? 'OPENROUTER_API_KEY' : target === 'custom' ? 'CUSTOM_BASE_URL & CUSTOM_API_KEY' : 'NANOGPT_API_KEY'}) on the computer running SillyNexus, replacing any key saved there before. It is never sent back to any browser.</p>
+      <p className="hint">Saving writes the key to <code>.env.local</code> ({target === 'openrouter' ? 'OPENROUTER_API_KEY' : target === 'opencode' ? 'OPENCODE_API_KEY' : target === 'custom' ? 'CUSTOM_BASE_URL & CUSTOM_API_KEY' : 'NANOGPT_API_KEY'}) on the computer running SillyNexus, replacing any key saved there before. It is never sent back to any browser.</p>
       {keyMsg && <p className={keyMsg.warn ? 'warn' : 'muted'} role={keyMsg.warn ? 'alert' : 'status'}>{keyMsg.text}</p>}
       <div className="row">
         <Field label="Temperature (optional)">
@@ -468,13 +483,14 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
         <input type="checkbox" checked={settings.includeUsage} onChange={(e) => change({ includeUsage: e.target.checked })} />
         <span>Ask for usage in the response (adds <code>include_usage: true</code>)</span>
       </label>
-      <p className="hint">On by default for NanoGPT and OpenRouter; off by default for custom endpoints because not every endpoint accepts it. Usage the provider reports anyway is always shown.</p>
+      <p className="hint">On by default for NanoGPT, OpenRouter and OpenCode; off by default for custom endpoints because not every endpoint accepts it. Usage the provider reports anyway is always shown.</p>
     </section>
   );
 
   const balanceCard = (
     <>
       {settings.preset === 'nanogpt' && <BalanceCard state={balance} onRefresh={onRefreshBalance} />}
+      {settings.preset === 'opencode' && <OpenCodeCard baseUrl={settings.baseUrl} apiKey={apiKey} keyReady={openCodeKey} />}
       {settings.preset === 'openrouter' && <OpenRouterBalanceCard state={orBalance} saved={openRouterManagementKey} setSaved={setOpenRouterManagementKey} onRefresh={onRefreshOrBalance} onKeyChanged={onManagementKeyChanged} />}
     </>
   );
@@ -513,7 +529,7 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
     <section className="card stack">
       <h3>Privacy and cost</h3>
       <ul className="plain">
-        <li>Calls go from this app's local server straight to the endpoint above. Your prompt is visible to that provider and, for NanoGPT and OpenRouter, to the upstream provider that serves the model. Auto lets the provider choose; fixed choices are separate for default/story narration, media selection and manual summaries. This app does not use NanoGPT Private Mode.</li>
+        <li>Calls go from this app's local server straight to the endpoint above. Your prompt is visible to that provider and, for NanoGPT, OpenRouter and OpenCode, to the upstream provider that serves the model. Auto lets the provider choose; fixed choices are separate for default/story narration, media selection and manual summaries. This app does not use NanoGPT Private Mode.</li>
         <li>OpenRouter fixed choices restrict routing to the selected endpoint and disable provider fallback. Its cost is the <code>usage.cost</code> (USD) that OpenRouter reports; prompt caching, data policies and available routes also depend on that upstream provider and your OpenRouter account settings.</li>
         <li>Stopping a request does not guarantee you are not billed for it.</li>
         <li>This app sends no cache-control options. With NanoGPT, fixing a provider uses pay-as-you-go pricing and bypasses subscription coverage. Prompt order keeps a stable prefix (rules, premise, frozen chapters, codex) before a short volatile tail, so automatic provider caching can apply. Using NanoGPT with a subscription-only key setting is configured in your NanoGPT account, not by the URL.</li>

@@ -24,6 +24,7 @@ import { DEFAULT_PLAY_STYLE } from './playStyle.ts';
 import { defaultStorySheets, migrateLegacyMechanics, sheetContent } from './sheets.ts';
 import { toggleStoryPack } from './packs.ts';
 import { providerParameter } from './providers.ts';
+import { noModelReason, settingsOnConnection } from './modelChoice.ts';
 import { parseCharacterOptions, parseStoryContext } from './storage.ts';
 
 export type StudioMechanicsPack = 'none' | 'sheets_only' | 'rpg_affinity' | 'investigation';
@@ -251,11 +252,12 @@ export const STUDIO_BLUEPRINTS: readonly StudioBlueprint[] = [
 
 /** Builds one clean, structured ChatBody asking the user's configured model to draft a full playable story. */
 export function buildStudioRequest(concept: StudioConcept, settings: Settings): { ok: true; body: ChatBody } | { ok: false; reason: string } {
-  const model = settings.model.trim();
-  if (!model) return { ok: false, reason: 'Set a model ID in Settings first.' };
+  const defaults = settingsOnConnection(settings);
+  const model = defaults.model.trim();
+  if (!model) return { ok: false, reason: noModelReason(settings) };
   const idea = concept.idea.trim();
   if (!idea) return { ok: false, reason: 'Describe your story idea first.' };
-  const routing = providerParameter(settings.provider, model, settings.baseUrl);
+  const routing = providerParameter(defaults.provider, model, settings.baseUrl);
   if (!routing.ok) return routing;
 
   const system = [

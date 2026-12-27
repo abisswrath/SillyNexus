@@ -22,7 +22,7 @@ export interface TurnActions {
   deleteFrom: (part: MessagePart) => void;
   /** Without a part, the last message of the turn: its reply, or the input once it has none. */
   deleteMessage: (part?: MessagePart) => void;
-  /** Zero-inference fork: creates an independent branch copy up through this turn. */
+  /** Starts another playthrough of this story that shares everything up to this turn. No model call. */
   branch?: () => void;
 }
 
@@ -49,6 +49,8 @@ interface Props {
   pending?: boolean;
   editable?: boolean;
   rewindable?: boolean;
+  /** The state this turn left is still known, so another playthrough can start from it. */
+  branchable?: boolean;
   reducedMotion?: boolean;
   customMenus?: readonly CustomMenuTemplate[];
   /** Sheet AI status for this turn (ACT-28). */
@@ -120,7 +122,7 @@ const noop = () => {};
 export const TurnView = memo(function TurnView({
   turn: t, openings, index, latest, busy, retryable, actions, authoredInput = false, presentation = DEFAULT_PRESENTATION,
   revealFrom, revealDock, onRevealDone = noop, onRevealProgress = noop, revealKey, streaming, round, activity, pending = false,
-  editable = true, rewindable = true, reducedMotion = false, customMenus,
+  editable = true, rewindable = true, branchable = true, reducedMotion = false, customMenus,
   sheetUpdate, sheetUpdating = false, sheetPendingCount = 0,
   onCancelSheetUpdate, onRunSheetUpdate, onUndoSheetChanges, onApplyReviewSheets, onDiscardReviewSheets,
 }: Props) {
@@ -202,7 +204,7 @@ export const TurnView = memo(function TurnView({
       item('Edit', () => startEdit(part), { disabled: busy || !editable }),
       item(latest ? 'Retry' : 'Retry from here', () => void actions.retry(''), { disabled: !canRegen }),
       ...(part === 'reply' ? [item('Retry with guidance…', () => setGuiding(true), { disabled: !canRegen })] : []),
-      ...(actions.branch ? [item('Branch story from here', () => actions.branch?.(), { disabled: busy || !rewindable })] : []),
+      ...(actions.branch ? [item('New playthrough from here', () => actions.branch?.(), { disabled: busy || !branchable })] : []),
       item('Delete message', () => actions.deleteMessage(part), { disabled: busy || !editable, danger: true }),
       item('Delete from here', () => actions.deleteFrom(part), { disabled: busy || !rewindable, danger: true }),
     ];

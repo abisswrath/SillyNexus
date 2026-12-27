@@ -5,13 +5,15 @@ import { isReasoningEffort, reasoningProfile } from '../core/reasoning.ts';
 import { isOpenRouter, localKeyApplies, validateEndpoint } from '../core/endpoint.ts';
 import { Field } from './common.tsx';
 
-export function ReasoningControls({ modelId, endpoint, model, preference: own, inherits, onChange, loadModels }: {
+export function ReasoningControls({ modelId, endpoint, model, preference: own, inherits, kept, onChange, loadModels }: {
   modelId: string;
   endpoint: string;
   model: ModelDescriptor | undefined;
   preference: ReasoningPreference | undefined;
   /** The Settings default this story follows while it has no reasoning choice of its own. */
   inherits?: { preference?: ReasoningPreference };
+  /** The story has a choice for another service, which a change here would overwrite. */
+  kept?: boolean;
   onChange: (value: ReasoningPreference | undefined) => void;
   loadModels: (signal: AbortSignal) => Promise<CatalogResult>;
 }) {
@@ -51,6 +53,9 @@ export function ReasoningControls({ modelId, endpoint, model, preference: own, i
       : '';
     onChange({ ...evidence, model: modelId, endpoint: ep.url, mode: next, effort });
   };
+  if (kept) {
+    return <p className="hint">The reasoning for this was chosen on another service and is kept for when you switch back. Here it follows {fromSettings ? 'Settings' : 'the provider’s default'}. To change it here, choose a model on this connection first.</p>;
+  }
   return (
     <div className="reasoning-settings stack">
       <Field label="Reasoning" hint={supported ? 'Controls model computation, not just whether the text is displayed.' : evidence?.supported === false ? 'This model does not advertise reasoning.' : 'Load model capabilities before choosing reasoning controls.'}>

@@ -46,6 +46,11 @@ async function main(): Promise<void> {
     console.error('OPENROUTER_API_KEY contains invalid characters.');
     process.exit(1);
   }
+  const openCodeApiKey = loadLocal('OPENCODE_API_KEY');
+  if (openCodeApiKey && !/^[\x21-\x7e]{1,4096}$/.test(openCodeApiKey)) {
+    console.error('OPENCODE_API_KEY contains invalid characters.');
+    process.exit(1);
+  }
   const customApiKey = loadLocal('CUSTOM_API_KEY');
   if (customApiKey && !/^[!-~]{1,4096}$/.test(customApiKey)) {
     console.error('CUSTOM_API_KEY contains invalid characters.');
@@ -66,6 +71,7 @@ async function main(): Promise<void> {
   const opts: AppOptions = {
     serverApiKey,
     openRouterApiKey,
+    openCodeApiKey,
     customApiKey,
     customBaseUrl,
     persistCustomKey: (k, url) => writeEnvKeys(envFile, [['CUSTOM_BASE_URL', url], ['CUSTOM_API_KEY', k]]),
@@ -75,9 +81,11 @@ async function main(): Promise<void> {
     passphrase: cfg.passphrase,
     noAuth: cfg.noAuth,
     dataDir: cfg.dataDir,
+    requireCurrentClient: true,
     allowRemoteMcpStdio: /^(1|true|yes|on)$/i.test(loadLocal('SILLYNEXUS_ALLOW_REMOTE_MCP') ?? ''),
     persistServerKey: (k) => writeEnvKey(envFile, 'NANOGPT_API_KEY', k),
     persistOpenRouterKey: (k) => writeEnvKey(envFile, 'OPENROUTER_API_KEY', k),
+    persistOpenCodeKey: (k) => writeEnvKey(envFile, 'OPENCODE_API_KEY', k),
   };
   const version = (JSON.parse(readFileSync('package.json', 'utf8')) as { version?: string }).version ?? '0.0.0';
   opts.version = version;
@@ -125,10 +133,12 @@ async function main(): Promise<void> {
   });
   if (process.env.NANOGPT_API_KEY?.trim()) console.log('Note: NANOGPT_API_KEY is set in the environment; it overrides a key saved from the app after a restart.');
   if (process.env.OPENROUTER_API_KEY?.trim()) console.log('Note: OPENROUTER_API_KEY is set in the environment; it overrides a key saved from the app after a restart.');
+  if (process.env.OPENCODE_API_KEY?.trim()) console.log('Note: OPENCODE_API_KEY is set in the environment; it overrides a key saved from the app after a restart.');
   if (process.env.OPENROUTER_MANAGEMENT_KEY?.trim()) console.log('Note: OPENROUTER_MANAGEMENT_KEY is set in the environment; it overrides a key saved from the app after a restart.');
   if (openRouterManagementKey) console.log('OpenRouter management key loaded from the local environment (used only for balance; never sent to the browser).');
   if (serverApiKey) console.log('NanoGPT key loaded from the local environment (never sent to the browser).');
   if (openRouterApiKey) console.log('OpenRouter key loaded from the local environment (never sent to the browser).');
+  if (openCodeApiKey) console.log('OpenCode key loaded from the local environment (never sent to the browser).');
   if (customApiKey && customBaseUrl) console.log(`Key for ${customBaseUrl} loaded from the local environment (never sent to the browser).`);
   console.log(`Library sync folder: ${cfg.dataDir}`);
   if (cfg.allowedHosts.length) console.log(`Extra allowed hosts: ${cfg.allowedHosts.join(', ')}`);

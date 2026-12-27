@@ -3,16 +3,21 @@ import type { ReactNode } from 'react';
 import type { PlayStyle, Story } from '../core/types.ts';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
 import { DEFAULT_PLAY_STYLE } from '../core/playStyle.ts';
-import { MAX_IMPORT_BYTES, type MediaExport } from '../core/storage.ts';
-import { isEnvelopeText, MAX_BUNDLE_BYTES, type VaultMediaItem } from '../core/vaultEnvelope.ts';
+import type { MediaExport } from '../core/storage.ts';
+import type { VaultMediaItem } from '../core/vaultEnvelope.ts';
+import { droppedFiles } from '../core/droppedFiles.ts';
+import { importKind, readImportFile } from '../core/importFile.ts';
 import type { ConflictCopy, ConflictPreview, ImportedVaults, VaultController, VaultEntry, VaultResult, VaultSnapshot } from '../core/vaultTypes.ts';
 import type { LocalStoryController, LocalStoryMeta, LocalStorySnapshot } from '../core/localStories.ts';
 import { generateStorySecret, masterVault } from '../core/masterVault.ts';
+import { LIBRARY_SORTS, playedAt, readLibrarySort, recentlyPlayed, saveLibrarySort, sortLibrary } from '../core/libraryIndex.ts';
+import type { LibrarySort, LibrarySortKey } from '../core/libraryIndex.ts';
 import { Field } from './common.tsx';
 import { ChangePasswordDialog, cleanupOrder, ConfirmDialog, ConflictDialog, copyLabel, legacySummary, MigrationDialog, SetPasswordDialog, UnlockDialog } from './VaultFlows.tsx';
 import { emptySecret } from './VaultDialog.tsx';
 import { initialProtectionMode, ProtectionChoice, protectionReady, type ProtectionMode } from './ProtectionChoice.tsx';
 import { MasterVaultBanner } from './MasterVaultPanel.tsx';
+import { BulkImportDialog } from './BulkImportDialog.tsx';
 import { ImportPackageDialog } from './ImportPackageDialog.tsx';
 import type { PreparedImport } from './ImportPackageDialog.tsx';
 import { noPolicy, policyChoiceReady, PolicyOption, PolicyPanel, type PolicyChoice } from './AppPolicyPanel.tsx';
@@ -68,6 +73,7 @@ type Dialog =
   | { kind: 'decrypt-vault'; entry: VaultEntry }
   | { kind: 'readable'; entry: VaultEntry }
   | { kind: 'package'; file?: File; prepared?: PreparedImport }
+  | { kind: 'bulk'; files: File[] }
   | { kind: 'migrate'; ids: string[] }
   | { kind: 'conflict'; conflict: ConflictCopy; preview: VaultResult<ConflictPreview> | null };
 
@@ -77,7 +83,38 @@ function storedLabel(e: VaultEntry): string {
   return sync ? `${where} · ${sync}` : where;
 }
 
+type LibraryItem = LocalStoryMeta | VaultEntry;
+const isVault = (s: LibraryItem): s is VaultEntry => 'sync' in s;
+
 const date = (t: number) => new Date(t).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+/** By calendar days: something played late last night was played yesterday. */
+function ago(t: number): string {
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / 86_400_000);
+  return days <= 0 ? 'today' : days === 1 ? 'yesterday' : days < 7 ? `${days} days ago` : `on ${date(t)}`;
+}
+const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+const amount = (n: number) => compact.format(n).replace('K', 'k');
+const many = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** When it was played and how big it is. The value the list is sorted by is always included. */
+function facts(s: LibraryItem, by?: LibrarySortKey): string {
+  const played = playedAt(s);
+  return [
+    s.tokens === undefined ? `Updated ${date(s.updatedAt)}` : played === null ? 'Not played yet' : `Played ${ago(played)}`,
+    s.turns !== undefined && played !== null && many(s.turns, 'turn'),
+    by && s.playthroughs && many(s.playthroughs, 'playthrough'),
+    by && s.tokens !== undefined && `~${amount(s.tokens)} tokens`,
+    by === 'used' && s.used !== undefined && `${amount(s.used)} used`,
+    by === 'created' && `created ${date(s.createdAt)}`,
+  ].filter(Boolean).join(' · ');
+}
+
+const SORT_NOTES: Partial<Record<LibrarySortKey, string>> = {
+  size: 'Approximate size of everything a story holds: its world and what has been written in it.',
+  used: 'Everything sent to and received from the AI, as your provider reported it.',
+};
+/** Rows under the latest story before "Show all": on a wide page and on a phone. */
+const RECENT_WIDE = 6, RECENT_NARROW = 3;
 /** Longest wait for the server's story list before an empty library is treated as a first run. */
 const LIST_WAIT_MS = 10_000;
 
@@ -102,6 +139,8 @@ export function StoriesPanel(p: StoriesProps) {
   const [notes, setNotes] = useState<string[]>([]);
   const [newOpen, setNewOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [sort, setSort] = useState(readLibrarySort);
+  const [allRecent, setAllRecent] = useState(false);
   const [dragging, setDragging] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const newPanel = useRef<HTMLDivElement>(null);
@@ -140,62 +179,38 @@ export function StoriesPanel(p: StoriesProps) {
   const fail = (r: VaultResult<unknown>) => (r.ok ? null : r.message);
   const canDrop = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: fine)').matches;
 
-  const dropFile = async (f: File | undefined) => {
-    if (!f) return;
+  const drop = async (data: DataTransfer) => {
     try {
-      const head = new Uint8Array(await f.slice(0, 4).arrayBuffer());
+      const files = await droppedFiles(data);
       if (!mountedRef.current) return;
-      const zip = head[0] === 0x50 && head[1] === 0x4b;
-      const json = /\.json$/i.test(f.name) || f.type === 'application/json' || head[0] === 0x7b || head[0] === 0x5b;
-      const png = head[0] === 0x89 && head[1] === 0x50;
-      if (!zip && !json && !png) { setNotes([]); return setMsg('Drop a .zip story package, a .json story file or a character card (.png or .json).'); }
-      await doImport(f);
+      if (files.length) return await pick(files, true);
+      setNotes([]);
+      setMsg('Nothing to import here. Drop .zip story packages, .json story files or character cards (.png or .json), or a folder that holds them.');
     } catch {
-      if (mountedRef.current) { setNotes([]); setMsg('Could not read the dropped file.'); }
+      if (mountedRef.current) { setNotes([]); setMsg('Could not read the dropped files.'); }
     }
   };
 
-  const doImport = async (f: File | undefined) => {
-    if (!f) return;
+  const pick = async (files: File[], dropped = false) => {
     if (file.current) file.current.value = '';
+    const [f] = files;
+    if (!f) return;
     setNotes([]);
-    const mb = (n: number) => Math.round(n / 1048576);
-    if (/\.zip$/i.test(f.name) || f.type === 'application/zip' || f.type === 'application/x-zip-compressed') {
-      setMsg(null);
-      return setDialog({ kind: 'package', file: f });
-    }
-    if (/\.png$/i.test(f.name) || f.type === 'image/png') {
-      try {
-        setMsg('Reading the character card…');
-        const { readCardImage } = await import('../core/storyPackage.ts');
-        const r = await readCardImage(f, { endpoint: p.endpoint, playStyle: p.playStyle });
-        if (!mountedRef.current) return;
-        if (!r.ok) { setMsg(r.reason); return setNotes(r.errors); }
-        setMsg(null);
-        return setDialog({ kind: 'package', prepared: { stories: r.stories, media: r.media, warnings: r.warnings } });
-      } catch {
-        if (mountedRef.current) setMsg('The importer could not be loaded. Reload the page and try again.');
-        return;
-      }
-    }
-    if (f.size > MAX_BUNDLE_BYTES) return setMsg(`File is larger than ${mb(MAX_BUNDLE_BYTES)} MB.`);
+    if (files.length > 1 && p.onImportLocal) { setMsg(null); return setDialog({ kind: 'bulk', files }); }
     try {
-      // Only protected bundles may exceed the readable-file limit: check the head before reading a large file.
-      if (f.size > MAX_IMPORT_BYTES && !isEnvelopeText(await f.slice(0, 4096).text())) {
-        if (mountedRef.current) setMsg(`File is larger than ${mb(MAX_IMPORT_BYTES)} MB.`);
-        return;
-      }
-      const text = await f.text();
+      const kind = await importKind(f) ?? (dropped ? null : 'json');
       if (!mountedRef.current) return;
-      if (isEnvelopeText(text)) {
-        const r = await c.importEncrypted(text);
-        if (mountedRef.current) setMsg(r.ok ? `Imported “${r.value.title}”. It is still protected by its own password.` : r.message);
-        return;
-      }
-      const { parseStoryImport } = await import('../core/storyImport.ts');
+      if (!kind) return setMsg('Drop a .zip story package, a .json story file or a character card (.png or .json).');
+      setMsg(kind === 'card' ? 'Reading the character card…' : null);
+      if (kind === 'package') return setDialog({ kind: 'package', file: f });
+      const r = await readImportFile(f, kind, { endpoint: p.endpoint, playStyle: p.playStyle });
       if (!mountedRef.current) return;
-      const r = parseStoryImport(text, undefined, p.endpoint, p.playStyle);
       if (!r.ok) { setMsg(r.reason); return setNotes(r.errors); }
+      if (r.kind === 'protected') {
+        const done = await c.importEncrypted(r.text);
+        if (mountedRef.current) setMsg(done.ok ? `Imported “${done.value.title}”. It is still protected by its own password.` : done.message);
+        return;
+      }
       setMsg(null);
       setDialog({ kind: 'package', prepared: { stories: r.stories, media: r.media, warnings: r.warnings } });
     } catch {
@@ -264,6 +279,9 @@ export function StoriesPanel(p: StoriesProps) {
     if (autoMaster && !masterVault.getSnapshot().unlocked) return 'Unlock your Master Vault first.';
     if (!autoMaster && !password) return 'Choose a password first.';
     try {
+      // Encrypting an outdated copy and deleting the other one would lose what was played on another device.
+      const seen = await p.localController.confirmSynced(entry.id);
+      if (!seen.ok) return `“${entry.title}” cannot be encrypted yet. ${seen.message}`;
       const read = await p.localController.readForMigration(entry.id);
       if (!read.ok) return read.message;
       const pw = autoMaster ? generateStorySecret() : password;
@@ -282,8 +300,12 @@ export function StoriesPanel(p: StoriesProps) {
           return 'Could not store the new story key in your Master Vault. Your local story was kept unchanged.';
         }
       }
-      const removedLocal = await p.localController.remove(entry.id);
       if (created.value.recoveryKey) p.showRecoveryKey(created.value.recoveryKey, `It unlocks “${entry.title}”.`);
+      const again = await p.localController.confirmSynced(entry.id);
+      if (!again.ok || again.value !== seen.value) {
+        return `“${entry.title}” was encrypted, but its unprotected copy was kept: ${again.ok ? 'it changed on another device in the meantime.' : again.message}`;
+      }
+      const removedLocal = await p.localController.remove(entry.id);
       if (!removedLocal.ok) {
         return `“${entry.title}” was encrypted, but removing the unencrypted local copy failed: ${removedLocal.message}`;
       }
@@ -437,14 +459,13 @@ export function StoriesPanel(p: StoriesProps) {
   const formReady = snap.ready && !waiting;
   const showForm = newOpen;
   const needle = query.trim().toLocaleLowerCase();
-  const shown = needle ? snap.library.filter((s) => s.title.toLocaleLowerCase().includes(needle)) : snap.library;
-  const shownLocal = needle ? localStories.filter((s) => s.title.toLocaleLowerCase().includes(needle)) : localStories;
-  const count = snap.library.length + localStories.length;
-  const recent = count > 1 && !needle && !newOpen
-    ? [...snap.library, ...localStories].reduce((a, b) => b.updatedAt > a.updatedAt ? b : a)
-    : undefined;
-  const recentOpen = recent && ('turns' in recent ? localOpen : open)?.id === recent.id;
-  const recentCover = recent && 'turns' in recent ? p.localController?.coverUrl(recent.id, recent.cover) : null;
+  const everything: LibraryItem[] = [...(p.localController && p.onOpenLocal ? localStories : []), ...snap.library];
+  const shown = sortLibrary(needle ? everything.filter((s) => s.title.toLocaleLowerCase().includes(needle)) : everything, sort);
+  const count = everything.length;
+  const recent = count > 1 && !needle && !newOpen ? recentlyPlayed(everything) : [];
+  const [latest, ...earlier] = recent;
+  const isOpen = (s: LibraryItem) => (isVault(s) ? open : localOpen)?.id === s.id;
+  const reorder = (next: LibrarySort) => { setSort(next); saveLibrarySort(next); };
   const openLocalEntry = (s: LocalStoryMeta) => localOpen?.id === s.id ? p.onOpened() : p.onOpenLocal?.(s.id);
   const openEntry = (s: VaultEntry) => {
     if (open?.id === s.id) { p.onOpened(); return; }
@@ -470,6 +491,15 @@ export function StoriesPanel(p: StoriesProps) {
     }
     setDialog({ kind: 'unlock', entry: s });
   };
+  const openItem = (s: LibraryItem) => (isVault(s) ? openEntry(s) : openLocalEntry(s));
+  const blocked = (s: LibraryItem) => (isVault(s) ? (disabled && !isOpen(s)) || openingId === s.id : p.busy);
+  /** Under the title in "Continue playing". A locked story says so, because it will ask for its password. */
+  const resume = (s: LibraryItem) => `${facts(s)}${isVault(s) && !isOpen(s) && !(master.unlocked && masterVault.hasStorySecret(s.id)) ? ' · locked' : ''}`;
+  const coverOf = (s: LibraryItem) => {
+    const art = isVault(s) ? null : p.localController?.coverUrl(s.id, s.cover);
+    return art ? <img src={art} alt="" className="jacket-art" />
+      : <LibraryCover id={s.id} updatedAt={s.updatedAt} title={s.title} canPreview={isVault(s) && (remoteOn || snap.remote === 'offline')} />;
+  };
   const toggleNew = () => {
     const next = !newOpen;
     setNewOpen(next);
@@ -479,6 +509,101 @@ export function StoriesPanel(p: StoriesProps) {
   const hitPrimary = (e: React.MouseEvent<HTMLElement>) => {
     const b = e.currentTarget.closest('li')?.querySelector<HTMLButtonElement>('button.library-primary');
     if (b && !b.disabled) { b.focus(); b.click(); }
+  };
+
+  const localCard = (ls: LocalStoryMeta) => {
+    const here = isOpen(ls);
+    return (
+      <li key={`local-${ls.id}`} className={`library-book ${here ? 'active' : ''}`}>
+        <div className="library-jacket" aria-hidden="true" onClick={hitPrimary}>
+          {coverOf(ls)}
+          <span className="jacket-state">{here ? '●' : '○'}</span>
+        </div>
+        <div className="story-meta library-meta">
+          <strong className="library-book-title" title={ls.title}>{ls.title}</strong>
+          <span className="library-state">{here ? 'Open' : 'Ready · No password'}</span>
+          <span className="library-sub" title={`Created ${date(ls.createdAt)}`}>{facts(ls, sort.by)}</span>
+          <span className="library-sub">{ls.stored === 'both' ? 'This device and server · synced' : 'This device only'}</span>
+        </div>
+        <div className="library-actions">
+          <button
+            type="button"
+            className="library-primary"
+            disabled={p.busy}
+            onClick={() => openLocalEntry(ls)}
+          >
+            {here ? 'Return to story' : 'Open'}
+          </button>
+          <details className="library-more">
+            <summary aria-label={`More actions for “${ls.title}”`}>More</summary>
+            <div className="library-secondary">
+              {snap.secure && master.unlocked && (
+                <button
+                  type="button"
+                  className="ghost"
+                  disabled={disabled || migratingId !== null}
+                  onClick={() => {
+                    setMigratingId(ls.id);
+                    void encryptLocalStory(ls, null, false).then((err) => {
+                      if (!mountedRef.current) return;
+                      setMigratingId(null);
+                      if (err) setMsg(err);
+                    });
+                  }}
+                >
+                  {migratingId === ls.id ? 'Encrypting…' : 'Encrypt into Master Vault'}
+                </button>
+              )}
+              {snap.secure && !master.unlocked && (
+                <button type="button" className="ghost" disabled={disabled || migratingId !== null} onClick={() => setDialog({ kind: 'encrypt-local', entry: ls })}>
+                  Encrypt with password…
+                </button>
+              )}
+              <button type="button" className="ghost" disabled={p.busy} onClick={() => void p.localController?.duplicate(ls.id).then((r) => { if (mountedRef.current) setMsg(r.ok ? `Duplicated “${ls.title}”.` : r.message); }, (err) => { if (mountedRef.current) setMsg(err instanceof Error ? err.message : 'Could not duplicate story.'); })}>Duplicate</button>
+              <button type="button" className="ghost" disabled={p.busy} onClick={() => void p.localController?.exportReadable(ls.id).then((r) => { if (!mountedRef.current) return; if (r.ok) download(r.value.name, r.value.blob); else setMsg(r.message); }, (err) => { if (mountedRef.current) setMsg(err instanceof Error ? err.message : 'Could not export story.'); })}>Export JSON</button>
+              <button type="button" className="ghost danger" disabled={p.busy} onClick={() => setDialog({ kind: 'delete-local', entry: ls })}>Delete…</button>
+            </div>
+          </details>
+        </div>
+      </li>
+    );
+  };
+  const vaultCard = (s: VaultEntry) => {
+    const here = isOpen(s);
+    const inMaster = master.unlocked && masterVault.hasStorySecret(s.id);
+    const busyHere = openingId === s.id;
+    return (
+      <li key={`vault-${s.id}`} className={`library-book ${here ? 'active' : 'locked'}`}>
+        <div className="library-jacket" aria-hidden="true" onClick={hitPrimary}>
+          {coverOf(s)}
+          <span className="jacket-state">{here ? '●' : <Icon kind={inMaster ? 'studio' : 'lock'} size={15} />}</span>
+        </div>
+        <div className="story-meta library-meta">
+          <strong className="library-book-title" title={s.title}>{s.title}</strong>
+          <span className="library-state">{here ? 'Unlocked' : inMaster ? 'Master Vault' : master.configured && !master.unlocked ? 'Locked · Vault' : 'Locked'}</span>
+          <span className="library-sub" title={`Created ${date(s.createdAt)}`}>{facts(s, sort.by)}</span>
+          <span className="library-sub">{storedLabel(s)}</span>
+          {s.readable.map((r, i) => <span key={i} className="warn-text">{copyLabel(r)}</span>)}
+          {s.readable.length > 0 && !remoteOn && <span className="library-sub">Sign in to check the server for readable copies too.</span>}
+        </div>
+        <div className="library-actions">
+          {here
+            ? <button type="button" className="library-primary" aria-label={`Return to “${s.title}”`} onClick={p.onOpened}>Return to story</button>
+            : <button type="button" className="library-primary" disabled={disabled || busyHere} onClick={() => openEntry(s)}>{busyHere ? 'Opening…' : inMaster ? 'Open' : 'Unlock'}</button>}
+          <details className="library-more">
+            <summary aria-label={`More actions for “${s.title}”`}>More</summary>
+            <div className="library-secondary">
+              {here && <button type="button" className="ghost" disabled={disabled} onClick={() => void duplicateOpenEncrypted()}>Duplicate</button>}
+              {here && <button type="button" className="ghost" disabled={disabled} onClick={() => setDialog({ kind: 'password' })}>Change password</button>}
+              {p.localController && <button type="button" className="ghost" disabled={disabled} onClick={() => setDialog({ kind: 'decrypt-vault', entry: s })}>Remove password…</button>}
+              <button type="button" className="ghost" disabled={disabled} onClick={() => void exportOne(s.id)}>Export</button>
+              {!here && <button type="button" className="ghost danger" disabled={disabled} onClick={() => setDialog({ kind: 'delete', entry: s })}>Delete…</button>}
+            </div>
+          </details>
+        </div>
+        {s.readable.length > 0 && <button type="button" className="ghost" disabled={disabled} onClick={() => setDialog({ kind: 'readable', entry: s })}>Delete readable copies…</button>}
+      </li>
+    );
   };
 
   const linkedVaultCount = master.unlocked
@@ -495,7 +620,7 @@ export function StoriesPanel(p: StoriesProps) {
       <header className="library-head">
         <div className="library-heading">
           <h2 className="library-title">Library</h2>
-          {snap.ready && count > 0 && <p className="library-count" aria-live="polite">{needle ? `${shown.length + shownLocal.length} of ${count}` : count} {count === 1 ? 'story' : 'stories'}</p>}
+          {snap.ready && count > 0 && <p className="library-count" aria-live="polite">{needle ? `${shown.length} of ${count}` : count} {count === 1 ? 'story' : 'stories'}</p>}
         </div>
         <div className="library-bar">
           {formReady && (!firstRun || newOpen) && (
@@ -517,12 +642,12 @@ export function StoriesPanel(p: StoriesProps) {
               setDragging(false);
               if (disabled || !canDrop) return;
               e.preventDefault();
-              void dropFile(e.dataTransfer.files[0]);
+              void drop(e.dataTransfer);
             }}
           >
-            <button type="button" className="ghost" title="Choose a ZIP package, JSON file or PNG character card" disabled={disabled} onClick={() => file.current?.click()}><Icon kind="import" size={18} />Import a story…</button>
-            <input ref={file} type="file" accept="application/json,.json,application/zip,application/x-zip-compressed,.zip,image/png,.png" hidden onChange={(e) => void doImport(e.target.files?.[0])} />
-            {canDrop && <span className="hint">or drop a ZIP, JSON or PNG here</span>}
+            <button type="button" className="ghost" title="Choose one or more ZIP packages, JSON files or PNG character cards" disabled={disabled} onClick={() => file.current?.click()}><Icon kind="import" size={18} />Import stories…</button>
+            <input ref={file} type="file" multiple accept="application/json,.json,application/zip,application/x-zip-compressed,.zip,image/png,.png" hidden onChange={(e) => void pick([...e.target.files ?? []])} />
+            {canDrop && <span className="hint">or drop ZIP, JSON or PNG files here</span>}
           </div>
         </div>
       </header>
@@ -557,22 +682,37 @@ export function StoriesPanel(p: StoriesProps) {
       {(count > 1 || query !== '') && (
         <input type="search" className="library-search" aria-label="Search stories" placeholder="Search stories by title" value={query} onChange={(e) => setQuery(e.target.value)} />
       )}
-      {recent && (
-        <section className="library-continue" aria-label="Continue reading">
-          <button type="button" className="library-continue-go" aria-label={`Continue “${recent.title}”`}
-            disabled={'turns' in recent ? p.busy || !p.onOpenLocal : disabled && !recentOpen}
-            onClick={() => 'turns' in recent ? openLocalEntry(recent) : openEntry(recent)}>
-            <span className="library-continue-cover" aria-hidden="true">
-              {recentCover
-                ? <img src={recentCover} alt="" className="jacket-art" />
-                : <LibraryCover id={recent.id} updatedAt={recent.updatedAt} title={recent.title} canPreview={!('turns' in recent) && (remoteOn || snap.remote === 'offline')} />}
-            </span>
-            <span className="library-continue-text">
-              <strong>{recent.title}</strong>
-              <span className="library-sub">Updated {date(recent.updatedAt)}</span>
-              <span className="library-resume">{recentOpen ? 'Return to story' : 'Continue reading'} <Icon kind="next" size={16} /></span>
-            </span>
-          </button>
+      {latest && (
+        <section className="library-recent" aria-labelledby="library-recent-title">
+          <h3 id="library-recent-title" className="library-section-title">Continue playing</h3>
+          <div className="library-continue">
+            <button type="button" className="library-continue-go" aria-label={`Continue “${latest.title}”`} disabled={blocked(latest)} onClick={() => openItem(latest)}>
+              <span className="library-continue-cover" aria-hidden="true">{coverOf(latest)}</span>
+              <span className="library-continue-text">
+                <strong>{latest.title}</strong>
+                <span className="library-sub">{resume(latest)}</span>
+                <span className="library-resume">{isOpen(latest) ? 'Return to story' : openingId === latest.id ? 'Opening…' : 'Continue'} <Icon kind="next" size={16} /></span>
+              </span>
+            </button>
+          </div>
+          {earlier.length > 0 && (
+            <ol className={`library-recent-list${allRecent ? ' all' : ''}`} start={2}>
+              {(allRecent ? earlier : earlier.slice(0, RECENT_WIDE)).map((s) => (
+                <li key={isVault(s) ? `vault-${s.id}` : `local-${s.id}`}>
+                  <button type="button" className="ghost" title={s.title} disabled={blocked(s)} onClick={() => openItem(s)}>
+                    <span className="library-recent-cover" aria-hidden="true">{coverOf(s)}</span>
+                    <strong>{s.title}</strong>
+                    <span className="library-sub">{openingId === s.id ? 'Opening…' : resume(s)}</span>
+                  </button>
+                </li>
+              ))}
+            </ol>
+          )}
+          {earlier.length > RECENT_NARROW && (
+            <button type="button" className={`ghost library-recent-more${earlier.length > RECENT_WIDE ? '' : ' narrow'}`} aria-expanded={allRecent} onClick={() => setAllRecent((v) => !v)}>
+              {allRecent ? 'Show fewer' : `Show all ${recent.length} played stories`}
+            </button>
+          )}
         </section>
       )}
       {msg && (
@@ -618,121 +758,29 @@ export function StoriesPanel(p: StoriesProps) {
           {unprotected.length > 1 && <button type="button" className="ghost" disabled={disabled} onClick={() => setDialog({ kind: 'migrate', ids: unprotected.map((l) => l.id) })}>Protect all…</button>}
         </section>
       )}
-      {shownLocal.length > 0 && p.localController && p.onOpenLocal && (
-        <section className="library-shelf-wrap" aria-label="Stories" data-testid="local-story-list">
-          {shown.length > 0 && <h3 className="library-section-title">Stories</h3>}
-          <ul className="library-shelf">
-            {shownLocal.map((ls) => {
-              const isOpen = localOpen?.id === ls.id;
-              const coverImg = p.localController?.coverUrl(ls.id, ls.cover);
-              const synced = ls.stored === 'both';
-              return (
-                <li key={ls.id} className={`library-book ${isOpen ? 'active' : ''}`}>
-                  <div className="library-jacket" aria-hidden="true" onClick={hitPrimary}>
-                    {coverImg ? (
-                      <img src={coverImg} alt="" className="jacket-art" />
-                    ) : (
-                      <LibraryCover id={ls.id} updatedAt={ls.updatedAt} title={ls.title} canPreview={false} />
-                    )}
-                    <span className="jacket-state">{isOpen ? '●' : '○'}</span>
-                  </div>
-                  <div className="story-meta library-meta">
-                    <strong className="library-book-title" title={ls.title}>{ls.title}</strong>
-                    <span className="library-state">{isOpen ? 'Open' : 'Ready · No password'}</span>
-                    <span className="library-sub">{synced ? 'This device and server · synced' : 'This device only'} · {ls.turns} {ls.turns === 1 ? 'turn' : 'turns'}</span>
-                    <span className="library-sub" title={`Created ${date(ls.createdAt)}`}>Updated {date(ls.updatedAt)}</span>
-                  </div>
-                  <div className="library-actions">
-                    <button
-                      type="button"
-                      className="library-primary"
-                      disabled={p.busy}
-                      onClick={() => openLocalEntry(ls)}
-                    >
-                      {isOpen ? 'Return to story' : 'Open'}
-                    </button>
-                    <details className="library-more">
-                      <summary aria-label={`More actions for “${ls.title}”`}>More</summary>
-                      <div className="library-secondary">
-                        {snap.secure && master.unlocked && (
-                          <button
-                            type="button"
-                            className="ghost"
-                            disabled={disabled || migratingId !== null}
-                            onClick={() => {
-                              setMigratingId(ls.id);
-                              void encryptLocalStory(ls, null, false).then((err) => {
-                                if (!mountedRef.current) return;
-                                setMigratingId(null);
-                                if (err) setMsg(err);
-                              });
-                            }}
-                          >
-                            {migratingId === ls.id ? 'Encrypting…' : 'Encrypt into Master Vault'}
-                          </button>
-                        )}
-                        {snap.secure && !master.unlocked && (
-                          <button type="button" className="ghost" disabled={disabled || migratingId !== null} onClick={() => setDialog({ kind: 'encrypt-local', entry: ls })}>
-                            Encrypt with password…
-                          </button>
-                        )}
-                        <button type="button" className="ghost" disabled={p.busy} onClick={() => void p.localController?.duplicate(ls.id).then((r) => { if (mountedRef.current) setMsg(r.ok ? `Duplicated “${ls.title}”.` : r.message); }, (err) => { if (mountedRef.current) setMsg(err instanceof Error ? err.message : 'Could not duplicate story.'); })}>Duplicate</button>
-                        <button type="button" className="ghost" disabled={p.busy} onClick={() => void p.localController?.exportReadable(ls.id).then((r) => { if (!mountedRef.current) return; if (r.ok) download(r.value.name, r.value.blob); else setMsg(r.message); }, (err) => { if (mountedRef.current) setMsg(err instanceof Error ? err.message : 'Could not export story.'); })}>Export JSON</button>
-                        <button type="button" className="ghost danger" disabled={p.busy} onClick={() => setDialog({ kind: 'delete-local', entry: ls })}>Delete…</button>
-                      </div>
-                    </details>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      )}
-      <section className="library-shelf-wrap" aria-label="Protected stories">
-        {shownLocal.length > 0 && shown.length > 0 && <h3 className="library-section-title">Encrypted stories</h3>}
-        {needle && shown.length === 0 && shownLocal.length === 0 && <p className="library-empty" role="status">No story title matches “{query.trim()}”.</p>}
-        <ul className="library-shelf" data-testid="story-list">
-          {shown.map((s) => {
-            const isOpen = open?.id === s.id;
-            const inMaster = master.unlocked && masterVault.hasStorySecret(s.id);
-            const busyHere = openingId === s.id;
-            return (
-              <li key={s.id} className={`library-book ${isOpen ? 'active' : 'locked'}`}>
-                <div className="library-jacket" aria-hidden="true" onClick={hitPrimary}>
-                  <LibraryCover id={s.id} updatedAt={s.updatedAt} title={s.title} canPreview={remoteOn || snap.remote === 'offline'} />
-                  <span className="jacket-state">{isOpen ? '●' : <Icon kind={inMaster ? 'studio' : 'lock'} size={15} />}</span>
-                </div>
-                <div className="story-meta library-meta">
-                  <strong className="library-book-title" title={s.title}>{s.title}</strong>
-                  <span className="library-state">{isOpen ? 'Unlocked' : inMaster ? 'Master Vault' : master.configured && !master.unlocked ? 'Locked · Vault' : 'Locked'}</span>
-                  <span className="library-sub">{storedLabel(s)}</span>
-                  <span className="library-sub" title={`Created ${date(s.createdAt)}`}>Updated {date(s.updatedAt)}</span>
-                  {s.readable.map((r, i) => <span key={i} className="warn-text">{copyLabel(r)}</span>)}
-                  {s.readable.length > 0 && !remoteOn && <span className="library-sub">Sign in to check the server for readable copies too.</span>}
-                </div>
-                <div className="library-actions">
-                  {isOpen
-                    ? <button type="button" className="library-primary" aria-label={`Return to “${s.title}”`} onClick={p.onOpened}>Return to story</button>
-                    : <button type="button" className="library-primary" disabled={disabled || busyHere} onClick={() => openEntry(s)}>{busyHere ? 'Opening…' : inMaster ? 'Open' : 'Unlock'}</button>}
-                  <details className="library-more">
-                    <summary aria-label={`More actions for “${s.title}”`}>More</summary>
-                    <div className="library-secondary">
-                      {isOpen && <button type="button" className="ghost" disabled={disabled} onClick={() => void duplicateOpenEncrypted()}>Duplicate</button>}
-                      {isOpen && <button type="button" className="ghost" disabled={disabled} onClick={() => setDialog({ kind: 'password' })}>Change password</button>}
-                      {p.localController && <button type="button" className="ghost" disabled={disabled} onClick={() => setDialog({ kind: 'decrypt-vault', entry: s })}>Remove password…</button>}
-                      <button type="button" className="ghost" disabled={disabled} onClick={() => void exportOne(s.id)}>Export</button>
-                      {!isOpen && <button type="button" className="ghost danger" disabled={disabled} onClick={() => setDialog({ kind: 'delete', entry: s })}>Delete…</button>}
-                    </div>
-                  </details>
-                </div>
-                {s.readable.length > 0 && <button type="button" className="ghost" disabled={disabled} onClick={() => setDialog({ kind: 'readable', entry: s })}>Delete readable copies…</button>}
-              </li>
-            );
-          })}
-        </ul>
+      <section className="library-shelf-wrap" aria-label="All stories">
+        {count > 1 && (
+          <div className="library-shelf-head">
+            <h3 className="library-section-title">All stories</h3>
+            <div className="library-sort">
+              <label><span>Sort by</span>
+                <select value={sort.by} onChange={(e) => { const by = e.target.value as LibrarySortKey; reorder({ by, dir: LIBRARY_SORTS[by].first }); }}>
+                  {Object.entries(LIBRARY_SORTS).map(([key, { label }]) => <option key={key} value={key}>{label}</option>)}
+                </select>
+              </label>
+              <button type="button" className="ghost" title="Reverse the order" onClick={() => reorder({ ...sort, dir: sort.dir === 'asc' ? 'desc' : 'asc' })}>
+                <span aria-hidden="true">{sort.dir === 'asc' ? '↑' : '↓'}</span> {LIBRARY_SORTS[sort.by][sort.dir]}
+              </button>
+            </div>
+            {SORT_NOTES[sort.by] && <p className="hint">{SORT_NOTES[sort.by]}{everything.some((s) => s.tokens === undefined) ? ' Protected stories get their numbers when you first open them on this device.' : ''}</p>}
+          </div>
+        )}
+        {needle && shown.length === 0 && <p className="library-empty" role="status">No story title matches “{query.trim()}”.</p>}
+        <ul className="library-shelf" data-testid="story-list">{shown.map((s) => (isVault(s) ? vaultCard(s) : localCard(s)))}</ul>
         {snap.ready && <div className="library-prefs"><LibraryCoverSetting />
           <details className="library-privacy"><summary>Story privacy</summary>
             <p>Stories and original artwork are encrypted before storage or sync. Reloading locks open stories. During play, the story context goes to your chosen model provider; the cover preview does not.</p>
+            <p>To sort your library, this device also remembers when each protected story was played, its turns, its size and the tokens it used. That does not sync.</p>
           </details>
         </div>}
       </section>
@@ -840,7 +888,7 @@ export function StoriesPanel(p: StoriesProps) {
           title={`Delete local story “${dialog.entry.title}”?`}
           danger
           confirmLabel="Delete story"
-          body={<p className="warn">This permanently deletes this unencrypted local story and its images from this browser.</p>}
+          body={<p className="warn">This permanently deletes this unencrypted local story{dialog.entry.playthroughs ? `, its ${dialog.entry.playthroughs} playthroughs` : ''} and its images from this browser.</p>}
           onClose={close}
           onConfirm={async () => {
             if (!p.localController) return 'Local storage unavailable.';
@@ -904,7 +952,7 @@ export function StoriesPanel(p: StoriesProps) {
             title={`Delete “${dialog.entry.title}”?`}
             danger
             confirmLabel="Delete story"
-            body={<p className="warn">The protected story and its images are permanently deleted from this device and, when signed in, from the server{copies ? `, together with its ${copies === 1 ? 'sync conflict copy' : `${copies} sync conflict copies`}` : ''}. Without a backup this cannot be undone.</p>}
+            body={<p className="warn">The protected story, every playthrough in it and its images are permanently deleted from this device and, when signed in, from the server{copies ? `, together with its ${copies === 1 ? 'sync conflict copy' : `${copies} sync conflict copies`}` : ''}. Without a backup this cannot be undone.</p>}
             onClose={close}
             onConfirm={async () => {
               const r = await c.remove(dialog.entry.id);
@@ -948,6 +996,7 @@ export function StoriesPanel(p: StoriesProps) {
           encryptByDefault={p.encryptByDefault}
           remoteOn={remoteOn || !!p.localSnap?.remote}
           secure={snap.secure}
+          library={[...snap.library, ...localStories].map((s) => s.title)}
           onClose={close}
           importStories={(input, opts) => c.importStories(input, opts)}
           importLocal={p.onImportLocal}
@@ -956,6 +1005,24 @@ export function StoriesPanel(p: StoriesProps) {
             setMsg(`${res ? importMessage(res) : `Imported ${n} ${n === 1 ? 'story' : 'stories'}.`} Your API key was not imported.`);
             if (recoveryKey) p.showRecoveryKey(recoveryKey, 'It unlocks every story from this import.');
           }}
+        />
+      )}
+      {dialog?.kind === 'bulk' && p.onImportLocal && (
+        <BulkImportDialog
+          files={dialog.files}
+          endpoint={p.endpoint}
+          playStyle={p.playStyle}
+          library={[...snap.library, ...localStories].map((s) => s.title)}
+          masterUnlocked={master.unlocked}
+          encryptByDefault={p.encryptByDefault}
+          remoteOn={remoteOn || !!p.localSnap?.remote}
+          secure={snap.secure}
+          importStories={(input, opts) => c.importStories(input, opts)}
+          importLocal={p.onImportLocal}
+          importEncrypted={(text) => c.importEncrypted(text)}
+          remove={(id) => c.remove(id)}
+          showRecoveryKey={p.showRecoveryKey}
+          onClose={(report) => { close(); if (report) setMsg(report); }}
         />
       )}
       {dialog?.kind === 'migrate' && (

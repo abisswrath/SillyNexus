@@ -27,10 +27,107 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.20.0',
+    headline: 'Playthroughs, bulk import, OpenCode and a tidier library',
+    summary: 'Keep several runs of a story inside it and switch between them. Import many stories in one go. Find them by last played, name or size. Connect with an OpenCode key.',
+    status: 'current',
+    highlights: [
+      'Start a story again, or branch from a message, without another copy in your library',
+      'Turn duplicated stories into playthroughs of one',
+      'Mix story packages, JSON stories, character cards and encrypted exports',
+      'See what each file holds, and why one cannot be imported, before saving anything',
+      'One failure does not stop the rest, and you can stop and go on without duplicates',
+      'See the stories you have played first, and sort the whole library both ways',
+      'Use OpenCode Go or OpenCode pay as you go, without changing your stories',
+    ],
+    items: [
+      {
+        category: 'feature', title: 'Several playthroughs in one story',
+        detail: 'Story settings → Overview → Playthroughs… starts the story again from its opening and keeps the run you were on. Each one has its own turns, characters, sheets, Codex, memory and settings. They share the cover, the password and the images.',
+        tags: ['Playthroughs', 'Library'],
+      },
+      {
+        category: 'improvement', title: 'New playthrough from here',
+        detail: 'Branching from a message no longer adds another story with its own password and a copy of every image. The branch lives in the same story.',
+        tags: ['Playthroughs'],
+      },
+      {
+        category: 'feature', title: 'Bring in another story',
+        detail: 'If you already have a story twice, move one into the other as a playthrough. Its images are reused, and the separate copy leaves your library once everything is saved.',
+        tags: ['Playthroughs', 'Library'],
+      },
+      {
+        category: 'fix', title: 'Nothing is lost between devices and tabs',
+        detail: 'In stories without a password, two tabs could erase each other, and Reload dropped what you had played here if another device saved first. A tab now follows the other one, and turns played at the same time stay as a playthrough. The same goes for changes made without a connection or while a reply is being written, and for adding a password on a device that is behind.',
+        tags: ['Playthroughs', 'Sync'],
+      },
+      {
+        category: 'fix', title: 'Long stories remember how they began',
+        detail: 'The state before the first turn used to be discarded after 20 turns. It is now kept, so starting again is exact.',
+        tags: ['Playthroughs'],
+      },
+      {
+        category: 'security', title: 'Outdated pages cannot overwrite newer stories',
+        detail: 'A page left open from before this update can no longer read stored stories, because it would save them without their playthroughs. Reload it to continue.',
+        tags: ['Sync'],
+      },
+      {
+        category: 'feature', title: 'Bulk import',
+        detail: 'Library → Import stories… now accepts several files, and dropping a folder opens it. The list shows titles, characters, images and problems. Untick what you do not want; stories already in your library start unticked.',
+        tags: ['Library', 'Import'],
+      },
+      {
+        category: 'feature', title: 'One set of options for the whole list',
+        detail: 'Protection, app global policy, saved protagonist and Character Library apply to every story. With the Master Vault, each one still gets its own key. Encrypted exports keep their password.',
+        tags: ['Library', 'Vault'],
+      },
+      {
+        category: 'improvement', title: 'Stop, go on and try again',
+        detail: 'Stories are saved one by one. A damaged image only affects its own story, and Import the rest… never repeats what is already saved.',
+        tags: ['Import'],
+      },
+      {
+        category: 'fix', title: 'Dropped files are no longer ignored',
+        detail: 'Dropping several files used to import only the first one without telling you.',
+        tags: ['Import'],
+      },
+      {
+        category: 'feature', title: 'The stories you are playing come first',
+        detail: 'Continue playing lists the stories you have played, the latest on top. Only a new reply counts: importing, editing or opening a story does not move it, and stories you have not played yet are left out.',
+        tags: ['Library'],
+      },
+      {
+        category: 'feature', title: 'Sort all your stories, both ways',
+        detail: 'All stories is now one list, with and without a password. Sort it by last played, name, story size in tokens, tokens used, turns or date created. Each card shows when it was played and how big it is. The numbers of protected stories stay on this device.',
+        tags: ['Library'],
+      },
+      {
+        category: 'improvement', title: 'Lighter saves with a large library',
+        detail: 'Saving a story used to read every story on the device again, twice. Now only its own entry is updated.',
+        tags: ['Library', 'Performance'],
+      },
+      {
+        category: 'feature', title: 'OpenCode, with its Go subscription or pay as you go',
+        detail: 'Settings → Connection → Provider. One key works for both plans. You see real prices for every model, what each reply cost and how much of the subscription limits is used. OpenCode designed Go for coding agents and may limit other uses; the app says so before you use it.',
+        tags: ['OpenCode', 'Cost'],
+      },
+      {
+        category: 'improvement', title: 'Change service without touching your stories',
+        detail: 'While OpenCode is connected, models, providers and reasoning chosen elsewhere step aside and your default model does the work. Every story gets its own choices back when you switch back. Each service also remembers its default model, so you can change when a Go limit is reached.',
+        tags: ['OpenCode'],
+      },
+      {
+        category: 'improvement', title: 'One step less when choosing a model',
+        detail: 'Services without a choice of provider no longer show a second page with a single option.',
+        tags: ['Models'],
+      },
+    ],
+  },
+  {
     version: '0.19.0',
     headline: 'Functions that work in real play',
     summary: 'The narrator edits sheets reliably, faster and with clear feedback. Tested by playing a long RPG story with a real thinking model.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'One bad row no longer cancels the rest, and the narrator can correct it',
       'The narrator keeps its reasoning after a function call on NanoGPT',

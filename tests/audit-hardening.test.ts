@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { once } from 'node:events';
 import { mkdtemp, rm, utimes, writeFile, mkdir } from 'node:fs/promises';
 import type { Server } from 'node:http';
@@ -117,7 +117,7 @@ describe('Phase 0 audit hardening', () => {
     ctl.update(open.epoch, { ...open.story, title: 'My local unsynced edit', updatedAt: now + 1000 });
     ctl.setRemote(true);
     await ctl.flush();
-    expect(ctl.getSnapshot().open?.newer).toBe(true);
+    await vi.waitFor(() => expect(ctl.getSnapshot().open?.newer).toBe(true));
 
     // Next background sync must NOT overwrite local edits silently
     await ctl.sync();

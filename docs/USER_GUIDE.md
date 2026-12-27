@@ -37,11 +37,18 @@ Set your usual style in **Settings → Play Style → How you like to play**. Ne
 
 ## The library
 
-The library is the home screen. Switch between the library, characters, creator, models, settings and changelog on the left, or along the bottom on a phone. When you have two or more stories, **Continue reading** opens the most recently updated one. You can also search by title across both local and protected stories.
+The library is the home screen. Switch between the library, characters, creator, models, settings and changelog on the left, or along the bottom on a phone. You can search by title across stories with and without a password.
+
+With two or more stories, the library has two lists:
+
+- **Continue playing** holds the stories you have played, the latest first. Only a new reply moves a story up: importing, editing or opening it does not. Stories you have not played yet are left out, even when their author wrote the first turns.
+- **All stories** holds everything. **Sort by** last played, name, story size, tokens used, turns or date created, and use the button beside it to reverse the order. This device remembers your choice.
+
+**Story size** estimates everything a story holds: its world and what has been written in the open [playthrough](#playthroughs). **Tokens used** is what was sent to and received from the AI in all of them, as your provider reported it. For stories saved before 0.20.0 it is recovered from the replies they still have. A protected story gets its numbers when you first open it on this device, and they stay on this device.
 
 - **New story** creates a story from a title, a premise, a play style and an optional opening.
 - **Story Studio** opens **Create Storyline**. On a wide screen, write the premise and the opening side by side. Use **Media** and **Casts** to add art and characters, **Advanced** to choose packs, and **Save** to review the story and its protection.
-- **Import a story…** (or drag a `.zip`, `.json` or character card `.png` onto the page) adds a story package or a SillyTavern character card.
+- **Import stories…** (or drag `.zip`, `.json` or character card `.png` files, or a folder that holds them, onto the button) adds story packages and SillyTavern character cards. Choose one file or [many at once](#import-many-stories-at-once).
 - Click a cover, or **Unlock**, to open a story. **More** holds **Export**, **Duplicate**, password options and **Delete…**.
 - **Writing resources** hold optional tools: **App global policy**, **Saved protagonist** and **Write a story with another AI**.
 - **Test lab** (at the bottom) is a separate shelf of password-less stories for experiments. See [Test lab](#test-lab).
@@ -77,9 +84,9 @@ The header shows the story title and an optional usage meter:
 
 Select the meter to open **Request inspector**. You can also open it from **/ → Inspect request**, even with the meter hidden. The header includes **Lock** for protected stories, **Models** and **Settings** for the current story.
 
-**Models → Compare providers** shows input, output and cached-input prices in USD/M beside quantization, time to first token, output speed and uptime when reported. Picking a row applies that exact model and route; **Back to models** cancels the tentative pick. The same browser is used for defaults, narration, the media picker and summaries. Logos and fallback emblems are local.
+**Models → Compare providers** (**Use this model** where the service has no providers to choose from) shows input, output and cached-input prices in USD/M beside quantization, time to first token, output speed and uptime when reported. Picking a row applies that exact model and route; **Back to models** cancels the tentative pick. The same browser is used for defaults, narration, the media picker and summaries. Logos and fallback emblems are local.
 
-On the Library's **Models** page, the **Catalogue** selector also lets you inspect NanoGPT, OpenRouter or Venice while keeping your current connection. Switching the actual connection requires a separate confirmation and clears the previous temporary API key.
+On the Library's **Models** page, the **Catalogue** selector also lets you inspect NanoGPT, OpenRouter, OpenCode or Venice while keeping your current connection. Switching the actual connection requires a separate confirmation and clears the previous temporary API key.
 
 OpenRouter and NanoGPT expose selectable providers. On OpenRouter, authenticated latency and throughput use your regular inference key with OpenRouter only (never your management key). On NanoGPT an explicit provider is pay-as-you-go. Choose a **Flex** endpoint, or **Auto · Flex** if the model advertises a model-level tier; Flex can trade latency or availability for price. Ordinary Auto sends no tier. Venice exposes model-level speed and uptime, not a choice of upstreams; a generic endpoint may publish neither. Dash means unreported, not zero. Only the visible route panel refreshes; browsing makes no inference requests.
 
@@ -227,6 +234,8 @@ Use **Reading colors** for presets or custom colors with a live preview. You can
 
 Manage provider credentials and connection defaults. To change just this story's narrator, use **Overview** instead.
 
+NanoGPT, OpenRouter and OpenCode are ready to pick, and any other OpenAI-compatible address works too. The [setup guide](SETUP.md#opencode) explains OpenCode's two plans and the rules of its Go subscription.
+
 ## Request inspector
 
 Open **Overview → Inspect request** or **/ → Inspect request**. **Telemetry & message logging** is here, alongside spending, request previews and the log. Choose **Off** for no extra logging, **Metrics** for usage and performance, or **Full messages** to include message content. Saving a server JSONL copy is a separate opt-in: those files are plain text even for encrypted stories.
@@ -326,15 +335,39 @@ Use pinned Codex entries or **Always** fields for facts the narrator must never 
 ## Importing and exporting
 
 - **Export** (**More** on the cover) saves an encrypted copy of the story. Only someone with the password can open it. Keep exports as backups.
-- **Import a story…** accepts:
+- **Import stories…** accepts:
   - **Story packages** (`.zip` with `story.json` and images, or a bare `.json`) written for SillyNexus. A package can offer several openings to choose from; choosing one costs nothing.
   - **Encrypted exports** from SillyNexus. You need their password.
   - **SillyTavern character cards** (`.png` or `.json`, V1 to V3). Alternative greetings become openings, and the character book becomes Codex entries. Long descriptions and dialogue examples stay with the character instead of becoming a second pinned biography. The main character starts as **Always sent**; change it to **Automatic** if you reuse it in a larger cast.
 - An imported package defaults to **No password (synced)** — or choose **Master Vault** / **Story password** if you want it encrypted. You can also apply your **Saved protagonist** (below) and copy its cast + sprites into your **Character Library**. An encrypted export opens with its original password.
 
+### Playthroughs
+
+A story can hold several runs, so you never need a second copy of it to play it another way. Open the story, then **Story settings → Overview → Playthroughs…**. Once there are two or more, a button with the name of the current one also appears at the top of the reader.
+
+- **New playthrough…** starts the story again from its opening. It keeps the prompts, settings, profiles and artwork you have now, and returns turns, sheets, Codex, memory and scene to their starting point. You can give it a name and use your **Saved protagonist**. If you added characters or Codex entries while playing, choose whether to keep them.
+- **Play** switches to another one. Everything is exactly as you left it. An unsent draft in the message box is not kept.
+- **New playthrough from here**, in the menu of a message, copies the story up to that point so you can try something different. It makes no model request. It is available while the app still keeps the state that turn left, which covers about the last 20.
+- **Bring in another story…** is for a story you have twice. It becomes a playthrough of the open one, with its turns, sheets and images, and leaves the library once it is saved. If your server cannot confirm that both copies are up to date, the separate copy is kept and the app says why. Bringing a protected story into one without a password removes its protection, and the app says so first.
+- **Rename** and **Delete** act on one playthrough. A story always keeps at least one.
+- **Played on two devices or tabs at once?** In a story without a password, the first one to save wins and the other shows a notice. **Reload** opens the saved version and keeps the turns played only there as another playthrough, named “… (unsynced turns)”.
+
+All of them share the title, the cover, the password and the total spent. Later changes to prompts or settings, and **Update from package**, affect only the open one. They are encrypted, synced and exported with the story. Deleting the story deletes them all.
+
+### Import many stories at once
+
+Click **Import stories…** and select several files, or drop them together. You can also drop a folder: the app opens it, and any folder inside, and takes the `.zip`, `.json` and `.png` files.
+
+1. **Check.** Every file is checked first, and nothing is saved yet. The list shows each title, what it contains and why a file cannot be imported. Pictures that are not character cards are left out.
+2. **Choose.** Untick what you do not want. A story whose title is already in your library starts unticked, so you do not add it twice by accident.
+3. **Set the options once.** Protection, app global policy, saved protagonist and Character Library apply to all of them. With **Story password** they share one password. With **Master Vault** each story gets its own key. Encrypted exports keep the password they had.
+4. **Import.** Stories are saved one by one. If one fails, the rest continue. **Stop after this file** pauses the import, and **Import the rest…** goes on with whatever is missing, without repeating the ones already saved.
+
+Keep the tab open until it finishes. To review the prompts of a story or adjust each protagonist field before saving, import that file on its own.
+
 ### Update an open story
 
-To start a **new** story, use Library import. To install a revised edition in the **same** story, open it first, then **Story settings → Overview → Update from package…**. Choose a single story JSON or ZIP, review the proposed title, premise, prompts, enabled packs, artwork counts and protected sheets, then **Apply update** or **Cancel**. No model is called for the comparison. Back up the original before a major revision.
+To start a **new** story, use Library import. To install a revised edition in the **same** story, open it first, then **Story settings → Overview → Update from package…**. Choose a single story JSON or ZIP, review the proposed title, premise, prompts, enabled packs, artwork counts and protected sheets, then **Apply update** or **Cancel**. No model is called for the comparison. Back up the original before a major revision. Only the open [playthrough](#playthroughs) is updated.
 
 Use a **complete revised package**, not a patch. Characters match by name, Codex entries by slug, rules by name and artwork by label. Keep these identifiers stable. A character or entry you renamed is still recognized when the previous edition is known. Your protagonist keeps their identity. Existing turns and alternatives, chapters, Parts, threads, scene, spending, telemetry, model routes, app policy and protection stay with this save. Incoming gameplay does not replace your history.
 
@@ -372,6 +405,7 @@ Lab stories have **no password**. They are stored readable in the app's `data/la
 - Reasoning models write hidden "thinking" that is also billed. Lower or turn off reasoning if replies are slow or expensive.
 - Prompt caching (shown as **CACHE**) makes repeated context cheaper on providers that support it. The app keeps the prompt order stable so caching can work.
 - With NanoGPT, choosing a fixed provider route is billed pay-as-you-go, even with a subscription. **Auto** lets NanoGPT choose.
+- With OpenCode Go, covered replies show $0. **Settings → Connection → Check usage limits** shows how much of the subscription is left.
 
 ## Install as an app
 

@@ -18,7 +18,7 @@ import { buildPanelPromptNote, computeNetPanelDiff, getProtagonistSheet, hasNetP
 import { CharacterPanel } from './components/CharacterPanel.tsx';
 import { readingColorVars } from './core/readingTheme.ts';
 import type { RewriteDraft } from './components/MemoryPanel.tsx';
-import { isLocalModelEndpoint, isOpenRouter, localKeyApplies, validateEndpoint } from './core/endpoint.ts';
+import { isLocalModelEndpoint, isOpenCode, isOpenRouter, localKeyApplies, validateEndpoint } from './core/endpoint.ts';
 import { newId } from './core/ids.ts';
 import { authoredOpening, defaultRpg, newCharacter, snapshotSheets } from './core/factory.ts';
 import { DEFAULT_PLAY_STYLE, emptyStoryHint } from './core/playStyle.ts';
@@ -58,6 +58,10 @@ import type { TurnActions } from './components/TurnView.tsx';
 import { HeaderMeter, BalancePill } from './components/HeaderMeter.tsx';
 import { useBalance, useOpenRouterBalance } from './components/useBalance.ts';
 import { Toasts, useToasts } from './components/Toasts.tsx';
+import { PlaythroughsDialog } from './components/PlaythroughsDialog.tsx';
+import { absorbStory, activePlaythrough, addOpenPlaythrough, openPlaythrough, removePlaythrough, renamePlaythrough } from './core/playthroughs.ts';
+import { sameTitle } from './core/importFile.ts';
+import { whenFree } from './core/whenFree.ts';
 import { canRetryFrom, continuedText, continueLast, deleteFrom, deleteMessage, editTurn, forkStoryAtTurn, retryFrom, selectSwipe, swipeUnavailableReason } from './core/actions.ts';
 import { CastWing } from './components/CastWing.tsx';
 import type { SheetDestination } from './components/SheetsPanel.tsx';
@@ -69,6 +73,7 @@ import { UpdateNotice, UpdatesCard, useReleaseCheck } from './components/Updates
 import { UpdateBanner, useAppUpdate } from './components/UpdateBanner.tsx';
 import type { LastSent } from './components/InspectorPanel.tsx';
 import { reasoningProfile } from './core/reasoning.ts';
+import { narrationModel, settingsOnConnection, storyOnConnection } from './core/modelChoice.ts';
 import { useReadingScroll } from './components/useReadingScroll.ts';
 import type { ArchitectSettingsPatch, ArchitectStoryCatalogItem } from './core/storyArchitect.ts';
 import type { SettingsSection } from './components/SettingsPanel.tsx';
@@ -191,6 +196,7 @@ export default function App() {
   const [apiKey, setApiKey] = useState('');
   const [serverKey, setServerKey] = useState(false);
   const [openRouterKey, setOpenRouterKey] = useState(false);
+  const [openCodeKey, setOpenCodeKey] = useState(false);
   const [customKeyUrl, setCustomKeyUrl] = useState<string | null>(null);
   // First run: a browser that has never stored settings is offered the provider choice, once.
   const [setup, setSetup] = useState<string>(() => {
@@ -216,7 +222,7 @@ export default function App() {
   const [stale, setStale] = useState<string | null>(null);
   const [staleDismissedKey, setStaleDismissedKey] = useState<string | null>(null);
   const [keepMine, setKeepMine] = useState(false);
-  const [branchTurn, setBranchTurn] = useState<number | null>(null);
+  const [runsOpen, setRunsOpen] = useState(false);
   const [keptAs, setKeptAs] = useState<string | null>(null);
   const [reopen, setReopen] = useState<{ id: string; title: string } | null>(null);
 
@@ -224,6 +230,7 @@ export default function App() {
     const h = await fetchHealth();
     setServerKey(h.serverKey);
     setOpenRouterKey(h.openRouterKey);
+    setOpenCodeKey(h.openCodeKey);
     setCustomKeyUrl(h.customKeyUrl);
     setAuthRequired(h.authRequired);
     setOpenRouterManagementKey(h.openRouterManagementKey);
@@ -274,6 +281,7 @@ export default function App() {
       setAuth('login');
       void dropOpenStory('You were signed out');
     });
+    localCtl.holdWhile(() => busyRef.current);
     void controller.start();
     void localCtl.start();
     void refreshHealth();
@@ -291,11 +299,15 @@ export default function App() {
     };
     const hide = () => { void controller.flush(); void localCtl.flush(); };
     const online = () => { if (signedIn()) { void controller.sync(); void localCtl.sync(); void masterVault.sync(); } };
+    // Another window beside this one may have played on. Both stay visible, so only the focus tells.
+    const focus = () => { if (signedIn()) void localCtl.sync(); };
     document.addEventListener('visibilitychange', visibility);
+    window.addEventListener('focus', focus);
     window.addEventListener('pagehide', hide);
     window.addEventListener('online', online);
     return () => {
       document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('focus', focus);
       window.removeEventListener('pagehide', hide);
       window.removeEventListener('online', online);
     };
@@ -309,7 +321,7 @@ export default function App() {
   };
   // NanoGPT and OpenRouter always need a key. Other OpenAI-compatible endpoints may not (local model servers usually
   // don't); they get the typed key, the key saved for exactly that endpoint, or none.
-  const keyReady = (url: string): boolean => apiKey.length > 0 || (localKeyApplies(url) ? serverKey : isOpenRouter(url) ? openRouterKey : true);
+  const keyReady = (url: string): boolean => apiKey.length > 0 || (localKeyApplies(url) ? serverKey : isOpenRouter(url) ? openRouterKey : isOpenCode(url) ? openCodeKey || customKeyUrl === url.replace(/\/+$/, '') : true);
   // The NanoGPT balance is shown at the top whenever a key is available; checking it never calls a model.
   const balanceOn = auth === 'ready' && reachable && settings.preset === 'nanogpt' && (apiKey.trim() !== '' || serverKey);
   const { state: balance, refresh: refreshBalance, afterSpend: balanceAfterSpend } = useBalance(balanceOn, apiKey);
@@ -381,6 +393,7 @@ export default function App() {
   const open = labSnap.open ?? localSnap.open ?? snap.open;
   const epoch = open?.epoch ?? -1;
   const story = open?.story ?? NO_STORY;
+  const runId = activePlaythrough(story).id;
   const sheetsOn = story.sheets?.settings.enabled === true;
   const sheetAiOn = sheetsOn && story.sheets?.settings.updates !== 'direct';
   const protagHit = sheetsOn ? getProtagonistSheet(story) : null;
@@ -459,11 +472,12 @@ export default function App() {
     setStale(null);
     setStaleDismissedKey(null);
     setKeepMine(false);
-    setBranchTurn(null);
+    setRunsOpen(false);
+    setPkg(null);
     setKeptAs(null);
     prevBodies.current.clear();
     setSession(emptySession());
-  }, [open?.epoch, open?.story.id]);
+  }, [open?.epoch, open?.story.id, runId]);
   useEffect(() => {
     setOptimizeUploads(presentation.optimizeImages);
   }, [presentation.optimizeImages]);
@@ -536,7 +550,7 @@ export default function App() {
   useEffect(() => {
     setRevealing(null);
     followLatest();
-  }, [story.id, followLatest]);
+  }, [story.id, runId, followLatest]);
   useEffect(() => {
     if (!presentation.reveal || reduced) setRevealing(null);
   }, [presentation.reveal, reduced]);
@@ -649,7 +663,7 @@ export default function App() {
         ep.url,
         {
           includeUsage: settings.includeUsage,
-          fallbackModel: settings.model,
+          fallbackModel: settingsOnConnection(settings).model,
           generate: (body, signal) => requestGenerate(ep.url, apiKey, body, signal, undefined, originLab),
           onSent: (label, body, response) => { if (stillOpen(at)) setLastBackground({ label, requests: [{ body, response, purpose: 'sheets' }] }); },
         },
@@ -815,7 +829,7 @@ export default function App() {
     const lab = labOpen ? { storyId: story.id, purpose: 'sheets' as const } : undefined;
     const result = await reconcileSheets(story, ep.url, {
       signal, onProgress, onRequest: req => requests.push(req),
-      includeUsage: settings.includeUsage, fallbackModel: settings.model,
+      includeUsage: settings.includeUsage, fallbackModel: settingsOnConnection(settings).model,
       generate: (body, abort) => requestGenerate(ep.url, apiKey, body, abort, undefined, lab),
     });
     const cur = openNow();
@@ -981,7 +995,7 @@ export default function App() {
     const original = base.turns[index];
     const id = original?.id ?? newId('t');
     const key = newId('stream');
-    const turn: Turn = { ...authoredOpening('', Date.now()), id, kind, input: kind === 'action' ? input ?? '' : '', source: 'api', model: base.play?.model || settings.model };
+    const turn: Turn = { ...authoredOpening('', Date.now()), id, kind, input: kind === 'action' ? input ?? '' : '', source: 'api', model: narrationModel(base, settings) };
     const before = extend ? visibleNarration(original?.narration ?? '').trimEnd() : '';
     turn.narration = before;
     setPendingReply({ index, turn, storyId: base.id, key, streaming: true });
@@ -1398,28 +1412,80 @@ export default function App() {
     }
   };
 
-  const saveBranch = async (index: number, protection: { mode: ProtectionMode; password?: string; recovery?: boolean }) => {
-    const branched = forkStoryAtTurn(story, index);
-    if (!branched) return 'That turn no longer has a retained snapshot to branch from.';
-    const source = store();
-    const revision = revRef.current;
-    const media: VaultMediaItem[] = [];
-    for (const id of collectMediaRefs(branched)) {
-      const url = source.mediaUrl(id);
-      if (!url) return 'Some artwork is unavailable. Restore it or remove the reference before branching.';
-      const res = await fetch(url);
-      if (!res.ok) return `Could not read the artwork (${res.status}). The branch was not saved.`;
-      const blob = await res.blob();
-      media.push({ id, type: blob.type || 'image/webp', bytes: new Uint8Array(await blob.arrayBuffer()) });
+  const runsBlocked = busy ? 'Wait for the current reply to finish.'
+    : sheetUpdating || packaging || buildFromStoryPreview ? 'Wait until the sheets or chapters finish updating.'
+    : open?.newer ? 'A newer version of this story was saved in another tab or device. Reload it first.'
+    : open?.save.state === 'failed' ? 'This story has changes that could not be saved. Save them first.' : null;
+  /** Swaps or edits playthroughs in one step and saves at once, so none exists only in memory. */
+  const changeRuns = async (make: (s: Story) => Story | Promise<Story>) => {
+    if (busyRef.current || runsBlocked) throw new Error(runsBlocked ?? 'Wait for the current reply to finish.');
+    // Turns played on another device come first, or this change would conflict with them. Offline, it simply goes on.
+    if (localCtl.getSnapshot().open) await Promise.race([localCtl.sync(), new Promise((resolve) => setTimeout(resolve, 4000))]);
+    const cur = openNow();
+    if (!cur || cur.newer) throw new Error('A newer version of this story was saved in another tab or device. Reload it first.');
+    const next = await make(cur.story);
+    const now = openNow();
+    if (busyRef.current || now?.epoch !== cur.epoch || now.story !== cur.story) throw new Error('The story changed while this was being prepared. Try again.');
+    cancelImpersonate();
+    replaceStory(next);
+    const saved = await store().flush();
+    if (!saved.ok) throw new Error(`The change is not saved yet: ${saved.message}`);
+  };
+  /** Moves another library story into the open one. The original is deleted only once everything is saved here. */
+  const absorbLibraryStory = async (id: string, password: string): Promise<string | null> => {
+    const local = localCtl.getSnapshot().stories.some((s) => s.id === id);
+    // Reading an outdated copy and deleting the story would lose what was played on another device.
+    const seen = local ? await localCtl.confirmSynced(id) : null;
+    if (seen && !seen.ok) throw new Error(`That story cannot be moved yet. ${seen.message}`);
+    const key = !local && !password && masterVault.getSnapshot().unlocked ? masterVault.getStorySecret(id) : null;
+    let read = local ? await localCtl.readForMigration(id) : await controller.exportForMigration(id, password || key?.secret, key?.kind ?? 'password');
+    if (!read.ok && password) { const again = await controller.exportForMigration(id, password, 'recovery'); if (again.ok) read = again; }
+    if (!read.ok) throw new Error(read.message);
+    const { story: other, media } = read.value;
+    const cur = openNow(), into = store();
+    if (!cur) throw new Error('The story was closed.');
+    // The same package imported twice brings the same pictures under other ids: reuse those already here.
+    const here = new Map<string, Blob>();
+    for (const mid of collectMediaRefs(cur.story)) { const url = into.mediaUrl(mid); if (url) here.set(mid, await (await fetch(url)).blob()); }
+    const needed = collectMediaRefs({ ...other, cover: undefined });
+    const ids = new Map<string, string>(), added: string[] = [];
+    try {
+      for (const m of media) {
+        if (!needed.has(m.id)) continue;
+        let same: string | undefined;
+        for (const [mid, blob] of here) {
+          if (blob.size !== m.bytes.length) continue;
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          if (bytes.every((b, i) => b === m.bytes[i])) { same = mid; break; }
+        }
+        if (!same) {
+          const put = await into.putMedia(cur.epoch, new Blob([m.bytes as BlobPart], { type: m.type }));
+          if (!put.ok) throw new Error(put.message);
+          same = put.value;
+          added.push(same);
+        }
+        ids.set(m.id, same);
+      }
+      const ready = remapStoryMediaIds(other, ids);
+      await changeRuns((s) => absorbStory(s, ready));
+    } catch (e) {
+      into.releaseMedia(cur.epoch, added);
+      throw e;
     }
-    const current = openNow();
-    if (busyRef.current || source !== store() || current?.epoch !== epoch || current.story.id !== story.id || revRef.current !== revision) {
-      return 'The open story changed. Reopen the original turn to create a branch.';
+    const kept = (why: string) => `“${other.title}” is now a playthrough of this story, but its separate copy was kept: ${why}`;
+    if (localCtl.getSnapshot().open) {
+      const stored = await localCtl.confirmSynced(cur.id);
+      if (!stored.ok) return kept(stored.message);
     }
-    if (protection.mode === 'master' && !masterVault.getSnapshot().unlocked) return 'Unlock the Master Vault before branching.';
-    const error = await createStoryWithProtection(branched, media, protection);
-    if (!error) toast.push(`Branch created at turn ${index + 1} (0 extra inference calls).`, 'ok');
-    return error;
+    if (seen?.ok) {
+      const again = await localCtl.confirmSynced(id);
+      if (!again.ok) return kept(again.message);
+      if (again.value !== seen.value) return kept('it changed on another device in the meantime.');
+    }
+    const gone = local ? await localCtl.remove(id) : await whenFree(() => controller.remove(id));
+    if (!gone.ok) return kept(gone.message);
+    if (!local && masterVault.getSnapshot().unlocked) await masterVault.removeStorySecret(id).catch(() => undefined);
+    return null;
   };
 
   const actionsFor = (i: number): TurnActions => ({
@@ -1463,15 +1529,13 @@ export default function App() {
       }
     },
     branch: () => {
-      if (busyRef.current) return;
-      const protectedSource = !localOpen && !labOpen;
-      if (protectedSource && !(masterSnap.unlocked && masterVault.hasStorySecret(story.id))) {
-        setBranchTurn(i);
-        return;
-      }
-      void saveBranch(i, { mode: protectedSource ? 'master' : 'local' }).then(
-        (error) => { if (error) toast.push(`Could not create branch — ${error}`, 'error'); },
-        (error) => toast.push(`Could not create branch — ${error instanceof Error ? error.message : String(error)}`, 'error'),
+      void changeRuns((s) => {
+        const branched = forkStoryAtTurn(s, i);
+        if (!branched) throw new Error('This turn is too old: the state it left is no longer kept.');
+        return addOpenPlaythrough(s, branched, `From turn ${i + 1}`);
+      }).then(
+        () => toast.push(`New playthrough from turn ${i + 1}. The other one is in Playthroughs.`, 'ok'),
+        (error) => toast.push(`Could not start a playthrough — ${error instanceof Error ? error.message : String(error)}`, 'error'),
       );
     },
   });
@@ -1537,7 +1601,7 @@ export default function App() {
     let res: PackageResult;
     try {
       res = await packageBlocks(base, blocks, ep.url, {
-        fallbackModel: settings.model,
+        fallbackModel: settingsOnConnection(settings).model,
         includeUsage: settings.includeUsage,
         generate: (body, signal) => requestGenerate(ep.url, apiKey, body, signal, undefined, originLab),
         onProgress: (index, total, block) => { if (live()) setPackaging({ storyId: base.id, index, total, block }); },
@@ -1616,7 +1680,7 @@ export default function App() {
     setPackaging({ storyId: story.id, index: 0, total: 1, block: { from: 0, to: 0 } });
     const at = epoch;
     const res = await joinOldestFiveChapters(story, ep.url, {
-      fallbackModel: settings.model,
+      fallbackModel: settingsOnConnection(settings).model,
       includeUsage: settings.includeUsage,
       generate: (body, signal) => requestGenerate(ep.url, apiKey, body, signal),
       onSent: (label, body, response) => setLastBackground({ label, requests: [{ body, response, purpose: 'summary' }] }),
@@ -1653,7 +1717,7 @@ export default function App() {
     setPackaging({ storyId: story.id, index: 0, total: 1, block: { from: 0, to: 0 } });
     const at = epoch;
     const deps = {
-      fallbackModel: settings.model,
+      fallbackModel: settingsOnConnection(settings).model,
       includeUsage: settings.includeUsage,
       generate: (body: ChatBody, signal: AbortSignal) => requestGenerate(ep.url, apiKey, body, signal),
       onSent: (label: string, body: ChatBody, response: GenerateResponse) => setLastBackground({ label, requests: [{ body, response, purpose: 'summary' }] }),
@@ -1749,7 +1813,11 @@ export default function App() {
     setPanel(null);
     setHomeTab('library');
     if (labCtl.getSnapshot().open) { await labCtl.close(); return; }
-    if (localCtl.getSnapshot().open) { await localCtl.close(); return; }
+    if (localCtl.getSnapshot().open) {
+      const r = await localCtl.close();
+      if (!r.ok) setStale(r.message);
+      return;
+    }
     if (controller.getSnapshot().open) setInHome(true);
   };
   const lockStory = async () => {
@@ -1779,10 +1847,18 @@ export default function App() {
     setVaultNotice('Master Vault and all stories locked.');
   };
   const reloadNewer = async () => {
+    if (reloadingRef.current) return;
     reloadingRef.current = true;
     try {
       abortBackgroundWork();
-      const r = await (labCtl.getSnapshot().open ? labCtl.reloadOpen() : localCtl.getSnapshot().open ? localCtl.reloadOpen() : vault.reloadOpen());
+      if (!labCtl.getSnapshot().open && localCtl.getSnapshot().open) {
+        const r = await localCtl.reloadOpen();
+        // The notice then also offers a separate copy, or giving up the changes.
+        if (!r.ok) setStale(r.message);
+        else if (r.value) toast.push(r.value, 'ok');
+        return;
+      }
+      const r = await (labCtl.getSnapshot().open ? labCtl.reloadOpen() : vault.reloadOpen());
       if (!r.ok) setStale(`The newer version could not be opened because this tab has changes that are not saved. ${r.message}`);
     } finally {
       reloadingRef.current = false;
@@ -1794,7 +1870,7 @@ export default function App() {
     const target = { id: open.id, title: open.story.title };
     abortBackgroundWork();
     if (labCtl.getSnapshot().open) { const id = open.id; await labCtl.close(); setStale(null); await labCtl.open(id); return; }
-    if (localCtl.getSnapshot().open) { const id = open.id; await localCtl.close(); setStale(null); await localCtl.open(id); return; }
+    if (localCtl.getSnapshot().open) { localCtl.discard(); setStale(null); await localCtl.open(target.id); return; }
     controller.discard();
     if (snapRef.current.remote === 'on' || snapRef.current.remote === 'offline') await controller.sync();
     setReopen(target);
@@ -1891,11 +1967,13 @@ export default function App() {
     }
     updateStory((s) => {
       const play = s.play ?? defaultPlay();
+      const here = storyOnConnection(s, settings.baseUrl).play ?? play;
+      const same = narrationModel(s, settings) === id;
       const inheritsMedia = !play.media.model;
       return { ...s, play: modelTarget === 'media'
         ? { ...play, media: { ...play.media, model: id, provider } }
-        : { ...play, model: id, provider, media: inheritsMedia && id !== (play.model || settings.model) ? { ...play.media, provider: undefined } : play.media,
-          reasoning: (play.model || settings.model) === id ? play.reasoning ?? (!play.model ? settings.reasoning : undefined) : model ? reasoningProfile(model, settings.baseUrl) : undefined } };
+        : { ...play, model: id, provider, media: inheritsMedia && !same ? { ...play.media, provider: undefined } : play.media,
+          reasoning: same ? here.reasoning ?? (!here.model ? settings.reasoning : undefined) : model ? reasoningProfile(model, settings.baseUrl) : undefined } };
     });
     setPanel(modelsReturnPanel);
   };
@@ -1906,7 +1984,7 @@ export default function App() {
   const panelTitle = panel === 'studio' ? 'Story Studio' : panel === 'sheets' ? 'Sheets' : panel === 'stories' ? 'Stories' : panel === 'models' ? 'Models' : panel === 'inspector' ? 'Request inspector' : open ? 'Story settings' : 'Connection';
   const settingsPanelProps = {
     updatesCard: <UpdatesCard rc={releases} version={appVersion} />,
-    settings, setSettings, apiKey, setApiKey, serverKey, setServerKey, openRouterKey, customKeyUrl, setCustomKeyUrl, setOpenRouterKey,
+    settings, setSettings, apiKey, setApiKey, serverKey, setServerKey, openCodeKey, setOpenCodeKey, openRouterKey, customKeyUrl, setCustomKeyUrl, setOpenRouterKey,
     balance, onRefreshBalance: () => refreshBalance(true),
     openRouterManagementKey, setOpenRouterManagementKey, orBalance, onRefreshOrBalance: () => refreshOrBalance(true),
     onManagementKeyChanged: () => setMgmtRevision((n) => n + 1),
@@ -1983,7 +2061,7 @@ export default function App() {
     playStyle: settings.playStyle ?? DEFAULT_PLAY_STYLE,
     intro: <>
       <UpdateNotice rc={releases} />
-      {setup === 'pending' && reachable && !serverKey && !openRouterKey && !customKeyUrl && (
+      {setup === 'pending' && reachable && !serverKey && !openRouterKey && !openCodeKey && !customKeyUrl && (
         <Suspense fallback={null}>
           <ConnectWizard compact={snap.library.length + localSnap.stories.length > 0} settings={settings} setSettings={setSettings}
             setApiKey={setApiKey} onSavedKey={() => void refreshHealth()} onDone={finishSetup} />
@@ -2041,13 +2119,14 @@ export default function App() {
   }, showRecoveryKey: (key: string, label: string) => setRecoveryShown({ key, label }), busy };
   const history = <StoriesPanel {...storiesProps} />;
   const pendingSheetPlan = sheetAiOn ? planPendingSheets(story) : { fromTurn: 0, toTurn: 0, waitingTurns: 0, requestsNeeded: 0, needsConfirm: false };
+  const here = storyOnConnection(story, settings.baseUrl);
   const body = panel === 'studio' ? studioPanel
     : panel === 'models'
     ? <ModelPicker key={settings.baseUrl} endpoint={settings.baseUrl} loadProviders={loadProviders}
-        provider={modelTarget === 'summary' ? memoryOf(story).provider : modelTarget === 'sheets' ? story.sheets?.settings.provider : modelTarget === 'media' ? story.play?.media.provider : story.play?.provider === null ? null : story.play?.provider ?? (!story.play?.model ? settings.provider : undefined)}
+        provider={modelTarget === 'summary' ? memoryOf(here).provider : modelTarget === 'sheets' ? here.sheets?.settings.provider : modelTarget === 'media' ? here.play?.media.provider : here.play?.provider === null ? null : here.play?.provider ?? (!here.play?.model ? settings.provider : undefined)}
         limits={{ maxTokens: Number(modelTarget === 'summary' ? memoryOf(story).maxTokens : modelTarget === 'sheets' ? story.sheets?.settings.maxTokens || 4096 : modelTarget === 'media' ? story.play?.media.maxOutputTokens : story.play?.maxTokens || settings.maxTokens) || null,
-          effort: modelTarget === 'summary' ? memoryOf(story).reasoning?.effort ?? '' : modelTarget === 'sheets' ? story.sheets?.settings.reasoning?.effort ?? '' : modelTarget === 'media' ? '' : story.play?.reasoning?.effort ?? '' }}
-        selected={modelTarget === 'summary' ? memoryOf(story).model : modelTarget === 'sheets' ? story.sheets?.settings.model || story.play?.model || settings.model : modelTarget === 'media' ? story.play?.media.model || story.play?.model || settings.model : story.play?.model || settings.model} load={loadModels} onSelect={selectModel} onClose={() => setPanel(modelsReturnPanel)} />
+          effort: modelTarget === 'summary' ? memoryOf(here).reasoning?.effort ?? '' : modelTarget === 'sheets' ? here.sheets?.settings.reasoning?.effort ?? '' : modelTarget === 'media' ? '' : here.play?.reasoning?.effort ?? '' }}
+        selected={modelTarget === 'summary' ? memoryOf(here).model : (modelTarget === 'sheets' ? here.sheets?.settings.model : modelTarget === 'media' ? here.play?.media.model : '') || narrationModel(story, settings)} load={loadModels} onSelect={selectModel} onClose={() => setPanel(modelsReturnPanel)} />
     : panel === 'stories' ? history : panel === 'inspector'
     ? <InspectorPanel story={story} update={updateStory} settings={settings} hasKey={keyReady(settings.baseUrl.trim())} draft={composerRef.current?.getDraft() ?? ''} lastSent={lastSent} lastBackground={lastBackground} session={session} prevBody={prevBodies.current.get(story.id) ?? null} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} loadProviders={loadProviders} />
     : panel === 'sheets' && open ? (
@@ -2067,7 +2146,7 @@ export default function App() {
       wide={viewportW >= 900}
       story={story} update={updateStory} settings={settings} setSettings={setSettings} initial={panel ?? undefined} onOpenSheets={(where) => openSheets(where)}
       onBuildSheetsFromStory={sheetAiOn ? () => void runSheetAiNow(story, { fromStory: true, force: true }) : undefined}
-      onReconcile={sheetAiOn ? () => setMaintenance('reconcile') : undefined} onUpdatePackage={() => setMaintenance('update')}
+      onReconcile={sheetAiOn ? () => setMaintenance('reconcile') : undefined} onUpdatePackage={() => setMaintenance('update')} onPlaythroughs={() => setRunsOpen(true)}
       sheetBusy={busy || !!sheetUpdating || !!packaging || !!buildFromStoryPreview}
       loadModels={loadModels} loadProviders={loadProviders} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} onBrowseModels={openModels} onInspect={() => setPanel('inspector')} onUndo={undo} onEditLast={editLast} undoable={!busy && undoable} policy={labOpen ? undefined : { unencrypted: localSnap.open !== null, busy }}
       panels={{
@@ -2078,7 +2157,7 @@ export default function App() {
         memory: <MemoryPanel story={story} update={updateStory} setMemory={setMemory}
           packaging={packaging?.storyId === story.id ? packaging : null}
           problem={pkg?.storyId === story.id ? pkg : null}
-          historyLimit={settings.historyLimit} endpoint={settings.baseUrl} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} loadModels={loadModels} loadProviders={loadProviders}
+          historyLimit={settings.historyLimit} endpoint={settings.baseUrl} fallbackModel={settingsOnConnection(settings).model} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} loadModels={loadModels} loadProviders={loadProviders}
           onPackage={packageNow} onStop={stopPackaging} onBrowseModels={() => openModels('summary')}
           onJoinNow={() => void joinArcNow()}
           onRewrite={(target, guidance) => void rewriteMemoryTarget(target, guidance)}
@@ -2338,6 +2417,11 @@ export default function App() {
       <header className="bar reader-bar">
         <button type="button" className="ghost library-back" aria-label="Open stories" title="Back to Library" disabled={busy} onClick={() => void returnToLibrary()}><Icon kind="back" /></button>
         <h1 className="reader-title" title={story.title}>{story.title}</h1>
+        {!!story.playthroughs?.length && (
+          <button type="button" className="ghost playthroughs-open" aria-label={`Playthroughs: ${activePlaythrough(story).name}`} title="Switch playthrough" aria-haspopup="dialog" onClick={() => setRunsOpen(true)}>
+            <Icon kind="branch" size={18} /><span>{activePlaythrough(story).name}</span>
+          </button>
+        )}
         {labOpen && <span className="lab-badge" title={LAB_BADGE_TIP}>LAB</span>}
         {localOpen && !localSnap.remote && <span className="lab-badge" title="Stored locally in this browser (offline). Syncs automatically when connected to your SillyNexus server.">LOCAL</span>}
         <HeaderMeter
@@ -2370,9 +2454,13 @@ export default function App() {
         <button type="button" className="ghost models-open" title="Models" disabled={busy} onClick={() => openModels('narration')}><Icon kind="models" /><span className="btn-label">Models</span></button>
         <button type="button" className="ghost settings-open" title="Settings" aria-haspopup="dialog" aria-expanded={panel === 'menu'} disabled={busy} onClick={() => setPanel('menu')}><Icon kind="settings" /><span className="btn-label">Settings</span></button>
       </header>
-      {updateReady && <UpdateBanner busy={busy} beforeReload={() => store().flush()} />}
+      {updateReady && <UpdateBanner busy={busy} beforeReload={async () => {
+        const r = await store().flush();
+        // Another tab saved first, so what was played here is not stored yet.
+        if (!r.ok && localCtl.getSnapshot().open?.newer) await localCtl.reloadOpen();
+      }} />}
       {(() => {
-        const failKey = stale ?? (open.save.state === 'failed' ? `failed:${open.save.message ?? ''}` : null);
+        const failKey = stale ?? (open.save.state === 'failed' && !(localOpen && open.newer) ? `failed:${open.save.message ?? ''}` : null);
         if (failKey && staleDismissedKey !== failKey) {
           return (
             <div className="newer-banner stale" role="alert" data-testid="stale-banner">
@@ -2398,7 +2486,7 @@ export default function App() {
         if (open.newer) {
           return (
             <div className="newer-banner" role="status">
-              <span>A newer version of this story is available from another device.{busy ? ' Reloading stops the reply being written.' : ''}</span>
+              <span>A newer version of this story was saved in another tab or device.{localOpen ? ' Turns played only here are kept as another playthrough.' : ''}{busy ? ' Reloading stops the reply being written.' : ''}</span>
               <button type="button" className="ghost" onClick={() => void reloadNewer()}>Reload</button>
             </div>
           );
@@ -2482,11 +2570,11 @@ export default function App() {
               const activeSwipeRec = t.swipes?.[t.swipeIndex ?? 0]?.sheetUpdate ?? t.sheetUpdate;
               const needsReview = activeSwipeRec?.status === 'review';
               return (
-              <TurnView key={t.id} turn={t} openings={story.openings} authoredInput={story.play?.protagonistControl === 'own'} index={i} latest={isLatestTurn} busy={busy} retryable={retryableAt(i)} actions={stableActionsFor(i)} presentation={presentation}
+              <TurnView key={`${runId}:${t.id}`} turn={t} openings={story.openings} authoredInput={story.play?.protagonistControl === 'own'} index={i} latest={isLatestTurn} busy={busy} retryable={retryableAt(i)} actions={stableActionsFor(i)} presentation={presentation}
                 pending={isPreviewTurn} streaming={isPreviewTurn && activePreview.streaming}
                 round={isPreviewTurn ? activePreview.round : undefined}
                 activity={isPreviewTurn ? activePreview.activity : undefined}
-                editable={i >= liveFrom(story)} rewindable={i >= liveFrom(story) && !!t.snapshot} reducedMotion={reduced}
+                editable={i >= liveFrom(story)} rewindable={i >= liveFrom(story) && !!t.snapshot} branchable={i === story.turns.length - 1 || !!story.turns[i + 1]?.snapshot} reducedMotion={reduced}
                 customMenus={story.play?.menus?.custom}
                 sheetUpdating={sheetUpdating?.storyId === story.id && sheetUpdating.turnId === t.id}
                 sheetPendingCount={isLatestTurn ? pendingSheetPlan.waitingTurns : 0}
@@ -2575,21 +2663,30 @@ export default function App() {
       {keepMineDialog}
       {maintenance && <Suspense fallback={<p role="status">Loading…</p>}>
         {maintenance === 'reconcile'
-          ? <ReconcileDialog story={story} endpoint={settings.baseUrl} fallbackModel={settings.model} onClose={() => setMaintenance(null)} run={runReconciliation} apply={saveReconciliation} />
+          ? <ReconcileDialog story={story} endpoint={settings.baseUrl} fallbackModel={settingsOnConnection(settings).model} onClose={() => setMaintenance(null)} run={runReconciliation} apply={saveReconciliation} />
           : <UpdateStoryDialog story={story} endpoint={settings.baseUrl} playStyle={settings.playStyle ?? DEFAULT_PLAY_STYLE} onClose={() => setMaintenance(null)} apply={saveStoryUpdate} />}
       </Suspense>}
-      {branchTurn !== null && !localOpen && !labOpen && (
-        <SetPasswordDialog
-          title="Protect the branch"
-          intro={`The copy through turn ${branchTurn + 1} needs its own password. The original story stays protected.`}
-          submitLabel="Create protected branch"
-          onClose={() => setBranchTurn(null)}
-          onSubmit={async (password, recovery) => {
-            const error = await saveBranch(branchTurn, { mode: 'password', password, recovery });
-            if (error && !openNow()) toast.push(`Could not create branch — ${error}`, 'error');
-            if (!error) setBranchTurn(null);
-            return error;
+      {runsOpen && (
+        <PlaythroughsDialog
+          story={story}
+          blocked={runsBlocked}
+          readable={!!localOpen}
+          sources={labOpen ? [] : [
+            ...localSnap.stories.map((s) => ({ id: s.id, title: s.title, updatedAt: s.updatedAt, readable: true, needsPassword: false,
+              detail: `No password · ${s.playthroughs ? `${s.playthroughs} playthroughs` : `${s.turns} ${s.turns === 1 ? 'turn' : 'turns'}`}` })),
+            ...snap.library.map((s) => ({ id: s.id, title: s.title, updatedAt: s.updatedAt, readable: false, detail: 'Protected with a password', needsPassword: !(masterSnap.unlocked && masterVault.hasStorySecret(s.id)) })),
+          ].filter((s) => s.id !== story.id).sort((x, y) => Number(sameTitle(y.title) === sameTitle(story.title)) - Number(sameTitle(x.title) === sameTitle(story.title)) || x.title.localeCompare(y.title) || y.updatedAt - x.updatedAt)}
+          onOpen={(id) => changeRuns((s) => openPlaythrough(s, id))}
+          onCreate={(content, name) => changeRuns((s) => addOpenPlaythrough(s, content, name))}
+          onRename={(id, name) => changeRuns((s) => ({ ...renamePlaythrough(s, id, name), updatedAt: Date.now() }))}
+          onDelete={async (id) => {
+            const used = collectMediaRefs(story);
+            await changeRuns((s) => removePlaythrough(s, id));
+            const now = openNow();
+            if (now) store().releaseMedia(now.epoch, used);
           }}
+          onAbsorb={absorbLibraryStory}
+          onClose={() => setRunsOpen(false)}
         />
       )}
       {recoveryShown && <RecoveryKeyDialog recoveryKey={recoveryShown.key} label={recoveryShown.label} onDone={() => setRecoveryShown(null)} />}
