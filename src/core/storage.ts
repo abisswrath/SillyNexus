@@ -1,5 +1,5 @@
 import type {
-  AppGlobalPolicy, Background, Chapter, Character, CodexCategory, CodexEntry, CodexSuggestion, CodexViewEntry, Engine, Foreground, InventoryItem, ItemChange, OpenThread, PanelAction, Prompts,
+  AppGlobalPolicy, Playthrough, StoredPlaythrough, Background, Chapter, Character, CodexCategory, CodexEntry, CodexSuggestion, CodexViewEntry, Engine, Foreground, InventoryItem, ItemChange, OpenThread, PanelAction, Prompts,
   Progression, RoundInfo, RpgSchema, Swipe, Scene, SceneTime, Scenery, Settings, Sheet, SheetChange, SheetChangeLog, SheetStat, SheetUpdateRecord, Skill, SkillChange, Snapshot, StatChange, StatDef,
   StatValue, Story, StoryArc, StorySheets, SpendBucket, SpendLedger, LegacyMessage, LegacyData, TextSheet, TextSheetsSettings, ToolEvent, ToolView, Turn, Usage, PlaySettings, PresentationSettings, MediaOutcome, ReasoningPreference, ProviderChoice, ProfileBase, CodexBaseEntry,
   AuthoredOpening, ChapterSource, Mechanics, RoundMechanics, VerbatimRange, CharacterContext, ContextFieldRule,
@@ -1408,6 +1408,24 @@ function parsePolicy(v: unknown): AppGlobalPolicy | undefined {
   return r && typeof r.text === 'string' && r.text.trim() && updatedAt !== null ? { text: r.text, updatedAt } : undefined;
 }
 
+function parsePlaythrough(v: unknown): Playthrough | undefined {
+  const r = rec(v);
+  if (!r || typeof r.id !== 'string' || !STORED_ID_RE.test(r.id)) return undefined;
+  return { id: r.id, name: str(r.name, 80, 'Playthrough') || 'Playthrough', createdAt: nnum(r.createdAt) ?? 0 };
+}
+
+function parsePlaythroughs(v: unknown): StoredPlaythrough[] | undefined {
+  const seen = new Set<string>();
+  const list = arr(v, 200).flatMap((x): StoredPlaythrough[] => {
+    const own = parsePlaythrough(x), r = rec(x);
+    if (!own || seen.has(own.id) || typeof r?.data !== 'string' || !r.data) return [];
+    seen.add(own.id);
+    return [{ ...own, updatedAt: nnum(r.updatedAt) ?? own.createdAt, turns: Math.max(0, int(r.turns)), last: str(r.last, 200),
+      media: arr(r.media, 4096).filter((m): m is string => typeof m === 'string' && MEDIA_RE.test(m)), data: r.data }];
+  });
+  return list.length ? list : undefined;
+}
+
 function readStory(raw: unknown, version: number): Story | null {
   const r = rec(raw);
   if (!r) return null;
@@ -1466,6 +1484,8 @@ function readStory(raw: unknown, version: number): Story | null {
   const policy = keepIds ? parsePolicy(r.app_global_policy) : undefined;
   const telemetry = parseTelemetrySettings(r.telemetry);
   const telemetryLog = parseTelemetryLog(r.telemetryLog);
+  const playthrough = parsePlaythrough(r.playthrough);
+  const playthroughs = parsePlaythroughs(r.playthroughs);
   const createdAt = nnum(r.createdAt) ?? now;
   migrateForegrounds(foregrounds, scene, cast, legacy, !Array.isArray(r.foregrounds));
   const built: Story = {
@@ -1504,6 +1524,8 @@ function readStory(raw: unknown, version: number): Story | null {
     ...(mechanics ? { mechanics } : {}),
     ...(telemetry ? { telemetry } : {}),
     ...(telemetryLog ? { telemetryLog } : {}),
+    ...(playthrough ? { playthrough } : {}),
+    ...(playthroughs ? { playthroughs } : {}),
     createdAt,
     updatedAt: nnum(r.updatedAt) ?? now,
   };

@@ -7,6 +7,7 @@ import { applyProtagonist, protagonistPreset } from '../core/protagonist.ts';
 import type { MediaExport } from '../core/storage.ts';
 import type { PlayStyle, Story } from '../core/types.ts';
 import type { ImportedVaults, ImportInput, ImportOptions, VaultResult } from '../core/vaultTypes.ts';
+import { whenFree } from '../core/whenFree.ts';
 import { noPolicy, policyChoiceReady, PolicyOption, type PolicyChoice } from './AppPolicyPanel.tsx';
 import { STAGES } from './ImportProgress.tsx';
 import { defaultConflict, ProtagonistConflict } from './ProtagonistConflict.tsx';
@@ -19,15 +20,6 @@ const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? on
 const stories = (n: number) => count(n, 'story', 'stories');
 const left = (it: BulkItem) => it.titles.length - it.saved.length;
 const open = (it: BulkItem) => it.state === 'ready' || it.state === 'failed';
-
-/** Another protected operation, such as an automatic sync, may hold the vault for a moment. */
-async function whenFree<T>(run: () => Promise<VaultResult<T>>): Promise<VaultResult<T>> {
-  for (let i = 0; ; i++) {
-    const r = await run();
-    if (r.ok || r.code !== 'busy' || i >= 240) return r;
-    await new Promise((resolve) => setTimeout(resolve, 500));
-  }
-}
 
 const STATE: Record<BulkItem['state'], [icon: string, word: string]> = {
   checking: ['…', 'Checking'], ready: ['○', 'Ready'], problem: ['✗', 'Cannot be imported'], skipped: ['–', 'Not a story'],
@@ -58,7 +50,7 @@ function Row({ item, twin, locked, onChoose }: { item: BulkItem; twin?: string; 
       <div className="bulk-detail">
         {facts.length > 0 && <p className="hint">{facts.join(' · ')}</p>}
         {working && item.now && <p className="hint">{item.now}</p>}
-        {item.exists && open(item) && <p className="hint">A story with this title is already in your library. Tick it to add another copy.</p>}
+        {item.exists && open(item) && <p className="hint">A story with this title is already in your library. To play it again, open it and start a new playthrough. Tick it only if you want a separate copy.</p>}
         {twin && open(item) && <p className="hint">Same title as {twin}.</p>}
         {item.state === 'failed' && item.saved.length > 0 && <p className="hint">{stories(item.saved.length)} of {item.titles.length} from this file already imported.</p>}
         {main.map((x, i) => <p key={i} className="warn-text">{x}</p>)}

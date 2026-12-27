@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../server/app.ts';
+import { CLIENT_FORMAT, CLIENT_HEADER } from '../src/api.ts';
 import { resolveConfig } from '../server/auth.ts';
 import { createRemoteControl, type RemoteDeps } from '../server/remote.ts';
 import { isLocalModelEndpoint } from '../src/core/endpoint.ts';
@@ -96,6 +97,21 @@ function remoteClient(base: string): PlainStoryRemote {
     },
   };
 }
+
+describe('pages left open across an update', () => {
+  it('cannot read a stored story, so they cannot save it back without its playthroughs', async () => {
+    const { base } = await startTestApp({ requireCurrentClient: true });
+    const old = remoteClient(base);
+    const story = createSampleStory();
+    expect((await old.putPlainStory(story.id, story)).ok).toBe(true);
+    expect(await old.getPlainStory(story.id)).toMatchObject({ ok: false, status: 426 });
+    expect((await old.listPlainStories()).ok).toBe(true);
+    const now = await fetch(`${base}/api/plain-stories/${story.id}`, { headers: { origin: base, [CLIENT_HEADER]: CLIENT_FORMAT } });
+    expect(now.status).toBe(200);
+    const sealed = await fetch(`${base}/api/library/${story.id}`, { headers: { origin: base } });
+    expect(sealed.status).toBe(426);
+  });
+});
 
 describe('passwordless server hosting & multi-device plain sync (v0.8.0)', () => {
   it('allows remote LAN/Tailscale hosting without a passphrase when SILLYNEXUS_NO_AUTH=on, and lets users clear an existing passphrase', async () => {

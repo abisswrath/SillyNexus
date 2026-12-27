@@ -68,6 +68,8 @@ export interface AppOptions {
   passphrase?: string;
   /** True when the user explicitly opted into passwordless remote hosting on a private network (SILLYNEXUS_NO_AUTH=on). */
   noAuth?: boolean;
+  /** Refuse to hand stored stories to a page from before playthroughs, which would drop them when it saves. */
+  requireCurrentClient?: boolean;
   /** Directory of the synced story library. Library routes are disabled when unset. */
   dataDir?: string;
   maxStoryBytes?: number;
@@ -1177,6 +1179,9 @@ export function createApp(opts: AppOptions = {}): Server {
         }
         if (opts.dataDir && (path === '/api/plain-characters' || path.startsWith('/api/plain-characters/'))) {
           return await plainCharacterLibraryRoute(req, res, path, { dataDir: opts.dataDir, send, fail, readBody, readAllowed: (r) => readAllowed(r, opts), originAllowed: (r) => originAllowed(r, opts) });
+        }
+        if (opts.requireCurrentClient && req.method === 'GET' && /^\/api\/(plain-stories|library)\/[\w-]+$/.test(path) && !(Number(req.headers['x-sillynexus-client']) >= 2)) {
+          return fail(res, 426, 'client_outdated', 'SillyNexus was updated. Reload this page to open your stories.');
         }
         if (opts.dataDir && (path === '/api/plain-stories' || path.startsWith('/api/plain-stories/'))) {
           return await plainLibraryRoute(req, res, path, { dataDir: opts.dataDir, send, fail, readBody, readAllowed: (r) => readAllowed(r, opts), originAllowed: (r) => originAllowed(r, opts) });

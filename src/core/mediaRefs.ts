@@ -45,6 +45,11 @@ export function collectStoryMediaRefs(
     }
   }
 
+  // Runs that are not open list their images beside the compressed data.
+  if (Array.isArray(story.playthroughs)) {
+    for (const p of story.playthroughs) if (isObj(p) && Array.isArray(p.media)) p.media.forEach(add);
+  }
+
   return out;
 }
 

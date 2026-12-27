@@ -28,15 +28,42 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
     version: '0.20.0',
-    headline: 'Import many stories at once',
-    summary: 'Choose or drop several files, or a whole folder. Everything is checked first, then imported one by one.',
+    headline: 'Playthroughs and bulk import',
+    summary: 'Keep several runs of a story inside it and switch between them. Import many stories in one go.',
     status: 'current',
     highlights: [
+      'Start a story again, or branch from a message, without another copy in your library',
+      'Turn duplicated stories into playthroughs of one',
       'Mix story packages, JSON stories, character cards and encrypted exports',
       'See what each file holds, and why one cannot be imported, before saving anything',
       'One failure does not stop the rest, and you can stop and go on without duplicates',
     ],
     items: [
+      {
+        category: 'feature', title: 'Several playthroughs in one story',
+        detail: 'Story settings → Overview → Playthroughs… starts the story again from its opening and keeps the run you were on. Each one has its own turns, characters, sheets, Codex, memory and settings. They share the cover, the password and the images.',
+        tags: ['Playthroughs', 'Library'],
+      },
+      {
+        category: 'improvement', title: 'New playthrough from here',
+        detail: 'Branching from a message no longer adds another story with its own password and a copy of every image. The branch lives in the same story.',
+        tags: ['Playthroughs'],
+      },
+      {
+        category: 'feature', title: 'Bring in another story',
+        detail: 'If you already have a story twice, move one into the other as a playthrough. Its images are reused, and the separate copy leaves your library once everything is saved.',
+        tags: ['Playthroughs', 'Library'],
+      },
+      {
+        category: 'fix', title: 'Long stories remember how they began',
+        detail: 'The state before the first turn used to be discarded after 20 turns. It is now kept, so starting again is exact.',
+        tags: ['Playthroughs'],
+      },
+      {
+        category: 'security', title: 'Outdated pages cannot overwrite newer stories',
+        detail: 'A page left open from before this update can no longer read stored stories, because it would save them without their playthroughs. Reload it to continue.',
+        tags: ['Sync'],
+      },
       {
         category: 'feature', title: 'Bulk import',
         detail: 'Library → Import stories… now accepts several files, and dropping a folder opens it. The list shows titles, characters, images and problems. Untick what you do not want; stories already in your library start unticked.',

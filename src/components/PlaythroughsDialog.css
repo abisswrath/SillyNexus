@@ -1,0 +1,20 @@
+.playthrough-list { list-style: none; margin: 0; padding: 0; max-height: 50dvh; overflow-y: auto; border-block: 1px solid var(--ink4); }
+.playthrough-list > li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 12px 6px; }
+.playthrough-list > li + li { border-top: 1px solid var(--ink4); }
+.playthrough-list > .active { background: color-mix(in srgb, var(--accent-soft) 45%, transparent); }
+.playthrough-text { flex: 1 1 260px; min-width: 0; display: grid; gap: 2px; overflow-wrap: anywhere; }
+.playthrough-last { font: 0.88rem/1.45 var(--serif); color: var(--dim); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.playthrough-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.reader .reader-bar .playthroughs-open { display: inline-flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 44px; max-width: 200px; min-height: 44px; padding: 0 10px; font-size: 12px; }
+.playthroughs-open > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* On a phone it shares the thin second row with the usage strip, so the title keeps its space. */
+@media (max-width: 600px) {
+  .reader .reader-bar:has(.playthroughs-open)::before { content: ''; order: 7; flex: 1 0 100%; height: 0; }
+  .reader .reader-bar .playthroughs-open { order: 8; flex: 0 1 auto; max-width: 48%; min-height: 30px; height: 30px; padding: 0 8px; border-radius: 8px; background: var(--accent-soft); color: var(--paper); }
+  .reader .reader-bar:has(.playthroughs-open) .meter { flex: 1 1 0; min-width: 0; }
+}
+@container reader-tools (min-width: 601px) and (max-width: 900px) {
+  .reader .reader-bar .playthroughs-open { width: 44px; padding: 0; justify-content: center; }
+  .playthroughs-open > span { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+}

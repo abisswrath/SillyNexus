@@ -137,9 +137,14 @@ export function setUnauthorizedHandler(f: (() => void) | null): void {
 const DEFAULT_CALL_TIMEOUT_MS = 30_000;
 const MEDIA_CALL_TIMEOUT_MS = 120_000;
 
+/** Which stored story format this page understands. A page left open across an update must not rewrite newer stories. */
+export const CLIENT_HEADER = 'x-sillynexus-client', CLIENT_FORMAT = '2';
+
 async function call(path: string, init: RequestInit = {}, timeoutMs = DEFAULT_CALL_TIMEOUT_MS): Promise<Response> {
   const signal = init.signal ?? (timeoutMs > 0 && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined);
-  const res = await fetch(path, { ...init, ...(signal ? { signal } : {}), credentials: 'same-origin', cache: 'no-store', referrerPolicy: 'no-referrer' });
+  const headers = new Headers(init.headers);
+  headers.set(CLIENT_HEADER, CLIENT_FORMAT);
+  const res = await fetch(path, { ...init, headers, ...(signal ? { signal } : {}), credentials: 'same-origin', cache: 'no-store', referrerPolicy: 'no-referrer' });
   if (res.status === 401 && path !== '/api/login') onUnauthorized?.();
   return res;
 }

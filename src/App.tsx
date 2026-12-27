@@ -58,6 +58,10 @@ import type { TurnActions } from './components/TurnView.tsx';
 import { HeaderMeter, BalancePill } from './components/HeaderMeter.tsx';
 import { useBalance, useOpenRouterBalance } from './components/useBalance.ts';
 import { Toasts, useToasts } from './components/Toasts.tsx';
+import { PlaythroughsDialog } from './components/PlaythroughsDialog.tsx';
+import { absorbStory, activePlaythrough, addOpenPlaythrough, openPlaythrough, remapStoryImages, removePlaythrough, renamePlaythrough } from './core/playthroughs.ts';
+import { sameTitle } from './core/importFile.ts';
+import { whenFree } from './core/whenFree.ts';
 import { canRetryFrom, continuedText, continueLast, deleteFrom, deleteMessage, editTurn, forkStoryAtTurn, retryFrom, selectSwipe, swipeUnavailableReason } from './core/actions.ts';
 import { CastWing } from './components/CastWing.tsx';
 import type { SheetDestination } from './components/SheetsPanel.tsx';
@@ -216,7 +220,7 @@ export default function App() {
   const [stale, setStale] = useState<string | null>(null);
   const [staleDismissedKey, setStaleDismissedKey] = useState<string | null>(null);
   const [keepMine, setKeepMine] = useState(false);
-  const [branchTurn, setBranchTurn] = useState<number | null>(null);
+  const [runsOpen, setRunsOpen] = useState(false);
   const [keptAs, setKeptAs] = useState<string | null>(null);
   const [reopen, setReopen] = useState<{ id: string; title: string } | null>(null);
 
@@ -381,6 +385,7 @@ export default function App() {
   const open = labSnap.open ?? localSnap.open ?? snap.open;
   const epoch = open?.epoch ?? -1;
   const story = open?.story ?? NO_STORY;
+  const runId = activePlaythrough(story).id;
   const sheetsOn = story.sheets?.settings.enabled === true;
   const sheetAiOn = sheetsOn && story.sheets?.settings.updates !== 'direct';
   const protagHit = sheetsOn ? getProtagonistSheet(story) : null;
@@ -459,11 +464,12 @@ export default function App() {
     setStale(null);
     setStaleDismissedKey(null);
     setKeepMine(false);
-    setBranchTurn(null);
+    setRunsOpen(false);
+    setPkg(null);
     setKeptAs(null);
     prevBodies.current.clear();
     setSession(emptySession());
-  }, [open?.epoch, open?.story.id]);
+  }, [open?.epoch, open?.story.id, runId]);
   useEffect(() => {
     setOptimizeUploads(presentation.optimizeImages);
   }, [presentation.optimizeImages]);
@@ -536,7 +542,7 @@ export default function App() {
   useEffect(() => {
     setRevealing(null);
     followLatest();
-  }, [story.id, followLatest]);
+  }, [story.id, runId, followLatest]);
   useEffect(() => {
     if (!presentation.reveal || reduced) setRevealing(null);
   }, [presentation.reveal, reduced]);
@@ -1398,28 +1404,64 @@ export default function App() {
     }
   };
 
-  const saveBranch = async (index: number, protection: { mode: ProtectionMode; password?: string; recovery?: boolean }) => {
-    const branched = forkStoryAtTurn(story, index);
-    if (!branched) return 'That turn no longer has a retained snapshot to branch from.';
-    const source = store();
-    const revision = revRef.current;
-    const media: VaultMediaItem[] = [];
-    for (const id of collectMediaRefs(branched)) {
-      const url = source.mediaUrl(id);
-      if (!url) return 'Some artwork is unavailable. Restore it or remove the reference before branching.';
-      const res = await fetch(url);
-      if (!res.ok) return `Could not read the artwork (${res.status}). The branch was not saved.`;
-      const blob = await res.blob();
-      media.push({ id, type: blob.type || 'image/webp', bytes: new Uint8Array(await blob.arrayBuffer()) });
+  const runsBlocked = busy ? 'Wait for the current reply to finish.'
+    : sheetUpdating || packaging || buildFromStoryPreview ? 'Wait until the sheets or chapters finish updating.'
+    : open?.newer ? 'A newer version of this story is available from another device. Reload it first.'
+    : open?.save.state === 'failed' ? 'This story has changes that could not be saved. Save them first.' : null;
+  /** Swaps or edits playthroughs in one step and saves at once, so none exists only in memory. */
+  const changeRuns = async (make: (s: Story) => Story | Promise<Story>) => {
+    const cur = openNow();
+    if (!cur || busyRef.current || runsBlocked) throw new Error(runsBlocked ?? 'Wait for the current reply to finish.');
+    const next = await make(cur.story);
+    const now = openNow();
+    if (busyRef.current || now?.epoch !== cur.epoch || now.story !== cur.story) throw new Error('The story changed while this was being prepared. Try again.');
+    cancelImpersonate();
+    replaceStory(next);
+    const saved = await store().flush();
+    if (!saved.ok) throw new Error(`The change is not saved yet: ${saved.message}`);
+  };
+  /** Moves another library story into the open one. The original is deleted only once everything is saved here. */
+  const absorbLibraryStory = async (id: string, password: string): Promise<string | null> => {
+    const local = localCtl.getSnapshot().stories.some((s) => s.id === id);
+    const key = !local && !password && masterVault.getSnapshot().unlocked ? masterVault.getStorySecret(id) : null;
+    let read = local ? await localCtl.readForMigration(id) : await controller.exportForMigration(id, password || key?.secret, key?.kind ?? 'password');
+    if (!read.ok && password) { const again = await controller.exportForMigration(id, password, 'recovery'); if (again.ok) read = again; }
+    if (!read.ok) throw new Error(read.message);
+    const { story: other, media } = read.value;
+    const cur = openNow(), into = store();
+    if (!cur) throw new Error('The story was closed.');
+    // The same package imported twice brings the same pictures under other ids: reuse those already here.
+    const here = new Map<string, Blob>();
+    for (const mid of collectMediaRefs(cur.story)) { const url = into.mediaUrl(mid); if (url) here.set(mid, await (await fetch(url)).blob()); }
+    const needed = collectMediaRefs({ ...other, cover: undefined });
+    const ids = new Map<string, string>(), added: string[] = [];
+    try {
+      for (const m of media) {
+        if (!needed.has(m.id)) continue;
+        let same: string | undefined;
+        for (const [mid, blob] of here) {
+          if (blob.size !== m.bytes.length) continue;
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          if (bytes.every((b, i) => b === m.bytes[i])) { same = mid; break; }
+        }
+        if (!same) {
+          const put = await into.putMedia(cur.epoch, new Blob([m.bytes as BlobPart], { type: m.type }));
+          if (!put.ok) throw new Error(put.message);
+          same = put.value;
+          added.push(same);
+        }
+        ids.set(m.id, same);
+      }
+      const ready = await remapStoryImages(other, ids);
+      await changeRuns((s) => absorbStory(s, ready));
+    } catch (e) {
+      into.releaseMedia(cur.epoch, added);
+      throw e;
     }
-    const current = openNow();
-    if (busyRef.current || source !== store() || current?.epoch !== epoch || current.story.id !== story.id || revRef.current !== revision) {
-      return 'The open story changed. Reopen the original turn to create a branch.';
-    }
-    if (protection.mode === 'master' && !masterVault.getSnapshot().unlocked) return 'Unlock the Master Vault before branching.';
-    const error = await createStoryWithProtection(branched, media, protection);
-    if (!error) toast.push(`Branch created at turn ${index + 1} (0 extra inference calls).`, 'ok');
-    return error;
+    const gone = local ? await localCtl.remove(id) : await whenFree(() => controller.remove(id));
+    if (!gone.ok) return `“${other.title}” is now a playthrough of this story, but its old copy could not be deleted: ${gone.message}`;
+    if (!local && masterVault.getSnapshot().unlocked) await masterVault.removeStorySecret(id).catch(() => undefined);
+    return null;
   };
 
   const actionsFor = (i: number): TurnActions => ({
@@ -1463,15 +1505,13 @@ export default function App() {
       }
     },
     branch: () => {
-      if (busyRef.current) return;
-      const protectedSource = !localOpen && !labOpen;
-      if (protectedSource && !(masterSnap.unlocked && masterVault.hasStorySecret(story.id))) {
-        setBranchTurn(i);
-        return;
-      }
-      void saveBranch(i, { mode: protectedSource ? 'master' : 'local' }).then(
-        (error) => { if (error) toast.push(`Could not create branch — ${error}`, 'error'); },
-        (error) => toast.push(`Could not create branch — ${error instanceof Error ? error.message : String(error)}`, 'error'),
+      void changeRuns((s) => {
+        const branched = forkStoryAtTurn(s, i);
+        if (!branched) throw new Error('This turn is too old: the state it left is no longer kept.');
+        return addOpenPlaythrough(s, branched, `From turn ${i + 1}`);
+      }).then(
+        () => toast.push(`New playthrough from turn ${i + 1}. The other one is in Playthroughs.`, 'ok'),
+        (error) => toast.push(`Could not start a playthrough — ${error instanceof Error ? error.message : String(error)}`, 'error'),
       );
     },
   });
@@ -2067,7 +2107,7 @@ export default function App() {
       wide={viewportW >= 900}
       story={story} update={updateStory} settings={settings} setSettings={setSettings} initial={panel ?? undefined} onOpenSheets={(where) => openSheets(where)}
       onBuildSheetsFromStory={sheetAiOn ? () => void runSheetAiNow(story, { fromStory: true, force: true }) : undefined}
-      onReconcile={sheetAiOn ? () => setMaintenance('reconcile') : undefined} onUpdatePackage={() => setMaintenance('update')}
+      onReconcile={sheetAiOn ? () => setMaintenance('reconcile') : undefined} onUpdatePackage={() => setMaintenance('update')} onPlaythroughs={() => setRunsOpen(true)}
       sheetBusy={busy || !!sheetUpdating || !!packaging || !!buildFromStoryPreview}
       loadModels={loadModels} loadProviders={loadProviders} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} onBrowseModels={openModels} onInspect={() => setPanel('inspector')} onUndo={undo} onEditLast={editLast} undoable={!busy && undoable} policy={labOpen ? undefined : { unencrypted: localSnap.open !== null, busy }}
       panels={{
@@ -2338,6 +2378,11 @@ export default function App() {
       <header className="bar reader-bar">
         <button type="button" className="ghost library-back" aria-label="Open stories" title="Back to Library" disabled={busy} onClick={() => void returnToLibrary()}><Icon kind="back" /></button>
         <h1 className="reader-title" title={story.title}>{story.title}</h1>
+        {!!story.playthroughs?.length && (
+          <button type="button" className="ghost playthroughs-open" aria-label={`Playthroughs: ${activePlaythrough(story).name}`} title="Switch playthrough" aria-haspopup="dialog" onClick={() => setRunsOpen(true)}>
+            <Icon kind="branch" size={18} /><span>{activePlaythrough(story).name}</span>
+          </button>
+        )}
         {labOpen && <span className="lab-badge" title={LAB_BADGE_TIP}>LAB</span>}
         {localOpen && !localSnap.remote && <span className="lab-badge" title="Stored locally in this browser (offline). Syncs automatically when connected to your SillyNexus server.">LOCAL</span>}
         <HeaderMeter
@@ -2486,7 +2531,7 @@ export default function App() {
                 pending={isPreviewTurn} streaming={isPreviewTurn && activePreview.streaming}
                 round={isPreviewTurn ? activePreview.round : undefined}
                 activity={isPreviewTurn ? activePreview.activity : undefined}
-                editable={i >= liveFrom(story)} rewindable={i >= liveFrom(story) && !!t.snapshot} reducedMotion={reduced}
+                editable={i >= liveFrom(story)} rewindable={i >= liveFrom(story) && !!t.snapshot} branchable={i === story.turns.length - 1 || !!story.turns[i + 1]?.snapshot} reducedMotion={reduced}
                 customMenus={story.play?.menus?.custom}
                 sheetUpdating={sheetUpdating?.storyId === story.id && sheetUpdating.turnId === t.id}
                 sheetPendingCount={isLatestTurn ? pendingSheetPlan.waitingTurns : 0}
@@ -2578,18 +2623,27 @@ export default function App() {
           ? <ReconcileDialog story={story} endpoint={settings.baseUrl} fallbackModel={settings.model} onClose={() => setMaintenance(null)} run={runReconciliation} apply={saveReconciliation} />
           : <UpdateStoryDialog story={story} endpoint={settings.baseUrl} playStyle={settings.playStyle ?? DEFAULT_PLAY_STYLE} onClose={() => setMaintenance(null)} apply={saveStoryUpdate} />}
       </Suspense>}
-      {branchTurn !== null && !localOpen && !labOpen && (
-        <SetPasswordDialog
-          title="Protect the branch"
-          intro={`The copy through turn ${branchTurn + 1} needs its own password. The original story stays protected.`}
-          submitLabel="Create protected branch"
-          onClose={() => setBranchTurn(null)}
-          onSubmit={async (password, recovery) => {
-            const error = await saveBranch(branchTurn, { mode: 'password', password, recovery });
-            if (error && !openNow()) toast.push(`Could not create branch — ${error}`, 'error');
-            if (!error) setBranchTurn(null);
-            return error;
+      {runsOpen && (
+        <PlaythroughsDialog
+          story={story}
+          blocked={runsBlocked}
+          readable={!!localOpen}
+          sources={labOpen ? [] : [
+            ...localSnap.stories.map((s) => ({ id: s.id, title: s.title, updatedAt: s.updatedAt, readable: true, needsPassword: false,
+              detail: `No password · ${s.playthroughs ? `${s.playthroughs} playthroughs` : `${s.turns} ${s.turns === 1 ? 'turn' : 'turns'}`}` })),
+            ...snap.library.map((s) => ({ id: s.id, title: s.title, updatedAt: s.updatedAt, readable: false, detail: 'Protected with a password', needsPassword: !(masterSnap.unlocked && masterVault.hasStorySecret(s.id)) })),
+          ].filter((s) => s.id !== story.id).sort((x, y) => Number(sameTitle(y.title) === sameTitle(story.title)) - Number(sameTitle(x.title) === sameTitle(story.title)) || x.title.localeCompare(y.title) || y.updatedAt - x.updatedAt)}
+          onOpen={(id) => changeRuns((s) => openPlaythrough(s, id))}
+          onCreate={(content, name) => changeRuns((s) => addOpenPlaythrough(s, content, name))}
+          onRename={(id, name) => changeRuns((s) => ({ ...renamePlaythrough(s, id, name), updatedAt: Date.now() }))}
+          onDelete={async (id) => {
+            const used = collectMediaRefs(story);
+            await changeRuns((s) => removePlaythrough(s, id));
+            const now = openNow();
+            if (now) store().releaseMedia(now.epoch, used);
           }}
+          onAbsorb={absorbLibraryStory}
+          onClose={() => setRunsOpen(false)}
         />
       )}
       {recoveryShown && <RecoveryKeyDialog recoveryKey={recoveryShown.key} label={recoveryShown.label} onDone={() => setRecoveryShown(null)} />}

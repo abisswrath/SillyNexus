@@ -1,9 +1,20 @@
 # Changelog
 
-## 0.20.0 — Import many stories at once
+## 0.20.0 — Playthroughs and bulk import
+
+**Several playthroughs in one story**
+
+- **Start again without losing where you were.** **Story settings → Overview → Playthroughs…** keeps every run of a story inside it: one cover, one password, and each image stored once. Switch between them at any time.
+- **Each run is complete.** Turns, characters, sheets, Codex, memory, scene and settings never mix. A new one starts from the opening with your current prompts and artwork, and can use your saved protagonist.
+- **New playthrough from here** on any message whose state is kept replaces **Branch story from here**. It used to add another story to the library, with its own password and a copy of all its images.
+- **Bring in another story** turns a duplicate you already have into a playthrough and removes the separate copy once everything is saved.
+- The state before the first turn is no longer discarded after 20 turns, so starting again is exact in long stories.
+- A page left open from before this update can no longer read stored stories, because it would save them without their playthroughs. Reload it.
+
+**Import many stories at once**
 
 - **Choose or drop several files, or a whole folder.** Story packages, JSON stories, character cards and encrypted exports can be mixed.
-- **Everything is checked before anything is saved.** The list shows each title, its characters and images, and the exact reason when a file cannot be imported. Stories already in your library start unticked.
+- **Everything is checked before anything is saved.** The list shows each title, its characters and images, and the exact reason when a file cannot be imported. Stories already in your library start unticked, and importing one of them suggests a new playthrough instead.
 - **One set of options for all of them.** Protection, app global policy, saved protagonist and Character Library. With the Master Vault, each story gets its own key.
 - **One failure does not stop the rest.** Stories are saved one by one, so large packages do not pile up in memory. You can stop halfway and go on later without duplicates.
 - Dropping several files used to import only the first one without a word.

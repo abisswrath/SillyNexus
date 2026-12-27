@@ -1333,6 +1333,21 @@ export interface SceneDirection {
   scope: 'next_turn' | 'scene';
 }
 
+/** One run of a story. */
+export interface Playthrough { id: string; name: string; createdAt: number }
+
+/** A run that is not open: everything it owns, compressed. The fields beside `data` are only for lists and image upkeep. */
+export interface StoredPlaythrough extends Playthrough {
+  updatedAt: number;
+  turns: number;
+  /** Start of its last reply. */
+  last: string;
+  /** Every image it uses, so none is swept while the run is closed. */
+  media: string[];
+  /** Base64 of the folded, gzipped story, without what all runs share. See playthroughs.ts. */
+  data: string;
+}
+
 export interface Story {
   id: string;
   title: string;
@@ -1410,6 +1425,10 @@ export interface Story {
   telemetry?: StoryTelemetrySettings;
   /** Bounded per-story telemetry log (stays encrypted inside encrypted vaults). */
   telemetryLog?: TelemetryEntry[];
+  /** The open run. Absent until the story has had more than one, or its name was changed. */
+  playthrough?: Playthrough;
+  /** The runs that are not open. */
+  playthroughs?: StoredPlaythrough[];
   createdAt: number;
   updatedAt: number;
 }

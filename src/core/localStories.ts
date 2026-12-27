@@ -13,7 +13,7 @@ import type { Story } from './types.ts';
 import type { OpenStory, VaultResult } from './vaultTypes.ts';
 import { MEDIA_ID_RE, type VaultMediaItem } from './vaultEnvelope.ts';
 import { MAX_MEDIA_BYTES, sniffImage, toBase64 } from './media.ts';
-import { remapStoryMediaIds } from './mediaRefs.ts';
+import { remapStoryImages } from './playthroughs.ts';
 import { collectMediaRefs, hydrateStory, SAVE_FORMAT, SAVE_VERSION, type MediaExport } from './storage.ts';
 import { newId } from './ids.ts';
 import * as api from '../api.ts';
@@ -93,6 +93,8 @@ export interface LocalStoryMeta {
   createdAt: number;
   updatedAt: number;
   turns: number;
+  /** Set when the story holds more than one. */
+  playthroughs?: number;
   cover?: string;
   /** Where this passwordless story is currently stored. */
   stored?: 'device' | 'both';
@@ -133,6 +135,7 @@ function metaOf(story: Story): LocalStoryMeta {
     createdAt: story.createdAt,
     updatedAt: story.updatedAt,
     turns: story.turns.length,
+    ...(story.playthroughs?.length ? { playthroughs: story.playthroughs.length + 1 } : {}),
     ...(story.cover ? { cover: story.cover } : {}),
   };
 }
@@ -719,7 +722,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
           remap.set(m.id, nextId);
           return { ...m, id: nextId };
         });
-        const remappedStory = remap.size ? remapStoryMediaIds(story, remap) : story;
+        const remappedStory = remap.size ? await remapStoryImages(story, remap) : story;
         const clean: Story = { ...remappedStory, updatedAt: Date.now() };
         for (const m of cleanMedia) await backend.putMedia(clean.id, m.id, m.type, m.bytes);
         await backend.putStory(clean);

@@ -332,6 +332,18 @@ Use pinned Codex entries or **Always** fields for facts the narrator must never 
   - **SillyTavern character cards** (`.png` or `.json`, V1 to V3). Alternative greetings become openings, and the character book becomes Codex entries. Long descriptions and dialogue examples stay with the character instead of becoming a second pinned biography. The main character starts as **Always sent**; change it to **Automatic** if you reuse it in a larger cast.
 - An imported package defaults to **No password (synced)** — or choose **Master Vault** / **Story password** if you want it encrypted. You can also apply your **Saved protagonist** (below) and copy its cast + sprites into your **Character Library**. An encrypted export opens with its original password.
 
+### Playthroughs
+
+A story can hold several runs, so you never need a second copy of it to play it another way. Open the story, then **Story settings → Overview → Playthroughs…**. Once there are two or more, a button with the name of the current one also appears at the top of the reader.
+
+- **New playthrough…** starts the story again from its opening. It keeps the prompts, settings, profiles and artwork you have now, and returns turns, sheets, Codex, memory and scene to their starting point. You can give it a name and use your **Saved protagonist**. If you added characters or Codex entries while playing, choose whether to keep them.
+- **Play** switches to another one. Everything is exactly as you left it. An unsent draft in the message box is not kept.
+- **New playthrough from here**, in the menu of a message, copies the story up to that point so you can try something different. It makes no model request. It is available while the app still keeps the state of that turn: the first one and about the last 20.
+- **Bring in another story…** is for a story you have twice. It becomes a playthrough of the open one, with its turns, sheets and images, and leaves the library once it is saved. Bringing a protected story into one without a password removes its protection, and the app says so first.
+- **Rename** and **Delete** act on one playthrough. A story always keeps at least one.
+
+All of them share the title, the cover, the password and the total spent. Later changes to prompts or settings, and **Update from package**, affect only the open one. They are encrypted, synced and exported with the story. Deleting the story deletes them all.
+
 ### Import many stories at once
 
 Click **Import stories…** and select several files, or drop them together. You can also drop a folder: the app opens it, and any folder inside, and takes the `.zip`, `.json` and `.png` files.
@@ -345,7 +357,7 @@ Keep the tab open until it finishes. To review the prompts of a story or adjust 
 
 ### Update an open story
 
-To start a **new** story, use Library import. To install a revised edition in the **same** story, open it first, then **Story settings → Overview → Update from package…**. Choose a single story JSON or ZIP, review the proposed title, premise, prompts, enabled packs, artwork counts and protected sheets, then **Apply update** or **Cancel**. No model is called for the comparison. Back up the original before a major revision.
+To start a **new** story, use Library import. To install a revised edition in the **same** story, open it first, then **Story settings → Overview → Update from package…**. Choose a single story JSON or ZIP, review the proposed title, premise, prompts, enabled packs, artwork counts and protected sheets, then **Apply update** or **Cancel**. No model is called for the comparison. Back up the original before a major revision. Only the open [playthrough](#playthroughs) is updated.
 
 Use a **complete revised package**, not a patch. Characters match by name, Codex entries by slug, rules by name and artwork by label. Keep these identifiers stable. A character or entry you renamed is still recognized when the previous edition is known. Your protagonist keeps their identity. Existing turns and alternatives, chapters, Parts, threads, scene, spending, telemetry, model routes, app policy and protection stay with this save. Incoming gameplay does not replace your history.
 

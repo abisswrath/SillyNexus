@@ -366,7 +366,7 @@ function Toggle({ label, checked, onChange, hint }: { label: string; checked: bo
   );
 }
 
-export function StorySettings({ story, update, settings, setSettings, initial, wide, panels, loadModels, onInspect, onUndo, onEditLast, onOpenSheets, onBuildSheetsFromStory, onReconcile, onUpdatePackage, sheetBusy, undoable, catalog, onBrowseModels, loadProviders, policy }: {
+export function StorySettings({ story, update, settings, setSettings, initial, wide, panels, loadModels, onInspect, onUndo, onEditLast, onOpenSheets, onBuildSheetsFromStory, onReconcile, onUpdatePackage, onPlaythroughs, sheetBusy, undoable, catalog, onBrowseModels, loadProviders, policy }: {
   /** App global policy section; absent where a story cannot carry one (lab). */
   policy?: { unencrypted: boolean; busy: boolean };
   loadProviders: (model: string, signal: AbortSignal) => Promise<ProviderResult>;
@@ -385,6 +385,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
   onBuildSheetsFromStory?: () => void;
   onReconcile?: () => void;
   onUpdatePackage?: () => void;
+  onPlaythroughs?: () => void;
   sheetBusy?: boolean;
   undoable: boolean;
   catalog?: Catalog;
@@ -456,6 +457,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
             </button>
             <p className="hint">Estimated from character count. Each reply shows the usage your provider reports.</p>
             <h3>Story world</h3>
+            {onPlaythroughs && <button type="button" className="ghost package-update" onClick={onPlaythroughs}><Icon kind="branch" size={18} />Playthroughs{story.playthroughs?.length ? ` (${story.playthroughs.length + 1})` : ''}…</button>}
             {onUpdatePackage && <button type="button" className="ghost package-update" disabled={sheetBusy} onClick={onUpdatePackage}><Icon kind="import" size={18} />Update from package…</button>}
             {accordion('cast', 'Protagonist & cast', `${story.cast.length} ${story.cast.length === 1 ? 'character' : 'characters'}`)}
             {accordion('codex', 'Codex & lore', `${story.codex.length} ${story.codex.length === 1 ? 'entry' : 'entries'}`)}

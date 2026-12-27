@@ -58,6 +58,14 @@ export function emptyLedger(since: number): SpendLedger {
   return { since, backfilled: false, narration: bucket(), media: bucket(), summary: bucket(), sheets: bucket() };
 }
 
+/** What two stories spent, when one becomes part of the other. */
+export function addLedgers(a: SpendLedger | undefined, b: SpendLedger | undefined): SpendLedger | undefined {
+  if (!a || !b) return a ?? b;
+  const sum = (x = bucket(), y = bucket()): SpendBucket => ({ usd: x.usd + y.usd, requests: x.requests + y.requests, unknown: x.unknown + y.unknown });
+  return { since: Math.min(a.since, b.since), backfilled: a.backfilled || b.backfilled, narration: sum(a.narration, b.narration),
+    media: sum(a.media, b.media), summary: sum(a.summary, b.summary), sheets: sum(a.sheets, b.sheets) };
+}
+
 export type SpendKind = 'narration' | 'media' | 'summary' | 'sheets';
 
 export interface SpendRequest {

@@ -619,7 +619,7 @@ export function StoriesPanel(p: StoriesProps) {
                   <div className="story-meta library-meta">
                     <strong className="library-book-title" title={ls.title}>{ls.title}</strong>
                     <span className="library-state">{isOpen ? 'Open' : 'Ready · No password'}</span>
-                    <span className="library-sub">{synced ? 'This device and server · synced' : 'This device only'} · {ls.turns} {ls.turns === 1 ? 'turn' : 'turns'}</span>
+                    <span className="library-sub">{synced ? 'This device and server · synced' : 'This device only'} · {ls.playthroughs ? `${ls.playthroughs} playthroughs` : `${ls.turns} ${ls.turns === 1 ? 'turn' : 'turns'}`}</span>
                     <span className="library-sub" title={`Created ${date(ls.createdAt)}`}>Updated {date(ls.updatedAt)}</span>
                   </div>
                   <div className="library-actions">
@@ -820,7 +820,7 @@ export function StoriesPanel(p: StoriesProps) {
           title={`Delete local story “${dialog.entry.title}”?`}
           danger
           confirmLabel="Delete story"
-          body={<p className="warn">This permanently deletes this unencrypted local story and its images from this browser.</p>}
+          body={<p className="warn">This permanently deletes this unencrypted local story{dialog.entry.playthroughs ? `, its ${dialog.entry.playthroughs} playthroughs` : ''} and its images from this browser.</p>}
           onClose={close}
           onConfirm={async () => {
             if (!p.localController) return 'Local storage unavailable.';
@@ -884,7 +884,7 @@ export function StoriesPanel(p: StoriesProps) {
             title={`Delete “${dialog.entry.title}”?`}
             danger
             confirmLabel="Delete story"
-            body={<p className="warn">The protected story and its images are permanently deleted from this device and, when signed in, from the server{copies ? `, together with its ${copies === 1 ? 'sync conflict copy' : `${copies} sync conflict copies`}` : ''}. Without a backup this cannot be undone.</p>}
+            body={<p className="warn">The protected story, every playthrough in it and its images are permanently deleted from this device and, when signed in, from the server{copies ? `, together with its ${copies === 1 ? 'sync conflict copy' : `${copies} sync conflict copies`}` : ''}. Without a backup this cannot be undone.</p>}
             onClose={close}
             onConfirm={async () => {
               const r = await c.remove(dialog.entry.id);
@@ -928,6 +928,7 @@ export function StoriesPanel(p: StoriesProps) {
           encryptByDefault={p.encryptByDefault}
           remoteOn={remoteOn || !!p.localSnap?.remote}
           secure={snap.secure}
+          library={[...snap.library, ...localStories].map((s) => s.title)}
           onClose={close}
           importStories={(input, opts) => c.importStories(input, opts)}
           importLocal={p.onImportLocal}

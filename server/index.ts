@@ -75,6 +75,7 @@ async function main(): Promise<void> {
     passphrase: cfg.passphrase,
     noAuth: cfg.noAuth,
     dataDir: cfg.dataDir,
+    requireCurrentClient: true,
     allowRemoteMcpStdio: /^(1|true|yes|on)$/i.test(loadLocal('SILLYNEXUS_ALLOW_REMOTE_MCP') ?? ''),
     persistServerKey: (k) => writeEnvKey(envFile, 'NANOGPT_API_KEY', k),
     persistOpenRouterKey: (k) => writeEnvKey(envFile, 'OPENROUTER_API_KEY', k),

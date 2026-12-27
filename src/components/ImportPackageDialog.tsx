@@ -23,6 +23,7 @@ import {
 } from '../core/protagonist.ts';
 import { generateStorySecret, masterVault } from '../core/masterVault.ts';
 import { castToLibrary, characterLibrary } from '../core/characterLibrary.ts';
+import { sameTitle } from '../core/importFile.ts';
 import { applyImport, applyPackage, endPackage, ImportSteps, importMessage, LinksList, newRun } from './ImportProgress.tsx';
 import type { RunState } from './ImportProgress.tsx';
 import { ProtagonistConflict } from './ProtagonistConflict.tsx';
@@ -94,10 +95,12 @@ interface Props {
   /** True when the server is reachable and passwordless stories sync to it. */
   remoteOn?: boolean;
   secure?: boolean;
+  /** Titles already in the library. */
+  library?: readonly string[];
 }
 
 /** Checks a story package (nothing is created), then imports it in one operation after the user chooses protection. */
-export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClose, importStories, importLocal, onImported, lab = false, masterUnlocked = false, encryptByDefault = false, remoteOn = true, secure = true }: Props) {
+export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClose, importStories, importLocal, onImported, lab = false, masterUnlocked = false, encryptByDefault = false, remoteOn = true, secure = true, library = [] }: Props) {
   const [run, setRun] = useState<RunState>(() => newRun(!prepared, lab ? 'lab' : 'vault'));
   const [stage, setStage] = useState<'form' | 'import' | 'done'>('form');
   const [outcomes, setOutcomes] = useState<ImportedVaults | null>(null);
@@ -409,6 +412,9 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
                 <dt>Total</dt><dd>{count(result.stats.images, 'image')}{prepared ? '' : ` of ${result.stats.limitImages} allowed`}</dd>
                 {!prepared && <><dt>Size</dt><dd>{size(result.stats.originalBytes)} in the package{result.stats.optimizedImages > 0 ? `, ${size(result.stats.storedBytes)} after optimising ${result.stats.optimizedImages} ${result.stats.optimizedImages === 1 ? 'image' : 'images'}` : ''}; {size(result.stats.limitBytes)} allowed per story</dd></>}
               </dl>
+              {result.stories.some((s) => library.some((t) => sameTitle(t) === sameTitle(s.title))) && (
+                <p data-testid="already-here">A story with this title is already in your library. To play it again, open it and start a new playthrough. Import it only if you want a separate copy.</p>
+              )}
               {result.warnings.length > 0 && <ul id={`${id}-warn`}>{result.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
             </div>
             {result.stories.map((s) => (

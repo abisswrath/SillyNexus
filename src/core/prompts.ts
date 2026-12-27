@@ -515,10 +515,12 @@ export function finalizeChatBody(
   if (max !== '' && Number.isInteger(Number(max)) && Number(max) > 0) body.max_tokens = Number(max);
   if (settings.includeUsage) body.include_usage = true;
   if (story.id) {
+    // Each playthrough has its own context, so each keeps its own cache.
+    const session = `sn_${story.id}${story.playthrough ? `_${story.playthrough.id}` : ''}`.slice(0, 128);
     if (isOpenRouter(settings.baseUrl)) {
-      body.session_id = `sn_${story.id}`.slice(0, 128);
+      body.session_id = session;
     } else if (isStrictOpenAi) {
-      body.prompt_cache_key = `sn_${story.id}`.slice(0, 128);
+      body.prompt_cache_key = session;
     }
   }
   return { ok: true, body };
