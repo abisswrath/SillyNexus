@@ -123,6 +123,18 @@ function extractMeta(doc: unknown, expectedId: string): PlainStoryMeta | null {
   return { id: expectedId, title, createdAt, updatedAt, turns, ...(cover ? { cover } : {}) };
 }
 
+/** Versions refused because another device saved first. Nobody else may have those turns, so the latest few are kept. */
+const refusedCopies = async (dir: string, id: string): Promise<string[]> =>
+  (await readdir(dir).catch(() => [])).filter((n) => n.startsWith(`${id}.conflict-`)).sort();
+
+/** One file per version it was based on: trying again replaces it instead of adding another. */
+async function keepRefused(dir: string, id: string, base: number, data: string): Promise<string | undefined> {
+  const name = `${id}.conflict-${base}.json`;
+  try { await atomicWrite(join(dir, name), data); } catch { return undefined; }
+  for (const old of (await refusedCopies(dir, id)).filter((n) => n !== name).slice(0, -2)) await unlink(join(dir, old)).catch(() => undefined);
+  return name;
+}
+
 async function mediaUsage(mdir: string): Promise<{ ids: Map<string, number>; totalBytes: number; bad: boolean }> {
   const ids = new Map<string, number>();
   let totalBytes = 0;
@@ -259,15 +271,16 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
           const existingRaw = await safeReadFile(storyFile, DEFAULT_MAX_STORY_BYTES);
           if (existingRaw) {
             try {
-              const existingMeta = extractMeta(JSON.parse(existingRaw.toString('utf8')), id);
+              const existing = JSON.parse(existingRaw.toString('utf8')) as { playthrough?: unknown };
+              const existingMeta = extractMeta(existing, id);
               if (existingMeta) {
-                if (existingMeta.updatedAt > meta.updatedAt) {
-                  return kit.send(res, 409, { ok: false, error: { code: 'stale', message: 'A newer version of this story is on the server.' }, updatedAt: existingMeta.updatedAt });
-                }
-                if (base !== undefined && base !== existingMeta.updatedAt && existingRaw.toString('utf8') !== serialized) {
-                  const conflictFile = `${id}.conflict-${Date.now()}.json`;
-                  await atomicWrite(join(dir, conflictFile), existingRaw).catch(() => undefined);
-                  return kit.send(res, 409, { ok: false, error: { code: 'stale', message: 'The story changed on another device.' }, updatedAt: existingMeta.updatedAt, conflictFile });
+                const older = existingMeta.updatedAt > meta.updatedAt;
+                // A page from before playthroughs existed drops all of them but the open one.
+                const dropsRuns = !!existing.playthrough && !(body.story as { playthrough?: unknown }).playthrough;
+                if (older || dropsRuns || (base !== undefined && base !== existingMeta.updatedAt && existingRaw.toString('utf8') !== serialized)) {
+                  const conflictFile = await keepRefused(dir, id, base ?? meta.updatedAt, serialized);
+                  const message = older ? 'A newer version of this story is on the server.' : 'The story changed on another device.';
+                  return kit.send(res, 409, { ok: false, error: { code: 'stale', message }, updatedAt: existingMeta.updatedAt, ...(conflictFile ? { conflictFile } : {}) });
                 }
               }
             } catch { /* overwrite corrupt file */ }
@@ -295,6 +308,7 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
         const at = Date.now();
         await atomicWrite(tombstoneFile, JSON.stringify({ id, at }));
         await rm(mdir, { recursive: true, force: true }).catch(() => undefined);
+        for (const copy of await refusedCopies(dir, id)) await unlink(join(dir, copy)).catch(() => undefined);
         return kit.send(res, 200, { ok: true, deletedAt: at });
       });
     }

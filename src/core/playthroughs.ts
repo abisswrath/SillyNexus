@@ -10,7 +10,7 @@ import { restoreSnapshot, rewindEffects } from './runTurn.ts';
 import { sheetContent } from './sheets.ts';
 import { addLedgers } from './spend.ts';
 import { hydrateStory } from './storage.ts';
-import type { Playthrough, Snapshot, StoredPlaythrough, Story, TextSheet } from './types.ts';
+import type { Playthrough, Snapshot, StoredPlaythrough, Story, TextSheet, Turn } from './types.ts';
 
 export const MAX_PLAYTHROUGHS = 50;
 export const PLAYTHROUGH_NAME_MAX = 80;
@@ -184,6 +184,34 @@ export async function absorbStory(story: Story, other: Story): Promise<Story> {
   };
   await add(other, other.playthrough?.name ?? (other.title === story.title ? '' : other.title), other.createdAt);
   for (const run of other.playthroughs ?? []) await add(await unpack(other, run), run.name, run.createdAt);
+  return finish(holder, holder, activePlaythrough(story), holder.playthroughs!);
+}
+
+/**
+ * Two devices played on from the same save, and `story` is the version that was stored. Adds every run of `mine` with turns
+ * it does not have, as closed runs. Null when none would be lost.
+ */
+export async function keepUnsynced(story: Story, mine: Story): Promise<Story | null> {
+  const stored = story.playthroughs ?? [];
+  const known = [story.turns];
+  for (const run of stored) known.push((await unpack(story, run).catch(() => null))?.turns ?? []);
+  const lacks = (turns: Turn[]) => !known.some((run) => turns.every((t) => run.some((k) => k.id === t.id && k.input === t.input && k.narration === t.narration)));
+  let holder = story;
+  const add = (run: StoredPlaythrough) => {
+    const runs = playthroughList(holder), taken = (name: string) => runs.some((r) => r.name.toLowerCase() === name.toLowerCase());
+    const plain = run.name.replace(/ \(unsynced turns(?: \d+)?\)$/, '').slice(0, PLAYTHROUGH_NAME_MAX - 24);
+    let name = run.name;
+    for (let n = 1; taken(name); n++) name = `${plain} (unsynced turns${n > 1 ? ` ${n}` : ''})`;
+    holder = { ...holder, playthroughs: [...(holder.playthroughs ?? []), { ...run, name, id: runs.some((r) => r.id === run.id) ? newId('pt') : run.id }] };
+  };
+  if (lacks(mine.turns)) add(await pack(mine, activePlaythrough(mine)));
+  for (const run of mine.playthroughs ?? []) {
+    if (stored.some((s) => s.data === run.data)) continue;
+    const turns = (await unpack(mine, run).catch(() => null))?.turns;
+    if (!turns || lacks(turns)) add(run);
+  }
+  if (holder === story) return null;
+  checkRoom(holder.playthroughs!.length + 1);
   return finish(holder, holder, activePlaythrough(story), holder.playthroughs!);
 }
 

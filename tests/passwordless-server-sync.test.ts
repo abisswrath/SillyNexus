@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -10,7 +10,8 @@ import { CLIENT_FORMAT, CLIENT_HEADER } from '../src/api.ts';
 import { resolveConfig } from '../server/auth.ts';
 import { createRemoteControl, type RemoteDeps } from '../server/remote.ts';
 import { isLocalModelEndpoint } from '../src/core/endpoint.ts';
-import { createLocalStoryController, createMemoryLocalStoryBackend, type PlainStoryRemote } from '../src/core/localStories.ts';
+import { createLocalStoryController, createMemoryLocalStoryBackend, type LocalStoryController, type PlainStoryRemote } from '../src/core/localStories.ts';
+import { addOpenPlaythrough, freshStart, openPlaythrough, playthroughList } from '../src/core/playthroughs.ts';
 import { createVaultController } from '../src/core/vaultController.ts';
 import { createMemoryBackend, createVaultStore } from '../src/core/vaultStore.ts';
 import { initialProtectionMode } from '../src/components/ProtectionChoice.tsx';
@@ -20,6 +21,7 @@ import { executeCalls } from '../src/core/mechanics/execute.ts';
 import { applyDraftBatchEdits } from '../src/core/storyArchitect.ts';
 import { DEFAULT_PLAY_STYLE } from '../src/core/playStyle.ts';
 import { hydrateStory } from '../src/core/storage.ts';
+import type { Story, Turn } from '../src/core/types.ts';
 import { createSampleStory } from './fixtures.ts';
 
 const TINY_PNG = Buffer.from(
@@ -60,11 +62,11 @@ function remoteClient(base: string): PlainStoryRemote {
       const j = await r.json() as { story?: unknown };
       return r.ok ? { ok: true, story: j.story } : { ok: false, status: r.status, message: 'err' };
     },
-    async putPlainStory(id, story, force) {
+    async putPlainStory(id, story, force, rev) {
       const r = await fetch(`${base}/api/plain-stories/${encodeURIComponent(id)}`, {
         method: 'PUT',
         headers: { ...h, 'content-type': 'application/json' },
-        body: JSON.stringify({ story, ...(force ? { force: true } : {}) }),
+        body: JSON.stringify({ story, ...(force ? { force: true } : {}), ...(rev !== undefined ? { base: rev } : {}) }),
       });
       const j = await r.json() as { updatedAt?: number };
       return r.ok ? { ok: true, updatedAt: j.updatedAt ?? Date.now() } : { ok: false, status: r.status, message: 'err' };
@@ -98,23 +100,277 @@ function remoteClient(base: string): PlainStoryRemote {
   };
 }
 
+/** Without a `backend` it is another device: its copies and what it knows about the server are its own. */
+async function newDevice(base: string, backend = createMemoryLocalStoryBackend()): Promise<LocalStoryController> {
+  const c = createLocalStoryController({ backend, remote: remoteClient(base), saveDelayMs: 1 });
+  await c.start();
+  c.setRemote(true);
+  await c.sync();
+  return c;
+}
+const turn = (id: string): Turn => ({
+  id, kind: 'action', source: 'api', input: `Say ${id}`, narration: `${id} happens.`, reasoning: null, toolEvents: [], exchange: [], rounds: [], usage: null, model: null,
+  createdAt: Date.now(), snapshot: null, prefixHash: null, firstDiff: null,
+});
+const story = (c: LocalStoryController) => c.getSnapshot().open!.story;
+const newer = (c: LocalStoryController) => c.getSnapshot().open!.newer;
+/** Saves on this device only. Two devices never save in the same millisecond, so the tests do not either. */
+const save = async (c: LocalStoryController, make: (s: Story) => Story | Promise<Story>) => {
+  await new Promise((resolve) => setTimeout(resolve, 3));
+  const next = { ...await make(story(c)), updatedAt: Date.now() };
+  c.update(c.getSnapshot().open!.epoch, next);
+  return c.flush();
+};
+const add = (id: string) => (s: Story): Story => ({ ...s, turns: [...s.turns, turn(id)] });
+/** The upload goes on in the background; a sync waits for it. */
+const edit = async (c: LocalStoryController, make: Parameters<typeof save>[1]) => { await save(c, make); await c.sync(); };
+const say = (c: LocalStoryController, id: string) => edit(c, add(id));
+const turnIds = (c: LocalStoryController) => story(c).turns.map((t) => t.id);
+const runs = (c: LocalStoryController) => playthroughList(story(c)).map((p) => [p.name, p.last, p.active]);
+
+describe('two devices that play on from the same save', () => {
+  const copies = async (dir: string) => (await readdir(join(dir, 'plain'))).filter((n) => n.includes('.conflict-'));
+
+  it('opens the stored version on Reload and keeps the refused turns as a playthrough', async () => {
+    const { base, dir } = await startTestApp();
+    const pc = await newDevice(base);
+    await pc.create({ ...createSampleStory(false), turns: [turn('start')] }, [], true);
+    const phone = await newDevice(base);
+    await phone.open(story(pc).id);
+
+    await say(pc, 'pc1');
+    phone.setRemote(false);
+    await say(phone, 'phone1');
+    phone.setRemote(true);
+    await phone.sync();
+    expect(phone.getSnapshot().open?.newer).toBe(true);
+    await say(phone, 'phone2');
+    // The server keeps what it refused, once, and not another copy of what it already has.
+    const [copy, ...more] = await copies(dir);
+    expect(more).toEqual([]);
+    expect(await readFile(join(dir, 'plain', copy!), 'utf8')).toContain('phone2 happens.');
+
+    const reloaded = await phone.reloadOpen();
+    expect(reloaded.ok && reloaded.value).toContain('“Playthrough 1 (unsynced turns)”');
+    const both = [['Playthrough 1', 'pc1 happens.', true], ['Playthrough 1 (unsynced turns)', 'phone2 happens.', false]];
+    expect(runs(phone)).toEqual(both);
+    await phone.sync();
+    await pc.sync();
+    expect(runs(pc)).toEqual(both);
+    expect((await openPlaythrough(story(pc), playthroughList(story(pc))[1]!.id)).turns.map((t) => t.id)).toEqual(['start', 'phone1', 'phone2']);
+    // Both devices agree again, so playing on brings no further copies.
+    await say(phone, 'phone3');
+    await pc.sync();
+    expect([pc.getSnapshot().open?.newer, phone.getSnapshot().open?.newer, runs(pc).length]).toEqual([false, false, 2]);
+
+    await pc.remove(story(pc).id);
+    expect(await copies(dir)).toEqual([]);
+  });
+
+  /** The same save open on both, with one more turn played on the computer. */
+  const apart = async (extra: Partial<Story> = {}) => {
+    const { base } = await startTestApp();
+    const pc = await newDevice(base);
+    await pc.create({ ...createSampleStory(false), turns: [turn('start')], ...extra }, [], true);
+    const phone = await newDevice(base);
+    await phone.open(story(pc).id);
+    phone.setRemote(false);
+    await say(pc, 'pc1');
+    return { pc, phone };
+  };
+
+  it('keeps a playthrough created here, and adds none when only a setting differs', async () => {
+    const { pc, phone } = await apart();
+    await edit(phone, (s) => addOpenPlaythrough(s, freshStart(s).story, 'Night road'));
+    await say(phone, 'night1');
+    phone.setRemote(true);
+    await phone.sync();
+    // The run left behind is complete on the server, so only the new one is added.
+    expect(await phone.reloadOpen()).toEqual({ ok: true, value: 'What you played only here was kept in Playthroughs: “Night road”.' });
+    expect(runs(phone)).toEqual([['Playthrough 1', 'pc1 happens.', true], ['Night road', 'night1 happens.', false]]);
+
+    await phone.sync();
+    await pc.sync();
+    phone.setRemote(false);
+    await edit(phone, (s) => ({ ...s, premise: 'Another premise.' }));
+    await say(pc, 'pc2');
+    phone.setRemote(true);
+    await phone.sync();
+    expect(phone.getSnapshot().open?.newer).toBe(true);
+    expect(await phone.reloadOpen()).toEqual({ ok: true, value: undefined });
+    expect(runs(phone)).toEqual([['Playthrough 1', 'pc2 happens.', true], ['Night road', 'night1 happens.', false]]);
+  });
+
+  it('loses nothing without a connection, without room, or when the story was deleted elsewhere', async () => {
+    const full = Array.from({ length: 49 }, (_, i) => ({ id: `pt_${i}`, name: `Run ${i}`, createdAt: i, updatedAt: i, turns: 1, last: '', media: [], data: 'AAAA' }));
+    const { pc, phone } = await apart({ playthroughs: full });
+    await say(phone, 'phone1');
+    phone.setRemote(true);
+    await phone.sync();
+    phone.setRemote(false);
+    expect(await phone.reloadOpen()).toMatchObject({ ok: false });
+    expect([phone.getSnapshot().open?.newer, story(phone).turns.at(-1)?.id]).toEqual([true, 'phone1']);
+
+    phone.setRemote(true);
+    await phone.sync();
+    const reloaded = await phone.reloadOpen();
+    expect(reloaded.ok && reloaded.value).toContain('separate story');
+    expect([story(phone).turns.at(-1)?.id, story(phone).playthroughs?.length]).toEqual(['pc1', 49]);
+    const apartFrom = phone.getSnapshot().stories.find((s) => s.title.endsWith('(unsynced turns)'))!;
+    await phone.sync();
+
+    const id = story(pc).id;
+    await pc.sync();
+    phone.setRemote(false);
+    await say(phone, 'phone2');
+    await pc.remove(id);
+    phone.setRemote(true);
+    await phone.sync();
+    expect(phone.getSnapshot().open?.newer).toBe(true);
+    const kept = await phone.reloadOpen();
+    expect(kept.ok && kept.value).toContain('deleted on another device');
+    await phone.sync();
+    await pc.sync();
+    expect(pc.getSnapshot().stories.map((s) => s.id).sort()).toEqual([apartFrom.id, id].sort());
+    await pc.open(id);
+    expect(story(pc).turns.map((t) => t.id)).toEqual(['start', 'pc1', 'phone2']);
+    await pc.open(apartFrom.id);
+    expect(turnIds(pc)).toEqual(['start', 'phone1']);
+  });
+
+  it('waits for a reply being written, copes with a clock that runs ahead, and trusts dates over lost notes', async () => {
+    const { base } = await startTestApp();
+    const stored = createMemoryLocalStoryBackend();
+    const pc = await newDevice(base, stored);
+    await pc.create({ ...createSampleStory(false), turns: [turn('start')] }, [], true);
+    const id = story(pc).id;
+    const phone = await newDevice(base);
+    await phone.open(id);
+
+    // The clock of the phone runs an hour ahead. Playing in turns is still no conflict.
+    phone.update(phone.getSnapshot().open!.epoch, { ...add('phone1')(story(phone)), updatedAt: Date.now() + 3_600_000 });
+    await phone.flush();
+    await phone.sync();
+    await pc.sync();
+    await say(pc, 'pc1');
+    await phone.sync();
+    expect([turnIds(phone), newer(pc), newer(phone)]).toEqual([['start', 'phone1', 'pc1'], false, false]);
+
+    let writing = true;
+    pc.holdWhile(() => writing);
+    await say(phone, 'phone2');
+    await pc.sync();
+    expect([turnIds(pc), newer(pc)]).toEqual([['start', 'phone1', 'pc1'], true]);
+    // The reply is finished and saved, whatever the phone did.
+    writing = false;
+    await say(pc, 'pc2');
+    expect((await pc.reloadOpen()).ok).toBe(true);
+    const both = [['Playthrough 1', 'phone2 happens.', true], ['Playthrough 1 (unsynced turns)', 'pc2 happens.', false]];
+    expect(runs(pc)).toEqual(both);
+    await pc.sync();
+    await phone.sync();
+    expect(runs(phone)).toEqual(both);
+
+    // An older page saved here and left no note that the server had not seen it.
+    await pc.close();
+    const mine = (await stored.getStory(id))!;
+    await stored.putStory({ ...add('older1')(mine), updatedAt: mine.updatedAt + 1 });
+    await say(phone, 'phone3');
+    await phone.sync();
+    await say(phone, 'phone4');
+    await pc.sync();
+    await pc.open(id);
+    expect([turnIds(pc).at(-1), newer(pc)]).toEqual(['older1', true]);
+    await pc.reloadOpen();
+    expect(runs(pc).map(([, last]) => last)).toEqual(['phone4 happens.', 'pc2 happens.', 'older1 happens.']);
+  });
+});
+
+describe('when this browser cannot save', () => {
+  it('goes back to the stored version if the player gives up the changes', async () => {
+    const stored = createMemoryLocalStoryBackend();
+    let full = false;
+    const c = createLocalStoryController({ backend: { ...stored, putStory: async (s, over) => { if (full) throw new Error('Browser storage is full.'); return stored.putStory(s, over); } }, remote: null, saveDelayMs: 1 });
+    await c.create({ ...createSampleStory(false), turns: [turn('start')] }, [], true);
+    const id = story(c).id;
+    full = true;
+    expect(await save(c, add('lost'))).toMatchObject({ ok: false, message: 'Browser storage is full.' });
+    expect((await c.close()).ok).toBe(false);
+    c.discard();
+    await c.open(id);
+    expect([turnIds(c), c.getSnapshot().open!.save.state]).toEqual([['start'], 'saved']);
+  });
+});
+
+describe('two tabs of one browser', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+  /** Tabs share the stored stories and the notes about the server, but not what each one has open. */
+  const twoTabs = async () => {
+    const notes = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => notes.get(k) ?? null, setItem: (k: string, v: string) => { notes.set(k, v); }, removeItem: (k: string) => { notes.delete(k); } });
+    const { base } = await startTestApp();
+    const stored = createMemoryLocalStoryBackend();
+    const one = await newDevice(base, stored);
+    await one.create({ ...createSampleStory(false), turns: [turn('start')] }, [], true);
+    const two = await newDevice(base, stored);
+    await two.open(story(one).id);
+    const server = async () => ((await remoteClient(base).getPlainStory(story(one).id)) as { story: Story }).story;
+    return { one, two, server };
+  };
+
+  it('follows what the other one played, also after it changes playthrough or is deleted', async () => {
+    const { one, two, server } = await twoTabs();
+    await say(one, 'one1');
+    await two.sync();
+    await say(two, 'two1');
+    await one.sync();
+    expect([turnIds(one), newer(one), newer(two)]).toEqual([['start', 'one1', 'two1'], false, false]);
+    expect((await server()).turns.map((t) => t.id)).toEqual(['start', 'one1', 'two1']);
+
+    await edit(one, (s) => addOpenPlaythrough(s, freshStart(s).story, 'Night road'));
+    await two.sync();
+    await say(two, 'two2');
+    expect((await server()).playthroughs?.map((p) => p.turns)).toEqual([3]);
+
+    await one.remove(story(one).id);
+    await two.sync();
+    expect(two.getSnapshot().open).toBeNull();
+  });
+
+  it('keeps both when each one plays without seeing the other, even without a server', async () => {
+    const { one, two, server } = await twoTabs();
+    for (const c of [one, two]) c.setRemote(false);
+    await say(one, 'one1');
+    expect((await save(two, add('two1'))).ok).toBe(false);
+    expect(newer(two)).toBe(true);
+    expect((await two.reloadOpen()).ok).toBe(true);
+    expect(runs(two)).toEqual([['Playthrough 1', 'one1 happens.', true], ['Playthrough 1 (unsynced turns)', 'two1 happens.', false]]);
+
+    // Leaving the story instead of reloading it keeps them too.
+    await one.sync();
+    await save(two, add('two2'));
+    await save(one, add('one2'));
+    expect((await one.close()).ok).toBe(true);
+    for (const c of [one, two]) { c.setRemote(true); await c.sync(); }
+    expect(runs(two)).toEqual([
+      ['Playthrough 1', 'two2 happens.', true], ['Playthrough 1 (unsynced turns)', 'two1 happens.', false], ['Playthrough 1 (unsynced turns 2)', 'one2 happens.', false],
+    ]);
+    await one.open(story(two).id);
+    expect((await server()).playthroughs).toHaveLength(2);
+    expect([newer(one), newer(two)]).toEqual([false, false]);
+  });
+});
+
 describe('before deleting a story because this device has it', () => {
   it('notices turns played elsewhere, and refuses when the server cannot tell', async () => {
     const { base } = await startTestApp();
-    const device = async () => {
-      const c = createLocalStoryController({ backend: createMemoryLocalStoryBackend(), remote: remoteClient(base), saveDelayMs: 1 });
-      await c.start();
-      c.setRemote(true);
-      await c.sync();
-      return c;
-    };
-    const pc = await device();
+    const pc = await newDevice(base);
     const story = createSampleStory();
     expect((await pc.create(story, [], false)).ok).toBe(true);
     const first = await pc.confirmSynced(story.id);
     expect(first.ok).toBe(true);
 
-    const phone = await device();
+    const phone = await newDevice(base);
     await phone.open(story.id);
     const open = phone.getSnapshot().open!;
     phone.update(open.epoch, { ...open.story, title: 'Played on the phone', updatedAt: Date.now() + 1000 });
@@ -142,6 +398,11 @@ describe('pages left open across an update', () => {
     expect((await old.listPlainStories()).ok).toBe(true);
     const now = await fetch(`${base}/api/plain-stories/${story.id}`, { headers: { origin: base, [CLIENT_HEADER]: CLIENT_FORMAT } });
     expect(now.status).toBe(200);
+    // One that already had the story open knows the right date, but not the playthroughs added since.
+    const runs = await addOpenPlaythrough(story, freshStart(story).story);
+    expect((await old.putPlainStory(story.id, runs, false, story.updatedAt)).ok).toBe(true);
+    expect(await old.putPlainStory(story.id, { ...story, updatedAt: runs.updatedAt + 1 }, false, runs.updatedAt)).toMatchObject({ ok: false, status: 409 });
+    expect((await old.putPlainStory(story.id, { ...runs, updatedAt: runs.updatedAt + 1 }, false, runs.updatedAt)).ok).toBe(true);
     const sealed = await fetch(`${base}/api/library/${story.id}`, { headers: { origin: base } });
     expect(sealed.status).toBe(426);
   });

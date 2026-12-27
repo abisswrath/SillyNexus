@@ -57,6 +57,11 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
         tags: ['Playthroughs', 'Library'],
       },
       {
+        category: 'fix', title: 'Nothing is lost between devices and tabs',
+        detail: 'In stories without a password, two tabs could erase each other, and Reload dropped what you had played here if another device saved first. A tab now follows the other one, and turns played at the same time stay as a playthrough. The same goes for changes made without a connection or while a reply is being written.',
+        tags: ['Playthroughs', 'Sync'],
+      },
+      {
         category: 'fix', title: 'Long stories remember how they began',
         detail: 'The state before the first turn used to be discarded after 20 turns. It is now kept, so starting again is exact.',
         tags: ['Playthroughs'],

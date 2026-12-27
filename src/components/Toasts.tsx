@@ -21,7 +21,7 @@ export function useToasts() {
     (text: string, kind: ToastKind = 'info') => {
       const id = ++seq.current;
       setToasts((ts) => [...ts.slice(-3), { id, kind, text }]);
-      timers.current.set(id, window.setTimeout(() => dismiss(id), kind === 'error' ? 7000 : 3800));
+      timers.current.set(id, window.setTimeout(() => dismiss(id), Math.max(kind === 'error' ? 7000 : 3800, text.length * 70)));
     },
     [dismiss],
   );

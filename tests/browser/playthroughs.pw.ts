@@ -1,7 +1,103 @@
 import { test, expect } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import {
-  APP, closeSettings, decodedImages, finishReply, lockStory, openGallery, openLibrary, openSettings, png, reloadAndUnlock, requests, scanServer, setup, storyCard, unlockStory,
+  APP, closeSettings, connect, decodedImages, expectSaved, finishReply, lockStory, openGallery, openLibrary, openNewStory, openSettings, png, reloadAndUnlock, requests, scanServer, setup, signIn, storyCard,
+  syncNow, uniqueMarker, unlockStory,
 } from './support.ts';
+
+test('two devices or tabs play on from the same save, and both versions are kept', async ({ browser }, info) => {
+  test.setTimeout(150_000);
+  const desk = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', baseURL: APP });
+  const hand = await browser.newContext({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce', baseURL: APP });
+  const pc = await desk.newPage(), phone = await hand.newPage();
+  const errors: string[] = [];
+  for (const page of [pc, phone]) { page.setDefaultTimeout(20_000); page.on('pageerror', (e) => errors.push(e.message)); }
+  const say = async (page: Page, text: string) => {
+    await page.locator('#draft').fill(text);
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    await finishReply(page);
+    await expectSaved(page);
+  };
+  const title = `Two devices ${uniqueMarker('Pair')}`;
+  try {
+    await signIn(pc);
+    await connect(pc);
+    const form = await openNewStory(pc);
+    await form.getByLabel('Title', { exact: true }).fill(title);
+    await form.getByLabel(/^Premise/).fill('A synthetic crossing.');
+    await form.getByLabel(/^Opening text/).fill('The road splits.');
+    await form.getByRole('button', { name: 'Create story', exact: true }).click();
+    await expect(pc.locator('.reader-title')).toHaveText(title);
+    await say(pc, 'SHAREDROAD We set out.');
+
+    await signIn(phone);
+    await connect(phone);
+    await openLibrary(phone);
+    await syncNow(phone);
+    await storyCard(phone, title).getByRole('button', { name: 'Open', exact: true }).click();
+    await expect(phone.locator('.turn')).toContainText(['The road splits.', 'SHAREDROAD']);
+    // The phone does not hear about the computer until both have played.
+    await phone.route('**/api/plain-stories', (route) => route.abort());
+    await say(pc, 'PCROAD I go left.');
+    await say(phone, 'PHONEROAD I go right.');
+    const banner = phone.locator('.newer-banner');
+    await expect(banner).toContainText('Turns played only here are kept as another playthrough.');
+    await phone.screenshot({ path: info.outputPath('two-devices-notice.png') });
+
+    await phone.unroute('**/api/plain-stories');
+    await banner.getByRole('button', { name: 'Reload', exact: true }).click();
+    await expect(phone.locator('.toast')).toContainText('“Playthrough 1 (unsynced turns)”');
+    await expect(banner).toHaveCount(0);
+    await expect(phone.locator('.turn')).toContainText(['The road splits.', 'SHAREDROAD', 'PCROAD']);
+    await expect(phone.locator('.narrative')).not.toContainText('PHONEROAD');
+    expect(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await phone.screenshot({ path: info.outputPath('two-devices-kept.png') });
+
+    // The computer receives the phone's turns too, and can go on with them.
+    await syncNow(pc);
+    await pc.getByRole('button', { name: 'Playthroughs: Playthrough 1', exact: true }).click();
+    const dialog = pc.getByRole('dialog', { name: 'Playthroughs', exact: true });
+    await expect(dialog.getByTestId('playthrough')).toHaveCount(2);
+    await pc.screenshot({ path: info.outputPath('two-devices-list.png') });
+    await dialog.getByRole('button', { name: 'Play “Playthrough 1 (unsynced turns)”', exact: true }).click();
+    await expect(pc.locator('.turn')).toContainText(['The road splits.', 'SHAREDROAD', 'PHONEROAD']);
+    await expect(pc.locator('.narrative')).not.toContainText('PCROAD');
+    await say(pc, 'JOINEDROAD I follow the phone.');
+    await syncNow(phone);
+    await expect(phone.locator('.turn')).toContainText(['PHONEROAD', 'JOINEDROAD']);
+
+    // A second tab of the same browser follows the first one, with a draft still in the message box.
+    const tab = await desk.newPage();
+    tab.setDefaultTimeout(20_000);
+    tab.on('pageerror', (e) => errors.push(e.message));
+    await tab.goto(APP);
+    await storyCard(tab, title).getByRole('button', { name: 'Open', exact: true }).click();
+    await expect(tab.locator('.turn')).toContainText(['JOINEDROAD']);
+    await tab.locator('#draft').fill('TABROAD I take the bridge.');
+    await say(pc, 'FIRSTTAB I wait here.');
+    await syncNow(tab);
+    await expect(tab.locator('.turn')).toContainText(['JOINEDROAD', 'FIRSTTAB']);
+    await expect(tab.locator('#draft')).toHaveValue('TABROAD I take the bridge.');
+    await tab.getByRole('button', { name: 'Send message', exact: true }).click();
+    await finishReply(tab);
+    await expectSaved(tab);
+    // Without a look at the other tab, the first one plays on from an older version: both are kept.
+    await say(pc, 'BLINDROAD I go back.').catch(() => undefined);
+    const notice = pc.locator('.newer-banner');
+    await expect(notice).toContainText('saved in another tab or device');
+    await notice.getByRole('button', { name: 'Reload', exact: true }).click();
+    await expect(pc.locator('.turn')).toContainText(['FIRSTTAB', 'TABROAD']);
+    await expect(pc.locator('.narrative')).not.toContainText('BLINDROAD');
+    await pc.getByRole('button', { name: /^Playthroughs: / }).click();
+    await expect(dialog.getByTestId('playthrough')).toHaveCount(3);
+    await dialog.getByRole('button', { name: 'Play “Playthrough 1 (unsynced turns 2)”', exact: true }).click();
+    await expect(pc.locator('.turn')).toContainText(['FIRSTTAB', 'BLINDROAD']);
+    expect(errors).toEqual([]);
+  } finally {
+    await desk.close();
+    await hand.close();
+  }
+});
 
 for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['mobile', { width: 360, height: 800 }]] as const) {
   test(`${name}: several playthroughs live in one protected story and never mix`, async ({ browser }, info) => {

@@ -133,10 +133,12 @@ async function main(): Promise<void> {
   });
   if (process.env.NANOGPT_API_KEY?.trim()) console.log('Note: NANOGPT_API_KEY is set in the environment; it overrides a key saved from the app after a restart.');
   if (process.env.OPENROUTER_API_KEY?.trim()) console.log('Note: OPENROUTER_API_KEY is set in the environment; it overrides a key saved from the app after a restart.');
+  if (process.env.OPENCODE_API_KEY?.trim()) console.log('Note: OPENCODE_API_KEY is set in the environment; it overrides a key saved from the app after a restart.');
   if (process.env.OPENROUTER_MANAGEMENT_KEY?.trim()) console.log('Note: OPENROUTER_MANAGEMENT_KEY is set in the environment; it overrides a key saved from the app after a restart.');
   if (openRouterManagementKey) console.log('OpenRouter management key loaded from the local environment (used only for balance; never sent to the browser).');
   if (serverApiKey) console.log('NanoGPT key loaded from the local environment (never sent to the browser).');
   if (openRouterApiKey) console.log('OpenRouter key loaded from the local environment (never sent to the browser).');
+  if (openCodeApiKey) console.log('OpenCode key loaded from the local environment (never sent to the browser).');
   if (customApiKey && customBaseUrl) console.log(`Key for ${customBaseUrl} loaded from the local environment (never sent to the browser).`);
   console.log(`Library sync folder: ${cfg.dataDir}`);
   if (cfg.allowedHosts.length) console.log(`Extra allowed hosts: ${cfg.allowedHosts.join(', ')}`);

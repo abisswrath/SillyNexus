@@ -12,6 +12,8 @@ import {
 import { buildRequest } from '../src/core/prompts.ts';
 import { runTurn } from '../src/core/runTurn.ts';
 import { createVaultController } from '../src/core/vaultController.ts';
+import { changePassword, createVault, openVaultWithKey, updateVault } from '../src/core/vaultCrypto.ts';
+import { parseEnvelope, serializeEnvelope } from '../src/core/vaultEnvelope.ts';
 import { createMemoryBackend, createVaultStore } from '../src/core/vaultStore.ts';
 import { collectMediaRefs, hydrateStory, parseSave, serializeSave } from '../src/core/storage.ts';
 import { parseStoryImport } from '../src/core/storyImport.ts';
@@ -187,6 +189,19 @@ describe('playthroughs', () => {
     expect(now().story.cast[1]!.portrait).toBe(portrait);
     const out = await c.exportForMigration(made.value.id);
     expect(out.ok && out.value.media.map((m) => m.id)).toEqual([portrait]);
+  });
+
+  it('marks the encrypted file, so a version that would drop the closed runs refuses it', async () => {
+    const s = await play(quay(), 1), two = await addOpenPlaythrough(s, freshStart(s).story);
+    const meta = { id: s.id, title: s.title, createdAt: s.createdAt, updatedAt: 1 }, password = 'synthetic vault password';
+    const { envelope, key } = await createVault(meta, JSON.stringify({ ...s, premise: 'She wrote {"playthrough":{"id":"x"}} on the wall.' }), [], password);
+    expect(envelope).not.toHaveProperty('playthroughs');
+    const both = await updateVault(envelope, key, { ...meta, updatedAt: 2 }, JSON.stringify(two));
+    expect(await createVault(meta, JSON.stringify(two), [], password)).toMatchObject({ envelope: { playthroughs: true } });
+    const read = parseEnvelope(serializeEnvelope(await changePassword(both, password, 'another vault password')));
+    if (!read.ok) throw new Error(read.message);
+    expect(read.envelope).toHaveProperty('playthroughs', true);
+    expect(hydrateStory(JSON.parse((await openVaultWithKey(read.envelope, key)).storyText))!.playthroughs).toHaveLength(1);
   });
 
   it('keeps every run and image in a story without a password', async () => {

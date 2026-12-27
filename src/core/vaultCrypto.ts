@@ -309,6 +309,9 @@ async function sealAllBlobs(key: CryptoKey, storyId: string, media: VaultMediaIt
   return { index, blobs };
 }
 
+/** Quotes inside a JSON string are escaped, so nothing written in the story can match this. */
+const runsMark = (storyText: string): { playthroughs?: true } => (storyText.includes('"playthrough":{') ? { playthroughs: true } : {});
+
 /**
  * Creates a new version 2 vault. `meta` identifiers are preserved verbatim; the recovery key (if requested) is returned once and never stored.
  * `recovery` may be a caller-supplied 32-byte key from generateRecoveryKey (batch import/migration): it is wrapped but not returned or wiped here.
@@ -329,7 +332,7 @@ export async function createVault(meta: VaultMeta, storyText: string, media: Vau
     const rk = rekeyMedia(storyText, media ?? []);
     const { index, blobs } = await sealAllBlobs(key, m.id, rk.media, opts.onSealed);
     const storyPart = await sealStoryV2(key, m, rk.text, index);
-    const envelope = checkSize<VaultEnvelopeV2>({ format: VAULT_FORMAT, version: VAULT_VERSION_2, story: m, wraps, parts: { story: storyPart }, media: [...index.keys()] });
+    const envelope = checkSize<VaultEnvelopeV2>({ format: VAULT_FORMAT, version: VAULT_VERSION_2, story: m, wraps, parts: { story: storyPart }, media: [...index.keys()], ...runsMark(rk.text) });
     return { envelope, key, blobs, storyText: rk.text, ids: rk.ids, ...(recRaw && !supplied ? { recoveryKey: formatRecovery(recRaw) } : {}) };
   } finally { wipe(raw); if (recRaw && !supplied) wipe(recRaw); }
 }
@@ -409,7 +412,8 @@ export async function updateVault<E extends VaultEnvelope>(
   const index = opts?.verifiedKey && media instanceof Map ? media : (media ?? (await openStoryV2(key, env)).index);
   if (!opts?.verifiedKey && media instanceof Map) await openStoryV2(key, env);
   const storyPart = await sealStoryV2(key, m, storyText, index);
-  return checkSize<VaultEnvelopeV2>({ ...env, story: m, parts: { story: storyPart }, media: [...index.keys()] }) as E;
+  const { playthroughs: _mark, ...rest } = env;
+  return checkSize<VaultEnvelopeV2>({ ...rest, story: m, parts: { story: storyPart }, media: [...index.keys()], ...runsMark(storyText) }) as E;
 }
 
 /**

@@ -350,6 +350,7 @@ A story can hold several runs, so you never need a second copy of it to play it 
 - **New playthrough from here**, in the menu of a message, copies the story up to that point so you can try something different. It makes no model request. It is available while the app still keeps the state that turn left, which covers about the last 20.
 - **Bring in another story…** is for a story you have twice. It becomes a playthrough of the open one, with its turns, sheets and images, and leaves the library once it is saved. If your server cannot confirm that both copies are up to date, the separate copy is kept and the app says why. Bringing a protected story into one without a password removes its protection, and the app says so first.
 - **Rename** and **Delete** act on one playthrough. A story always keeps at least one.
+- **Played on two devices or tabs at once?** In a story without a password, the first one to save wins and the other shows a notice. **Reload** opens the saved version and keeps the turns played only there as another playthrough, named “… (unsynced turns)”.
 
 All of them share the title, the cover, the password and the total spent. Later changes to prompts or settings, and **Update from package**, affect only the open one. They are encrypted, synced and exported with the story. Deleting the story deletes them all.
 

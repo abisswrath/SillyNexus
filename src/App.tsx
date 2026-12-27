@@ -281,6 +281,7 @@ export default function App() {
       setAuth('login');
       void dropOpenStory('You were signed out');
     });
+    localCtl.holdWhile(() => busyRef.current);
     void controller.start();
     void localCtl.start();
     void refreshHealth();
@@ -298,11 +299,15 @@ export default function App() {
     };
     const hide = () => { void controller.flush(); void localCtl.flush(); };
     const online = () => { if (signedIn()) { void controller.sync(); void localCtl.sync(); void masterVault.sync(); } };
+    // Another window beside this one may have played on. Both stay visible, so only the focus tells.
+    const focus = () => { if (signedIn()) void localCtl.sync(); };
     document.addEventListener('visibilitychange', visibility);
+    window.addEventListener('focus', focus);
     window.addEventListener('pagehide', hide);
     window.addEventListener('online', online);
     return () => {
       document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('focus', focus);
       window.removeEventListener('pagehide', hide);
       window.removeEventListener('online', online);
     };
@@ -1409,7 +1414,7 @@ export default function App() {
 
   const runsBlocked = busy ? 'Wait for the current reply to finish.'
     : sheetUpdating || packaging || buildFromStoryPreview ? 'Wait until the sheets or chapters finish updating.'
-    : open?.newer ? 'A newer version of this story is available from another device. Reload it first.'
+    : open?.newer ? 'A newer version of this story was saved in another tab or device. Reload it first.'
     : open?.save.state === 'failed' ? 'This story has changes that could not be saved. Save them first.' : null;
   /** Swaps or edits playthroughs in one step and saves at once, so none exists only in memory. */
   const changeRuns = async (make: (s: Story) => Story | Promise<Story>) => {
@@ -1417,7 +1422,7 @@ export default function App() {
     // Turns played on another device come first, or this change would conflict with them. Offline, it simply goes on.
     if (localCtl.getSnapshot().open) await Promise.race([localCtl.sync(), new Promise((resolve) => setTimeout(resolve, 4000))]);
     const cur = openNow();
-    if (!cur || cur.newer) throw new Error('A newer version of this story is available from another device. Reload it first.');
+    if (!cur || cur.newer) throw new Error('A newer version of this story was saved in another tab or device. Reload it first.');
     const next = await make(cur.story);
     const now = openNow();
     if (busyRef.current || now?.epoch !== cur.epoch || now.story !== cur.story) throw new Error('The story changed while this was being prepared. Try again.');
@@ -1838,10 +1843,17 @@ export default function App() {
     setVaultNotice('Master Vault and all stories locked.');
   };
   const reloadNewer = async () => {
+    if (reloadingRef.current) return;
     reloadingRef.current = true;
     try {
       abortBackgroundWork();
-      const r = await (labCtl.getSnapshot().open ? labCtl.reloadOpen() : localCtl.getSnapshot().open ? localCtl.reloadOpen() : vault.reloadOpen());
+      if (!labCtl.getSnapshot().open && localCtl.getSnapshot().open) {
+        const r = await localCtl.reloadOpen();
+        if (!r.ok) toast.push(r.message, 'error');
+        else if (r.value) toast.push(r.value, 'ok');
+        return;
+      }
+      const r = await (labCtl.getSnapshot().open ? labCtl.reloadOpen() : vault.reloadOpen());
       if (!r.ok) setStale(`The newer version could not be opened because this tab has changes that are not saved. ${r.message}`);
     } finally {
       reloadingRef.current = false;
@@ -1853,7 +1865,7 @@ export default function App() {
     const target = { id: open.id, title: open.story.title };
     abortBackgroundWork();
     if (labCtl.getSnapshot().open) { const id = open.id; await labCtl.close(); setStale(null); await labCtl.open(id); return; }
-    if (localCtl.getSnapshot().open) { const id = open.id; await localCtl.close(); setStale(null); await localCtl.open(id); return; }
+    if (localCtl.getSnapshot().open) { localCtl.discard(); setStale(null); await localCtl.open(target.id); return; }
     controller.discard();
     if (snapRef.current.remote === 'on' || snapRef.current.remote === 'offline') await controller.sync();
     setReopen(target);
@@ -2439,7 +2451,7 @@ export default function App() {
       </header>
       {updateReady && <UpdateBanner busy={busy} beforeReload={() => store().flush()} />}
       {(() => {
-        const failKey = stale ?? (open.save.state === 'failed' ? `failed:${open.save.message ?? ''}` : null);
+        const failKey = stale ?? (open.save.state === 'failed' && !(localOpen && open.newer) ? `failed:${open.save.message ?? ''}` : null);
         if (failKey && staleDismissedKey !== failKey) {
           return (
             <div className="newer-banner stale" role="alert" data-testid="stale-banner">
@@ -2465,7 +2477,7 @@ export default function App() {
         if (open.newer) {
           return (
             <div className="newer-banner" role="status">
-              <span>A newer version of this story is available from another device.{busy ? ' Reloading stops the reply being written.' : ''}</span>
+              <span>A newer version of this story was saved in another tab or device.{localOpen ? ' Turns played only here are kept as another playthrough.' : ''}{busy ? ' Reloading stops the reply being written.' : ''}</span>
               <button type="button" className="ghost" onClick={() => void reloadNewer()}>Reload</button>
             </div>
           );
