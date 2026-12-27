@@ -140,7 +140,7 @@ export function fraction(run: RunState): number {
   return Math.min(1, sum / shown.length);
 }
 
-const STAGES: Record<string, string> = {
+export const STAGES: Record<string, string> = {
   encrypt: 'Encrypting', 'save-images': 'Saving images', verify: 'Verifying', 'save-story': 'Saving the story', upload: 'Uploading', confirm: 'Confirming',
 };
 

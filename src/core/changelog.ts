@@ -27,10 +27,43 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.20.0',
+    headline: 'Import many stories at once',
+    summary: 'Choose or drop several files, or a whole folder. Everything is checked first, then imported one by one.',
+    status: 'current',
+    highlights: [
+      'Mix story packages, JSON stories, character cards and encrypted exports',
+      'See what each file holds, and why one cannot be imported, before saving anything',
+      'One failure does not stop the rest, and you can stop and go on without duplicates',
+    ],
+    items: [
+      {
+        category: 'feature', title: 'Bulk import',
+        detail: 'Library → Import stories… now accepts several files, and dropping a folder opens it. The list shows titles, characters, images and problems. Untick what you do not want; stories already in your library start unticked.',
+        tags: ['Library', 'Import'],
+      },
+      {
+        category: 'feature', title: 'One set of options for the whole list',
+        detail: 'Protection, app global policy, saved protagonist and Character Library apply to every story. With the Master Vault, each one still gets its own key. Encrypted exports keep their password.',
+        tags: ['Library', 'Vault'],
+      },
+      {
+        category: 'improvement', title: 'Stop, go on and try again',
+        detail: 'Stories are saved one by one. A damaged image only affects its own story, and Import the rest… never repeats what is already saved.',
+        tags: ['Import'],
+      },
+      {
+        category: 'fix', title: 'Dropped files are no longer ignored',
+        detail: 'Dropping several files used to import only the first one without telling you.',
+        tags: ['Import'],
+      },
+    ],
+  },
+  {
     version: '0.19.0',
     headline: 'Functions that work in real play',
     summary: 'The narrator edits sheets reliably, faster and with clear feedback. Tested by playing a long RPG story with a real thinking model.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'One bad row no longer cancels the rest, and the narrator can correct it',
       'The narrator keeps its reasoning after a function call on NanoGPT',

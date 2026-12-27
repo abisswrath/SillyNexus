@@ -217,7 +217,7 @@ test('insecure origin: honest notice and protected actions disabled', async ({ b
     await expect(page.getByTestId('insecure-notice')).toContainText('HTTPS');
     const form = await openNewStory(page);
     await expect(form.getByLabel('Story password', { exact: true })).toBeDisabled();
-    await expect(page.getByRole('button', { name: 'Import a story…', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Import stories…', exact: true })).toBeDisabled();
     for (const unlock of await page.getByTestId('story-list').getByRole('button', { name: 'Unlock', exact: true }).all()) await expect(unlock).toBeDisabled();
   } finally {
     await context.close();

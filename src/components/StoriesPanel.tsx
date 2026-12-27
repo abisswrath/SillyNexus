@@ -3,8 +3,10 @@ import type { ReactNode } from 'react';
 import type { PlayStyle, Story } from '../core/types.ts';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
 import { DEFAULT_PLAY_STYLE } from '../core/playStyle.ts';
-import { MAX_IMPORT_BYTES, type MediaExport } from '../core/storage.ts';
-import { isEnvelopeText, MAX_BUNDLE_BYTES, type VaultMediaItem } from '../core/vaultEnvelope.ts';
+import type { MediaExport } from '../core/storage.ts';
+import type { VaultMediaItem } from '../core/vaultEnvelope.ts';
+import { droppedFiles } from '../core/droppedFiles.ts';
+import { importKind, readImportFile } from '../core/importFile.ts';
 import type { ConflictCopy, ConflictPreview, ImportedVaults, VaultController, VaultEntry, VaultResult, VaultSnapshot } from '../core/vaultTypes.ts';
 import type { LocalStoryController, LocalStoryMeta, LocalStorySnapshot } from '../core/localStories.ts';
 import { generateStorySecret, masterVault } from '../core/masterVault.ts';
@@ -13,6 +15,7 @@ import { ChangePasswordDialog, cleanupOrder, ConfirmDialog, ConflictDialog, copy
 import { emptySecret } from './VaultDialog.tsx';
 import { initialProtectionMode, ProtectionChoice, protectionReady, type ProtectionMode } from './ProtectionChoice.tsx';
 import { MasterVaultBanner } from './MasterVaultPanel.tsx';
+import { BulkImportDialog } from './BulkImportDialog.tsx';
 import { ImportPackageDialog } from './ImportPackageDialog.tsx';
 import type { PreparedImport } from './ImportPackageDialog.tsx';
 import { noPolicy, policyChoiceReady, PolicyOption, PolicyPanel, type PolicyChoice } from './AppPolicyPanel.tsx';
@@ -68,6 +71,7 @@ type Dialog =
   | { kind: 'decrypt-vault'; entry: VaultEntry }
   | { kind: 'readable'; entry: VaultEntry }
   | { kind: 'package'; file?: File; prepared?: PreparedImport }
+  | { kind: 'bulk'; files: File[] }
   | { kind: 'migrate'; ids: string[] }
   | { kind: 'conflict'; conflict: ConflictCopy; preview: VaultResult<ConflictPreview> | null };
 
@@ -140,62 +144,38 @@ export function StoriesPanel(p: StoriesProps) {
   const fail = (r: VaultResult<unknown>) => (r.ok ? null : r.message);
   const canDrop = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: fine)').matches;
 
-  const dropFile = async (f: File | undefined) => {
-    if (!f) return;
+  const drop = async (data: DataTransfer) => {
     try {
-      const head = new Uint8Array(await f.slice(0, 4).arrayBuffer());
+      const files = await droppedFiles(data);
       if (!mountedRef.current) return;
-      const zip = head[0] === 0x50 && head[1] === 0x4b;
-      const json = /\.json$/i.test(f.name) || f.type === 'application/json' || head[0] === 0x7b || head[0] === 0x5b;
-      const png = head[0] === 0x89 && head[1] === 0x50;
-      if (!zip && !json && !png) { setNotes([]); return setMsg('Drop a .zip story package, a .json story file or a character card (.png or .json).'); }
-      await doImport(f);
+      if (files.length) return await pick(files, true);
+      setNotes([]);
+      setMsg('Nothing to import here. Drop .zip story packages, .json story files or character cards (.png or .json), or a folder that holds them.');
     } catch {
-      if (mountedRef.current) { setNotes([]); setMsg('Could not read the dropped file.'); }
+      if (mountedRef.current) { setNotes([]); setMsg('Could not read the dropped files.'); }
     }
   };
 
-  const doImport = async (f: File | undefined) => {
-    if (!f) return;
+  const pick = async (files: File[], dropped = false) => {
     if (file.current) file.current.value = '';
+    const [f] = files;
+    if (!f) return;
     setNotes([]);
-    const mb = (n: number) => Math.round(n / 1048576);
-    if (/\.zip$/i.test(f.name) || f.type === 'application/zip' || f.type === 'application/x-zip-compressed') {
-      setMsg(null);
-      return setDialog({ kind: 'package', file: f });
-    }
-    if (/\.png$/i.test(f.name) || f.type === 'image/png') {
-      try {
-        setMsg('Reading the character card…');
-        const { readCardImage } = await import('../core/storyPackage.ts');
-        const r = await readCardImage(f, { endpoint: p.endpoint, playStyle: p.playStyle });
-        if (!mountedRef.current) return;
-        if (!r.ok) { setMsg(r.reason); return setNotes(r.errors); }
-        setMsg(null);
-        return setDialog({ kind: 'package', prepared: { stories: r.stories, media: r.media, warnings: r.warnings } });
-      } catch {
-        if (mountedRef.current) setMsg('The importer could not be loaded. Reload the page and try again.');
-        return;
-      }
-    }
-    if (f.size > MAX_BUNDLE_BYTES) return setMsg(`File is larger than ${mb(MAX_BUNDLE_BYTES)} MB.`);
+    if (files.length > 1 && p.onImportLocal) { setMsg(null); return setDialog({ kind: 'bulk', files }); }
     try {
-      // Only protected bundles may exceed the readable-file limit: check the head before reading a large file.
-      if (f.size > MAX_IMPORT_BYTES && !isEnvelopeText(await f.slice(0, 4096).text())) {
-        if (mountedRef.current) setMsg(`File is larger than ${mb(MAX_IMPORT_BYTES)} MB.`);
-        return;
-      }
-      const text = await f.text();
+      const kind = await importKind(f) ?? (dropped ? null : 'json');
       if (!mountedRef.current) return;
-      if (isEnvelopeText(text)) {
-        const r = await c.importEncrypted(text);
-        if (mountedRef.current) setMsg(r.ok ? `Imported “${r.value.title}”. It is still protected by its own password.` : r.message);
-        return;
-      }
-      const { parseStoryImport } = await import('../core/storyImport.ts');
+      if (!kind) return setMsg('Drop a .zip story package, a .json story file or a character card (.png or .json).');
+      setMsg(kind === 'card' ? 'Reading the character card…' : null);
+      if (kind === 'package') return setDialog({ kind: 'package', file: f });
+      const r = await readImportFile(f, kind, { endpoint: p.endpoint, playStyle: p.playStyle });
       if (!mountedRef.current) return;
-      const r = parseStoryImport(text, undefined, p.endpoint, p.playStyle);
       if (!r.ok) { setMsg(r.reason); return setNotes(r.errors); }
+      if (r.kind === 'protected') {
+        const done = await c.importEncrypted(r.text);
+        if (mountedRef.current) setMsg(done.ok ? `Imported “${done.value.title}”. It is still protected by its own password.` : done.message);
+        return;
+      }
       setMsg(null);
       setDialog({ kind: 'package', prepared: { stories: r.stories, media: r.media, warnings: r.warnings } });
     } catch {
@@ -517,12 +497,12 @@ export function StoriesPanel(p: StoriesProps) {
               setDragging(false);
               if (disabled || !canDrop) return;
               e.preventDefault();
-              void dropFile(e.dataTransfer.files[0]);
+              void drop(e.dataTransfer);
             }}
           >
-            <button type="button" className="ghost" title="Choose a ZIP package, JSON file or PNG character card" disabled={disabled} onClick={() => file.current?.click()}><Icon kind="import" size={18} />Import a story…</button>
-            <input ref={file} type="file" accept="application/json,.json,application/zip,application/x-zip-compressed,.zip,image/png,.png" hidden onChange={(e) => void doImport(e.target.files?.[0])} />
-            {canDrop && <span className="hint">or drop a ZIP, JSON or PNG here</span>}
+            <button type="button" className="ghost" title="Choose one or more ZIP packages, JSON files or PNG character cards" disabled={disabled} onClick={() => file.current?.click()}><Icon kind="import" size={18} />Import stories…</button>
+            <input ref={file} type="file" multiple accept="application/json,.json,application/zip,application/x-zip-compressed,.zip,image/png,.png" hidden onChange={(e) => void pick([...e.target.files ?? []])} />
+            {canDrop && <span className="hint">or drop ZIP, JSON or PNG files here</span>}
           </div>
         </div>
       </header>
@@ -956,6 +936,24 @@ export function StoriesPanel(p: StoriesProps) {
             setMsg(`${res ? importMessage(res) : `Imported ${n} ${n === 1 ? 'story' : 'stories'}.`} Your API key was not imported.`);
             if (recoveryKey) p.showRecoveryKey(recoveryKey, 'It unlocks every story from this import.');
           }}
+        />
+      )}
+      {dialog?.kind === 'bulk' && p.onImportLocal && (
+        <BulkImportDialog
+          files={dialog.files}
+          endpoint={p.endpoint}
+          playStyle={p.playStyle}
+          library={[...snap.library, ...localStories].map((s) => s.title)}
+          masterUnlocked={master.unlocked}
+          encryptByDefault={p.encryptByDefault}
+          remoteOn={remoteOn || !!p.localSnap?.remote}
+          secure={snap.secure}
+          importStories={(input, opts) => c.importStories(input, opts)}
+          importLocal={p.onImportLocal}
+          importEncrypted={(text) => c.importEncrypted(text)}
+          remove={(id) => c.remove(id)}
+          showRecoveryKey={p.showRecoveryKey}
+          onClose={(report) => { close(); if (report) setMsg(report); }}
         />
       )}
       {dialog?.kind === 'migrate' && (

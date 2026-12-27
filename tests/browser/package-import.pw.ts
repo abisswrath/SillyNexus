@@ -538,6 +538,17 @@ test('desktop: a ZIP dropped on the import row opens the package dialog and a no
     };
     await dropFile('notes.txt', 'text/plain', Buffer.from('plain synthetic text'));
     await expect(page.locator('.import-report')).toContainText('Drop a .zip story package, a .json story file or a character card (.png or .json).');
+    // Several files dropped together open the list instead of only taking the first one.
+    const both = await page.evaluateHandle(() => {
+      const d = new DataTransfer();
+      for (const n of ['one', 'two']) d.items.add(new File([JSON.stringify({ format: 'sillynexus.story', version: 3, story: { title: n, premise: 'P' } })], `${n}.json`, { type: 'application/json' }));
+      return d;
+    });
+    await drop.dispatchEvent('drop', { dataTransfer: both });
+    const several = page.getByRole('dialog', { name: 'Import several stories', exact: true });
+    await expect(several.getByRole('button', { name: 'Import 2 stories', exact: true })).toBeEnabled();
+    await several.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(several).toHaveCount(0);
     await dropFile('example-package.zip', 'application/zip', pkg);
     const dialog = packageDialog(page);
     await expect(dialog.getByTestId('package-summary')).toBeVisible({ timeout: 60_000 });
@@ -546,6 +557,122 @@ test('desktop: a ZIP dropped on the import row opens the package dialog and a no
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(dialog).toHaveCount(0);
     expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+for (const [name, viewport] of VIEWPORTS) {
+  test(`${name}: many files are checked first, imported one by one and never duplicated by accident`, async ({ browser }, info) => {
+    test.setTimeout(150_000);
+    const { context, page, errors } = await newPage(browser, name, viewport);
+    const tag = `${name} ${Date.now().toString(36)}`;
+    const json = (title: string, extra = {}) => ({ name: `${title}.json`, mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({ format: 'sillynexus.story', version: 3, story: { title, premise: 'Synthetic.', opening: `${title} begins.`, ...extra } })) });
+    const [first, second, third] = ['Tide', 'Ember', 'Frost'].map((x) => `${x} ${tag}`) as [string, string, string];
+    const packed = { name: `${third}.zip`, mimeType: 'application/zip', buffer: zip([
+      ['story.json', json(third, { cover: 'book.png' }).buffer], ['book.png', portraitPng(41, { width: 300, height: 450 })],
+    ]) };
+    const photo = { name: 'photo.png', mimeType: 'image/png', buffer: portraitPng(42) };
+    try {
+      await setup(page, `bulk ${name}`);
+      await openLibrary(page);
+      const input = page.locator(ACCEPT);
+      const dialog = page.getByRole('dialog', { name: 'Import several stories', exact: true });
+      const card = (title: string) => page.locator('.library-book').filter({ hasText: title });
+      const row = (title: string) => dialog.getByTestId('bulk-row').filter({ hasText: title });
+      await input.setInputFiles([json(first), json('Broken', { mystery: true }), packed, photo, json(second)]);
+      await expect(dialog.getByTestId('bulk-import')).toHaveAttribute('data-stage', 'form');
+      await expect(dialog.getByTestId('bulk-row')).toHaveCount(4);
+      await expect(row('Broken')).toContainText('Cannot be imported');
+      await expect(row('Broken')).toContainText('unsupported field "mystery"');
+      await expect(row(third)).toContainText('1 image');
+      await expect(dialog.getByTestId('bulk-skipped')).toContainText('photo.png');
+      expect(await dialog.evaluate((d) => d.scrollWidth <= d.clientWidth + 1)).toBe(true);
+      await page.screenshot({ path: info.outputPath(`bulk-form-${name}.png`) });
+      await row(second).getByRole('checkbox').uncheck();
+      if (name === 'mobile') {
+        await dialog.getByLabel('Story password', { exact: true }).check();
+        await expect(dialog.getByRole('button', { name: 'Import 2 stories', exact: true })).toBeDisabled();
+        await dialog.getByLabel('Password', { exact: true }).fill(PASSWORD);
+        await dialog.getByLabel('Confirm password', { exact: true }).fill(PASSWORD);
+      }
+      await dialog.getByRole('button', { name: 'Import 2 stories', exact: true }).click();
+      await expect(dialog.getByTestId('bulk-result')).toHaveText('Imported 2 stories.', { timeout: 60_000 });
+      await expect(row(first)).toHaveAttribute('data-state', 'done');
+      await expect(row(third)).toHaveAttribute('data-state', 'done');
+      await expect(row(second)).toContainText('Left out');
+      await expect(dialog.getByRole('checkbox')).toHaveCount(0);
+      await page.screenshot({ path: info.outputPath(`bulk-done-${name}.png`) });
+      await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+      await expect(page.locator('.import-report')).toContainText('Imported 2 stories.');
+      for (const title of [first, third]) await expect(card(title)).toHaveCount(1);
+      await expect(card(second)).toHaveCount(0);
+
+      // The same files again: only the one that is missing stays chosen.
+      await input.setInputFiles([json(first), packed, json(second)]);
+      await expect(row(first)).toContainText('already in your library');
+      await expect(row(first).getByRole('checkbox')).not.toBeChecked();
+      await dialog.getByRole('button', { name: 'Import 1 story', exact: true }).scrollIntoViewIfNeeded();
+      if (name === 'mobile') {
+        await dialog.getByLabel('Story password', { exact: true }).check();
+        await dialog.getByLabel('Password', { exact: true }).fill(PASSWORD);
+        await dialog.getByLabel('Confirm password', { exact: true }).fill(PASSWORD);
+      }
+      await dialog.getByRole('button', { name: 'Import 1 story', exact: true }).click();
+      await expect(dialog.getByTestId('bulk-result')).toHaveText('Imported 1 story.', { timeout: 60_000 });
+      await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+      for (const title of [first, second, third]) await expect(card(title)).toHaveCount(1);
+      if (name === 'mobile') {
+        await unlockStory(page, third);
+        await expect(page.locator('.turn .prose')).toContainText(`${third} begins.`);
+      }
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+test('desktop: a long import can stop and go on, and one failure does not end it', async ({ browser }, info) => {
+  test.setTimeout(180_000);
+  const { context, page } = await newPage(browser, 'desktop', { width: 1440, height: 900 });
+  const tag = Date.now().toString(36);
+  const cover = portraitPng(43, { width: 300, height: 450 });
+  const files = Array.from({ length: 40 }, (_, i) => {
+    const title = `Tale ${String(i + 1).padStart(2, '0')} ${tag}`;
+    return { name: `${title}.zip`, mimeType: 'application/zip', buffer: zip([
+      ['story.json', Buffer.from(JSON.stringify({ format: 'sillynexus.story', version: 3, story: { title, premise: 'Synthetic.', cover: 'book.png' } }))], ['book.png', cover],
+    ]) };
+  });
+  // Declared as a picture, so it passes the check, but it cannot be decoded when it is imported.
+  files[4] = { ...files[4]!, buffer: zip([
+    ['story.json', Buffer.from(JSON.stringify({ format: 'sillynexus.story', version: 3, story: { title: `Tale 05 ${tag}`, premise: 'Synthetic.', cover: 'book.png' } }))], ['book.png', cover.subarray(0, 60)],
+  ]) };
+  try {
+    await setup(page, 'bulk long');
+    await openLibrary(page);
+    await page.locator(ACCEPT).setInputFiles(files);
+    const dialog = page.getByRole('dialog', { name: 'Import several stories', exact: true });
+    const state = (s: string) => dialog.locator(`[data-testid="bulk-row"][data-state="${s}"]`);
+    await dialog.getByRole('button', { name: 'Import 40 stories', exact: true }).click();
+    await expect(state('failed')).toHaveCount(1, { timeout: 60_000 });
+    await expect.poll(() => state('done').count()).toBeGreaterThan(5);
+    await page.screenshot({ path: info.outputPath('bulk-working.png') });
+    await dialog.getByRole('button', { name: 'Stop after this file', exact: true }).click();
+    await expect(dialog.getByTestId('bulk-result')).toContainText('1 file could not be imported completely.');
+    await expect(dialog.getByTestId('bulk-row').first()).toHaveAttribute('data-state', 'failed');
+    const before = await state('done').count();
+    expect(before).toBeLessThan(39);
+    await page.screenshot({ path: info.outputPath('bulk-stopped.png') });
+    await dialog.getByRole('button', { name: 'Import the rest…', exact: true }).click();
+    await dialog.getByRole('button', { name: `Import ${40 - before} stories`, exact: true }).click();
+    await expect(dialog.getByTestId('bulk-result')).toHaveText('Imported 39 stories. 1 file could not be imported completely.', { timeout: 120_000 });
+    await expect(state('failed')).toContainText('could not be decoded as an image');
+    await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect(page.locator('.library-book').filter({ hasText: tag })).toHaveCount(39);
+    const titles = await page.locator('.library-book .library-book-title').filter({ hasText: tag }).allTextContents();
+    expect(new Set(titles).size).toBe(39);
   } finally {
     await context.close();
   }

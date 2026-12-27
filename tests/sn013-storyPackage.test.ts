@@ -5,6 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { crc32, openZip, ZipError } from '../src/core/zipReader.ts';
 import { readStoryPackage, pathProblem, NOT_A_PACKAGE, PACKAGE_PROBLEMS } from '../src/core/storyPackage.ts';
 import type { ImageCodec } from '../src/core/imageOptimize.ts';
+import { droppedFiles } from '../src/core/droppedFiles.ts';
+import { checkBulkItem, importBulkItem, newBulkItem, type BulkTarget } from '../src/core/importFile.ts';
+import { serializeSave } from '../src/core/storage.ts';
+import { parseStoryImport } from '../src/core/storyImport.ts';
 
 const enc = new TextEncoder();
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 1, 2, 3, 4]);
@@ -52,6 +56,11 @@ const story = (over: Record<string, unknown> = {}) => ({
 const json = (v: unknown): Ent => ({ name: 'story.json', data: enc.encode(JSON.stringify(v)) });
 const img = (name: string, extra: Partial<Ent> = {}): Ent => ({ name, data: PNG, ...extra });
 const good = () => [json(story()), img('covers/ann.png'), img('bg/quay.png'), img('fg/ann.png', { deflate: true })];
+const parsed = (text: string) => {
+  const r = parseStoryImport(text);
+  if (!r.ok) throw new Error(r.reason);
+  return r.stories[0]!;
+};
 const run = (entries: Ent[]) => readStoryPackage(zip(entries), { codec });
 const errs = async (entries: Ent[]) => {
   const r = await run(entries);
@@ -182,5 +191,73 @@ describe('SN-013 story package', () => {
     expect(s.cast.filter((c) => !c.isPlayer).every((c) => c.portrait)).toBe(true);
     expect(s.backgrounds.length).toBe(2);
     expect(s.foregrounds.length).toBe(2);
+  });
+});
+
+describe('importing many files', () => {
+  const none = new Set<string>();
+  const file = (parts: BlobPart, name: string) => new File([parts], name);
+  const text = (title: string) => JSON.stringify({ format: 'sillynexus.story', version: 2, story: { title, premise: 'P' } });
+  const check = (f: File, library = none) => checkBulkItem(newBulkItem(f, 0), library, { codec });
+  const target = (over: Partial<BulkTarget> = {}): BulkTarget => ({ story: async () => ({}), sealed: async () => ({}), ...over });
+
+  it('checks each kind of file without decoding images, and explains what cannot be imported', async () => {
+    const refuse: ImageCodec = { size: async () => { throw new Error('decoded'); }, encodeWebp: async () => { throw new Error('decoded'); } };
+    const pkg = await checkBulkItem(newBulkItem(file(zip(good()), 'pkg.zip'), 0), none, { codec: refuse });
+    expect(pkg).toMatchObject({ state: 'ready', chosen: true, titles: ['Pkg'], images: 3, characters: 1 });
+    expect(await check(file(text('Harbor'), 'harbor.json'))).toMatchObject({ state: 'ready', chosen: true, titles: ['Harbor'] });
+    // Already in the library: listed, but not imported twice unless asked.
+    expect(await check(file(text('Harbor'), 'harbor.json'), new Set(['harbor']))).toMatchObject({ state: 'ready', exists: true, chosen: false });
+    expect(await check(file('{"format":"sillynexus.vault","version":1}', 'Old tale.sillynexus-vault.json'))).toMatchObject({ state: 'ready', sealed: true, titles: ['Old tale'] });
+    const lost = await check(file(zip(good().slice(0, 3)), 'lost.zip'));
+    expect(lost).toMatchObject({ state: 'problem', chosen: false });
+    expect(lost.problems.join()).toContain('"fg/ann.png" is not in the package');
+    expect((await check(file('nonsense', 'broken.zip'))).state).toBe('problem');
+    for (const [parts, name] of [[PNG, 'photo.png'], ['notes', 'notes.txt']] as const) expect((await check(file(parts, name))).state).toBe('skipped');
+  });
+
+  it('saves story by story, survives a failure and never repeats what was saved', async () => {
+    const save = await check(file(serializeSave(['One', 'Two', 'Three'].map((title) => parsed(text(title)))), 'backup.json'));
+    expect(save.titles).toEqual(['One', 'Two', 'Three']);
+    const seen: string[] = [];
+    let broken = true;
+    const t = target({ story: async (s) => {
+      seen.push(s.title);
+      if (s.title === 'Two' && broken) throw new Error('Disk full.');
+      return s.title === 'Three' ? { note: 'Not on the server yet.' } : {};
+    } });
+    const first = await importBulkItem(save, t, { codec }, () => {});
+    expect(first).toMatchObject({ stop: false, item: { state: 'failed', chosen: true, saved: [0, 2], problems: ['“Two”: Disk full.'], notes: ['“Three”: Not on the server yet.'] } });
+    broken = false;
+    const second = await importBulkItem(first.item, t, { codec }, () => {});
+    expect(second.item).toMatchObject({ state: 'done', chosen: false, problems: [] });
+    expect(seen).toEqual(['One', 'Two', 'Three', 'Two']);
+    // A reason that affects every story ends the import instead of failing one by one.
+    const locked = await importBulkItem(save, target({ story: async () => ({ error: 'Locked.', stop: true }) }), { codec }, () => {});
+    expect(locked).toMatchObject({ stop: true, item: { state: 'failed', problems: ['“One”: Locked.'] } });
+  });
+
+  it('hands over the images, and reports one that only fails when it is decoded', async () => {
+    const pkg = await check(file(zip(good()), 'pkg.zip'));
+    let media = 0;
+    expect((await importBulkItem(pkg, target({ story: async (_s, m) => { media = m.length; return {}; } }), { codec }, () => {})).item.state).toBe('done');
+    expect(media).toBe(3);
+    const bad = await importBulkItem(pkg, target(), { codec: { ...codec, size: async () => null } }, () => {});
+    expect(bad.item.state).toBe('failed');
+    expect(bad.item.problems.join()).toContain('could not be decoded');
+  });
+
+  it('opens dropped folders and keeps only files that can hold a story', async () => {
+    const leaf = (name: string) => ({ name, isFile: true, isDirectory: false, file: (ok: (f: File) => void) => ok(new File(['x'], name)) });
+    const dir = (name: string, children: unknown[]) => ({ name, isFile: false, isDirectory: true, createReader: () => {
+      const batches = [children.slice(0, 2), children.slice(2), []];
+      return { readEntries: (ok: (e: unknown[]) => void) => ok(batches.shift() ?? []) };
+    } });
+    const loose = new File(['x'], 'loose.txt');
+    const item = (entry: unknown, f: File | null = null) => ({ kind: 'file', webkitGetAsEntry: () => entry, getAsFile: () => f });
+    const tree = dir('stories', [leaf('10.zip'), leaf('2.zip'), leaf('cover.jpg'), dir('more', [leaf('card.png'), leaf('._card.png')]), dir('__MACOSX', [leaf('a.json')])]);
+    const drop = (items: unknown[], files: File[]) => droppedFiles({ items, files } as unknown as DataTransfer).then((all) => all.map((f) => f.name));
+    expect(await drop([item(tree), item(null, loose)], [loose])).toEqual(['2.zip', '10.zip', 'card.png', 'loose.txt']);
+    expect(await drop([item(null, loose)], [loose])).toEqual(['loose.txt']);
   });
 });

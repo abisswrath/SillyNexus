@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.20.0 — Import many stories at once
+
+- **Choose or drop several files, or a whole folder.** Story packages, JSON stories, character cards and encrypted exports can be mixed.
+- **Everything is checked before anything is saved.** The list shows each title, its characters and images, and the exact reason when a file cannot be imported. Stories already in your library start unticked.
+- **One set of options for all of them.** Protection, app global policy, saved protagonist and Character Library. With the Master Vault, each story gets its own key.
+- **One failure does not stop the rest.** Stories are saved one by one, so large packages do not pile up in memory. You can stop halfway and go on later without duplicates.
+- Dropping several files used to import only the first one without a word.
+
 ## 0.19.0 — Functions that work in real play
 
 Tested by playing a long RPG story with a real thinking model, reading its reasoning whenever something went wrong.

@@ -177,6 +177,24 @@ test('import reconciles conflicting story protagonist into per-story notes witho
     expect(storyNotesVal).toContain('Per-story only footnote.');
     await closeSettings(p);
 
+    // The same choice applies to every file of a bulk import.
+    await openLibrary(p);
+    const many = ['North', 'South'].map((x) => `${x} ${storyTitle}`);
+    await p.getByTestId('import-drop').locator('input[type=file]').setInputFiles(many.map((title) => ({ ...jsonFile, name: `${title}.json`,
+      buffer: Buffer.from(JSON.stringify({ ...conflictSeed, story: { ...conflictSeed.story, title } })) })));
+    const bulk = p.getByRole('dialog', { name: 'Import several stories', exact: true });
+    await bulk.getByLabel('Use my saved protagonist').check();
+    await expect(bulk.getByTestId('protagonist-reconcile')).toContainText('2 stories already define their own protagonist');
+    await bulk.getByLabel('Protagonist password').fill('incorrect fixture password');
+    await bulk.getByRole('button', { name: 'Import 2 stories', exact: true }).click();
+    await expect(bulk.getByRole('alert')).toBeVisible({ timeout: 15_000 });
+    await bulk.getByLabel('Protagonist password').fill(pw);
+    await bulk.getByRole('button', { name: 'Import 2 stories', exact: true }).click();
+    await expect(bulk.getByTestId('bulk-result')).toHaveText('Imported 2 stories.', { timeout: 30_000 });
+    await bulk.getByRole('button', { name: 'Done', exact: true }).click();
+    await p.getByTestId('local-story-list').locator('li').filter({ hasText: many[1] }).getByRole('button', { name: 'Open', exact: true }).click();
+    await inspectPlayer(p, savedName, savedLook);
+
     // Saved server protagonist must remain completely untouched.
     await showCard(p);
     await card(p).getByRole('button', { name: /^Edit/ }).click();

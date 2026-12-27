@@ -1,0 +1,12 @@
+.bulk-list { list-style: none; margin: 0; padding: 0; max-height: 45dvh; overflow-y: auto; border-block: 1px solid var(--ink4); }
+.bulk-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: center; padding: 10px 4px; }
+.bulk-row + .bulk-row { border-top: 1px solid var(--ink4); }
+.bulk-title { min-width: 0; min-height: 28px; align-content: center; overflow-wrap: anywhere; }
+.bulk-state { font-size: 0.82rem; color: var(--dim); white-space: nowrap; }
+.bulk-done .bulk-state { color: var(--ok); }
+.bulk-problem .bulk-state, .bulk-failed .bulk-state { color: var(--danger); }
+.bulk-working .bulk-state { color: var(--amber2); }
+.bulk-detail { grid-column: 1 / -1; display: grid; gap: 3px; overflow-wrap: anywhere; }
+.bulk-detail p, .bulk-detail ul { margin: 0; }
+.bulk-detail ul { padding-left: 1.2rem; font-size: 0.82rem; }
+.bulk-detail summary { cursor: pointer; font-size: 0.82rem; color: var(--dim); }

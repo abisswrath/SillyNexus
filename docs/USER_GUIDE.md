@@ -41,7 +41,7 @@ The library is the home screen. Switch between the library, characters, creator,
 
 - **New story** creates a story from a title, a premise, a play style and an optional opening.
 - **Story Studio** opens **Create Storyline**. On a wide screen, write the premise and the opening side by side. Use **Media** and **Casts** to add art and characters, **Advanced** to choose packs, and **Save** to review the story and its protection.
-- **Import a story…** (or drag a `.zip`, `.json` or character card `.png` onto the page) adds a story package or a SillyTavern character card.
+- **Import stories…** (or drag `.zip`, `.json` or character card `.png` files, or a folder that holds them, onto the button) adds story packages and SillyTavern character cards. Choose one file or [many at once](#import-many-stories-at-once).
 - Click a cover, or **Unlock**, to open a story. **More** holds **Export**, **Duplicate**, password options and **Delete…**.
 - **Writing resources** hold optional tools: **App global policy**, **Saved protagonist** and **Write a story with another AI**.
 - **Test lab** (at the bottom) is a separate shelf of password-less stories for experiments. See [Test lab](#test-lab).
@@ -326,11 +326,22 @@ Use pinned Codex entries or **Always** fields for facts the narrator must never 
 ## Importing and exporting
 
 - **Export** (**More** on the cover) saves an encrypted copy of the story. Only someone with the password can open it. Keep exports as backups.
-- **Import a story…** accepts:
+- **Import stories…** accepts:
   - **Story packages** (`.zip` with `story.json` and images, or a bare `.json`) written for SillyNexus. A package can offer several openings to choose from; choosing one costs nothing.
   - **Encrypted exports** from SillyNexus. You need their password.
   - **SillyTavern character cards** (`.png` or `.json`, V1 to V3). Alternative greetings become openings, and the character book becomes Codex entries. Long descriptions and dialogue examples stay with the character instead of becoming a second pinned biography. The main character starts as **Always sent**; change it to **Automatic** if you reuse it in a larger cast.
 - An imported package defaults to **No password (synced)** — or choose **Master Vault** / **Story password** if you want it encrypted. You can also apply your **Saved protagonist** (below) and copy its cast + sprites into your **Character Library**. An encrypted export opens with its original password.
+
+### Import many stories at once
+
+Click **Import stories…** and select several files, or drop them together. You can also drop a folder: the app opens it, and any folder inside, and takes the `.zip`, `.json` and `.png` files.
+
+1. **Check.** Every file is checked first, and nothing is saved yet. The list shows each title, what it contains and why a file cannot be imported. Pictures that are not character cards are left out.
+2. **Choose.** Untick what you do not want. A story whose title is already in your library starts unticked, so you do not add it twice by accident.
+3. **Set the options once.** Protection, app global policy, saved protagonist and Character Library apply to all of them. With **Story password** they share one password. With **Master Vault** each story gets its own key. Encrypted exports keep the password they had.
+4. **Import.** Stories are saved one by one. If one fails, the rest continue. **Stop after this file** pauses the import, and **Import the rest…** goes on with whatever is missing, without repeating the ones already saved.
+
+Keep the tab open until it finishes. To review the prompts of a story or adjust each protagonist field before saving, import that file on its own.
 
 ### Update an open story
 
