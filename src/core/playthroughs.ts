@@ -100,17 +100,21 @@ async function expand(data: string): Promise<Record<string, unknown>> {
   return unfold(JSON.parse(text) as Record<string, unknown>);
 }
 
+const slot = (i: number) => `image:${i}`;
+
 async function pack(story: Story, as: Playthrough): Promise<StoredPlaythrough> {
   const own: Record<string, unknown> = { ...story };
   for (const key of SHARED) delete own[key];
-  return { ...as, updatedAt: story.updatedAt, turns: story.turns.length, last: lastLine(story), media: [...collectStoryMediaRefs(own)], data: await squeeze(own) };
+  const media = [...collectStoryMediaRefs(own)];
+  const named = remapStoryMediaIds(own, new Map(media.map((id, i) => [id, slot(i)])));
+  return { ...as, updatedAt: story.updatedAt, turns: story.turns.length, last: lastLine(story), media, data: await squeeze(named) };
 }
 
 /** A stored run as a full story under the shared part of `story`. */
 async function unpack(story: Story, run: StoredPlaythrough): Promise<Story> {
   let found: Story | null = null;
   try {
-    const raw = await expand(run.data);
+    const raw = remapStoryMediaIds(await expand(run.data), new Map(run.media.map((id, i) => [slot(i), id])));
     // Packed data from an imported file never brings a policy or replaces the story's identity.
     for (const key of SHARED) delete raw[key];
     found = hydrateStory({ ...raw, id: story.id, title: story.title, createdAt: story.createdAt, updatedAt: run.updatedAt });
@@ -181,19 +185,6 @@ export async function absorbStory(story: Story, other: Story): Promise<Story> {
   return finish(holder, holder, activePlaythrough(story), holder.playthroughs!);
 }
 
-/** Swaps image ids everywhere, including inside the stored runs. */
-export async function remapStoryImages(story: Story, map: ReadonlyMap<string, string>): Promise<Story> {
-  const next = remapStoryMediaIds(story, map);
-  if (!map.size || !next.playthroughs?.length) return next;
-  const playthroughs: StoredPlaythrough[] = [];
-  for (const run of next.playthroughs) {
-    if (!run.media.some((id) => map.has(id))) { playthroughs.push(run); continue; }
-    const own = remapStoryMediaIds(await expand(run.data), map);
-    playthroughs.push({ ...run, media: [...collectStoryMediaRefs(own)], data: await squeeze(own) });
-  }
-  return { ...next, playthroughs };
-}
-
 /** The state captured before anything happened, when the story still holds it. */
 function startOf(story: Story): Snapshot | null {
   const [first, second] = story.turns;
@@ -208,8 +199,8 @@ function openingText(story: Story): string | null {
 }
 
 /**
- * The story as it was before the first turn, with the settings, prompts and profiles it has now. `exact` is false when
- * the starting sheets are unknown, so they keep their present values.
+ * The story as it was before the first turn, with the settings, prompts, profiles and artwork it has now. `exact` is false
+ * when that state is no longer known: then the package supplies what it can, and the rest is a best guess.
  */
 export function freshStart(story: Story, keepAdded = false): { story: Story; exact: boolean } {
   const start = startOf(story), text = story.openings?.length ? null : openingText(story);
@@ -219,10 +210,18 @@ export function freshStart(story: Story, keepAdded = false): { story: Story; exa
   rewindEffects(next, 0);
   next.turns = text === null ? [] : [authoredOpening(text)];
   const cast = next.cast, sheets = next.sheets?.list ?? [];
-  if (start) restoreSnapshot(next, start);
-  else if (played && next.sheets && template) {
-    const texts = new Map(template.map((s) => [s.id, s.text]));
-    next.sheets.list = next.sheets.list.flatMap((s): TextSheet[] => (texts.has(s.id) ? [{ ...s, ...sheetContent(texts.get(s.id)!) }] : keepAdded ? [s] : []));
+  if (start) {
+    restoreSnapshot(next, start);
+    // A snapshot remembers the portrait of its time. A new playthrough shows today's artwork.
+    const now = new Map(cast.map((c) => [c.id, c]));
+    next.cast = next.cast.map((c) => { const { portrait: _old, ...rest } = c, live = now.get(c.id); return !live ? c : live.portrait ? { ...rest, portrait: live.portrait } : rest; });
+  } else if (played) {
+    const known = next.packageBase?.cast && new Set(next.packageBase.cast.map((c) => c.id));
+    next.cast = next.cast.filter((c) => c.isPlayer || !known || known.has(c.id)).map((c) => ({ ...c, present: c.isPlayer }));
+    if (next.sheets && template) {
+      const texts = new Map(template.map((s) => [s.id, s.text]));
+      next.sheets.list = next.sheets.list.flatMap((s): TextSheet[] => (texts.has(s.id) ? [{ ...s, ...sheetContent(texts.get(s.id)!) }] : []));
+    }
   }
   if (keepAdded) {
     const known = new Set(next.cast.map((c) => c.id));
@@ -238,5 +237,5 @@ export function freshStart(story: Story, keepAdded = false): { story: Story; exa
   if (next.sheets) next.sheets = { ...next.sheets, readToTurn: 0, history: [], pendingActions: [], manualFixes: [] };
   next.chapters = [];
   for (const key of ['arcs', 'deletedRanges', 'threads', 'codexSuggestions', 'ignoredSuggestions', 'codexBase', 'profileBase', 'sceneDirection', 'telemetryLog'] as const) delete next[key];
-  return { story: next, exact: !!start || !played || !next.sheets || !!template };
+  return { story: next, exact: !!start || !played };
 }

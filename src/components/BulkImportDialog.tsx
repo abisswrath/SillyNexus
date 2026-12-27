@@ -207,7 +207,9 @@ export function BulkImportDialog(p: Props) {
           try {
             const added = await castToLibrary([source], media);
             if (mounted.current) setCharacters((n) => n + added);
-          } catch { /* the story itself is saved */ }
+          } catch {
+            out.note = [out.note, 'Its characters could not be added to your Character Library.'].filter(Boolean).join(' ');
+          }
         }
         return out;
       },

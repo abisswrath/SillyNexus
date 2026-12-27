@@ -7,7 +7,7 @@
 - **Start again without losing where you were.** **Story settings → Overview → Playthroughs…** keeps every run of a story inside it: one cover, one password, and each image stored once. Switch between them at any time.
 - **Each run is complete.** Turns, characters, sheets, Codex, memory, scene and settings never mix. A new one starts from the opening with your current prompts and artwork, and can use your saved protagonist.
 - **New playthrough from here** on any message whose state is kept replaces **Branch story from here**. It used to add another story to the library, with its own password and a copy of all its images.
-- **Bring in another story** turns a duplicate you already have into a playthrough and removes the separate copy once everything is saved.
+- **Bring in another story** turns a duplicate you already have into a playthrough. The separate copy is removed only once everything is saved here and your server confirms that no other device has newer turns.
 - The state before the first turn is no longer discarded after 20 turns, so starting again is exact in long stories.
 - A page left open from before this update can no longer read stored stories, because it would save them without their playthroughs. Reload it.
 

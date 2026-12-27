@@ -1162,6 +1162,8 @@ function parseTurns(v: unknown, customTools?: ReadonlySet<string>): Turn[] {
   const out: Turn[] = [];
   // No cap: slicing would silently drop turns on the next save. The import size limit is the only bound.
   const list = Array.isArray(v) ? v : [];
+  // The starting state survives too: a new playthrough begins from it.
+  const start = rec(rec(list[0])?.snapshot) ? 0 : 1;
   list.forEach((raw, i) => {
     const r = rec(raw);
     if (!r || typeof r.narration !== 'string') return;
@@ -1187,7 +1189,7 @@ function parseTurns(v: unknown, customTools?: ReadonlySet<string>): Turn[] {
       usage: parseUsage(r.usage),
       toolEvents: parseToolEvents(r.toolEvents),
       exchange: parseExchange(r.exchange),
-      snapshot: keep ? parseSnapshot(r.snapshot) : null,
+      snapshot: keep || i === start ? parseSnapshot(r.snapshot) : null,
       rounds,
       prefixHash: typeof r.prefixHash === 'string' ? r.prefixHash.slice(0, 32) : null,
       firstDiff: typeof r.firstDiff === 'string' ? r.firstDiff.slice(0, 300) : null,
@@ -1421,7 +1423,8 @@ function parsePlaythroughs(v: unknown): StoredPlaythrough[] | undefined {
     if (!own || seen.has(own.id) || typeof r?.data !== 'string' || !r.data) return [];
     seen.add(own.id);
     return [{ ...own, updatedAt: nnum(r.updatedAt) ?? own.createdAt, turns: Math.max(0, int(r.turns)), last: str(r.last, 200),
-      media: arr(r.media, 4096).filter((m): m is string => typeof m === 'string' && MEDIA_RE.test(m)), data: r.data }];
+      // Positions matter: a damaged id is blanked, never removed.
+      media: arr(r.media, 100_000).map((m) => (typeof m === 'string' && MEDIA_RE.test(m) ? m : '')), data: r.data }];
   });
   return list.length ? list : undefined;
 }

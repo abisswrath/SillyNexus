@@ -98,6 +98,40 @@ function remoteClient(base: string): PlainStoryRemote {
   };
 }
 
+describe('before deleting a story because this device has it', () => {
+  it('notices turns played elsewhere, and refuses when the server cannot tell', async () => {
+    const { base } = await startTestApp();
+    const device = async () => {
+      const c = createLocalStoryController({ backend: createMemoryLocalStoryBackend(), remote: remoteClient(base), saveDelayMs: 1 });
+      await c.start();
+      c.setRemote(true);
+      await c.sync();
+      return c;
+    };
+    const pc = await device();
+    const story = createSampleStory();
+    expect((await pc.create(story, [], false)).ok).toBe(true);
+    const first = await pc.confirmSynced(story.id);
+    expect(first.ok).toBe(true);
+
+    const phone = await device();
+    await phone.open(story.id);
+    const open = phone.getSnapshot().open!;
+    phone.update(open.epoch, { ...open.story, title: 'Played on the phone', updatedAt: Date.now() + 1000 });
+    expect((await phone.confirmSynced(story.id)).ok).toBe(true);
+    // The computer catches up first, so its date changes and nothing is decided on the old copy.
+    const second = await pc.confirmSynced(story.id);
+    expect(second.ok && first.ok && second.value > first.value).toBe(true);
+    expect(pc.getSnapshot().stories[0]!.title).toBe('Played on the phone');
+
+    pc.setRemote(false);
+    expect(await pc.confirmSynced(story.id)).toMatchObject({ ok: false });
+    const alone = { ...createSampleStory(), id: 's_alone' };
+    await pc.create(alone, [], false);
+    expect((await pc.confirmSynced('s_alone')).ok).toBe(true);
+  });
+});
+
 describe('pages left open across an update', () => {
   it('cannot read a stored story, so they cannot save it back without its playthroughs', async () => {
     const { base } = await startTestApp({ requireCurrentClient: true });

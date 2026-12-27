@@ -338,8 +338,8 @@ A story can hold several runs, so you never need a second copy of it to play it 
 
 - **New playthrough…** starts the story again from its opening. It keeps the prompts, settings, profiles and artwork you have now, and returns turns, sheets, Codex, memory and scene to their starting point. You can give it a name and use your **Saved protagonist**. If you added characters or Codex entries while playing, choose whether to keep them.
 - **Play** switches to another one. Everything is exactly as you left it. An unsent draft in the message box is not kept.
-- **New playthrough from here**, in the menu of a message, copies the story up to that point so you can try something different. It makes no model request. It is available while the app still keeps the state of that turn: the first one and about the last 20.
-- **Bring in another story…** is for a story you have twice. It becomes a playthrough of the open one, with its turns, sheets and images, and leaves the library once it is saved. Bringing a protected story into one without a password removes its protection, and the app says so first.
+- **New playthrough from here**, in the menu of a message, copies the story up to that point so you can try something different. It makes no model request. It is available while the app still keeps the state that turn left, which covers about the last 20.
+- **Bring in another story…** is for a story you have twice. It becomes a playthrough of the open one, with its turns, sheets and images, and leaves the library once it is saved. If your server cannot confirm that both copies are up to date, the separate copy is kept and the app says why. Bringing a protected story into one without a password removes its protection, and the app says so first.
 - **Rename** and **Delete** act on one playthrough. A story always keeps at least one.
 
 All of them share the title, the cover, the password and the total spent. Later changes to prompts or settings, and **Update from package**, affect only the open one. They are encrypted, synced and exported with the story. Deleting the story deletes them all.

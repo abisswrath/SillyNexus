@@ -1342,7 +1342,10 @@ export interface StoredPlaythrough extends Playthrough {
   turns: number;
   /** Start of its last reply. */
   last: string;
-  /** Every image it uses, so none is swept while the run is closed. */
+  /**
+   * Every image it uses, so none is swept while the run is closed. `data` names images by their position in this list,
+   * so code that gives images new ids only has to rewrite the list. Its order and length must not change.
+   */
   media: string[];
   /** Base64 of the folded, gzipped story, without what all runs share. See playthroughs.ts. */
   data: string;

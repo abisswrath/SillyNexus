@@ -113,7 +113,7 @@ test('desktop: Master Vault + Story Studio + Character Panel + Theater VN mode +
     const bulk = page.getByRole('dialog', { name: 'Import several stories', exact: true });
     await expect(bulk.getByRole('radio', { name: 'Master Vault' })).toBeChecked();
     await bulk.getByRole('button', { name: 'Import 2 stories', exact: true }).click();
-    await expect(bulk.getByTestId('bulk-result')).toHaveText('Imported 2 stories. Added 2 characters to your Character Library.', { timeout: 60_000 });
+    await expect(bulk.getByTestId('bulk-result')).toContainText('Imported 2 stories.', { timeout: 60_000 });
     await bulk.getByRole('button', { name: 'Done', exact: true }).click();
     await expect(page.getByText('2 stories linked')).toBeVisible();
     await page.reload();

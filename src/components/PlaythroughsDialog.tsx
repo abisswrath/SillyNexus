@@ -48,7 +48,7 @@ export function PlaythroughsDialog(p: Props) {
   const start = useMemo(() => {
     if (view.at !== 'new') return null;
     const bare = freshStart(p.story), full = freshStart(p.story, true);
-    return { bare, full, added: full.story.cast.length > bare.story.cast.length || full.story.codex.length > bare.story.codex.length };
+    return { bare, full, added: full.story.cast.length > bare.story.cast.length || full.story.codex.length > bare.story.codex.length || (full.story.coreMemories?.length ?? 0) > (bare.story.coreMemories?.length ?? 0) };
   }, [view.at, p.story]);
 
   const go = (next: View) => { setError(null); setNote(null); setPassword(''); setView(next); };
@@ -96,9 +96,9 @@ export function PlaythroughsDialog(p: Props) {
           )}
           {start.added && (
             <label className="switch"><input type="checkbox" checked={keepAdded} onChange={(e) => setKeepAdded(e.target.checked)} />
-              <span>Keep characters and Codex entries added while playing</span></label>
+              <span>Keep characters, Codex entries and core memories added while playing</span></label>
           )}
-          {!start.bare.exact && <p className="warn">This story was trimmed by an older version, so its first character sheets are unknown. They keep their present values; check them before you play.</p>}
+          {!start.bare.exact && <p className="warn">An older version trimmed this story, so its exact beginning is unknown. Check the scene, who is present and the character sheets before you play.</p>}
           {problem}
           <div className="row tight wrap vault-actions">
             <button type="submit" disabled={off || (protagonist.on && !protagonist.password)}>{busy ? 'Starting…' : 'Start playthrough'}</button>

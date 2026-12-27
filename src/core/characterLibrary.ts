@@ -1200,9 +1200,9 @@ export function createCharacterLibrary(opts: {
 
 export const characterLibrary = createCharacterLibrary();
 
-/** Copies the cast of imported stories, with its images, into the Character Library. Returns how many were added or updated. */
+/** Copies the cast of imported stories, with its images, into the Character Library. Returns how many were added or updated; throws when the library cannot be opened. */
 export async function castToLibrary(stories: readonly Story[], media: readonly MediaExport[]): Promise<number> {
-  if (!await characterLibrary.ensureUnlocked(false)) return 0;
+  if (!await characterLibrary.ensureUnlocked(false)) throw new Error('The Character Library could not be opened.');
   const byId = new Map(media.map((m) => [m.id, m]));
   let n = 0;
   for (const story of stories) {

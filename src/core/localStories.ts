@@ -13,7 +13,7 @@ import type { Story } from './types.ts';
 import type { OpenStory, VaultResult } from './vaultTypes.ts';
 import { MEDIA_ID_RE, type VaultMediaItem } from './vaultEnvelope.ts';
 import { MAX_MEDIA_BYTES, sniffImage, toBase64 } from './media.ts';
-import { remapStoryImages } from './playthroughs.ts';
+import { remapStoryMediaIds } from './mediaRefs.ts';
 import { collectMediaRefs, hydrateStory, SAVE_FORMAT, SAVE_VERSION, type MediaExport } from './storage.ts';
 import { newId } from './ids.ts';
 import * as api from '../api.ts';
@@ -308,6 +308,11 @@ export interface LocalStoryController {
   /** Enables or disables automatic sync with `/api/plain-stories/*`. Enabling triggers a sync. */
   setRemote(enabled: boolean): void;
   sync(): Promise<void>;
+  /**
+   * Syncs, then proves that this device and the server hold the same version of a story, and returns its date. A story that
+   * was never on a server passes. Ask before deleting something on the strength of what this device has.
+   */
+  confirmSynced(id: string): Promise<VaultResult<number>>;
   refresh(): Promise<void>;
   create(story: Story, media?: readonly VaultMediaItem[], openNow?: boolean): Promise<VaultResult<string>>;
   open(id: string): Promise<VaultResult>;
@@ -707,6 +712,29 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
     },
     refresh: refreshList,
 
+    async confirmSynced(id) {
+      if (snap.open?.id === id) {
+        const flushed = await c.flush();
+        if (!flushed.ok) return flushed;
+      }
+      const here = async () => (await backend.list()).find((m) => m.id === id);
+      if (!remoteOn || !remote) {
+        const mine = await here();
+        if (!mine) return err('That story could not be found.', 'not-found');
+        return syncMeta.base[id] === undefined ? ok(mine.updatedAt) : err('Your server cannot be reached, so newer turns from another device could be missed.');
+      }
+      // A sync already under way may have started before the last change.
+      await c.sync();
+      await c.sync();
+      const listed = await remote.listPlainStories();
+      const mine = await here();
+      if (!mine) return err('That story could not be found.', 'not-found');
+      const theirs = listed.ok ? listed.stories.find((s) => s.id === id) : undefined;
+      if (!listed.ok) return err('Your server cannot be reached, so newer turns from another device could be missed.');
+      if (theirs?.updatedAt !== mine.updatedAt || conflictedIds.has(id)) return err('This device and your server have different versions of it.');
+      return ok(mine.updatedAt);
+    },
+
     async create(story, media = [], openNow = true) {
       if (openNow && snap.open) {
         const r = await c.close();
@@ -722,7 +750,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
           remap.set(m.id, nextId);
           return { ...m, id: nextId };
         });
-        const remappedStory = remap.size ? await remapStoryImages(story, remap) : story;
+        const remappedStory = remap.size ? remapStoryMediaIds(story, remap) : story;
         const clean: Story = { ...remappedStory, updatedAt: Date.now() };
         for (const m of cleanMedia) await backend.putMedia(clean.id, m.id, m.type, m.bytes);
         await backend.putStory(clean);

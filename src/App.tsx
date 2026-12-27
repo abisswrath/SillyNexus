@@ -59,7 +59,7 @@ import { HeaderMeter, BalancePill } from './components/HeaderMeter.tsx';
 import { useBalance, useOpenRouterBalance } from './components/useBalance.ts';
 import { Toasts, useToasts } from './components/Toasts.tsx';
 import { PlaythroughsDialog } from './components/PlaythroughsDialog.tsx';
-import { absorbStory, activePlaythrough, addOpenPlaythrough, openPlaythrough, remapStoryImages, removePlaythrough, renamePlaythrough } from './core/playthroughs.ts';
+import { absorbStory, activePlaythrough, addOpenPlaythrough, openPlaythrough, removePlaythrough, renamePlaythrough } from './core/playthroughs.ts';
 import { sameTitle } from './core/importFile.ts';
 import { whenFree } from './core/whenFree.ts';
 import { canRetryFrom, continuedText, continueLast, deleteFrom, deleteMessage, editTurn, forkStoryAtTurn, retryFrom, selectSwipe, swipeUnavailableReason } from './core/actions.ts';
@@ -1410,8 +1410,11 @@ export default function App() {
     : open?.save.state === 'failed' ? 'This story has changes that could not be saved. Save them first.' : null;
   /** Swaps or edits playthroughs in one step and saves at once, so none exists only in memory. */
   const changeRuns = async (make: (s: Story) => Story | Promise<Story>) => {
+    if (busyRef.current || runsBlocked) throw new Error(runsBlocked ?? 'Wait for the current reply to finish.');
+    // Turns played on another device come first, or this change would conflict with them. Offline, it simply goes on.
+    if (localCtl.getSnapshot().open) await Promise.race([localCtl.sync(), new Promise((resolve) => setTimeout(resolve, 4000))]);
     const cur = openNow();
-    if (!cur || busyRef.current || runsBlocked) throw new Error(runsBlocked ?? 'Wait for the current reply to finish.');
+    if (!cur || cur.newer) throw new Error('A newer version of this story is available from another device. Reload it first.');
     const next = await make(cur.story);
     const now = openNow();
     if (busyRef.current || now?.epoch !== cur.epoch || now.story !== cur.story) throw new Error('The story changed while this was being prepared. Try again.');
@@ -1423,6 +1426,9 @@ export default function App() {
   /** Moves another library story into the open one. The original is deleted only once everything is saved here. */
   const absorbLibraryStory = async (id: string, password: string): Promise<string | null> => {
     const local = localCtl.getSnapshot().stories.some((s) => s.id === id);
+    // Reading an outdated copy and deleting the story would lose what was played on another device.
+    const seen = local ? await localCtl.confirmSynced(id) : null;
+    if (seen && !seen.ok) throw new Error(`That story cannot be moved yet. ${seen.message}`);
     const key = !local && !password && masterVault.getSnapshot().unlocked ? masterVault.getStorySecret(id) : null;
     let read = local ? await localCtl.readForMigration(id) : await controller.exportForMigration(id, password || key?.secret, key?.kind ?? 'password');
     if (!read.ok && password) { const again = await controller.exportForMigration(id, password, 'recovery'); if (again.ok) read = again; }
@@ -1452,14 +1458,24 @@ export default function App() {
         }
         ids.set(m.id, same);
       }
-      const ready = await remapStoryImages(other, ids);
+      const ready = remapStoryMediaIds(other, ids);
       await changeRuns((s) => absorbStory(s, ready));
     } catch (e) {
       into.releaseMedia(cur.epoch, added);
       throw e;
     }
+    const kept = (why: string) => `“${other.title}” is now a playthrough of this story, but its separate copy was kept: ${why}`;
+    if (localCtl.getSnapshot().open) {
+      const stored = await localCtl.confirmSynced(cur.id);
+      if (!stored.ok) return kept(stored.message);
+    }
+    if (seen?.ok) {
+      const again = await localCtl.confirmSynced(id);
+      if (!again.ok) return kept(again.message);
+      if (again.value !== seen.value) return kept('it changed on another device in the meantime.');
+    }
     const gone = local ? await localCtl.remove(id) : await whenFree(() => controller.remove(id));
-    if (!gone.ok) return `“${other.title}” is now a playthrough of this story, but its old copy could not be deleted: ${gone.message}`;
+    if (!gone.ok) return kept(gone.message);
     if (!local && masterVault.getSnapshot().unlocked) await masterVault.removeStorySecret(id).catch(() => undefined);
     return null;
   };
@@ -2527,7 +2543,7 @@ export default function App() {
               const activeSwipeRec = t.swipes?.[t.swipeIndex ?? 0]?.sheetUpdate ?? t.sheetUpdate;
               const needsReview = activeSwipeRec?.status === 'review';
               return (
-              <TurnView key={t.id} turn={t} openings={story.openings} authoredInput={story.play?.protagonistControl === 'own'} index={i} latest={isLatestTurn} busy={busy} retryable={retryableAt(i)} actions={stableActionsFor(i)} presentation={presentation}
+              <TurnView key={`${runId}:${t.id}`} turn={t} openings={story.openings} authoredInput={story.play?.protagonistControl === 'own'} index={i} latest={isLatestTurn} busy={busy} retryable={retryableAt(i)} actions={stableActionsFor(i)} presentation={presentation}
                 pending={isPreviewTurn} streaming={isPreviewTurn && activePreview.streaming}
                 round={isPreviewTurn ? activePreview.round : undefined}
                 activity={isPreviewTurn ? activePreview.activity : undefined}

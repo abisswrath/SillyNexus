@@ -4,12 +4,15 @@ import { OPENROUTER_BASE_URL } from '../src/core/endpoint.ts';
 import { forkStoryAtTurn } from '../src/core/actions.ts';
 import { newCharacter } from '../src/core/factory.ts';
 import { createLocalStoryController, createMemoryLocalStoryBackend } from '../src/core/localStories.ts';
+import { remapStoryMediaIds } from '../src/core/mediaRefs.ts';
 import { openingTurn } from '../src/core/openings.ts';
 import {
-  absorbStory, activePlaythrough, addOpenPlaythrough, freshStart, nextPlaythroughName, openPlaythrough, playthroughList, remapStoryImages, removePlaythrough, renamePlaythrough,
+  absorbStory, activePlaythrough, addOpenPlaythrough, freshStart, nextPlaythroughName, openPlaythrough, playthroughList, removePlaythrough, renamePlaythrough,
 } from '../src/core/playthroughs.ts';
 import { buildRequest } from '../src/core/prompts.ts';
 import { runTurn } from '../src/core/runTurn.ts';
+import { createVaultController } from '../src/core/vaultController.ts';
+import { createMemoryBackend, createVaultStore } from '../src/core/vaultStore.ts';
 import { collectMediaRefs, hydrateStory, parseSave, serializeSave } from '../src/core/storage.ts';
 import { parseStoryImport } from '../src/core/storyImport.ts';
 import type { GenerateOk, Story, ToolCall } from '../src/core/types.ts';
@@ -57,6 +60,7 @@ describe('playthroughs', () => {
     long.coreMemories = ['The toll was paid.'];
     long.codex.push({ ...long.codex[0]!, id: 'x_new', slug: 'mayor', title: 'Mayor', origin: 'ai' });
     long.codex[0]!.description = 'Edited by the author.';
+    long.cast[1]!.portrait = '3'.repeat(32);
     const added = newCharacter({ name: 'Mara', present: true });
     long.cast.push(added);
     expect(sheet(long, 'Alex')).toContain('HP: 1/20');
@@ -65,7 +69,11 @@ describe('playthroughs', () => {
     expect(exact).toBe(true);
     expect(fresh.turns.map((t) => t.narration)).toEqual(['A boat waits.']);
     expect(sheet(fresh, 'Alex')).toContain('HP: 20/20');
-    expect(fresh.cast.map((c) => c.name)).toEqual(['Alex', 'Iria']);
+    expect(fresh.cast.map((c) => [c.name, c.portrait])).toEqual([['Alex', undefined], ['Iria', '3'.repeat(32)]]);
+    // An export or a duplicate keeps the starting state too.
+    const copy = parseSave(serializeSave([long]));
+    expect(copy.ok && sheet(freshStart(copy.stories[0]!).story, 'Alex')).toContain('HP: 20/20');
+    expect(copy.ok && freshStart(copy.stories[0]!).exact).toBe(true);
     expect(fresh.codex.map((c) => [c.title, c.description])).toEqual([['Toll', 'Edited by the author.']]);
     expect([fresh.chapters, fresh.coreMemories, fresh.sheets!.history, fresh.sheets!.readToTurn]).toEqual([[], undefined, [], 0]);
     const kept = freshStart(long, true).story;
@@ -103,8 +111,10 @@ describe('playthroughs', () => {
     const old = await play(quay(), 3);
     for (const t of old.turns) t.snapshot = null;
     expect(sheet(freshStart(old).story, 'Alex')).toContain('HP: 20/20');
+    // Whoever joined later is not waiting at the start, and the player is told that the scene is a guess.
+    old.cast.push(newCharacter({ name: 'Mara', present: true }));
+    expect(freshStart(old)).toMatchObject({ exact: false, story: { cast: [{ name: 'Alex', present: true }, { name: 'Iria', present: false }] } });
     delete old.packageBase;
-    expect(freshStart(old).exact).toBe(false);
     expect(sheet(freshStart(old).story, 'Alex')).toContain('HP: 17/20');
   });
 
@@ -133,7 +143,7 @@ describe('playthroughs', () => {
     const s = await play(quay(), 1);
     const copy = await play(quay(), 2, 'Snow');
     const twin = await addOpenPlaythrough(copy, freshStart(copy).story, 'Playthrough 1');
-    const renamed = await remapStoryImages(twin, new Map([['1'.repeat(32), '2'.repeat(32)]]));
+    const renamed = remapStoryMediaIds(twin, new Map([['1'.repeat(32), '2'.repeat(32)]]));
     const all = reload(await absorbStory(s, renamed));
     expect(playthroughList(all).map((p) => [p.name, p.turns]).sort()).toEqual([['Playthrough 1', 2], ['Playthrough 2', 1], ['Playthrough 3', 3]]);
     expect(own(all)).toEqual(own(reload(s)));
@@ -155,6 +165,28 @@ describe('playthroughs', () => {
     expect(opened.app_global_policy).toBeUndefined();
     const broken = { ...two, playthroughs: [{ ...two.playthroughs![0]!, data: two.playthroughs![0]!.data.slice(0, 200) }] };
     await expect(openPlaythrough(broken, 'first')).rejects.toThrow('could not be read');
+  });
+
+  it('keeps the images of closed runs when a story is encrypted, copied and reopened', async () => {
+    const s = await play(quay(), 1);
+    const other = freshStart(s).story;
+    other.cast[1]!.portrait = undefined;
+    const story = await addOpenPlaythrough(s, other);
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+    const c = createVaultController({ store: createVaultStore(createMemoryBackend()) });
+    const made = await c.create({ story, media: [{ id: '1'.repeat(32), type: 'image/png', bytes: png }], password: 'synthetic vault password', recovery: false, open: true });
+    if (!made.ok) throw new Error(made.message);
+    const now = () => c.getSnapshot().open!;
+    // Every image got a new id on the way in; the closed run must follow it.
+    const back = await openPlaythrough(now().story, 'first');
+    const portrait = back.cast[1]!.portrait!;
+    expect(portrait).not.toBe('1'.repeat(32));
+    c.update(now().epoch, back);
+    expect((await c.lock()).ok).toBe(true);
+    expect((await c.unlock(made.value.id, 'synthetic vault password')).ok).toBe(true);
+    expect(now().story.cast[1]!.portrait).toBe(portrait);
+    const out = await c.exportForMigration(made.value.id);
+    expect(out.ok && out.value.media.map((m) => m.id)).toEqual([portrait]);
   });
 
   it('keeps every run and image in a story without a password', async () => {
