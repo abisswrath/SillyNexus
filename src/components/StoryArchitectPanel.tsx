@@ -312,7 +312,7 @@ export function StoryArchitectPanel({
       return;
     }
     if (!hasKey) {
-      setChat((c) => [...c, { id: `e-${Date.now()}`, role: 'assistant', text: '', error: 'Add your API key in Settings → Connection first.', at: Date.now() }]);
+      setChat((c) => [...c, { id: `e-${Date.now()}`, role: 'assistant', text: '', error: 'Connect your AI provider in Settings → Connection first.', at: Date.now() }]);
       return;
     }
 
@@ -786,7 +786,7 @@ export function StoryArchitectPanel({
               disabled={busy}
             />
             <div className="arch-composer-actions">
-              <span className="hint">{hasKey ? 'Press Enter to send' : 'Add API key in Settings → Connection'}</span>
+              <span className="hint">{hasKey ? 'Press Enter to send' : 'Connect your AI in Settings → Connection'}</span>
               <div className="row tight">
                 {busy ? (
                   <button type="button" className="ghost small-btn danger-text" onClick={() => { abortRef.current?.abort(); cancelPendingPrompts(); }}>Stop</button>

@@ -234,7 +234,7 @@ Use **Reading colors** for presets or custom colors with a live preview. You can
 
 Manage provider credentials and connection defaults. To change just this story's narrator, use **Overview** instead.
 
-NanoGPT, OpenRouter and OpenCode are ready to pick, and any other OpenAI-compatible address works too. The [setup guide](SETUP.md#opencode) explains OpenCode's two plans and the rules of its Go subscription.
+NanoGPT, OpenRouter and OpenCode are ready to pick, and any other OpenAI-compatible address works too. With OpenCode you can sign in with your account instead of using a key. The [setup guide](SETUP.md#opencode) explains how, and the rules of its Go subscription.
 
 ## Request inspector
 
@@ -405,7 +405,7 @@ Lab stories have **no password**. They are stored readable in the app's `data/la
 - Reasoning models write hidden "thinking" that is also billed. Lower or turn off reasoning if replies are slow or expensive.
 - Prompt caching (shown as **CACHE**) makes repeated context cheaper on providers that support it. The app keeps the prompt order stable so caching can work.
 - With NanoGPT, choosing a fixed provider route is billed pay-as-you-go, even with a subscription. **Auto** lets NanoGPT choose.
-- With OpenCode Go, covered replies show $0. **Settings → Connection → Check usage limits** shows how much of the subscription is left.
+- With OpenCode Go or Go Plus, a reply shows how much of the 5-hour limit it used instead of a price, or what OpenCode charged to your balance. The limit closest to running out is at the top of the screen, and **Settings → Connection** lists all three.
 
 ## Install as an app
 

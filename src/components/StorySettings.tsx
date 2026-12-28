@@ -526,7 +526,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
                 </div>
                 <div className="row">
                   <Field label="Top-P (optional)" hint="0.01–1. Blank inherits connection default or leaves unset."><input inputMode="decimal" value={play.topP ?? ''} placeholder="Provider default" onChange={(e) => setPlay({ topP: e.target.value })} onBlur={() => setPlay({ topP: cleanUnitSampler(play.topP, 0.01) || undefined })} /></Field>
-                  <Field label="Min-P (optional)" hint="0–1 (e.g. 0.05). Omitted automatically on strict OpenAI endpoints."><input inputMode="decimal" value={play.minP ?? ''} placeholder="Unset" onChange={(e) => setPlay({ minP: e.target.value })} onBlur={() => setPlay({ minP: cleanUnitSampler(play.minP, 0) || undefined })} /></Field>
+                  <Field label="Min-P (optional)" hint="0–1 (e.g. 0.05). Not sent to OpenAI or OpenCode, which do not take it."><input inputMode="decimal" value={play.minP ?? ''} placeholder="Unset" onChange={(e) => setPlay({ minP: e.target.value })} onBlur={() => setPlay({ minP: cleanUnitSampler(play.minP, 0) || undefined })} /></Field>
                 </div>
               </div>
             </details>

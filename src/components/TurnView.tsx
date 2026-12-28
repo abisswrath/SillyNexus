@@ -11,6 +11,7 @@ import { DEFAULT_PRESENTATION } from '../core/defaults.ts';
 import { estimateTokens } from '../core/prompts.ts';
 import { fmtPct, fmtTokens, hasModelRequests, statsOf } from './stats.ts';
 import { allVersionsTotal, fmtTotal, fmtUsd, usdOf } from '../core/spend.ts';
+import { goBill, ofFiveHours } from '../core/openCode.ts';
 import { UsageDetailsModal } from './UsageDetailsModal.tsx';
 
 export interface TurnActions {
@@ -100,9 +101,17 @@ function Stat({ label, value, title }: { label: string; value: string; title?: s
   );
 }
 
+/** What a reply cost. With OpenCode Go that is a part of the subscription, unless OpenCode charged the balance. */
+function costText(rounds: Parameters<typeof goBill>[0], charged: string): string {
+  const bill = goBill(rounds), plan = bill?.month == null ? null : `${ofFiveHours(bill.month)} of 5 h`;
+  if (bill?.balance) return [plan, `${charged} from your balance`].filter(Boolean).join(' · ');
+  return plan ?? charged;
+}
+
 function StatsFooter({ t }: { t: Turn }) {
   const s = statsOf(t);
   const all = allVersionsTotal(t);
+  const go = goBill(t.rounds);
   return (
     <footer className="turn-stats" aria-label="Turn statistics">
       {t.model && <span className="model" title="Model reported by the provider">{t.model}</span>}
@@ -110,6 +119,8 @@ function StatsFooter({ t }: { t: Turn }) {
       <Stat label="out" value={fmtTokens(s.completionTokens)} title="Completion tokens" />
       <Stat label="cache" value={fmtPct(s.cacheRatio)} title={s.cachedTokens !== null ? `${s.cachedTokens.toLocaleString('en-US')} cached prompt tokens` : 'Cache use not reported'} />
       <Stat label="cost" value={fmtUsd(s.costUsd)} title="Cost in US dollars; unknown if the provider did not report a USD amount." />
+      {go?.month != null && <Stat label="Go" value={`${ofFiveHours(go.month)} of the 5-hour limit`} title="How much of your OpenCode subscription this reply used." />}
+      {go?.balance && <span className="stat">Paid with your OpenCode balance</span>}
       {all && <Stat label="all versions" value={fmtTotal(all)} title="Everything spent on every version of this reply, including discarded ones" />}
       {t.rounds.some((r) => r.purpose === 'media') && <span className="stat">Includes media selection</span>}
       {t.rounds.some((r) => r.purpose === 'sheets') && <span className="stat">Includes Sheet AI</span>}
@@ -386,7 +397,7 @@ export const TurnView = memo(function TurnView({
                     <div className="row tight wrap">
                       {rec?.usage && (
                         <span className="hint">
-                          Sheet update · {fmtTokens(rec.usage.promptTokens)} tokens in · {fmtTokens(rec.usage.completionTokens)} out · {fmtUsd(cost)}
+                          Sheet update · {fmtTokens(rec.usage.promptTokens)} tokens in · {fmtTokens(rec.usage.completionTokens)} out · {costText([{ usage: rec.usage }], fmtUsd(cost))}
                         </span>
                       )}
                       {onUndoSheetChanges && (
@@ -444,13 +455,13 @@ export const TurnView = memo(function TurnView({
         <div className="turn-foot">
           {!generated && <footer className="turn-stats"><span className="stat">{authorLabel}</span></footer>}
           {hasModelRequests(t) && <details className="turn-metrics">
-            <summary><span>{fmtTokens(stats.contextTokens)} ctx</span><span>{fmtPct(stats.cacheRatio)} cache</span><span>{stats.costUsd === null ? 'cost unknown' : fmtUsd(stats.costUsd)}</span></summary>
+            <summary><span>{fmtTokens(stats.contextTokens)} ctx</span><span>{fmtPct(stats.cacheRatio)} cache</span><span>{costText(t.rounds, stats.costUsd === null ? 'cost unknown' : fmtUsd(stats.costUsd))}</span></summary>
             <div className="row tight" style={{ alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
               <StatsFooter t={t} />
               <button type="button" className="ghost small-btn" onClick={() => setUsageModalOpen(true)}>Usage details</button>
             </div>
             {t.media && <p className={t.media.status === 'error' ? 'warn' : 'hint'}>Visual picker: {t.media.message}</p>}
-            {t.rounds.map((r, i) => <p key={i} className="hint">{r.purpose === 'media' ? 'Media' : r.purpose === 'sheets' ? 'Sheet AI' : 'Narration'} · {r.model || t.model || 'unknown model'} · {fmtTokens(r.usage?.promptTokens ?? null)} in / {fmtTokens(r.usage?.completionTokens ?? null)} out{typeof r.usage?.reasoningTokens === 'number' ? ` (${fmtTokens(r.usage.reasoningTokens)} reasoning)` : ''} · {fmtUsd(usdOf(r.usage))}</p>)}
+            {t.rounds.map((r, i) => <p key={i} className="hint">{r.purpose === 'media' ? 'Media' : r.purpose === 'sheets' ? 'Sheet AI' : 'Narration'} · {r.model || t.model || 'unknown model'} · {fmtTokens(r.usage?.promptTokens ?? null)} in / {fmtTokens(r.usage?.completionTokens ?? null)} out{typeof r.usage?.reasoningTokens === 'number' ? ` (${fmtTokens(r.usage.reasoningTokens)} reasoning)` : ''} · {costText([r], fmtUsd(usdOf(r.usage)))}</p>)}
           </details>}
           <div className="turn-actions" role="toolbar" aria-label={`Actions for turn ${index + 1}`}>
             {swipes > 1 && latest && (

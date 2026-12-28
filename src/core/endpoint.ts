@@ -32,7 +32,8 @@ export const OPENCODE_HOSTS = ['opencode.ai'];
 export function isOpenCode(url: string, hosts: readonly string[] = OPENCODE_HOSTS, requireHttps = true): boolean {
   return localKeyApplies(url, hosts, requireHttps);
 }
-export const isOpenCodeGo = (url: string): boolean => /\/inference\/go(?:\/|$)/.test(url);
+/** Its older address, `/zen/go/v1`, still works and is what most SillyTavern guides give. */
+export const isOpenCodeGo = (url: string): boolean => /\/(?:inference|zen)\/go(?:\/|$)/.test(url);
 /** OpenCode lists models and usage beside its API families: .../inference/v1/models, not .../inference/openai/v1/models. */
 export const openCodeRoot = (url: string): string => url.replace(/\/+$/, '').replace(/\/openai\/v1$/, '/v1');
 

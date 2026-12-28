@@ -1,8 +1,7 @@
 import type { Story } from '../core/types.ts';
 import { emptySession, fmtTotal, fmtUsd, ledgerTotal } from '../core/spend.ts';
 import type { SessionSpend } from '../core/spend.ts';
-import { balanceText, balanceTitle, openRouterBalanceText, openRouterBalanceTitle } from '../core/balance.ts';
-import type { BalanceState, OpenRouterBalanceState } from '../core/balance.ts';
+import type { AccountFigure } from '../core/balance.ts';
 import { fmtPct, fmtTokens, hasModelRequests, statsOf } from './stats.ts';
 
 const Glyph = () => (
@@ -13,25 +12,20 @@ const Glyph = () => (
 
 const compactValue = (value: string) => value === 'unknown' ? '—' : value;
 
-/** The NanoGPT balance as a meter cell; "…" and "—" read as not yet known. */
-const BalanceCell = ({ state, openRouter = false }: { state: BalanceState | OpenRouterBalanceState; openRouter?: boolean }) => {
-  const text = openRouter ? openRouterBalanceText(state as OpenRouterBalanceState) : balanceText(state as BalanceState);
-  return (
-    <span className={`m-cell m-balance${text === '—' || text === '…' ? ' unknown' : ''}`} data-testid="balance-cell">
-      <span className="m-l">{openRouter ? 'OR balance' : 'balance'}</span>
-      <span className="m-v">{text}</span>
-    </span>
-  );
-};
+/** The balance, or the use of a subscription, as a meter cell; "…" and "—" read as not yet known. */
+const BalanceCell = ({ figure: { label, text } }: { figure: AccountFigure }) => (
+  <span className={`m-cell m-balance${text === '—' || text === '…' ? ' unknown' : ''}`} data-testid="balance-cell">
+    <span className="m-l">{label}</span>
+    <span className="m-v">{text}</span>
+  </span>
+);
 
-/** The balance on screens without the story meter (the library). Pressing it checks again. */
-export function BalancePill({ state, onRefresh, openRouter = false }: { state: BalanceState | OpenRouterBalanceState; onRefresh: () => void; openRouter?: boolean }) {
-  const text = openRouter ? openRouterBalanceText(state as OpenRouterBalanceState) : balanceText(state as BalanceState);
-  const title = openRouter ? openRouterBalanceTitle(state as OpenRouterBalanceState) : balanceTitle(state as BalanceState);
-  const spoken = text === '—' ? 'unknown' : text === '…' ? 'checking' : text;
+/** The same on screens without the story meter (the library). Pressing it checks again. */
+export function BalancePill({ figure, onRefresh }: { figure: AccountFigure; onRefresh: () => void }) {
+  const spoken = figure.text === '—' ? 'unknown' : figure.text === '…' ? 'checking' : figure.text;
   return (
-    <button type="button" className="meter bar-balance" onClick={onRefresh} title={`${title}\nPress to check again.`} aria-label={`${openRouter ? 'OpenRouter account' : 'NanoGPT'} balance: ${spoken}. Check again.`}>
-      <BalanceCell state={state} openRouter={openRouter} />
+    <button type="button" className="meter bar-balance" onClick={onRefresh} title={`${figure.title}\nPress to check again.`} aria-label={`${figure.name}: ${spoken}. Check again.`}>
+      <BalanceCell figure={figure} />
     </button>
   );
 }
@@ -40,16 +34,14 @@ export function BalancePill({ state, onRefresh, openRouter = false }: { state: B
 export function HeaderMeter({
   story,
   session = emptySession(),
-  balance = null,
-  orBalance = null,
+  account = null,
   showCost = true,
   showContextMeter = true,
   onOpen,
 }: {
   story: Story;
   session?: SessionSpend;
-  balance?: BalanceState | null;
-  orBalance?: OpenRouterBalanceState | null;
+  account?: AccountFigure | null;
   showCost?: boolean;
   showContextMeter?: boolean;
   onOpen: () => void;
@@ -73,8 +65,7 @@ export function HeaderMeter({
     ...(showContextMeter
       ? [`Context: prompt ${fmtTokens(s?.contextTokens ?? null)} tokens, cache ${fmtPct(s?.cacheRatio ?? null)}`]
       : []),
-    ...(showCost && balance ? [balanceTitle(balance)] : []),
-    ...(showCost && orBalance ? [openRouterBalanceTitle(orBalance)] : []),
+    ...(showCost && account ? [account.title] : []),
     'Click to open the request inspector.',
   ].join('\n');
   const cell = (label: string, value: string, cls = '') => (
@@ -109,8 +100,7 @@ export function HeaderMeter({
           <span className="m-v">{compactValue(sessionCost)} · <b>{compactValue(totalCost)}</b></span>
         </span>
       )}
-      {showCost && balance && <BalanceCell state={balance} />}
-      {showCost && orBalance && <BalanceCell state={orBalance} openRouter />}
+      {showCost && account && <BalanceCell figure={account} />}
     </button>
   );
 }

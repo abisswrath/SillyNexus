@@ -3,6 +3,7 @@ import type { CatalogResult } from './core/models.ts';
 import type { ProviderResult } from './core/providers.ts';
 import { isOpenRouter } from './core/endpoint.ts';
 import type { Balance, OpenRouterCredits } from './core/balance.ts';
+import type { GoLimits, GoPlan } from './core/openCode.ts';
 import { isWireToolCall, streamLines } from './core/stream.ts';
 import type { LabEvent, LabSummary, LabTag } from './core/labTypes.ts';
 
@@ -161,6 +162,8 @@ export interface Health {
   serverKey: boolean;
   openRouterKey: boolean;
   openCodeKey: boolean;
+  /** Somebody signed in to OpenCode from the app. */
+  openCodeAccount: boolean;
   /** Endpoint that has a key saved on the server for a custom provider, or null. */
   customKeyUrl: string | null;
   /** The server's app version; null on servers older than 0.2.0. */
@@ -172,20 +175,18 @@ export interface Health {
   session: boolean;
 }
 
+const UNREACHABLE: Health = { reachable: false, remote: false, serverKey: false, openRouterKey: false, openCodeKey: false, openCodeAccount: false, customKeyUrl: null, version: null, updates: false, openRouterManagementKey: false, authRequired: false, session: false };
+
 export async function fetchHealth(): Promise<Health> {
   try {
     const res = await call('/api/health');
-    if (!res.ok) {
-      return { reachable: false, remote: false, serverKey: false, openRouterKey: false, openCodeKey: false, customKeyUrl: null, version: null, updates: false, openRouterManagementKey: false, authRequired: res.status === 401 || res.status === 403, session: false };
-    }
-    const json = (await res.json()) as { ok?: unknown; serverKey?: unknown; openRouterKey?: unknown; openCodeKey?: unknown; customKeyUrl?: unknown; version?: unknown; updates?: unknown; openRouterManagementKey?: unknown; remote?: unknown; auth?: unknown; session?: unknown };
-    if (json.ok === false) {
-      return { reachable: false, remote: false, serverKey: false, openRouterKey: false, openCodeKey: false, customKeyUrl: null, version: null, updates: false, openRouterManagementKey: false, authRequired: false, session: false };
-    }
+    if (!res.ok) return { ...UNREACHABLE, authRequired: res.status === 401 || res.status === 403 };
+    const json = (await res.json()) as Partial<Record<keyof Health | 'ok' | 'auth', unknown>>;
+    if (json.ok === false) return UNREACHABLE;
     const authRequired = json.auth === 'required';
-    return { reachable: true, remote: json.remote !== false, serverKey: json.serverKey === true, openRouterKey: json.openRouterKey === true, openCodeKey: json.openCodeKey === true, customKeyUrl: typeof json.customKeyUrl === 'string' ? json.customKeyUrl : null, version: typeof json.version === 'string' ? json.version : null, updates: json.updates === true, openRouterManagementKey: json.openRouterManagementKey === true, authRequired, session: authRequired ? json.session === true : true };
+    return { reachable: true, remote: json.remote !== false, serverKey: json.serverKey === true, openRouterKey: json.openRouterKey === true, openCodeKey: json.openCodeKey === true, openCodeAccount: json.openCodeAccount === true, customKeyUrl: typeof json.customKeyUrl === 'string' ? json.customKeyUrl : null, version: typeof json.version === 'string' ? json.version : null, updates: json.updates === true, openRouterManagementKey: json.openRouterManagementKey === true, authRequired, session: authRequired ? json.session === true : true };
   } catch {
-    return { reachable: false, remote: false, serverKey: false, openRouterKey: false, openCodeKey: false, customKeyUrl: null, version: null, updates: false, openRouterManagementKey: false, authRequired: false, session: true };
+    return { ...UNREACHABLE, session: true };
   }
 }
 
@@ -254,15 +255,50 @@ export async function fetchOpenRouterCredits(): Promise<({ ok: true } & OpenRout
   }
 }
 
-export interface OpenCodeMeter { percent: number | null; limited: boolean; resetsAt: string | null }
-export interface OpenCodeUsage { rolling: OpenCodeMeter; weekly: OpenCodeMeter; monthly: OpenCodeMeter }
+/** The OpenCode sign-in kept by the server. Its tokens never reach the browser. */
+export interface OpenCodeAccountInfo {
+  /** This device may connect and disconnect it. */
+  manage: boolean;
+  connected: boolean;
+  /** OpenCode ended the sign-in, so only a new one helps. */
+  ended: boolean;
+  workspace: string | null;
+  email: string | null;
+  plan: GoPlan | null;
+  /** Waiting to be approved on opencode.ai; `expiresIn` is in milliseconds. */
+  signIn: { code: string; url: string; expiresIn: number } | null;
+  problem: string | null;
+}
 
-/** How much of an OpenCode Go subscription is used, via the server (the typed key, else the saved one). */
-export async function fetchOpenCodeUsage(apiKey: string): Promise<({ ok: true } & OpenCodeUsage) | { ok: false; message: string }> {
+/** Reads the OpenCode sign-in, starts one or stops waiting for it. Null on a server without this feature. */
+export async function openCodeAccount(action: 'read' | 'start' | 'cancel'): Promise<{ ok: true; account: OpenCodeAccountInfo | null } | { ok: false; message: string }> {
+  try {
+    const res = await call(`/api/opencode-account${action === 'cancel' ? '?pending=1' : ''}`, { method: action === 'read' ? 'GET' : action === 'start' ? 'POST' : 'DELETE' }, 60_000);
+    if (res.status === 404) return { ok: true, account: null };
+    if (!res.ok) return { ok: false, message: await errorOf(res, 'Could not reach OpenCode.') };
+    return { ok: true, account: (await res.json()) as OpenCodeAccountInfo };
+  } catch {
+    return { ok: false, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+/** Signs out of OpenCode. `told` is false when OpenCode could not be reached to end the sign-in there too. */
+export async function disconnectOpenCode(): Promise<{ ok: true; told: boolean } | { ok: false; message: string }> {
+  try {
+    const res = await call('/api/opencode-account', { method: 'DELETE' });
+    if (!res.ok) return { ok: false, message: await errorOf(res, 'Could not disconnect the account.') };
+    return { ok: true, told: ((await res.json()) as { told?: unknown }).told !== false };
+  } catch {
+    return { ok: false, message: 'Could not reach the SillyNexus server.' };
+  }
+}
+
+/** How much of an OpenCode Go subscription is used, via the server (the typed key, else the account, else the saved key). */
+export async function fetchOpenCodeUsage(apiKey: string): Promise<({ ok: true } & GoLimits) | { ok: false; message: string }> {
   try {
     const res = await call('/api/opencode-usage', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(apiKey ? { apiKey } : {}) });
     if (!res.ok) return { ok: false, message: await errorOf(res, 'Could not read the usage limits.') };
-    return { ok: true, ...((await res.json()) as OpenCodeUsage) };
+    return { ok: true, ...((await res.json()) as GoLimits) };
   } catch {
     return { ok: false, message: 'Could not reach the SillyNexus server.' };
   }

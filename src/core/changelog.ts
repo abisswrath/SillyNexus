@@ -27,10 +27,60 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.21.0',
+    headline: 'Your OpenCode subscription, connected',
+    summary: 'Sign in with your OpenCode account to play with Go or Go Plus, without an API key. See what each reply uses of your limits. Top-P and Min-P work again with every provider.',
+    status: 'current',
+    highlights: [
+      'Sign in with OpenCode and choose the workspace that has your subscription',
+      'See the limit closest to running out at the top of the screen',
+      'See how much of the 5-hour limit each reply used',
+      'Know when OpenCode starts to charge your balance, and why it refuses something',
+      'Fixed: setting Top-P or Min-P made every reply fail',
+    ],
+    items: [
+      {
+        category: 'feature', title: 'Sign in with your OpenCode account',
+        detail: 'Settings → Connection, or the first setup. Approve it on OpenCode’s page and choose the workspace that has Go or Go Plus. OpenCode calls SillyNexus an unknown app, because it only knows its own programs by name. API keys still work.',
+        tags: ['OpenCode', 'Connection'],
+      },
+      {
+        category: 'security', title: 'The sign-in stays on your computer',
+        detail: 'It is saved on the computer that runs SillyNexus, is only sent to OpenCode and never reaches the browser. Without a passphrase, only that computer can connect or disconnect an account.',
+        tags: ['OpenCode'],
+      },
+      {
+        category: 'feature', title: 'Your limits in sight',
+        detail: 'The limit closest to running out is at the top of the screen and is checked after each reply. Each reply shows how much of the 5-hour limit it used. If OpenCode goes on by charging your balance, you are told when it starts.',
+        tags: ['OpenCode', 'Costs'],
+      },
+      {
+        category: 'improvement', title: 'Refusals that say what to do',
+        detail: 'A used-up limit tells you which one it is and when it resets, with a link to OpenCode’s own page. So do a paused or unpaid subscription, an empty balance and a model your workspace does not allow.',
+        tags: ['OpenCode'],
+      },
+      {
+        category: 'improvement', title: 'Models and prices explained',
+        detail: 'The list names the models your workspace does not allow and the permission they need, such as DeepSeek V4 Pro. It also shows how much use a month each plan covers and the hours when DeepSeek costs twice as much, in your own time.',
+        tags: ['OpenCode', 'Models'],
+      },
+      {
+        category: 'fix', title: 'Requests the way each OpenCode model takes them',
+        detail: 'Some models take no temperature or no order to stop calling functions, and SillyNexus sent both. Chapters, sheets and pictures now belong to the conversation of their story, as OpenCode asks.',
+        tags: ['OpenCode'],
+      },
+      {
+        category: 'fix', title: 'Top-P and Min-P work again',
+        detail: 'Since 0.17.0, setting either of them made every reply fail, with any provider.',
+        tags: ['Play style'],
+      },
+    ],
+  },
+  {
     version: '0.20.0',
     headline: 'Playthroughs, bulk import, OpenCode and a tidier library',
     summary: 'Keep several runs of a story inside it and switch between them. Import many stories in one go. Find them by last played, name or size. Connect with an OpenCode key.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Start a story again, or branch from a message, without another copy in your library',
       'Turn duplicated stories into playthroughs of one',

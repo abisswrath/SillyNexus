@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from '
 import type { KeyboardEvent } from 'react';
 import { CAPABILITY_KEYS, CAPABILITY_LABELS, collapseOlderModelVersions, filterModels, formatPerM, sortModels } from '../core/models.ts';
 import type { Catalog, CatalogResult, ModelDescriptor, SortDir, SortKey } from '../core/models.ts';
+import { peakText, planName } from '../core/openCode.ts';
 import {
   EMPTY_FILTERS, FAVORITES_KEY, activeFilterCount, applyLocalFilters, buildFacets, creatorOf,
   parseFavorites, resolveBrand, toModelFilter, toggleInList,
@@ -89,6 +90,9 @@ const ModelCard = memo(function ModelCard({ m, id, active, selected, favorite, r
         </ul>
         {providers.length > 0 && <p className="mp-providers">Providers: <span>{providers.join(', ')}</span></p>}
         {m.subscriptionIncluded === true && <span className="mp-included">Included in subscription</span>}
+        {m.goMonthly && <p className="mp-note" title="At these prices, if you use only this model. All Go models share the 5-hour, weekly and monthly limits.">
+          Monthly use: {Object.entries(m.goMonthly).map(([plan, usd]) => `${planName(plan)} $${usd}`).join(' · ')}</p>}
+        {m.peak && <p className="mp-note">{peakText(m.peak)}</p>}
         <dl className="mp-prices">
           <div className="mp-price-row">
             <dt>Input</dt>
@@ -370,6 +374,10 @@ export function ModelPicker({ selected, endpoint, provider, limits = NO_ROUTE_LI
           <button type="submit" disabled={!manualId}>Use ID</button>
         </form>}
         {favoriteWarning && <p className="mp-error" role="alert">{favoriteWarning}</p>}
+        {!!cat?.blocked?.length && <p className="mp-note" data-testid="blocked-models">
+          Your OpenCode workspace does not allow {cat.blocked.slice(0, 8).join(', ')}{cat.blocked.length > 8 ? ` and ${cat.blocked.length - 8} more` : ''}. An owner or admin can change that in the <a href="https://opencode.ai/console" target="_blank" rel="noreferrer">OpenCode Console</a>, under Settings › Privacy.
+          Models that run outside Europe and the United States, for example in China, need the <strong>Global</strong> region. Models that train on your data have their own switch.
+        </p>}
         {state.phase === 'error' && <div className="mp-error" role="alert"><p>{state.message}</p><button type="button" onClick={() => setAttempt((n) => n + 1)}>Retry</button></div>}
       </div>
 

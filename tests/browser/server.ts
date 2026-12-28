@@ -3,8 +3,11 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { createApp } from '../../server/app.ts';
+import { OpenCodeAccount } from '../../server/openCodeAccount.ts';
+import { upstreamPost } from '../../server/transport.ts';
 import type { ChatBody, ToolCall } from '../../src/core/types.ts';
 import { isWireToolCall } from '../../src/core/stream.ts';
+import { FakeOpenCode } from '../fakeOpenCode.ts';
 
 /** Every file under `dir` that contains a needle as UTF-8 text, raw bytes, or inside any base64 run. */
 function scanDir(dir: string, needles: string[], bytes: Buffer[]): { files: string[]; found: Record<string, string[]> } {
@@ -93,8 +96,21 @@ const systemSheet = [
   'The market wakes around you, and somewhere a bell begins to ring.',
 ].join('\n');
 
+// OpenCode's address is fixed in the app. In this process it leads to a stand-in, so nothing reaches the real service.
+const openCode = new FakeOpenCode();
+const hereNotThere = (url: string) => url.replace(/^https:\/\/opencode\.ai\//, `http://127.0.0.1:${Number(process.env.SN_TEST_PROVIDER_PORT ?? 5194)}/`);
+const realFetch = globalThis.fetch;
+globalThis.fetch = (input, init) => realFetch(typeof input === 'string' ? hereNotThere(input) : input, init);
+
 const provider = createServer(async (req, res) => {
+  if (await openCode.handle(req, res)) return;
   res.setHeader('content-type', 'application/json');
+  if (req.url === '/__test/opencode' && req.method === 'POST') {
+    let text = '';
+    for await (const c of req) text += String(c);
+    Object.assign(openCode, JSON.parse(text));
+    res.end(JSON.stringify(openCode.seen)); return;
+  }
   if (req.url === '/__test/requests') { res.end(JSON.stringify(calls)); return; }
   if (req.url === '/api/check-balance' && req.method === 'POST') {
     balanceCalls++;
@@ -265,6 +281,8 @@ provider.listen(Number(process.env.SN_TEST_PROVIDER_PORT ?? 5194), '127.0.0.1');
 const app = createApp({
   distDir: join(process.cwd(), 'dist'), dataDir,
   passphrase: 'synthetic-browser-passphrase',
+  openCodeAccount: new OpenCodeAccount({ file: join(dataDir, '.env.opencode.json'), name: 'SillyNexus/test', usage: 'https://opencode.ai/inference/go/v1/usage' }),
+  generationTransport: (url, ...rest) => upstreamPost(hereNotThere(url), ...rest),
   // The balance lookup goes to the synthetic provider, never to NanoGPT.
   balanceOrigin: `http://127.0.0.1:${Number(process.env.SN_TEST_PROVIDER_PORT ?? 5194)}`,
 });

@@ -7,6 +7,8 @@ import { changeConnection } from '../core/modelChoice.ts';
 import { applyRemote, fetchHealth, requestModelProviders, requestModels, saveServerKey } from '../api.ts';
 import { ModelPicker } from './ModelPicker.tsx';
 import { GoNote } from './OpenCodeCard.tsx';
+import { OpenCodeAccount } from './OpenCodeAccount.tsx';
+import type { OpenCodeAccountState } from './useOpenCodeAccount.ts';
 import type { ServerKeyProvider } from '../api.ts';
 import { Field } from './common.tsx';
 
@@ -25,8 +27,8 @@ const CHOICES: readonly Choice[] = [
   { id: 'nanogpt', label: 'NanoGPT', summary: 'Hundreds of models, including roleplay and uncensored ones. Subscription or pay as you go.', baseUrl: NANOGPT_BASE_URL, preset: 'nanogpt' },
   { id: 'openrouter', label: 'OpenRouter', summary: 'A large catalogue from many providers, priced in US dollars.', baseUrl: OPENROUTER_BASE_URL, preset: 'openrouter' },
   {
-    id: 'opencode', label: 'OpenCode', summary: 'The Go subscription or pay as you go, with DeepSeek, GLM, Kimi and more. One key for both.', baseUrl: OPENCODE_GO_BASE_URL, preset: 'opencode',
-    examples: [['Go subscription', OPENCODE_GO_BASE_URL], ['Pay as you go', OPENCODE_BASE_URL]],
+    id: 'opencode', label: 'OpenCode', summary: 'Your Go or Go Plus subscription, or pay as you go, with DeepSeek, GLM, Kimi and more. Sign in with your account.', baseUrl: OPENCODE_GO_BASE_URL, preset: 'opencode',
+    examples: [['Go or Go Plus', OPENCODE_GO_BASE_URL], ['Pay as you go', OPENCODE_BASE_URL]],
   },
   {
     id: 'local', label: 'A model on this PC', summary: 'Free and private: Ollama, LM Studio, KoboldCpp, llama.cpp or text-generation-webui. Start that program first.',
@@ -42,12 +44,13 @@ const CHOICES: readonly Choice[] = [
 
 const keyTarget = (url: string): ServerKeyProvider => (isOpenRouter(url) ? 'openrouter' : localKeyApplies(url) ? 'nanogpt' : isOpenCode(url) ? 'opencode' : 'custom');
 
-export function ConnectWizard({ compact, settings, setSettings, setApiKey, onSavedKey, onDone }: {
+export function ConnectWizard({ compact, settings, setSettings, setApiKey, onSavedKey, openCode, onDone }: {
   compact: boolean;
   settings: Settings;
   setSettings: (s: Settings) => void;
   setApiKey: (k: string) => void;
   onSavedKey: () => void;
+  openCode: OpenCodeAccountState;
   onDone: () => void;
 }) {
   const [choice, setChoice] = useState<Choice | null>(null);
@@ -66,6 +69,9 @@ export function ConnectWizard({ compact, settings, setSettings, setApiKey, onSav
   const abort = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const ep = validateEndpoint(baseUrl);
+  const onOpenCode = ep.ok && isOpenCode(ep.url);
+  /** Whose models these are, when an account is connected and nothing else is needed to list them. */
+  const account = onOpenCode && openCode.info?.connected && !openCode.info.signIn ? `${openCode.info.email} ${openCode.info.workspace}` : '';
   useEffect(() => {
     mountedRef.current = true;
     void fetchHealth().then((h) => {
@@ -110,6 +116,13 @@ export function ConnectWizard({ compact, settings, setSettings, setApiKey, onSav
       setStatus({ busy: false, text: 'Could not reach the provider. You can still type a model ID below.', warn: true });
     }
   };
+
+  useEffect(() => {
+    if (!account) return;
+    setKey('');
+    setCatalog(null);
+    void load();
+  }, [account, baseUrl]);
 
   const serverPassTrimmed = serverPass.trim();
   const serverPassInvalid = serverPassEnabled && (
@@ -193,10 +206,11 @@ export function ConnectWizard({ compact, settings, setSettings, setApiKey, onSav
             <input value={baseUrl} spellCheck={false} aria-invalid={!ep.ok} onChange={(e) => resetEndpoint(e.target.value)} />
           </Field>
           {!ep.ok && <p className="warn" role="alert">{ep.reason}</p>}
-          {ep.ok && isOpenCode(ep.url) && isOpenCodeGo(ep.url) && <GoNote />}
-          <Field label={choice.keyless ? 'API key (usually not needed)' : 'API key'} hint={choice.keyless ? 'Leave blank unless you set a key in that program.' : 'Create one in your account on the provider’s website.'}>
+          {onOpenCode && isOpenCodeGo(ep.url) && <GoNote />}
+          {onOpenCode && <OpenCodeAccount go={isOpenCodeGo(ep.url)} account={openCode} />}
+          {!account && <Field label={choice.keyless ? 'API key (usually not needed)' : onOpenCode ? 'API key (instead of signing in)' : 'API key'} hint={choice.keyless ? 'Leave blank unless you set a key in that program.' : 'Create one in your account on the provider’s website.'}>
             <input type="password" autoComplete="new-password" spellCheck={false} value={key} onChange={(e) => setKey(e.target.value)} />
-          </Field>
+          </Field>}
           {key.trim() && (
             <label className="switch">
               <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />

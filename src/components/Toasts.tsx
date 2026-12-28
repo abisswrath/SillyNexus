@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { WithLinks } from './common.tsx';
 
 export type ToastKind = 'info' | 'error' | 'ok';
 export interface Toast {
@@ -37,7 +38,7 @@ export function Toasts({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id:
     <div className="toasts" role="status" aria-live="polite">
       {toasts.map((t) => (
         <div key={t.id} className={`toast t-${t.kind}`}>
-          <span>{t.text}</span>
+          <span><WithLinks text={t.text} /></span>
           <button type="button" className="toast-x" aria-label="Dismiss" onClick={() => onDismiss(t.id)}>
             ×
           </button>

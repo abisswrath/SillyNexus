@@ -10,6 +10,7 @@ import { computeNetPanelDiff, formatPanelPills, getProtagonistSheet, hasNetPanel
 import { isPackEnabled, resolveStoryPacks } from '../core/packs.ts';
 import { ProtagonistHud } from './ProtagonistHud.tsx';
 import { Icon } from './icons.tsx';
+import { WithLinks } from './common.tsx';
 
 export interface ImpersonateMenuState {
   open: boolean;
@@ -227,7 +228,7 @@ export function Composer({
 
   return (
     <div className={`director${expandedInput ? ' expanded' : ''}`} inert={sceneMode}>
-      {error && <p className="warn" role="alert">{error}</p>}
+      {error && <p className="warn" role="alert"><WithLinks text={error} /></p>}
       {blockedTurn && <p className="warn" role="alert">The turn template has no {'{{input}}'} placeholder. Fix it in Settings → Writing → Custom prompts.</p>}
       {waitingForSheetUpdate && (
         <div className="row tight" role="status" style={{ alignItems: 'center', justifyContent: 'space-between', padding: '4px 8px', borderRadius: 8, background: 'var(--ink3)', border: '1px solid var(--line)' }}>
@@ -397,7 +398,7 @@ export function Composer({
               </button>
             </div>
           </div>
-          {impersonate.error && <p className="warn impersonate-error" role="alert">{impersonate.error}</p>}
+          {impersonate.error && <p className="warn impersonate-error" role="alert"><WithLinks text={impersonate.error} /></p>}
           {impersonate.options.length > 0 && (
             <div className="impersonate-list">
               {impersonate.options.map((opt, idx) => (

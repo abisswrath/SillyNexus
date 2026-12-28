@@ -518,17 +518,22 @@ export function finalizeChatBody(
   if (max !== '' && Number.isInteger(Number(max)) && Number(max) > 0) body.max_tokens = Number(max);
   if (settings.includeUsage) body.include_usage = true;
   if (story.id) {
-    // Each playthrough has its own context, so each keeps its own cache.
-    const session = `sn_${story.id}${story.playthrough ? `_${story.playthrough.id}` : ''}`.slice(0, 128);
     // The server sends OpenCode's as a header.
     if (isOpenRouter(settings.baseUrl) || isOpenCode(settings.baseUrl)) {
-      body.session_id = session;
+      body.session_id = conversationOf(story);
     } else if (isStrictOpenAi) {
-      body.prompt_cache_key = session;
+      body.prompt_cache_key = conversationOf(story);
     }
   }
   return { ok: true, body };
 }
+
+/** Each playthrough has its own context, so each keeps its own cache. */
+const conversationOf = (story: Story): string => `sn_${story.id}${story.playthrough ? `_${story.playthrough.id}` : ''}`.slice(0, 128);
+
+/** OpenCode asks which conversation every request belongs to, so chapters, sheets and pictures go under their story's. */
+export const inConversation = (story: Story, endpoint: string, body: ChatBody): ChatBody =>
+  (story.id && !body.session_id && isOpenCode(endpoint) ? { ...body, session_id: conversationOf(story) } : body);
 
 /**
  * Builds the exact chat body for a pending turn (action input, or null for an opening).

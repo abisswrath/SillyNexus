@@ -8,7 +8,7 @@ services:
       # and list your hostname/IP in SILLYNEXUS_ALLOWED_HOSTS below.
       - "127.0.0.1:5173:5173"
     volumes:
-      # Persists stories, characters, media, lab data, and API keys saved from Settings (/data/.env.local).
+      # Persists stories, characters, media, lab data, and what Settings saves: API keys (/data/.env.local) and an OpenCode sign-in.
       - sillynexus-data:/data
       # To use a host folder instead of a named volume, replace the line above with:
       # - ./data:/data

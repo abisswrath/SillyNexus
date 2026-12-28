@@ -44,16 +44,20 @@ export function normalizeUsage(raw: unknown, rawExtras?: Record<string, unknown>
     num(details?.cache_write_tokens) ??
     num(nanogptPricing?.cacheCreationInputTokens);
   const reasoning = num(obj(u?.completion_tokens_details)?.reasoning_tokens) ?? num(u?.reasoning_tokens);
+  // OpenCode also lists what it billed, the same way for every model, with cached input apart. Some models leave it out of prompt_tokens.
+  const billed = obj(obj(u?.opencode)?.tokens);
+  const billedRead = num(billed?.cache_read), billedWrite = (num(billed?.cache_write_5m) ?? 0) + (num(billed?.cache_write_1h) ?? 0);
+  const prompt = num(u?.prompt_tokens), whole = billed ? (num(billed.input) ?? 0) + (billedRead ?? 0) + billedWrite : 0;
   const diagnostics: Record<string, unknown> = {};
   if (u) diagnostics.usage = sanitize(u);
   for (const [k, v] of Object.entries(extras)) diagnostics[k] = sanitize(v);
   return {
-    promptTokens: num(u?.prompt_tokens),
+    promptTokens: whole > (prompt ?? 0) ? whole : prompt,
     completionTokens: num(u?.completion_tokens),
     ...(reasoning !== null ? { reasoningTokens: reasoning } : {}),
     totalTokens: num(u?.total_tokens),
-    cacheReadTokens: read,
-    cacheWriteTokens: write,
+    cacheReadTokens: read ?? billedRead,
+    cacheWriteTokens: write ?? (billed ? billedWrite : null),
     cost: typeof u?.cost === 'number' && Number.isFinite(u.cost) ? u.cost : null,
     costUsd: usdFromRaw(u, pricingOf(extras)),
     diagnostics,
