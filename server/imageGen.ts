@@ -12,7 +12,8 @@ export interface ImageGenKit {
   fail(res: ServerResponse, status: number, code: string, message: string): void;
   originAllowed(req: IncomingMessage): boolean;
   readBody(req: IncomingMessage, max: number): Promise<string | null>;
-  resolveKey(url: string, typedKey: string): string;
+  /** The key for an address, and anything else that service asks for. */
+  credential(url: string, typedKey: string): Promise<{ key: string; headers?: Record<string, string> }>;
   isPassphrase(k: string): boolean;
   remoteBlocked(req: IncomingMessage, url: string): boolean | Promise<boolean>;
   timeoutMs?: number;
@@ -65,7 +66,7 @@ export async function imageGenRoute(req: IncomingMessage, res: ServerResponse, k
   }
   const typed = typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
   if (typed && !/^[\x21-\x7e]{1,4096}$/.test(typed)) return kit.fail(res, 400, 'bad_request', 'The API key contains invalid characters.');
-  const key = kit.resolveKey(ep.url, typed);
+  const { key, headers } = await kit.credential(ep.url, typed);
   if (key && kit.isPassphrase(key)) return kit.fail(res, 400, 'invalid_key', 'Use your image provider API key, not the SillyNexus access passphrase.');
 
   const prompt = typeof parsed.prompt === 'string' ? parsed.prompt.trim().slice(0, 4000) : '';
@@ -85,6 +86,7 @@ export async function imageGenRoute(req: IncomingMessage, res: ServerResponse, k
       headers: {
         'content-type': 'application/json',
         accept: 'application/json',
+        ...headers,
         ...(key ? { authorization: `Bearer ${key}` } : {}),
       },
       body: JSON.stringify({ model, prompt, n: 1, size, response_format: 'b64_json' }),

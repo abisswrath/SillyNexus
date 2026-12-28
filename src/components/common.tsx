@@ -4,6 +4,10 @@ import { mediaSinkEpoch, mediaUrl, subscribeMediaSink } from '../core/media.ts';
 import { putUploadedImage } from '../core/imageOptimize.ts';
 import { Icon } from './icons.tsx';
 
+/** A message whose OpenCode links can be pressed: they are where a limit, a payment or a permission is settled. */
+export const WithLinks = ({ text }: { text: string }) => <>{text.split(/(https:\/\/opencode\.ai\/[^\s]*[^\s.,;:)])/).map((part, i) =>
+  (i % 2 ? <a key={i} href={part} target="_blank" rel="noreferrer">{part}</a> : part))}</>;
+
 /** Resolves a local media id to an object URL (null while loading, or when missing). */
 export function useMediaUrl(id: string | undefined): string | null {
   const [url, setUrl] = useState<string | null>(null);

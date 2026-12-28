@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.21.0 — Your OpenCode subscription, connected
+
+**Sign in with your OpenCode account**
+
+- **Use OpenCode Go or Go Plus without an API key.** Press **Sign in with OpenCode** in the first setup or in **Settings → Connection**, approve it on OpenCode's page and choose the workspace that has your subscription. It stays connected until you disconnect it.
+- **Your limits are in sight.** The one closest to running out is at the top of the screen and is checked after each reply. Each reply shows how much of the 5-hour limit it used instead of $0.00.
+- **You know when it is no longer covered.** If OpenCode goes on by charging your balance, SillyNexus says so when it starts and marks those replies.
+- **A refusal says what to do.** A used-up limit tells you which one it is and when it resets, with a link to OpenCode's own page. So do a subscription that is paused or unpaid, an empty balance and a model your workspace does not allow.
+- **The sign-in stays on the computer that runs SillyNexus.** The browser never receives it, and it is only sent to OpenCode. Without a passphrase, only that computer can connect or disconnect an account.
+- **SillyNexus uses its own name.** OpenCode only knows its own programs, so it calls SillyNexus an unknown app when you approve it. Go is still designed for coding agents, and OpenCode may limit your access. The app says so before you use it.
+- Tested from start to finish against a stand-in for OpenCode. With the live service, only the parts that need no account were checked.
+
+**Better with OpenCode, signed in or with a key**
+
+- **Each model gets only the settings it takes.** OpenCode lists several that take no temperature, or no order to stop calling functions. SillyNexus sent both.
+- **Chapters, sheets and pictures belong to the conversation of their story.** OpenCode asks for one id per conversation, and different stories could share one.
+- **Missing models are explained.** The model list names the ones your workspace does not allow, such as DeepSeek V4 Pro, and the permission they need.
+- **Prices tell the whole story.** Each model shows how much use a month the plans cover. DeepSeek costs twice as much at certain hours, which now appear in your own time; the app used to blame long contexts.
+- The older OpenCode address found in many SillyTavern guides is recognized as Go.
+
+**Fixed for every provider**
+
+- **Top-P and Min-P work again.** Since 0.17.0, setting either of them made every reply fail.
+
 ## 0.20.0 — Playthroughs, bulk import, OpenCode and a tidier library
 
 **A library in order**

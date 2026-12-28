@@ -1,6 +1,7 @@
 import type { Settings } from '../core/types.ts';
 import { NANOGPT_BASE_URL, OPENROUTER_BASE_URL, isOpenCode, isOpenCodeGo, isOpenRouter, localKeyApplies, validateEndpoint } from '../core/endpoint.ts';
 import { GoNote, OPENCODE_PLANS, OpenCodeCard } from './OpenCodeCard.tsx';
+import { OpenCodeAccount } from './OpenCodeAccount.tsx';
 import { changeConnection, noModelReason, settingsOnConnection } from '../core/modelChoice.ts';
 import { Field, handleTablistKeyDown } from './common.tsx';
 import { Icon, type IconKind } from './icons.tsx';
@@ -16,6 +17,8 @@ import { RemoteAccessCard } from './RemoteAccess.tsx';
 import { saveServerKey, saveManagementKey, type ServerKeyProvider } from '../api.ts';
 import { OPENROUTER_DELAY_NOTE } from '../core/balance.ts';
 import type { BalanceState, OpenRouterBalanceState } from '../core/balance.ts';
+import type { GoLimitsState } from '../core/openCode.ts';
+import type { OpenCodeAccountState } from './useOpenCodeAccount.ts';
 import { fmtUsd } from '../core/spend.ts';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
 import { DEFAULT_PLAY_STYLE, cleanUnitSampler } from '../core/playStyle.ts';
@@ -189,6 +192,9 @@ interface Props {
   openRouterKey: boolean;
   openCodeKey: boolean;
   setOpenCodeKey: (v: boolean) => void;
+  openCode: OpenCodeAccountState;
+  goLimits: GoLimitsState;
+  onRefreshGoLimits: () => void;
   setOpenRouterKey: (v: boolean) => void;
   /** Endpoint with a key saved on the server for a custom provider. */
   customKeyUrl?: string | null;
@@ -236,7 +242,7 @@ const SETTINGS_SECTIONS: ReadonlyArray<{ id: SettingsSection; label: string; ico
   { id: 'updates', label: 'Updates & Privacy', icon: 'lock' },
 ];
 
-export function SettingsPanel({ updatesCard, pageMode = false, initialSection, onOpenChangelog, onBackToLibrary, settings, setSettings, apiKey, setApiKey, serverKey, setServerKey, openRouterKey, setOpenRouterKey, openCodeKey, setOpenCodeKey, customKeyUrl = null, setCustomKeyUrl = () => {}, balance, onRefreshBalance, openRouterManagementKey, setOpenRouterManagementKey, orBalance, onRefreshOrBalance, onManagementKeyChanged, clearData, sync, onSyncNow, onLogout, loadModels, loadProviders, catalog }: Props) {
+export function SettingsPanel({ updatesCard, pageMode = false, initialSection, onOpenChangelog, onBackToLibrary, settings, setSettings, apiKey, setApiKey, serverKey, setServerKey, openRouterKey, setOpenRouterKey, openCodeKey, setOpenCodeKey, openCode, goLimits, onRefreshGoLimits, customKeyUrl = null, setCustomKeyUrl = () => {}, balance, onRefreshBalance, openRouterManagementKey, setOpenRouterManagementKey, orBalance, onRefreshOrBalance, onManagementKeyChanged, clearData, sync, onSyncNow, onLogout, loadModels, loadProviders, catalog }: Props) {
   const [keyBusy, setKeyBusy] = useState(false);
   const [keyMsg, setKeyMsg] = useState<{ text: string; warn?: boolean } | null>(null);
   const [browsing, setBrowsing] = useState(false);
@@ -260,7 +266,8 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
   const targetSaved = target === 'openrouter' ? openRouterKey : target === 'nanogpt' ? serverKey : target === 'opencode' ? openCodeKey : customHere;
   const setTargetSaved = (v: boolean) => (target === 'openrouter' ? setOpenRouterKey(v) : target === 'nanogpt' ? setServerKey(v) : target === 'opencode' ? setOpenCodeKey(v) : setCustomKeyUrl(v && ep.ok ? ep.url : null));
   const foreignModel = settings.model.trim() !== '' && !settingsOnConnection(settings).model;
-  const usingSaved = (onOpenRouter && openRouterKey) || (onNanoKeyHost && serverKey) || (onOpenCode && openCodeKey) || customHere;
+  const usingAccount = onOpenCode && !!openCode.info?.connected;
+  const usingSaved = usingAccount || (onOpenRouter && openRouterKey) || (onNanoKeyHost && serverKey) || (onOpenCode && openCodeKey) || customHere;
   const change = (p: Partial<Settings>) => setSettings({ ...settings, ...p });
   const connect = (preset: Settings['preset'], baseUrl: string) => {
     setApiKey('');
@@ -311,6 +318,7 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
       </Field>
       {!ep.ok && <p className="warn" role="alert">{ep.reason}</p>}
       {onOpenCode && isOpenCodeGo(ep.url) && <GoNote />}
+      {onOpenCode && <OpenCodeAccount go={isOpenCodeGo(ep.url)} account={openCode} />}
       {loadModels && loadProviders && <button className="ghost" type="button" disabled={!ep.ok} onClick={() => setBrowsing(true)}>Browse models</button>}
       <Field label="Model ID" hint="The exact model ID from your provider. Default: z-ai/glm-5.3-flash-uncensored (NanoGPT). OpenRouter IDs look like vendor/model; OpenCode leaves the vendor out, as in deepseek-v4-pro.">
         <input value={settings.model} spellCheck={false} onChange={(e) => {
@@ -348,13 +356,13 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
           <p className="hint">Used by stories that use this model by default and have not chosen their own.{settings.preset === 'openrouter' ? ' Auto lets OpenRouter choose the upstream provider.' : ''}</p>
         </div>
       )}
-      <Field label="API key" hint="Held in memory only. It is lost on reload and cleared when the endpoint changes or a save is imported.">
-        <input type="password" name="sillynexus-provider-api-key" autoComplete="new-password" spellCheck={false} value={apiKey} placeholder={usingSaved ? 'Using the saved server key' : ''} onChange={(e) => setApiKey(e.target.value)} />
+      <Field label={onOpenCode ? 'API key (instead of signing in)' : 'API key'} hint="Held in memory only. It is lost on reload and cleared when the endpoint changes or a save is imported.">
+        <input type="password" name="sillynexus-provider-api-key" autoComplete="new-password" spellCheck={false} value={apiKey} placeholder={usingAccount ? 'Using your OpenCode account' : usingSaved ? 'Using the saved server key' : ''} onChange={(e) => setApiKey(e.target.value)} />
       </Field>
       {apiKey && (
         <div className="row">
-          <p className="muted" role="status">A temporary key typed here is used instead of the saved one.</p>
-          <button type="button" className="ghost" onClick={() => setApiKey('')}>{usingSaved ? 'Clear temporary key and use the saved one' : 'Clear temporary key'}</button>
+          <p className="muted" role="status">A temporary key typed here is used instead of {usingAccount ? 'your account' : 'the saved one'}.</p>
+          <button type="button" className="ghost" onClick={() => setApiKey('')}>{usingAccount ? 'Clear temporary key and use your account' : usingSaved ? 'Clear temporary key and use the saved one' : 'Clear temporary key'}</button>
         </div>
       )}
       {target === 'custom' && (
@@ -366,7 +374,9 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
               : 'Many local model servers (Ollama, LM Studio, KoboldCpp, llama.cpp) need no key: leave it blank. For a hosted service, paste its key here and save it on the server.'}
         </p>
       )}
-      {onOpenCode && openCodeKey && <p className="muted" role="status">An OpenCode key saved on the server (.env.local) will be used when this is blank; a key typed here overrides it. It is only sent to https://opencode.ai.</p>}
+      {onOpenCode && openCodeKey && <p className="muted" role="status">{usingAccount
+        ? 'An OpenCode key is also saved on the server. It waits while your account is connected.'
+        : 'An OpenCode key saved on the server (.env.local) will be used when this is blank; a key typed here overrides it. It is only sent to https://opencode.ai.'}</p>}
       {serverKey && target !== 'custom' && target !== 'opencode' && (
         <p className="muted" role="status">
           {onNanoKeyHost
@@ -466,7 +476,7 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
             onBlur={() => change({ topP: cleanUnitSampler(settings.topP, 0.01) || undefined })}
           />
         </Field>
-        <Field label="Min-P (optional)" hint="0–1 (e.g. 0.05). Omitted on strict OpenAI endpoints.">
+        <Field label="Min-P (optional)" hint="0–1 (e.g. 0.05). Not sent to OpenAI or OpenCode, which do not take it.">
           <input
             inputMode="decimal"
             value={settings.minP ?? ''}
@@ -490,7 +500,7 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
   const balanceCard = (
     <>
       {settings.preset === 'nanogpt' && <BalanceCard state={balance} onRefresh={onRefreshBalance} />}
-      {settings.preset === 'opencode' && <OpenCodeCard baseUrl={settings.baseUrl} apiKey={apiKey} keyReady={openCodeKey} />}
+      {onOpenCode && <OpenCodeCard baseUrl={settings.baseUrl} limits={goLimits} onRefresh={onRefreshGoLimits} />}
       {settings.preset === 'openrouter' && <OpenRouterBalanceCard state={orBalance} saved={openRouterManagementKey} setSaved={setOpenRouterManagementKey} onRefresh={onRefreshOrBalance} onKeyChanged={onManagementKeyChanged} />}
     </>
   );

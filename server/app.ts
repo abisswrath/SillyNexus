@@ -1,10 +1,9 @@
-import { createHash } from 'node:crypto';
 import { createServer as createHttp } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { existsSync, createReadStream, statSync } from 'node:fs';
 import type { LookupFunction } from 'node:net';
 import { extname, join, normalize, resolve, sep } from 'node:path';
-import { isOpenCode, isOpenRouter, localKeyApplies, OPENCODE_GO_BASE_URL, openCodeRoot, validateEndpoint } from '../src/core/endpoint.ts';
+import { isOpenCode, isOpenCodeGo, isOpenRouter, localKeyApplies, OPENCODE_GO_BASE_URL, openCodeRoot, validateEndpoint } from '../src/core/endpoint.ts';
 import {
   RateLimiter,
   SESSION_COOKIE,
@@ -18,9 +17,12 @@ import {
   readCookie,
   sessionCookie,
 } from './auth.ts';
+import type { CatalogResult } from '../src/core/models.ts';
 import { DEFAULT_MAX_STORY_BYTES, LibraryStore, MAX_MEDIA_BLOB_BYTES } from './library.ts';
 import { loadModelCatalog } from './models.ts';
 import { loadModelProviders } from './providers.ts';
+import { clientName, explainRefusal, OpenCodeModels, openCodeRequest } from './openCode.ts';
+import type { OpenCodeAccount } from './openCodeAccount.ts';
 import { OPENROUTER_CREDITS_ORIGIN, createCreditsClient } from './openrouterCredits.ts';
 import { protectedPresetRoute } from './extraPrompt.ts';
 import { characterLibraryRoute, plainCharacterLibraryRoute } from './characterLibrary.ts';
@@ -106,6 +108,10 @@ export interface AppOptions {
   openCodeGoUrl?: string;
   /** Persists an OpenCode key saved from the app (undefined removes it). Enables /api/server-key?provider=opencode. */
   persistOpenCodeKey?: (key: string | undefined) => Promise<void>;
+  /** The OpenCode account signed in from the app. Used before the saved key, and only sent to OpenCode. Enables /api/opencode-account. */
+  openCodeAccount?: OpenCodeAccount;
+  /** What each OpenCode model takes; createApp fills it in. */
+  openCodeModels?: OpenCodeModels;
   /** Management key from OPENROUTER_MANAGEMENT_KEY / .env.local. Only used for GET https://openrouter.ai/api/v1/credits; never for inference. */
   openRouterManagementKey?: string;
   /** Persists a management key saved from the app (undefined removes it). Enables /api/server-key?provider=openrouter-management. */
@@ -135,6 +141,11 @@ const PASSPHRASE_AS_KEY = 'That value is the SillyNexus access passphrase, not a
 function isPassphrase(opts: AppOptions, k: string | undefined): boolean {
   return !!opts.passphrase && !!k && k.trim() === opts.passphrase;
 }
+
+/** Every key this server holds. None may end up in a log or an answer. */
+const savedSecrets = (opts: AppOptions): (string | undefined)[] => [
+  opts.passphrase, opts.serverApiKey, opts.openRouterApiKey, opts.openCodeApiKey, opts.openRouterManagementKey, opts.customApiKey, ...(opts.openCodeAccount?.secrets() ?? []),
+];
 
 /** NanoGPT account balance and subscription state. The key never leaves the server. */
 async function balanceRoute(req: IncomingMessage, res: ServerResponse, opts: AppOptions): Promise<void> {
@@ -332,6 +343,49 @@ async function serverKeyRoute(req: IncomingMessage, res: ServerResponse, opts: A
   send(res, 200, { ok: true, [flag]: true });
 }
 
+interface OpenCodeKey { key: string; headers: Record<string, string>; account: boolean }
+const OPENCODE_ENDED = 'OpenCode ended your sign-in. Sign in again in Settings → Connection.';
+const OPENCODE_NO_KEY = 'Sign in with your OpenCode account in Settings → Connection, or save an OpenCode API key there.';
+
+/** Who asks at OpenCode: the key typed for this visit, else the signed-in account, else the saved key. Throws when the sign-in cannot be renewed. */
+async function openCodeKey(opts: AppOptions, typed: string, refused?: string): Promise<OpenCodeKey> {
+  const account = typed ? null : await opts.openCodeAccount?.credential(refused);
+  return account ? { ...account, account: true } : { key: typed || opts.openCodeApiKey || '', headers: {}, account: false };
+}
+
+/** Another way in after OpenCode refused a sign-in, which can be renewed or ended elsewhere at any time. Null when there is none. */
+async function openCodeAgain(opts: AppOptions, refused: OpenCodeKey | null): Promise<OpenCodeKey | null> {
+  if (!refused?.account) return null;
+  const next = await openCodeKey(opts, '', refused.key);
+  return next.key && next.key !== refused.key ? next : null;
+}
+
+/** GET: who is signed in to OpenCode. POST: start a sign-in. DELETE: disconnect, or with ?pending=1 only stop waiting for the approval. */
+async function openCodeAccountRoute(req: IncomingMessage, res: ServerResponse, opts: AppOptions): Promise<void> {
+  const account = opts.openCodeAccount;
+  if (!account) return fail(res, 404, 'bad_request', 'Signing in to OpenCode is not enabled on this server.');
+  // Without a passphrase only direct requests from this machine may change who pays, as with saved keys.
+  const manage = !!opts.passphrase || isDirectLocal(req);
+  const answer = async () => {
+    const s = await account.status();
+    send(res, 200, { ok: true, manage, ...s, ...(manage ? {} : { email: null, signIn: null }) });
+  };
+  if (req.method === 'GET') return readAllowed(req, opts) ? answer() : fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+  if (req.method !== 'POST' && req.method !== 'DELETE') return fail(res, 405, 'bad_request', 'Use GET, POST or DELETE.');
+  if (!originAllowed(req, opts)) return fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+  if (!manage) return fail(res, 403, 'forbidden', 'Set a passphrase or open SillyNexus on this computer to connect an account.');
+  if (req.method === 'POST') {
+    const r = await account.start();
+    return r.ok ? answer() : fail(res, 502, 'upstream_error', r.message);
+  }
+  if (new URL(req.url ?? '/', 'http://x').searchParams.get('pending') === '1') {
+    account.cancel();
+    return answer();
+  }
+  const told = await account.disconnect();
+  send(res, 200, { ok: true, told });
+}
+
 /** How much of an OpenCode Go subscription is used. Reads the limits only; it never calls a model. */
 async function openCodeUsageRoute(req: IncomingMessage, res: ServerResponse, opts: AppOptions): Promise<void> {
   if (req.method !== 'POST') return fail(res, 405, 'bad_request', 'Use POST.');
@@ -345,53 +399,37 @@ async function openCodeUsageRoute(req: IncomingMessage, res: ServerResponse, opt
     return fail(res, 400, 'bad_request', 'Body is not valid JSON.');
   }
   if (typed && !/^[\x21-\x7e]{1,4096}$/.test(typed)) return fail(res, 400, 'bad_request', 'The API key contains invalid characters.');
-  const key = typed || opts.openCodeApiKey || '';
-  if (!key) return fail(res, 400, 'no_key', 'No OpenCode key is available.');
-  if (isPassphrase(opts, key)) return fail(res, 400, 'invalid_key', PASSPHRASE_AS_KEY);
-  let raw: string;
-  let status: number;
-  try {
+  const ask = async (k: OpenCodeKey) => {
     const r = await fetch(`${openCodeRoot(opts.openCodeGoUrl ?? OPENCODE_GO_BASE_URL)}/usage`, {
-      headers: { authorization: `Bearer ${key}`, accept: 'application/json', 'user-agent': clientName(opts) }, redirect: 'manual', signal: AbortSignal.timeout(opts.upstreamTimeoutMs ?? 15_000),
+      headers: { ...k.headers, authorization: `Bearer ${k.key}`, accept: 'application/json', 'user-agent': clientName(opts.version) }, redirect: 'manual', signal: AbortSignal.timeout(opts.upstreamTimeoutMs ?? 15_000),
     });
-    status = r.status;
-    raw = (await r.text()).slice(0, 64 * 1024);
-  } catch {
-    return fail(res, 502, 'upstream_unreachable', 'Could not reach OpenCode.');
+    return { k, status: r.status, raw: (await r.text()).slice(0, 64 * 1024), retryAfter: r.headers.get('retry-after') };
+  };
+  let r: Awaited<ReturnType<typeof ask>>;
+  try {
+    const k = await openCodeKey(opts, typed);
+    if (!k.key) return fail(res, 400, 'no_key', OPENCODE_NO_KEY);
+    if (isPassphrase(opts, k.key)) return fail(res, 400, 'invalid_key', PASSPHRASE_AS_KEY);
+    r = await ask(k);
+    const again = r.status === 401 ? await openCodeAgain(opts, k) : null;
+    if (again) r = await ask(again);
+  } catch (e) {
+    return fail(res, 502, 'upstream_unreachable', e instanceof Error && e.message.includes('sign-in') ? e.message : 'Could not reach OpenCode.');
   }
   // An upstream refusal is a 502 here, so it never signs the app out.
-  if (status !== 200) return fail(res, 502, 'upstream_error', openCodeError(raw, key) ?? `OpenCode returned HTTP ${status}.`);
+  if (r.status !== 200) {
+    return fail(res, 502, 'upstream_error', r.status === 401 && r.k.account ? OPENCODE_ENDED : explainRefusal(r.status, r.raw, r.retryAfter, [r.k.key, ...savedSecrets(opts)]) ?? `OpenCode returned HTTP ${r.status}.`);
+  }
   let usage: unknown;
-  try { usage = (JSON.parse(raw) as { usage?: unknown }).usage; } catch { usage = null; }
+  try { usage = (JSON.parse(r.raw) as { usage?: unknown }).usage; } catch { usage = null; }
   if (!isObj(usage)) return fail(res, 502, 'bad_upstream_response', 'OpenCode returned an unexpected usage report.');
   const all = usage;
   const meter = (name: string) => {
     const m = isObj(all[name]) ? all[name] : {};
     return { percent: numOrNull(m.percent), limited: m.status === 'rate-limited', resetsAt: typeof m.resetsAt === 'string' && !Number.isNaN(Date.parse(m.resetsAt)) ? m.resetsAt : null };
   };
-  send(res, 200, { ok: true, rolling: meter('rolling'), weekly: meter('weekly'), monthly: meter('monthly') });
-}
-
-/** OpenCode asks every client to name itself. SillyNexus never claims to be another program. */
-const clientName = (opts: AppOptions) => `SillyNexus/${opts.version ?? 'dev'}`;
-
-/** OpenCode explains its refusals ("subscription required", "limit reached") in `error.message`. */
-function openCodeError(raw: string, key: string): string | null {
-  try {
-    const e = (JSON.parse(raw) as { error?: { message?: unknown } }).error;
-    return typeof e?.message === 'string' && e.message.trim() ? `OpenCode: ${scrub(e.message.trim(), key).slice(0, 300)}` : null;
-  } catch { return null; }
-}
-
-/**
- * OpenCode takes the conversation id as a header and does not know NanoGPT's `include_usage`. Background requests have no id
- * of their own; the same instructions keep the same one, which is what its routing and cache need.
- */
-function forOpenCode(body: Record<string, unknown>, opts: AppOptions): { body: Record<string, unknown>; headers: Record<string, string> } {
-  const { session_id: id, include_usage: _nano, ...rest } = body;
-  const first = Array.isArray(rest.messages) ? JSON.stringify(rest.messages[0] ?? '') : '';
-  const session = typeof id === 'string' ? id : `sn_${createHash('sha256').update(`${String(rest.model)}\n${first}`).digest('hex').slice(0, 32)}`;
-  return { body: rest, headers: { 'user-agent': clientName(opts), 'x-opencode-session': session } };
+  const { plan, workspace } = r.k.account && opts.openCodeAccount ? opts.openCodeAccount : { plan: null, workspace: null };
+  send(res, 200, { ok: true, rolling: meter('rolling'), weekly: meter('weekly'), monthly: meter('monthly'), plan, workspace });
 }
 
 /** OpenRouter account credits, read with the management key only. Upstream auth failures are 502, so the app is never signed out by them. */
@@ -477,7 +515,7 @@ async function readBody(req: IncomingMessage, max = MAX_BODY): Promise<string | 
 }
 
 const ALLOWED_BODY_KEYS = new Set([
-  'model', 'messages', 'temperature', 'max_tokens', 'include_usage', 'stream', 'stream_options',
+  'model', 'messages', 'temperature', 'top_p', 'min_p', 'max_tokens', 'include_usage', 'stream', 'stream_options',
   'reasoning', 'reasoning_effort', 'provider', 'service_tier', 'tools', 'session_id', 'prompt_cache_key',
 ]);
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -586,6 +624,7 @@ function validateBody(b: unknown, nanoGpt = false, openRouter = false): string |
     if (bad) return bad;
   }
   if (o.temperature !== undefined && (typeof o.temperature !== 'number' || !Number.isFinite(o.temperature))) return 'invalid temperature';
+  for (const k of ['top_p', 'min_p']) if (o[k] !== undefined && !(typeof o[k] === 'number' && o[k] >= 0 && o[k] <= 1)) return `invalid ${k}`;
   if (o.max_tokens !== undefined && (!Number.isInteger(o.max_tokens) || (o.max_tokens as number) <= 0)) return 'invalid max_tokens';
   if (o.include_usage !== undefined && typeof o.include_usage !== 'boolean') return 'include_usage must be a boolean';
   if (o.stream !== undefined && typeof o.stream !== 'boolean') return 'stream must be a boolean';
@@ -621,17 +660,34 @@ async function modelsRoute(req: IncomingMessage, res: ServerResponse, opts: AppO
   if (checkEp.ok && await remoteEndpointBlocked(req, checkEp.url, opts)) {
     return fail(res, 403, 'forbidden', 'Private or local network endpoints cannot be queried from another device unless saved on this computer.');
   }
-  const result = await loadModelCatalog(value.baseUrl, typeof value.apiKey === 'string' ? value.apiKey : '', {
+  const typed = typeof value.apiKey === 'string' ? value.apiKey : '';
+  const onOpenCode = checkEp.ok && isOpenCode(checkEp.url, opts.openCodeHosts, !opts.openCodeHosts);
+  const load = (k: OpenCodeKey | null) => loadModelCatalog(checkEp.ok ? checkEp.url : String(value.baseUrl), typed, {
     serverApiKey: isPassphrase(opts, opts.serverApiKey) ? undefined : opts.serverApiKey,
     serverKeyHosts: opts.serverKeyHosts,
     openRouterApiKey: isPassphrase(opts, opts.openRouterApiKey) ? undefined : opts.openRouterApiKey,
     openRouterKeyHosts: opts.openRouterKeyHosts,
-    openCodeApiKey: isPassphrase(opts, opts.openCodeApiKey) ? undefined : opts.openCodeApiKey,
-    openCodeHosts: opts.openCodeHosts,
+    ...(k ? { openCode: { ...k, name: clientName(opts.version) } } : {}),
     customApiKey: isPassphrase(opts, opts.customApiKey) ? undefined : opts.customApiKey,
     customBaseUrl: opts.customBaseUrl,
     timeoutMs: opts.upstreamTimeoutMs,
   }, ac.signal);
+  let k: OpenCodeKey | null = null;
+  let result: CatalogResult;
+  try {
+    if (onOpenCode) k = await openCodeKey(opts, typed);
+    if (k && isPassphrase(opts, k.key)) k = { ...k, key: '' };
+    result = await load(k);
+    const again = !result.ok && result.code === 'unauthorized' ? await openCodeAgain(opts, k) : null;
+    if (again) result = await load(again);
+  } catch (e) {
+    result = { ok: false, code: 'unreachable', message: e instanceof Error ? e.message : 'Could not reach OpenCode.' };
+  }
+  // An empty list means the workspace has no plan at all, not that its settings leave everything out.
+  if (result.ok && k?.key && checkEp.ok && result.catalog.models.length) {
+    const blocked = await opts.openCodeModels?.missing(openCodeRoot(checkEp.url), result.catalog.models.map((m) => m.id));
+    if (blocked?.length) result.catalog.blocked = blocked;
+  }
   if (!res.destroyed) send(res, result.ok ? 200 : result.code === 'invalid_endpoint' ? 400 : 502, result);
 }
 
@@ -668,6 +724,11 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
   // A tool continuation can contain prior rounds' exact reasoning. Catalogue/other routes keep their smaller limits.
   const text = await readBody(req, MAX_GENERATION_WITH_REPLAY);
   if (text === null) return fail(res, 413, 'payload_too_large', 'Request body is too large.');
+  // From here on, a reply that is stopped is never sent, even while a sign-in is being renewed.
+  const ac = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) ac.abort('client');
+  });
   let parsed: Record<string, unknown>;
   try {
     const p: unknown = JSON.parse(text);
@@ -700,16 +761,18 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
   const openRouter = isOpenRouter(ep.url, opts.openRouterKeyHosts, !opts.openRouterKeyHosts);
   const useOpenRouter = !typed && !useLocal && !!opts.openRouterApiKey && openRouter;
   const openCode = isOpenCode(ep.url, opts.openCodeHosts, !opts.openCodeHosts);
-  const useOpenCode = !typed && !!opts.openCodeApiKey && openCode;
-  const useCustom = !typed && !useLocal && !useOpenRouter && !useOpenCode && customKeyApplies(ep.url, opts);
-  const key = useLocal ? opts.serverApiKey! : useOpenRouter ? opts.openRouterApiKey! : useOpenCode ? opts.openCodeApiKey! : useCustom ? opts.customApiKey! : typed;
+  let onOpenCode: OpenCodeKey | null = null;
+  try {
+    if (openCode) onOpenCode = await openCodeKey(opts, typed);
+  } catch (e) {
+    return fail(res, 502, 'upstream_unreachable', (e as Error).message);
+  }
+  const useCustom = !typed && !useLocal && !useOpenRouter && !onOpenCode?.key && customKeyApplies(ep.url, opts);
+  let key = useLocal ? opts.serverApiKey! : useOpenRouter ? opts.openRouterApiKey! : onOpenCode?.key ? onOpenCode.key : useCustom ? opts.customApiKey! : typed;
   if (isPassphrase(opts, key)) return fail(res, 400, 'invalid_key', PASSPHRASE_AS_KEY);
   // OpenRouter rejects a request without a key; say so before anything is sent. Management and NanoGPT keys never stand in.
   if (openRouter && !key) return fail(res, 400, 'no_key', 'No OpenRouter API key is available. Enter or save your regular OpenRouter API key in Connection; a management key cannot send requests.');
-  if (openCode && !key) return fail(res, 400, 'no_key', 'No OpenCode API key is available. Create one in the OpenCode Console and save it in Connection.');
-  // Both report usage.cost in USD (https://openrouter.ai/docs/guides/administration/usage-accounting,
-  // https://opencode.ai/docs/console/api/inference#cost). OpenCode reports 0 for what a Go subscription covers.
-  const costMarker = openRouter || openCode ? { currency: 'USD', costSource: 'usage.cost' } : null;
+  if (openCode && !key) return fail(res, 400, 'no_key', opts.openCodeAccount?.wasEnded ? OPENCODE_ENDED : OPENCODE_NO_KEY);
   const costField = openCode ? 'x_opencode' : 'x_openrouter';
   const bad = validateBody(parsed.body, localKeyApplies(ep.url, opts.serverKeyHosts, !opts.serverKeyHosts), openRouter);
   if (bad) return fail(res, 400, 'bad_request', `Invalid request: ${bad}.`);
@@ -721,12 +784,16 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
   const cap = tag ? startCapture(res) : null;
 
   const url = `${ep.url}/chat/completions`;
-  const native = openCode && isObj(parsed.body) ? forOpenCode(parsed.body, opts) : null;
+  const facts = openCode && isObj(parsed.body) ? await opts.openCodeModels?.facts(openCodeRoot(ep.url), String(parsed.body.model)) : undefined;
+  const native = openCode && isObj(parsed.body) ? openCodeRequest(parsed.body, facts, clientName(opts.version)) : null;
+  // Both report usage.cost in USD (https://openrouter.ai/docs/guides/administration/usage-accounting,
+  // https://opencode.ai/docs/console/api/inference#cost). OpenCode reports 0 for what a Go subscription covers, so the model's
+  // monthly limit travels along to tell how much of the subscription the reply used.
+  const costMarker = openRouter || openCode ? { currency: 'USD', costSource: 'usage.cost', ...(facts?.monthly && isOpenCodeGo(ep.url) ? { monthly: facts.monthly } : {}) } : null;
   const sent = native ? native.body : parsed.body;
   let bodyText = JSON.stringify(sent);
   const wantsStream = isObj(parsed.body) && parsed.body.stream === true;
   const tools = isObj(parsed.body) && hasTools(parsed.body);
-  const ac = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let capTimer: ReturnType<typeof setTimeout> | undefined;
   let timedOut: { why: string; ms: number } | null = null;
@@ -745,10 +812,7 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
     return !t ? 'The provider timed out.' : t.why === 'headers' ? `The provider sent no response within the configured ${s} limit.`
       : t.why === 'idle' ? `The provider went silent for the configured ${s} limit.` : `The configured ${s} limit for one generation was reached.`;
   };
-  res.on('close', () => {
-    if (!res.writableEnded) ac.abort('client');
-  });
-  const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json', ...native?.headers };
+  const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json', ...native?.headers, ...onOpenCode?.headers };
   if (wantsStream) headers.accept = 'text/event-stream, application/json';
   if (key) headers.authorization = `Bearer ${key}`;
   let streaming = false;
@@ -759,10 +823,19 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
     if (!res.write(JSON.stringify(frame) + '\n')) await once(res, 'drain', { signal: ac.signal });
   };
   try {
-    const post = () => opts.generationTransport
-      ? opts.generationTransport(url, headers, bodyText, ac.signal)
-      : upstreamPost(url, headers, bodyText, ac.signal, access.lookup);
+    const post = () => (opts.generationTransport ?? upstreamPost)(url, headers, bodyText, ac.signal, access.lookup);
     let up = await post();
+    // Nothing was generated, so asking again with a renewed sign-in is safe.
+    const again = up.status === 401 ? await openCodeAgain(opts, onOpenCode) : null;
+    if (again) {
+      await up.body?.cancel();
+      // A saved key that takes over may belong to another workspace.
+      for (const name of Object.keys(onOpenCode!.headers)) delete headers[name];
+      onOpenCode = again;
+      key = again.key;
+      Object.assign(headers, again.headers, { authorization: `Bearer ${key}` });
+      up = await post();
+    }
     let refusal: string | null = null;
     // Without a limit some gateways ask for the model's maximum. A fixed provider or a key with a budget may refuse that before
     // generating anything, so nothing is billed and a smaller request can follow.
@@ -833,7 +906,7 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
       const code = isObj(parsed.body) && parsed.body.provider !== undefined ? upstreamErrorCode(buf) : null;
       const limit = outputLimitOf(buf);
       const friendly = code ? providerErrorMessage(code) : limit
-        ? `This provider accepts at most ${limit.toLocaleString('en-US')} output tokens. Lower Output token limit in Chat settings.` : (openCode ? openCodeError(buf, key) : null) ?? spendingLimitMessage(buf);
+        ? `This provider accepts at most ${limit.toLocaleString('en-US')} output tokens. Lower Output token limit in Chat settings.` : (!openCode ? null : up.status === 401 && onOpenCode?.account ? OPENCODE_ENDED : explainRefusal(up.status, buf, up.headers.get('retry-after'), [key, ...savedSecrets(opts)])) ?? spendingLimitMessage(buf);
       return fail(res, 502, 'upstream_error', friendly ?? `The provider returned HTTP ${up.status}.`, { upstreamStatus: up.status, ...(friendly ? {} : { detail: scrub(buf, key) }) });
     }
     let j: Record<string, unknown>;
@@ -925,7 +998,7 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
   } finally {
     clearTimeout(timer);
     clearTimeout(capTimer);
-    if (cap && tag && opts.dataDir) await finishCapture(opts.dataDir, tag, cap, { url, body: bodyText }, requestId, [key, opts.passphrase ?? '', opts.serverApiKey ?? '', opts.openRouterApiKey ?? '', opts.openCodeApiKey ?? '', opts.openRouterManagementKey ?? '', opts.customApiKey ?? '']);
+    if (cap && tag && opts.dataDir) await finishCapture(opts.dataDir, tag, cap, { url, body: bodyText }, requestId, [key, ...savedSecrets(opts)].filter((s): s is string => !!s));
   }
 }
 
@@ -1170,8 +1243,10 @@ export function createApp(opts: AppOptions = {}): Server {
   const sessions = new SessionStore();
   const limiter = opts.loginLimiter ?? new RateLimiter();
   const store = opts.dataDir
-    ? new LibraryStore(opts.dataDir, opts.maxStoryBytes ?? DEFAULT_MAX_STORY_BYTES, [opts.serverApiKey, opts.openRouterApiKey, opts.openCodeApiKey, opts.openRouterManagementKey, opts.customApiKey], { maxMediaBytes: opts.maxMediaBytes, mediaGraceMs: opts.mediaGraceMs })
+    ? new LibraryStore(opts.dataDir, opts.maxStoryBytes ?? DEFAULT_MAX_STORY_BYTES, [opts.serverApiKey, opts.openRouterApiKey, opts.openCodeApiKey, opts.openRouterManagementKey, opts.customApiKey, ...(opts.openCodeAccount?.secrets() ?? [])], { maxMediaBytes: opts.maxMediaBytes, mediaGraceMs: opts.mediaGraceMs })
     : null;
+  if (opts.openCodeAccount) opts.openCodeAccount.onToken = (token) => store?.addSecret(token);
+  opts.openCodeModels ??= new OpenCodeModels(() => clientName(opts.version));
   const auth = opts.passphrase ? 'required' : 'none';
   const credits = createCreditsClient(() => opts.openRouterCreditsOrigin ?? OPENROUTER_CREDITS_ORIGIN, opts.upstreamTimeoutMs ?? 15_000);
   const mcp = new McpManager(opts.dataDir);
@@ -1186,7 +1261,7 @@ export function createApp(opts: AppOptions = {}): Server {
         if (path === '/api/health' && req.method === 'GET') {
           const authed = !opts.passphrase || sessions.verify(readCookie(req, SESSION_COOKIE));
           if (opts.passphrase && !authed) return send(res, 200, { ok: true, auth, session: false });
-          return send(res, 200, { ok: true, version: opts.version ?? null, updates: !!opts.updater, serverKey: !!opts.serverApiKey, openRouterKey: !!opts.openRouterApiKey, openCodeKey: !!opts.openCodeApiKey, customKeyUrl: opts.customApiKey && opts.customBaseUrl ? opts.customBaseUrl : null, openRouterManagementKey: !!opts.openRouterManagementKey, remote: !!opts.remote, auth, ...(opts.passphrase ? { session: authed } : {}) });
+          return send(res, 200, { ok: true, version: opts.version ?? null, updates: !!opts.updater, serverKey: !!opts.serverApiKey, openRouterKey: !!opts.openRouterApiKey, openCodeKey: !!opts.openCodeApiKey, openCodeAccount: !!opts.openCodeAccount?.connected, customKeyUrl: opts.customApiKey && opts.customBaseUrl ? opts.customBaseUrl : null, openRouterManagementKey: !!opts.openRouterManagementKey, remote: !!opts.remote, auth, ...(opts.passphrase ? { session: authed } : {}) });
         }
         if (path === '/api/login') {
           if (req.method !== 'POST') return fail(res, 405, 'bad_request', 'Use POST.');
@@ -1213,13 +1288,13 @@ export function createApp(opts: AppOptions = {}): Server {
             readBody,
             isPassphrase: (k) => isPassphrase(opts, k),
             remoteBlocked: (r, url) => remoteEndpointBlocked(r, url, opts),
-            resolveKey: (url, typed) => {
-              if (typed) return typed;
-              if (opts.serverApiKey && localKeyApplies(url, opts.serverKeyHosts, !opts.serverKeyHosts)) return opts.serverApiKey;
-              if (opts.openRouterApiKey && isOpenRouter(url, opts.openRouterKeyHosts, !opts.openRouterKeyHosts)) return opts.openRouterApiKey;
-              if (opts.openCodeApiKey && isOpenCode(url, opts.openCodeHosts, !opts.openCodeHosts)) return opts.openCodeApiKey;
-              if (customKeyApplies(url, opts)) return opts.customApiKey!;
-              return '';
+            credential: async (url, typed) => {
+              const openCode = isOpenCode(url, opts.openCodeHosts, !opts.openCodeHosts) ? await openCodeKey(opts, typed).catch(() => null) : null;
+              if (openCode?.key) return { key: openCode.key, headers: { ...openCode.headers, 'user-agent': clientName(opts.version) } };
+              if (typed) return { key: typed };
+              if (opts.serverApiKey && localKeyApplies(url, opts.serverKeyHosts, !opts.serverKeyHosts)) return { key: opts.serverApiKey };
+              if (opts.openRouterApiKey && isOpenRouter(url, opts.openRouterKeyHosts, !opts.openRouterKeyHosts)) return { key: opts.openRouterApiKey };
+              return { key: customKeyApplies(url, opts) ? opts.customApiKey! : '' };
             },
           });
         }
@@ -1227,6 +1302,7 @@ export function createApp(opts: AppOptions = {}): Server {
         if (path === '/api/model-providers') return await providersRoute(req, res, opts);
         if (path === '/api/balance') return await balanceRoute(req, res, opts);
         if (path === '/api/opencode-usage') return await openCodeUsageRoute(req, res, opts);
+        if (path === '/api/opencode-account') return await openCodeAccountRoute(req, res, opts);
         if (path === '/api/openrouter-balance') return await creditsRoute(req, res, opts, credits);
         if (path === '/api/server-key') return await serverKeyRoute(req, res, opts, store, credits);
         if (path === '/api/update') return await updateRoute(req, res, opts);
@@ -1276,7 +1352,7 @@ export function createApp(opts: AppOptions = {}): Server {
         if (opts.dataDir && path.startsWith('/api/telemetry/')) {
           return await telemetryRoute(req, res, path, {
             dataDir: opts.dataDir,
-            secrets: [opts.passphrase, opts.serverApiKey, opts.openRouterApiKey, opts.openCodeApiKey, opts.openRouterManagementKey, opts.customApiKey],
+            secrets: savedSecrets(opts),
             send,
             fail,
             readBody,

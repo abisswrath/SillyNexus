@@ -7,6 +7,7 @@
  * Anything the provider does not state stays `null` (unknown). Unknown is never zero and never false.
  */
 
+import { peakHours, type PeakHours } from './openCode.ts';
 import { fmtUsd } from './spend.ts';
 import { isServiceTier, REASONING_EFFORTS, type ServiceTier } from './types.ts';
 
@@ -66,6 +67,10 @@ export interface ModelDescriptor {
   quantization?: string | null;
   privacy?: string | null;
   serviceTiers?: ServiceTier[];
+  /** US dollars of use each OpenCode Go plan covers in a month when only this model is used. */
+  goMonthly?: Record<string, number>;
+  /** When OpenCode charges more for it. */
+  peak?: PeakHours;
 }
 
 export interface Catalog {
@@ -79,6 +84,8 @@ export interface Catalog {
   basic: boolean;
   /** Dedicated non-chat variants and unavailable entries omitted from the interactive catalogue. */
   excluded?: number;
+  /** Models OpenCode offers that the settings of the user's workspace do not allow, by name. */
+  blocked?: string[];
 }
 
 export type CatalogErrorCode =
@@ -171,12 +178,13 @@ function parseOpenCodeModel(raw: unknown): ModelDescriptor | null {
   const efforts = strList(reasoning.effort);
   const go = isObj(raw.go) ? raw.go : null;
   const maker = str(raw.canonical_id, 200)?.split('/');
+  const cost = isObj(raw.cost) ? raw.cost : {}, peak = peakHours(cost.multipliers);
+  const monthly = Object.entries(go && isObj(go.monthly_usage) ? go.monthly_usage : {}).filter((e): e is [string, number] => num(e[1]) !== null);
   return {
     ...m, name: str(raw.name, 200) ?? m.id, ownedBy: maker && maker.length > 1 ? maker[0]!.slice(0, 100) : null, description: str(raw.description),
     contextLength: num(limit.context), maxOutputTokens: num(limit.output),
     inputPerM: num(input.price), outputPerM: num(part(text, 'output').price), cacheReadPerM: num(cache.read), cacheWritePerM: num(cache.write),
-    // Multipliers raise the price at peak hours, so the listed one is a floor.
-    tieredPricing: isObj(raw.cost) && Array.isArray(raw.cost.multipliers) && raw.cost.multipliers.length > 0,
+    tieredPricing: Array.isArray(input.overrides) && input.overrides.length > 0, ...(peak ? { peak } : {}), ...(monthly.length ? { goMonthly: Object.fromEntries(monthly) } : {}),
     capabilities: { ...m.capabilities, toolCalling: bool(part(caps, 'tools').supported), reasoning: bool(reasoning.supported), structuredOutput: bool(caps.structured_output),
       vision: accepts('image'), videoInput: accepts('video'), audioInput: accepts('audio'), pdfUpload: accepts('application/pdf') },
     reasoningEfforts: efforts?.filter((e) => (REASONING_EFFORTS as readonly string[]).includes(e)) ?? null,

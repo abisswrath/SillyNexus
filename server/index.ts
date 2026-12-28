@@ -4,12 +4,14 @@ import { createApp } from './app.ts';
 import type { AppOptions } from './app.ts';
 import { resolveConfig } from './auth.ts';
 import type { ServerConfig } from './auth.ts';
-import { validateEndpoint } from '../src/core/endpoint.ts';
+import { OPENCODE_GO_BASE_URL, openCodeRoot, validateEndpoint } from '../src/core/endpoint.ts';
+import { clientName } from './openCode.ts';
+import { OpenCodeAccount } from './openCodeAccount.ts';
 import { createUpdater, RESTART_EXIT_CODE } from './update.ts';
 import { createServer as createHttpsServer } from 'node:https';
 import type { Server as HttpsServer } from 'node:https';
 import type { RequestListener } from 'node:http';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { createRemoteControl, ensureLanCert, lanAddresses } from './remote.ts';
 import { cliRunner, findTailscale } from './tailscale.ts';
 import { parseAllowedHosts } from './auth.ts';
@@ -89,6 +91,9 @@ async function main(): Promise<void> {
   };
   const version = (JSON.parse(readFileSync('package.json', 'utf8')) as { version?: string }).version ?? '0.0.0';
   opts.version = version;
+  // Beside .env.local, under a name that Git, Docker and Vite's dev server already keep private.
+  const openCodeAccount = new OpenCodeAccount({ file: join(dirname(resolve(envFile)), '.env.opencode.json'), name: clientName(version), usage: `${openCodeRoot(OPENCODE_GO_BASE_URL)}/usage` });
+  opts.openCodeAccount = openCodeAccount;
   const docker = process.env.SILLYNEXUS_DOCKER === '1';
   const launcher = !docker && process.env.SILLYNEXUS_LAUNCHER === '1';
   // SILLYNEXUS_UPDATES=off turns the GitHub release check off entirely.
@@ -139,6 +144,7 @@ async function main(): Promise<void> {
   if (serverApiKey) console.log('NanoGPT key loaded from the local environment (never sent to the browser).');
   if (openRouterApiKey) console.log('OpenRouter key loaded from the local environment (never sent to the browser).');
   if (openCodeApiKey) console.log('OpenCode key loaded from the local environment (never sent to the browser).');
+  if (openCodeAccount.connected) console.log('Signed in to OpenCode (the sign-in is never sent to the browser).');
   if (customApiKey && customBaseUrl) console.log(`Key for ${customBaseUrl} loaded from the local environment (never sent to the browser).`);
   console.log(`Library sync folder: ${cfg.dataDir}`);
   if (cfg.allowedHosts.length) console.log(`Extra allowed hosts: ${cfg.allowedHosts.join(', ')}`);

@@ -1,3 +1,4 @@
+import { goLimitsTitle, tightest, type GoLimitsState } from './openCode.ts';
 import { fmtUsd } from './spend.ts';
 
 /** The NanoGPT account state returned by the SillyNexus server's /api/balance. */
@@ -65,6 +66,19 @@ export function openRouterBalanceTitle(s: OpenRouterBalanceState): string {
   else if (!s.data && s.loading) lines.push('Checking…');
   lines.push(OPENROUTER_DELAY_NOTE);
   return lines.join('\n');
+}
+
+/** What the header shows about the connected account: "…" during the first check, "—" when unknown. */
+export interface AccountFigure { label: string; name: string; text: string; title: string }
+export const nanoFigure = (s: BalanceState): AccountFigure => ({ label: 'balance', name: 'NanoGPT balance', text: balanceText(s), title: balanceTitle(s) });
+export const openRouterFigure = (s: OpenRouterBalanceState): AccountFigure => ({ label: 'OR balance', name: 'OpenRouter account balance', text: openRouterBalanceText(s), title: openRouterBalanceTitle(s) });
+/** The limit that would stop play first. */
+export function goFigure(s: GoLimitsState): AccountFigure {
+  const top = s.data && tightest(s.data), percent = top?.meter.percent;
+  return {
+    label: `Go ${top?.name ?? 'limits'}`, name: `OpenCode Go limits${top ? `, ${top.name}` : ''}`,
+    text: top?.meter.limited ? 'used up' : typeof percent === 'number' ? `${percent}%` : s.loading ? '…' : '—', title: goLimitsTitle(s),
+  };
 }
 
 export function balanceTitle(s: BalanceState): string {

@@ -4,7 +4,7 @@ import type { Character, ChatBody, FateRoll, GenerateResponse, MemorySettings, P
 import type { Catalog, ModelDescriptor } from './core/models.ts';
 import type { ProviderChoice } from './core/types.ts';
 import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, defaultPlay } from './core/defaults.ts';
-import { continueRequest, liveFrom, prefixHash } from './core/prompts.ts';
+import { continueRequest, inConversation, liveFrom, prefixHash } from './core/prompts.ts';
 import { runImpersonate, type ImpersonateMode } from './core/impersonate.ts';
 import { pickPlotNudge, rollFate } from './core/fate.ts';
 import { buildMemoryText, freezeChapters, joinOldestFiveChapters, memoryEndTurn, memoryOf, nextChapterNumber, packageBlocks, planBlocks, restoreVerbatimRangeAsChapter, rewriteSummary } from './core/chapters.ts';
@@ -18,7 +18,10 @@ import { buildPanelPromptNote, computeNetPanelDiff, getProtagonistSheet, hasNetP
 import { CharacterPanel } from './components/CharacterPanel.tsx';
 import { readingColorVars } from './core/readingTheme.ts';
 import type { RewriteDraft } from './components/MemoryPanel.tsx';
-import { isLocalModelEndpoint, isOpenCode, isOpenRouter, localKeyApplies, validateEndpoint } from './core/endpoint.ts';
+import { isLocalModelEndpoint, isOpenCode, isOpenCodeGo, isOpenRouter, localKeyApplies, validateEndpoint } from './core/endpoint.ts';
+import { goBill } from './core/openCode.ts';
+import { normalizeUsage } from './core/usage.ts';
+import { goFigure, nanoFigure, openRouterFigure } from './core/balance.ts';
 import { newId } from './core/ids.ts';
 import { authoredOpening, defaultRpg, newCharacter, snapshotSheets } from './core/factory.ts';
 import { DEFAULT_PLAY_STYLE, emptyStoryHint } from './core/playStyle.ts';
@@ -56,7 +59,8 @@ import { Drawer } from './components/common.tsx';
 import { TurnView } from './components/TurnView.tsx';
 import type { TurnActions } from './components/TurnView.tsx';
 import { HeaderMeter, BalancePill } from './components/HeaderMeter.tsx';
-import { useBalance, useOpenRouterBalance } from './components/useBalance.ts';
+import { useBalance, useGoLimits, useOpenRouterBalance } from './components/useBalance.ts';
+import { useOpenCodeAccount } from './components/useOpenCodeAccount.ts';
 import { Toasts, useToasts } from './components/Toasts.tsx';
 import { PlaythroughsDialog } from './components/PlaythroughsDialog.tsx';
 import { absorbStory, activePlaythrough, addOpenPlaythrough, openPlaythrough, removePlaythrough, renamePlaythrough } from './core/playthroughs.ts';
@@ -115,6 +119,7 @@ function charMedia(c: Character): string[] {
   return c.portrait ? [c.portrait] : [];
 }
 
+const NO_KEY = 'Connect your AI provider in Settings → Connection first.';
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const turnErrorText = ({ message, detail }: { message: string; detail?: string }) =>
   !detail || ['unresolved_function', 'unconfirmed_trade'].includes(detail) ? message : `${message} — ${detail}`;
@@ -197,6 +202,8 @@ export default function App() {
   const [serverKey, setServerKey] = useState(false);
   const [openRouterKey, setOpenRouterKey] = useState(false);
   const [openCodeKey, setOpenCodeKey] = useState(false);
+  const [accountOnServer, setAccountOnServer] = useState(false);
+  const [openCodeRevision, setOpenCodeRevision] = useState(0);
   const [customKeyUrl, setCustomKeyUrl] = useState<string | null>(null);
   // First run: a browser that has never stored settings is offered the provider choice, once.
   const [setup, setSetup] = useState<string>(() => {
@@ -231,6 +238,7 @@ export default function App() {
     setServerKey(h.serverKey);
     setOpenRouterKey(h.openRouterKey);
     setOpenCodeKey(h.openCodeKey);
+    setAccountOnServer(h.openCodeAccount);
     setCustomKeyUrl(h.customKeyUrl);
     setAuthRequired(h.authRequired);
     setOpenRouterManagementKey(h.openRouterManagementKey);
@@ -319,14 +327,26 @@ export default function App() {
     setAuth('login');
     await dropOpenStory('You signed out');
   };
+  const openCode = useOpenCodeAccount(auth === 'ready' && reachable, isOpenCode(settings.baseUrl), (connected) => {
+    // Another account has other limits and may list other models. A typed key would be used instead of it.
+    setOpenCodeRevision((n) => n + 1);
+    setCatalog(null);
+    if (connected) setApiKey('');
+  });
+  const openCodeAccount = openCode.info ? openCode.info.connected : accountOnServer;
   // NanoGPT and OpenRouter always need a key. Other OpenAI-compatible endpoints may not (local model servers usually
   // don't); they get the typed key, the key saved for exactly that endpoint, or none.
-  const keyReady = (url: string): boolean => apiKey.length > 0 || (localKeyApplies(url) ? serverKey : isOpenRouter(url) ? openRouterKey : isOpenCode(url) ? openCodeKey || customKeyUrl === url.replace(/\/+$/, '') : true);
+  const keyReady = (url: string): boolean => apiKey.length > 0 || (localKeyApplies(url) ? serverKey : isOpenRouter(url) ? openRouterKey : isOpenCode(url) ? openCodeAccount || openCodeKey || customKeyUrl === url.replace(/\/+$/, '') : true);
   // The NanoGPT balance is shown at the top whenever a key is available; checking it never calls a model.
   const balanceOn = auth === 'ready' && reachable && settings.preset === 'nanogpt' && (apiKey.trim() !== '' || serverKey);
   const { state: balance, refresh: refreshBalance, afterSpend: balanceAfterSpend } = useBalance(balanceOn, apiKey);
   const orBalanceOn = auth === 'ready' && reachable && settings.preset === 'openrouter' && openRouterManagementKey;
   const { state: orBalance, refresh: refreshOrBalance, afterSpend: orAfterSpend } = useOpenRouterBalance(orBalanceOn, mgmtRevision);
+  const goOn = auth === 'ready' && reachable && isOpenCode(settings.baseUrl) && isOpenCodeGo(settings.baseUrl) && (apiKey.trim() !== '' || openCodeAccount || openCodeKey);
+  const { state: goLimits, refresh: refreshGoLimits, afterSpend: goAfterSpend } = useGoLimits(goOn, apiKey, openCodeRevision);
+  const account = balance.enabled ? nanoFigure(balance) : orBalance.enabled ? openRouterFigure(orBalance) : goLimits.enabled ? goFigure(goLimits) : null;
+  // Each one only answers while it is on.
+  const refreshAccount = (force = false) => { refreshBalance(force); refreshOrBalance(force); refreshGoLimits(force); };
   const [panel, setPanel] = useState<Panel | null>(null);
   const [homeTab, setHomeTab] = useState<HomeTab>('library');
   const homeMain = useRef<HTMLDivElement>(null);
@@ -403,8 +423,9 @@ export default function App() {
     if (spendCount > 0) {
       balanceAfterSpend();
       orAfterSpend();
+      goAfterSpend();
     }
-  }, [spendCount, balanceAfterSpend, orAfterSpend]);
+  }, [spendCount, balanceAfterSpend, orAfterSpend, goAfterSpend]);
   const presentation = useMemo(() => ({ ...DEFAULT_PRESENTATION, ...settings.presentation }), [settings.presentation]);
   const theaterMode = presentation.layout === 'theater';
   const prevFixedEligibleRef = useRef(viewportW >= 1200 && !theaterMode);
@@ -425,6 +446,17 @@ export default function App() {
     if (result.ok && !signal.aborted) setCatalog({ endpoint: settings.baseUrl, value: result.catalog });
     return result;
   }, [settings.baseUrl, apiKey]);
+  const paidByBalance = useRef(false);
+  /** Every model request of a story. OpenCode charges the balance when a subscription does not cover one, so say it when that starts. */
+  const generateFor = async (about: Story, url: string, body: ChatBody, signal: AbortSignal, onDelta?: Parameters<typeof requestGenerate>[4], lab?: Parameters<typeof requestGenerate>[5]) => {
+    const r = await requestGenerate(url, apiKey, inConversation(about, url, body), signal, onDelta, lab);
+    const bill = 'ok' in r && r.ok ? goBill([{ usage: normalizeUsage(r.usage, r.providerExtras) }]) : null;
+    if (bill?.balance && !paidByBalance.current) toast.push('Your OpenCode subscription no longer covers this, so OpenCode is charging your balance. To stop that, turn off “Use balance” in the OpenCode Console.');
+    if (bill) paidByBalance.current = bill.balance;
+    // It may have been refused because a limit is used up, which the header should then show.
+    if ('ok' in r && !r.ok) goAfterSpend();
+    return r;
+  };
   const loadProviders = useCallback((model: string, signal: AbortSignal) => requestModelProviders(settings.baseUrl, model, signal, apiKey), [settings.baseUrl, apiKey]);
   const { request: scrollReading, resume: followLatest, handlers: scrollHandlers } = useReadingScroll(scrollerRef, presentation.autoScroll, reduced);
 
@@ -643,7 +675,7 @@ export default function App() {
     }
     const ep = validateEndpoint(settings.baseUrl);
     if (!ep.ok) { toast.push(ep.reason, 'error'); return; }
-    if (!keyReady(ep.url)) { toast.push('Add your API key in Settings → Connection.', 'error'); return; }
+    if (!keyReady(ep.url)) { toast.push(NO_KEY, 'error'); return; }
     const at = epoch;
     const targetTurn = baseStory.turns[toTurn - 1]!;
     const targetSwipe = targetTurn.swipeIndex ?? 0;
@@ -664,7 +696,7 @@ export default function App() {
         {
           includeUsage: settings.includeUsage,
           fallbackModel: settingsOnConnection(settings).model,
-          generate: (body, signal) => requestGenerate(ep.url, apiKey, body, signal, undefined, originLab),
+          generate: (body, signal) => generateFor(baseStory, ep.url, body, signal, undefined, originLab),
           onSent: (label, body, response) => { if (stillOpen(at)) setLastBackground({ label, requests: [{ body, response, purpose: 'sheets' }] }); },
         },
         {
@@ -823,14 +855,14 @@ export default function App() {
     checkMaintenance(story);
     const ep = validateEndpoint(settings.baseUrl);
     if (!ep.ok) throw new Error(ep.reason);
-    if (!keyReady(ep.url)) throw new Error('Add your API key in Settings → Connection.');
+    if (!keyReady(ep.url)) throw new Error(NO_KEY);
     const started = Date.now();
     const requests: RunRequest[] = [];
     const lab = labOpen ? { storyId: story.id, purpose: 'sheets' as const } : undefined;
     const result = await reconcileSheets(story, ep.url, {
       signal, onProgress, onRequest: req => requests.push(req),
       includeUsage: settings.includeUsage, fallbackModel: settingsOnConnection(settings).model,
-      generate: (body, abort) => requestGenerate(ep.url, apiKey, body, abort, undefined, lab),
+      generate: (body, abort) => generateFor(story, ep.url, body, abort, undefined, lab),
     });
     const cur = openNow();
     if (!cur || cur.epoch !== epoch || cur.story.id !== story.id) throw new Error('The story was closed. No corrections applied.');
@@ -981,11 +1013,11 @@ export default function App() {
     if (res.ok) labNote(committed ? commitEvent(res.turn, Date.now() - started, null) : errorEvent(turnId, 'The reply was not applied because the story changed or was locked.'));
     else labNote(res.aborted ? actionEvent('stopped', { turnId }) : errorEvent(turnId, res.message, res.detail));
   };
-  const transportFor = (): { transport: Transport; settings: Settings } | { error: string } => {
+  const transportFor = (about: Story): { transport: Transport; settings: Settings } | { error: string } => {
     const ep = validateEndpoint(settings.baseUrl);
     if (!ep.ok) return { error: ep.reason };
-    if (!keyReady(ep.url)) return { error: 'Add your API key in Settings → Connection, or save it on the server there.' };
-    return { transport: (body, signal, onDelta) => requestGenerate(ep.url, apiKey, body, signal ?? new AbortController().signal, onDelta, labRef.current.open ? { storyId: labRef.current.open.id, turnId: labTurnRef.current } : undefined), settings };
+    if (!keyReady(ep.url)) return { error: NO_KEY };
+    return { transport: (body, signal, onDelta) => generateFor(about, ep.url, body, signal ?? new AbortController().signal, onDelta, labRef.current.open ? { storyId: labRef.current.open.id, turnId: labTurnRef.current } : undefined), settings };
   };
   const reportPhase: NonNullable<RunOptions['onRequest']> = (_body, _round, purpose) => setStatus(purpose === 'media'
     ? 'Narration received. Choosing visuals…'
@@ -1099,7 +1131,7 @@ export default function App() {
   /** Generates 3 editable protagonist action suggestions or scene pivots into the floating Impersonate mini menu. */
   const startImpersonate = async (mode: ImpersonateMode = 'protagonist') => {
     if (busyRef.current || !story.turns.length) return;
-    const t = transportFor();
+    const t = transportFor(story);
     if ('error' in t) { setError(t.error); return; }
     impersonateAbortRef.current?.abort();
     const runToken = ++impersonateSeqRef.current;
@@ -1192,7 +1224,7 @@ export default function App() {
     if (busyRef.current || (advance && !base.turns.length)) return;
     cancelImpersonate();
     const at = epoch;
-    const t = transportFor();
+    const t = transportFor(base);
     if ('error' in t) return setError(t.error);
 
     // Acquire busy lock BEFORE waiting on Sheet AI so rapid double-submits can never start two concurrent turns.
@@ -1343,7 +1375,7 @@ export default function App() {
     }
     const at = epoch;
     const rev = revRef.current;
-    const t = transportFor();
+    const t = transportFor(base);
     if ('error' in t) { toast.push(t.error, 'error'); setError(t.error); return false; }
     busyRef.current = true;
     setBusy(true);
@@ -1591,7 +1623,7 @@ export default function App() {
       toast.push(message, 'error');
     };
     if (!ep.ok) return fail(ep.reason);
-    if (!keyReady(ep.url)) return fail('Add your API key in Settings → Connection, or save it on the server there.');
+    if (!keyReady(ep.url)) return fail(NO_KEY);
     const ac = new AbortController();
     packagingRef.current = ac;
     const originLab = labRef.current.open ? { storyId: labRef.current.open.id, purpose: 'summary' as const } : undefined;
@@ -1603,7 +1635,7 @@ export default function App() {
       res = await packageBlocks(base, blocks, ep.url, {
         fallbackModel: settingsOnConnection(settings).model,
         includeUsage: settings.includeUsage,
-        generate: (body, signal) => requestGenerate(ep.url, apiKey, body, signal, undefined, originLab),
+        generate: (body, signal) => generateFor(base, ep.url, body, signal, undefined, originLab),
         onProgress: (index, total, block) => { if (live()) setPackaging({ storyId: base.id, index, total, block }); },
         onSent: (label, body, response) => { if (live()) setLastBackground({ label, requests: [{ body, response, purpose: 'summary' }] }); },
       }, ac.signal);
@@ -1674,7 +1706,7 @@ export default function App() {
     if (!open || packagingRef.current) return;
     const ep = validateEndpoint(settings.baseUrl);
     if (!ep.ok) { toast.push(ep.reason, 'error'); return; }
-    if (!keyReady(ep.url)) { toast.push('Add your API key in Settings → Connection.', 'error'); return; }
+    if (!keyReady(ep.url)) { toast.push(NO_KEY, 'error'); return; }
     const ac = new AbortController();
     packagingRef.current = ac;
     setPackaging({ storyId: story.id, index: 0, total: 1, block: { from: 0, to: 0 } });
@@ -1682,7 +1714,7 @@ export default function App() {
     const res = await joinOldestFiveChapters(story, ep.url, {
       fallbackModel: settingsOnConnection(settings).model,
       includeUsage: settings.includeUsage,
-      generate: (body, signal) => requestGenerate(ep.url, apiKey, body, signal),
+      generate: (body, signal) => generateFor(story, ep.url, body, signal),
       onSent: (label, body, response) => setLastBackground({ label, requests: [{ body, response, purpose: 'summary' }] }),
     }, ac.signal);
     if (packagingRef.current === ac) { packagingRef.current = null; setPackaging(null); }
@@ -1711,7 +1743,7 @@ export default function App() {
     if (!open || packagingRef.current) return;
     const ep = validateEndpoint(settings.baseUrl);
     if (!ep.ok) { toast.push(ep.reason, 'error'); return; }
-    if (!keyReady(ep.url)) { toast.push('Add your API key in Settings → Connection.', 'error'); return; }
+    if (!keyReady(ep.url)) { toast.push(NO_KEY, 'error'); return; }
     const ac = new AbortController();
     packagingRef.current = ac;
     setPackaging({ storyId: story.id, index: 0, total: 1, block: { from: 0, to: 0 } });
@@ -1719,7 +1751,7 @@ export default function App() {
     const deps = {
       fallbackModel: settingsOnConnection(settings).model,
       includeUsage: settings.includeUsage,
-      generate: (body: ChatBody, signal: AbortSignal) => requestGenerate(ep.url, apiKey, body, signal),
+      generate: (body: ChatBody, signal: AbortSignal) => generateFor(story, ep.url, body, signal),
       onSent: (label: string, body: ChatBody, response: GenerateResponse) => setLastBackground({ label, requests: [{ body, response, purpose: 'summary' }] }),
     };
 
@@ -1988,6 +2020,7 @@ export default function App() {
     balance, onRefreshBalance: () => refreshBalance(true),
     openRouterManagementKey, setOpenRouterManagementKey, orBalance, onRefreshOrBalance: () => refreshOrBalance(true),
     onManagementKeyChanged: () => setMgmtRevision((n) => n + 1),
+    openCode, goLimits, onRefreshGoLimits: () => refreshGoLimits(true),
     clearData, sync: syncView,
     onSyncNow: () => { void controller.sync(); void localCtl.sync(); void masterVault.sync(); },
     onLogout: () => void signOut(),
@@ -2061,10 +2094,12 @@ export default function App() {
     playStyle: settings.playStyle ?? DEFAULT_PLAY_STYLE,
     intro: <>
       <UpdateNotice rc={releases} />
-      {setup === 'pending' && reachable && !serverKey && !openRouterKey && !openCodeKey && !customKeyUrl && (
+      {setup === 'pending' && reachable && !serverKey && !openRouterKey && !openCodeKey && !customKeyUrl
+        // An account can be connected before its model is chosen, or from another device.
+        && !(openCodeAccount && isOpenCode(settings.baseUrl) && settings.model) && (
         <Suspense fallback={null}>
           <ConnectWizard compact={snap.library.length + localSnap.stories.length > 0} settings={settings} setSettings={setSettings}
-            setApiKey={setApiKey} onSavedKey={() => void refreshHealth()} onDone={finishSetup} />
+            setApiKey={setApiKey} onSavedKey={() => void refreshHealth()} openCode={openCode} onDone={finishSetup} />
         </Suspense>
       )}
     </>,
@@ -2201,11 +2236,8 @@ export default function App() {
               </button>
             ))}
           </nav>
-          {presentation.showCost !== false && (balance.enabled || orBalance.enabled) && (
-            <div className="bar-right">
-              {balance.enabled && <BalancePill state={balance} onRefresh={() => refreshBalance(true)} />}
-              {orBalance.enabled && <BalancePill state={orBalance} openRouter onRefresh={() => refreshOrBalance(true)} />}
-            </div>
+          {presentation.showCost !== false && account && (
+            <div className="bar-right"><BalancePill figure={account} onRefresh={() => refreshAccount(true)} /></div>
           )}
         </header>
         {updateReady && <UpdateBanner busy={busy} beforeReload={() => controller.flush()} />}
@@ -2427,11 +2459,10 @@ export default function App() {
         <HeaderMeter
           story={story}
           session={session}
-          balance={showHeaderCost && balance.enabled ? balance : null}
-          orBalance={showHeaderCost && orBalance.enabled ? orBalance : null}
+          account={account}
           showCost={showHeaderCost}
           showContextMeter={showHeaderContext}
-          onOpen={() => { setPanel('inspector'); refreshBalance(); refreshOrBalance(); }}
+          onOpen={() => { setPanel('inspector'); refreshAccount(); }}
         />
         <SaveIndicator save={open.save} onRetry={() => { setStaleDismissedKey(null); void store().flush(); }} />
         {!labOpen && !localOpen && <button type="button" className="ghost lock-open" aria-label="Lock story" title="Lock story" disabled={busy} onClick={() => void lockStory()}><Icon kind="lock" size={18} /><span className="lock-text">Lock</span></button>}

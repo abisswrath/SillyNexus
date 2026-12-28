@@ -162,7 +162,7 @@ export function StoryStudio({
     if (genBusyRef.current) return;
     const ep = validateEndpoint(settings.baseUrl);
     if (!ep.ok) { setGenError(ep.reason); return; }
-    if (!hasKey) { setGenError('Add your API key in Settings → Connection first.'); return; }
+    if (!hasKey) { setGenError('Connect your AI provider in Settings → Connection first.'); return; }
     const built = buildStudioRequest(concept, settings);
     if (!built.ok) { setGenError(built.reason); return; }
     abortRef.current?.abort();

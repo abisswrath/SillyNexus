@@ -87,28 +87,46 @@ To save an API key permanently, copy `.env.example` to `.env.local` and fill in 
 
 The first time you open the app, the library shows **Connect your AI**. If this device already has stories, expand that section to see the providers:
 
-1. Pick **NanoGPT**, **OpenRouter**, **OpenCode**, **A model on this PC** or **Another service**. For OpenCode, choose the **Go subscription** or **Pay as you go**. For the last two, buttons fill in the usual address (Ollama, LM Studio, KoboldCpp, llama.cpp, text-generation-webui; OpenAI, DeepSeek, Mistral, Groq, Together, xAI), or type your own.
-2. Paste your API key, if the provider needs one. Leave **Remember the key on this computer** on to save it in `.env.local` on your PC (the browser never receives it back), or turn it off to keep it only in this tab until you reload.
+1. Pick **NanoGPT**, **OpenRouter**, **OpenCode**, **A model on this PC** or **Another service**. For OpenCode, choose **Go or Go Plus** or **Pay as you go**. For the last two, buttons fill in the usual address (Ollama, LM Studio, KoboldCpp, llama.cpp, text-generation-webui; OpenAI, DeepSeek, Mistral, Groq, Together, xAI), or type your own.
+2. Paste your API key, if the provider needs one. With OpenCode, you can [sign in with your account](#opencode) instead. Leave **Remember the key on this computer** on to save it in `.env.local` on your PC (the browser never receives it back), or turn it off to keep it only in this tab until you reload.
 3. Click **Test connection & list models**, then choose a model from the list (start typing to filter it) or type any model ID.
 4. Click **Use this connection**.
 
 **Set up later** hides the card. You can change everything at any time in **Settings → Connection**. Find Settings in the left navigation on desktop or the bottom bar on mobile:
 
-1. **Provider:** **NanoGPT**, **OpenRouter**, **OpenCode Go**, **OpenCode** or **Custom OpenAI-compatible** (any other endpoint, including a local model server). The endpoint URL is filled in for all but the last.
+1. **Provider:** **NanoGPT**, **OpenRouter**, **OpenCode Go or Go Plus**, **OpenCode (pay as you go)** or **Custom OpenAI-compatible** (any other endpoint, including a local model server). The endpoint URL is filled in for all but the last.
 2. **API key:** typed here, the key lives only in this tab. **Save key on server (permanent)** stores it in `.env.local` for the provider or endpoint shown. A key saved for a custom endpoint is sent only to that exact address.
 3. **Model ID:** type an ID or use **Browse models**. Where the service offers a choice of provider, select a text model first and then **Auto** or a specific provider; nothing changes until you choose the route. Prices are USD per million tokens. A general chat model that also accepts images or supports batch remains available; dedicated vision, batch and non-chat variants are hidden.
-4. **NanoGPT balance** / **OpenRouter account balance** shows your remaining credit once a key is set. **OpenCode Go** shows how much of the subscription's limits you have used.
+4. **NanoGPT balance** / **OpenRouter account balance** shows your remaining credit once a key is set. **OpenCode Go** or **Go Plus** shows how much of the subscription's limits you have used.
 
 ### OpenCode
 
-[OpenCode](https://opencode.ai) sells the same kind of API in two plans, and one key works for both:
+[OpenCode](https://opencode.ai) sells the same kind of API in two ways:
 
-- **OpenCode Go** is the monthly subscription, with limits per 5 hours, week and month. Its replies cost $0; the prices in the model list decide how fast each model uses up those limits.
+- **OpenCode Go** and **Go Plus** are monthly subscriptions with limits per 5 hours, week and month. Their replies cost $0. Each model uses up the limits at its own speed: the model list shows its prices and how much use a month your plan covers.
 - **OpenCode (pay as you go)** charges each reply to the credit you added.
 
-Create the key in the [OpenCode Console](https://opencode.ai/console) under **API keys**. DeepSeek and a few other models also need **Global** under **Settings › Privacy › Regions** there; without it they are refused.
-
 **Before using Go, read [its rules](https://opencode.ai/docs/console/go/#where-can-i-use-it).** It was designed for coding agents, and OpenCode expects its clients to send that kind of traffic. SillyNexus is not a coding agent and always identifies itself by its own name, so OpenCode may limit or end your Go access. The pay-as-you-go documentation does not ask for this.
+
+#### Sign in with your account
+
+1. Choose OpenCode in **Connect your AI** or in **Settings → Connection**, and press **Sign in with OpenCode**.
+2. Press **Open OpenCode**, sign in there and check that it shows the same code as SillyNexus.
+3. If it asks for a team, choose the workspace that has your subscription. Then approve. OpenCode calls SillyNexus an *unknown app*, because it only knows its own programs by name.
+
+It stays connected until you press **Disconnect** or OpenCode ends the sign-in. Without a passphrase, only the computer that runs SillyNexus can connect or disconnect an account; the other devices just use it.
+
+A sign-in can do everything you can do in that workspace, which is more than an API key needs. SillyNexus only uses it to list models, read your limits and make what you ask for. It is saved in `.env.opencode.json`, next to `.env.local`, is only sent to OpenCode and never reaches the browser.
+
+#### Or use an API key
+
+Create one in the [OpenCode Console](https://opencode.ai/console) under **API keys** and save it in **Settings → Connection**. The same key works for both plans. While an account is connected, a saved key waits.
+
+#### Limits, models and prices
+
+- The limit closest to running out is at the top of the screen. Each reply shows how much of the 5-hour limit it used. If you turned on **Use balance** in OpenCode, SillyNexus tells you when OpenCode starts to charge your balance.
+- Some models only appear once an owner or admin of the workspace allows them in the Console, under **Settings › Privacy**. DeepSeek V4 Pro, LongCat and others that run outside Europe and the United States, for example in China, need **Global** under **Regions**. The model list names the ones you are missing.
+- DeepSeek costs twice as much at certain hours. The model list shows them in your own time.
 
 OpenCode names models without the vendor: `deepseek-v4-pro`, not `deepseek/deepseek-v4-pro`. You do not have to change your stories. While OpenCode is connected, a model, provider or reasoning choice made on another service steps aside and your default model is used. It counts again when you switch back, and the same happens the other way round. NanoGPT, OpenRouter and both OpenCode plans also remember their own default model, so when a Go limit is reached you can change **Provider** and go on playing.
 
@@ -124,7 +142,7 @@ Go back to the library and click **New story**, or import a story package. The [
 | --- | --- |
 | Passwordless stories, characters & images (default) | Stored in your browser and synced automatically to `data/plain/` and `data/plain-characters/` inside the app folder. |
 | Encrypted stories & Master Vault (optional) | Encrypted with Argon2id + AES-256-GCM in your browser and synced as ciphertext in the `data/` folder. |
-| API keys and server options | `.env.local` in the app folder. |
+| API keys and server options | `.env.local` in the app folder. An OpenCode sign-in is beside it, in `.env.opencode.json`. |
 | Reading preferences (font size, speed, motion) | Your browser. |
 | Test lab stories | Readable files in `data/lab/` inside the app folder. |
 
@@ -147,7 +165,7 @@ docker compose pull && docker compose up -d
 **By hand** (macOS, Linux without Docker, or if the app cannot install it):
 
 1. Close the SillyNexus window.
-2. Download the new release ZIP and unzip it **over your existing folder**, replacing files. Do not delete `data` or `.env.local`.
+2. Download the new release ZIP and unzip it **over your existing folder**, replacing files. Do not delete `data`, `.env.local` or `.env.opencode.json`.
 3. Start the app again: the Windows launcher rebuilds it automatically; elsewhere run `npm install` and `npm run serve`.
 
 If you cloned the repository: `git pull`, then `npm install`, then start as usual. The app tells you about new releases but never overwrites a Git checkout.

@@ -15,7 +15,7 @@
 - **Nothing hidden.** Narrator prompts, reminders, the cast, the keyword lorebook (codex) and the play rules are all plain text you can edit. **Inspect request** shows each request exactly as it was sent to the AI.
 - **Cost you can see — or hide completely.** Context size, prompt cache use and exact provider-reported costs appear in the header and inside an expandable tab below each reply. Running a free local model (Ollama, LM Studio, llama.cpp, KoboldCpp, LAN)? Dollar figures disappear automatically from the title bar, and **Show cost ($)** and **Show context & cache** are independent toggles.
 - **Zero-friction local first — encryption when you want it.** The app is a small server on your PC. Stories and your **Character Library** work **passwordless by default** and sync automatically across your PC, tablet and phone via your server. Whenever you want encryption at rest, enable per-story AES-256-GCM passwords or a unified **Master Vault** (Argon2id + AES-256-GCM) — and convert stories freely in either direction anytime.
-- **Any AI you like.** [NanoGPT](https://nano-gpt.com), [OpenRouter](https://openrouter.ai), [OpenCode](https://opencode.ai) (Go subscription or pay as you go), a model on your own PC (Ollama, LM Studio, KoboldCpp, llama.cpp…) or any OpenAI-compatible API. You pay the provider directly, or nothing at all with a local model.
+- **Any AI you like.** [NanoGPT](https://nano-gpt.com), [OpenRouter](https://openrouter.ai), [OpenCode](https://opencode.ai) (sign in with your Go or Go Plus subscription, or pay as you go), a model on your own PC (Ollama, LM Studio, KoboldCpp, llama.cpp…) or any OpenAI-compatible API. You pay the provider directly, or nothing at all with a local model.
 
 ![The library: the stories you have played, latest first, and below them every story with a menu to sort them](docs/images/library.jpg)
 
@@ -75,7 +75,7 @@ The full walkthrough, including macOS/Linux without Docker, reverse proxies, API
 
 - **Local-first storage with optional encryption.** By default, stories and characters are stored in your browser and synced to your own PC's `data/` folder with no password prompts. Turn on per-story AES-256-GCM passwords or a **Master Vault** (Argon2id + AES-256-GCM) anytime — or convert stories between encrypted and passwordless in either direction. For encrypted stories, passwords stay only in tab memory and **a forgotten password cannot be recovered** without a recovery key.
 - While you play, the open story's context is sent to your AI provider. That is how the narrator works. Read your provider's privacy policy (or run a local model on your PC).
-- API keys typed in **Settings** stay in memory. A key you choose to remember is saved in `.env.local` on your PC and is never sent back to the browser.
+- API keys typed in **Settings** stay in memory. A key you choose to remember is saved in `.env.local` on your PC, and an OpenCode sign-in in `.env.opencode.json`. Neither is ever sent back to the browser.
 - Local `stdio` MCP commands and passwordless host admin settings (`/api/remote`, `/api/server-key`, `/api/update`) stay restricted to direct `localhost` access on the host PC.
 - Update checks ask GitHub for the latest release through the app's own server. Nothing about you or your stories is sent.
 - The **Test lab** stores separate unencrypted stories with full request/response logs for prompt and model testing.
