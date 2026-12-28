@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { ChatBody, Story } from '../../src/core/types.ts';
-import { closeSettings, connect, expectSaved, openSettings, PROVIDER, requests, signIn } from './support.ts';
+import { closeSettings, connect, expectSaved, openSettings, PROVIDER, requests, start } from './support.ts';
 
 const premise = 'A bell rings in an empty clock workshop.';
 const openings = [
@@ -14,8 +14,7 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 const labCard = (page: Page, title: string) => page.getByTestId('lab-card').filter({ hasText: title }).getByRole('button', { name: 'Open', exact: true });
 
 async function openSynthetic(page: Page, title: string, choices = openings) {
-  await signIn(page);
-  await connect(page);
+  await start(page);
   const story = {
     title, premise, scene: { time: 'dusk', scenery: 'woods' }, prompts: { opening: openingPrompt },
     play: { model: 'synthetic-cheap', media: { enabled: true }, streaming: false },

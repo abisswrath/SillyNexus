@@ -381,6 +381,10 @@ button.meter:hover:not(:disabled) { background: var(--ink3); border-color: var(-
 .spend-table td { font-variant-numeric: tabular-nums; }
 
 .toasts { position: fixed; right: 16px; bottom: 16px; z-index: 80; display: flex; flex-direction: column; gap: 8px; max-width: min(380px, calc(100vw - 32px)); pointer-events: none; }
+/* In a story they sit beside the text, above the composer: nothing to press is there. At the right they covered the Send button. */
+@media (min-width: 821px) {
+  .reader .toasts { right: auto; left: 16px; bottom: 176px; max-width: min(380px, max(260px, 50vw - 430px)); }
+}
 .toast { pointer-events: auto; display: flex; gap: 10px; align-items: flex-start; padding: 9px 10px 9px 14px; background: var(--ink3); border: 1px solid var(--ink4); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); font-size: 0.88rem; animation: rise 0.25s ease-out; }
 .toast.t-ok { border-color: #5f9e78; }
 .toast.t-error { border-color: var(--danger); }

@@ -277,7 +277,8 @@ describe('OpenCode', () => {
     expect(goBill([round({ billing_source: 'go-plus', list_cost: 0.03 }), round({ billing_source: 'go-plus', list_cost: 0.06 }), round({ billing_source: 'balance', list_cost: 0.5 })])).toEqual({ month: 0.0015, balance: true });
     expect(goBill([round({ billing_source: 'balance', list_cost: 0.5 })])).toEqual({ month: null, balance: true });
     expect(goBill([{ usage: normalizeUsage({ prompt_tokens: 10, completion_tokens: 1, cost: 0.1 }, {}) }, { usage: null }])).toBeNull();
-    expect([0.0000001, 0.00021, 0.0184, 0].map(ofFiveHours)).toEqual(['<0.1%', '0.1%', '9.2%', '0%']);
+    // A cached reply uses a third of an uncached one, which has to be visible with cheap models too.
+    expect([0.0000001, 0.000055, 0.000165, 0.0084, 0.0184, 0.5, 0].map(ofFiveHours)).toEqual(['<0.01%', '0.03%', '0.08%', '4.2%', '9.2%', '250%', '0%']);
     // Some models leave the cached part out of prompt_tokens. OpenCode's own count has it.
     const cached = (input: number) => round({ billing_source: 'go' }, { tokens: { input, output: 80, cache_read: 8000, cache_write_5m: 0, cache_write_1h: 0 } }).usage;
     expect(cached(1200)).toMatchObject({ promptTokens: 9200, cacheReadTokens: 8000 });

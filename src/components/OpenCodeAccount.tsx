@@ -29,7 +29,7 @@ export function OpenCodeAccount({ go, account }: { go: boolean; account: OpenCod
         </>
       ) : connected ? (
         <>
-          <p role="status"><strong>Connected{info.workspace ? `: ${info.workspace}` : ''}</strong>{info.plan && info.plan !== 'none' ? ` · ${planName(info.plan)}` : ''}{info.email && <><br /><span className="muted">{info.email}</span></>}</p>
+          <p role="status"><strong>Connected{info.workspace ? `: ${info.workspace}` : ''}</strong>{info.plan && info.plan !== 'none' ? ` · ${planName(info.plan)}` : ''}{info.email && info.email !== info.workspace && <><br /><span className="muted">{info.email}</span></>}</p>
           {go && info.plan === 'none' && <p className="warn" role="alert">This workspace has no Go subscription. Choose another workspace, or change the provider to pay as you go.</p>}
           {info.manage && <div className="row tight">
             <button type="button" className="ghost small-btn" disabled={busy} onClick={account.start}>Use another account or workspace</button>

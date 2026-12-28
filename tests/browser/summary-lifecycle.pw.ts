@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { ChatBody } from '../../src/core/types.ts';
-import { signIn, connect, openLibrary, createStory, lockStory, finishReveal, finishReply, requests, PROVIDER, PREMISE } from './support.ts';
+import { openLibrary, createStory, lockStory, finishReveal, playTurns, requests, PROVIDER, PREMISE, start } from './support.ts';
 
 const fixture = (page: Page, action: string) => page.request.post(`${PROVIDER}/__test/${action}`);
 const isSummary = (r: ChatBody) => !!r.messages[0]?.content?.includes('Turns to summarize:');
@@ -22,18 +22,12 @@ async function configure(page: Page) {
   await page.keyboard.press('Escape');
   await expect(page.getByLabel('Turns per chapter')).toHaveCount(0);
 }
-async function send(page: Page, text: string) {
-  await expect(page.locator('#draft')).toBeEditable();
-  await page.locator('#draft').fill(text);
-  await page.getByRole('button', { name: 'Send message', exact: true }).click();
-  await finishReply(page);
-}
 /** 30 turns at 5 per chapter and High compression leave two chapters ready, so a manual batch has two steps. */
 async function play(page: Page, marker: string) {
   await configure(page);
   await page.getByRole('button', { name: 'Begin the story', exact: true }).click();
   await finishReveal(page);
-  for (let k = 2; k <= 30; k++) await send(page, `Scene ${k} ${marker}`);
+  await playTurns(page, Array.from({ length: 29 }, (_, i) => `Scene ${i + 2} ${marker}`));
 }
 async function createLab(page: Page, title: string) {
   await openLibrary(page);
@@ -74,8 +68,7 @@ for (const [name, viewport] of [
     test.beforeEach(async ({ page }) => {
       test.setTimeout(420_000);
       await page.setViewportSize(viewport);
-      await signIn(page);
-      await connect(page);
+      await start(page);
       await fixture(page, 'reset');
     });
 

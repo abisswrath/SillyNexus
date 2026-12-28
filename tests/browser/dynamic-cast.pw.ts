@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { join } from 'node:path';
-import { closeSettings, connect, finishReply, openSettings, PASSWORD, PROVIDER, requests, signIn } from './support.ts';
+import { closeSettings, finishReply, openSettings, PASSWORD, PROVIDER, requests, signIn, start } from './support.ts';
 
 async function inspectNext(page: Page) {
   await page.getByRole('tab', { name: 'Overview', exact: true }).click();
@@ -13,8 +13,7 @@ async function inspectNext(page: Page) {
 test('v3 package: review writing, filter sheet fields, prepare an arrival and reuse its profile once', async ({ page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await signIn(page);
-  await connect(page);
+  await start(page);
   await page.getByTestId('lab-file').setInputFiles(join('public', 'story-authoring', 'example-package.zip'));
   const dialog = page.getByRole('dialog', { name: /^Import stor/ });
   await dialog.locator('summary').filter({ hasText: 'Writing & packs' }).click();

@@ -2,7 +2,7 @@
   "name": "sillynexus",
   "private": true,
   "license": "Apache-2.0",
-  "version": "0.21.0",
+  "version": "0.21.1",
   "description": "Local-first story theatre for director/protagonist roleplay with an OpenAI-compatible model.",
   "type": "module",
   "engines": {
@@ -16,7 +16,6 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json",
     "test": "vitest run",
     "test:browser": "npm run build && playwright test",
-    "test:browser:parallel": "node scripts/test-browser-parallel.mjs",
     "check": "npm run typecheck && npm test && vite build"
   },
   "dependencies": {

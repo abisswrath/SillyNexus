@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { APP, closeSettings, connect, createStory, openNewStory, openSettings, signIn, storyCard, uniqueMarker } from './support.ts';
+import { APP, closeSettings, createStory, openNewStory, openSettings, storyCard, uniqueMarker, start } from './support.ts';
 
 test('passwordless by default (server-synced), encrypted -> passwordless migration, and decoupled header cost/context toggles', async ({ browser }) => {
   test.setTimeout(120_000);
@@ -9,8 +9,7 @@ test('passwordless by default (server-synced), encrypted -> passwordless migrati
   page.on('pageerror', (e) => errors.push(e.message));
 
   try {
-    await signIn(page);
-    await connect(page);
+    await start(page);
 
     // 1. Default New Story is passwordless — create in 1 click without typing any password!
     const plainTitle = `Open Skies ${uniqueMarker('Plain')}`;

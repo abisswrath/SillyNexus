@@ -50,7 +50,7 @@ server/            Node HTTP server: auth, library, vault, MCP, web browser, upd
 tests/             Vitest unit and server tests.
 tests/browser/     Playwright end-to-end tests (desktop and phone).
 public/story-authoring/  Authoring kit: guide, JSON schema and example package.
-scripts/           Build helpers and the parallel browser test runner.
+scripts/           Build helpers.
 docs/research/v0.12.1/  Historical product, cost and interface studies, not current setup instructions.
 ```
 
@@ -60,11 +60,13 @@ The [v0.12.1 product audit](docs/research/v0.12.1/product-audit.md) links to the
 
 ```bash
 npm run check                    # typecheck + unit tests + build
-npm run test:browser             # full browser suite (uses Edge)
-npm run test:browser:parallel    # same suite in 4 parallel shards, much faster
+npm run test:browser             # build + full browser suite
+npm run test:browser -- sheets   # only the files whose name contains "sheets"
 ```
 
-Set `SN_BROWSER_CHANNEL=chrome` to run the browser tests with Chrome instead of Edge. The browser tests use synthetic stories and a local mock provider. They never read `.env.local` and never call paid APIs, and new tests must keep it that way.
+The browser suite runs one test per processor thread, each against its own server. `SN_BROWSER_WORKERS` changes how many. It uses Microsoft Edge, or Chrome with `SN_BROWSER_CHANNEL=chrome`. Run `npx playwright install --only-shell chromium` once and it uses that browser without a window instead, which takes about a fifth less. To look into a failure: `npx playwright test --last-failed --trace on`.
+
+**Keep them fast.** Start with `setup()` or `start()`, which open the app signed in and connected, and build long stories with `playTurns()`. Wait for what should happen, not for a fixed time. The browser tests use synthetic stories and a local mock provider. They never read `.env.local` and never call paid APIs, and new tests must keep it that way.
 
 **Every fix comes with a test** that fails without it. UI changes should be checked on a phone-sized viewport as well as on desktop.
 

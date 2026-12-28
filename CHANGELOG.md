@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.21.1 — Notices out of the way
+
+- **A notice no longer covers the Send button.** On a computer, notices in a story appeared over it for 4 to 12 seconds. They now sit beside the text, above the message box.
+- **Small shares of an OpenCode limit are visible.** A reply shows `0.03% of 5 h` instead of `<0.1%`, so you can see what the cache saves.
+- The OpenCode connection no longer shows your email twice when the workspace is named after it.
+- For contributors: the browser tests take 4 to 5 minutes instead of 25, and the unit tests half as long. See [CONTRIBUTING](CONTRIBUTING.md).
+
 ## 0.21.0 — Your OpenCode subscription, connected
 
 **Sign in with your OpenCode account**

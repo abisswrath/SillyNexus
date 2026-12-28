@@ -14,7 +14,7 @@ for (const [name, viewport] of [
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('request', (r) => { if (r.url().startsWith('http')) destinations.add(new URL(r.url()).hostname); });
     try {
-      const { title } = await setup(page, `roleplay ${name} ${testInfo.repeatEachIndex}`);
+      const { title } = await setup(page, `roleplay ${name} ${testInfo.repeatEachIndex}`, { withKey: true });
       await openSettings(page, 'Writing');
       const prompts = page.getByText('Custom prompts', { exact: true });
       await prompts.click();

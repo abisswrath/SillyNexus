@@ -1,15 +1,14 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { parseSheet } from '../../src/core/sheets.ts';
 import type { Story } from '../../src/core/types.ts';
-import { closeSettings, connect, expectSaved, finishReply, openSettings, PROVIDER, requests, setup, signIn } from './support.ts';
+import { closeSettings, expectSaved, finishReply, openSettings, PROVIDER, requests, setup, start } from './support.ts';
 
 const labCard = (p: Page, title: string) =>
   p.getByTestId('lab-card').filter({ hasText: title }).getByRole('button', { name: 'Open', exact: true });
 
 async function openSeededSheetsStory(p: Page, info: TestInfo, tag: string) {
   const title = `Sheets v011 ${tag} ${info.retry}-${Date.now().toString(36)}`;
-  await signIn(p);
-  await connect(p);
+  await start(p);
   const heroSheet = [
     'Vitals:',
     'Level: 1',

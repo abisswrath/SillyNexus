@@ -27,10 +27,29 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.21.1',
+    headline: 'Notices out of the way',
+    summary: 'On a computer, a notice no longer covers the Send button. Replies show small shares of an OpenCode limit, so you can see what the cache saves.',
+    status: 'current',
+    highlights: ['Send your next message while a notice is on screen', 'See shares of an OpenCode limit below 0.1%'],
+    items: [
+      {
+        category: 'fix', title: 'Notices no longer cover the Send button',
+        detail: 'On a computer, notices in a story appeared over it for 4 to 12 seconds. They now sit beside the text, above the message box.',
+        tags: ['Reader'],
+      },
+      {
+        category: 'improvement', title: 'Small shares of an OpenCode limit',
+        detail: 'A reply shows 0.03% of the 5-hour limit instead of <0.1%. The connection no longer repeats your email when the workspace is named after it.',
+        tags: ['OpenCode', 'Costs'],
+      },
+    ],
+  },
+  {
     version: '0.21.0',
     headline: 'Your OpenCode subscription, connected',
     summary: 'Sign in with your OpenCode account to play with Go or Go Plus, without an API key. See what each reply uses of your limits. Top-P and Min-P work again with every provider.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Sign in with OpenCode and choose the workspace that has your subscription',
       'See the limit closest to running out at the top of the screen',

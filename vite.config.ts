@@ -16,5 +16,7 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.test.ts'],
     environment: 'node',
+    // Files share a process, which halves the run. A test that changes something global has to put it back.
+    isolate: false,
   },
 } as Parameters<typeof defineConfig>[0]);
