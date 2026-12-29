@@ -103,6 +103,13 @@ describe('signing in to OpenCode', () => {
     // The app is still running with the sign-in that was just renewed elsewhere. It takes the one on disk.
     expect((await t.ask()).json.ok).toBe(true);
     expect(t.renewals()).toBe(2);
+    // A reply that arrives while the new sign-in is still being written waits for it.
+    const account = t.open();
+    let early: Promise<boolean> | undefined;
+    account.onToken = () => { early ??= account.credential().then((c) => readFileSync(t.file, 'utf8').includes(c!.key)); };
+    later(2);
+    await account.credential();
+    expect(await early).toBe(true);
   });
 
   it('asks again one time when OpenCode refuses the sign-in, and says when it has ended', async () => {
