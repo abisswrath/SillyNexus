@@ -64,7 +64,7 @@ npm run test:browser             # build + full browser suite
 npm run test:browser -- sheets   # only the files whose name contains "sheets"
 ```
 
-The browser suite runs one test per processor thread, each against its own server. `SN_BROWSER_WORKERS` changes how many. It uses Microsoft Edge, or Chrome with `SN_BROWSER_CHANNEL=chrome`. Run `npx playwright install --only-shell chromium` once and it uses that browser without a window instead, which takes about a fifth less. To look into a failure: `npx playwright test --last-failed --trace on`.
+The browser suite runs one test per processor thread, each against its own server. `SN_BROWSER_WORKERS` changes how many. It uses Microsoft Edge, or Chrome with `SN_BROWSER_CHANNEL=chrome`. Run `npx playwright install --only-shell chromium` once and it uses that browser without a window instead, which takes about a fifth less. `npx playwright install webkit` adds Safari's engine, which one test uses. To look into a failure: `npx playwright test --last-failed --trace on`.
 
 **Keep them fast.** Start with `setup()` or `start()`, which open the app signed in and connected, and build long stories with `playTurns()`. Wait for what should happen, not for a fixed time. The browser tests use synthetic stories and a local mock provider. They never read `.env.local` and never call paid APIs, and new tests must keep it that way.
 
