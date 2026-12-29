@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { ledgerTotal } from '../../src/core/spend.ts';
-import { createLabStory, finishReply, PROVIDER, requests, start, turnTexts, uniqueMarker } from './support.ts';
+import { createLabStory, finishReply, openSettings, PROVIDER, requests, start, turnTexts, uniqueMarker } from './support.ts';
 
 const START = 'You push the observatory door open with your shoulder, catch';
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
@@ -30,11 +30,13 @@ test('a stopped or cut reply can be kept or discarded: a new turn, an extension 
   // Stopped by the player: nothing is saved until they say so, and Discard leaves the story alone.
   await page.locator('#draft').fill('I open the door.');
   await fixture(page, 'gate');
-  await button(page, 'Send message').click();
-  await expect(page.locator('.pending-turn .prose')).toContainText('You push');
-  await expect.poll(awake).toBe(1);
-  await button(page, 'Stop request').click();
-  await expect(cut(page).locator('.prose')).toHaveText(START);
+  try {
+    await button(page, 'Send message').click();
+    await expect(page.locator('.pending-turn .prose')).toContainText('You push');
+    await expect.poll(awake).toBe(1);
+    await button(page, 'Stop request').click();
+    await expect(cut(page).locator('.prose')).toHaveText(START);
+  } finally { await fixture(page, 'release'); }
   await expect.poll(awake).toBe(0);
   await cut(page).getByRole('button', { name: 'Discard', exact: true }).click();
   await expect(cut(page)).toHaveCount(0);
@@ -42,7 +44,6 @@ test('a stopped or cut reply can be kept or discarded: a new turn, an extension 
   expect((await read()).turns).toHaveLength(1);
 
   // A new turn whose connection fails half way. The provider was already paid, so keeping it adds no spending.
-  await fixture(page, 'release');
   await fixture(page, 'fail-next');
   await button(page, 'Send message').click();
   await expect(cut(page).locator('.prose')).toHaveText(START);
@@ -77,6 +78,15 @@ test('a stopped or cut reply can be kept or discarded: a new turn, an extension 
   expect(retried.turns).toHaveLength(2);
   expect(retried.turns[1]!.swipes!.map((s) => s.narration.split('You push').length - 1)).toEqual([2, 1]);
   expect((await requests(page)).filter((r) => r.stream)).toHaveLength(4);
+
+  // Editing the last input takes the turn away too, so it offers the same way back as Undo.
+  await openSettings(page);
+  await page.getByRole('tab', { name: 'History', exact: true }).click();
+  await button(page, 'Edit last input').click();
+  await expect(page.locator('.turn')).toHaveCount(1);
+  await expect(page.locator('#draft')).toHaveValue('I open the door.');
+  await button(page, 'Put it back').click();
+  await expect(last.getByLabel('Alternative 2 of 2')).toBeVisible();
 });
 
 test('sending while Impersonate is thinking stops it and loses nothing', async ({ page }) => {

@@ -607,6 +607,21 @@ describe('a device that has nothing yet', () => {
     expect(images()).toEqual(['s_new', 's_mid', 's_old', 's_new', 's_mid', 's_old']);
   });
 
+  it('does not draw the list again for every story that arrives', async () => {
+    // Drawing hundreds of cards takes a phone longer than fetching one story.
+    const { base } = await startTestApp();
+    const line = remoteClient(base);
+    await Promise.all(Array.from({ length: 20 }, (_, i) => line.putPlainStory(`s_${i}`, { ...createSampleStory(false), id: `s_${i}` })));
+    const phone = createLocalStoryController({ ...newBrowser(), remote: line, saveDelayMs: 1 });
+    await phone.start();
+    const drawn = new Set<unknown>();
+    phone.subscribe(() => { drawn.add(phone.getSnapshot().stories); });
+    phone.setRemote(true);
+    await phone.sync();
+    expect(cards(phone).filter(([, stored]) => stored === 'both')).toHaveLength(20);
+    expect(drawn.size).toBeLessThan(10);
+  });
+
   it('tells a server without stories from one that does not answer', async () => {
     const { base } = await startTestApp();
     let down = true;

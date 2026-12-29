@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
-import { APP, signIn } from './support.ts';
+import { createSampleStory } from '../fixtures.ts';
+import { APP, openSettings, signIn, storyCard, uniqueMarker } from './support.ts';
 
 const SHOTS = 'test-results/rework-check';
 
@@ -105,6 +106,39 @@ test('desktop & mobile: Characters Library + 5-tab Create Storyline linking + Mo
     await expect(page.getByRole('button', { name: 'Set up Master Vault…' })).toBeVisible();
 
     expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+test('phone: a story offers the characters that only the server has so far, and a new one joins them', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, baseURL: APP });
+  const page = await context.newPage();
+  const headers = { origin: APP };
+  const onServer = async () => (await (await page.request.get(`${APP}/api/plain-characters`, { headers })).json() as
+    { data: { characters: { name: string }[]; mediaIndex: unknown[]; updatedAt: number } | null }).data;
+  try {
+    await signIn(page);
+    const tag = uniqueMarker('CAST'), kira = `Kira ${tag}`, before = await onServer(), updatedAt = Math.max(Date.now(), (before?.updatedAt ?? 0) + 1);
+    expect((await page.request.put(`${APP}/api/plain-characters`, { headers, data: {
+      characters: [...before?.characters ?? [], { id: `ch_${tag}`, name: kira, createdAt: updatedAt, updatedAt }],
+      mediaIndex: before?.mediaIndex ?? [], updatedAt, base: before?.updatedAt ?? null,
+    } })).ok()).toBe(true);
+    const base = createSampleStory(true), title = `Harbour ${tag}`, [hero] = base.cast;
+    const story = { ...base, title, cast: [{ ...hero!, name: `Oren ${tag}`, isPlayer: false }], updatedAt: Date.now() };
+    expect((await page.request.put(`${APP}/api/plain-stories/${story.id}`, { headers, data: { story } })).ok()).toBe(true);
+    await page.reload();
+    await storyCard(page, title).getByRole('button', { name: 'Open', exact: true }).click();
+    await expect(page.locator('.reader-title')).toHaveText(title);
+    await openSettings(page);
+    await page.locator('summary').filter({ hasText: 'Protagonist & cast' }).click();
+    const cast = page.getByRole('complementary', { name: 'Cast' });
+    await cast.locator('summary').filter({ hasText: 'Link from Character Library' }).click();
+    await expect(cast.getByText(kira, { exact: true })).toBeVisible();
+
+    await cast.locator('summary').filter({ hasText: `Oren ${tag}` }).click();
+    await cast.getByRole('button', { name: 'Save to Character Library', exact: true }).click();
+    await expect.poll(async () => (await onServer())?.characters.map((c) => c.name).filter((n) => n.includes(tag)).sort()).toEqual([kira, `Oren ${tag}`]);
   } finally {
     await context.close();
   }

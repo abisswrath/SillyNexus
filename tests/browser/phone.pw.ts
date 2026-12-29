@@ -14,6 +14,8 @@ test('phone: Back closes what is on top, then the story, and leaves the app only
   const title = uniqueMarker('BACK');
   const open = await createPlainStory(page, title, 'The bell rings.');
   const settings = panel(page, 'Story settings'), models = panel(page, 'Models'), reader = page.locator('.reader');
+  // Nor does pulling the page down, which reloads it in Chrome.
+  await expect(page.locator('body')).toHaveCSS('overscroll-behavior-y', 'none');
 
   // The list of models opens over the settings, so one step closes only the models.
   await button(page, 'Settings').click();
@@ -96,4 +98,19 @@ test('phone: no field is so small that Safari zooms in on it', async ({ page }) 
     await page.evaluate(() => { for (const more of document.querySelectorAll('details')) more.open = true; });
     expect(await small(), await tab.innerText()).toEqual([]);
   }
+});
+
+test('phone on its side: nothing you press or read sits under the notch or the round corners', async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  await start(page);
+  await page.evaluate(() => { for (const side of ['left', 'right']) document.documentElement.style.setProperty(`--safe-${side}`, '40px'); });
+  const hidden = (within: string) => page.locator(within).evaluate((area) => [...area.querySelectorAll('button, input, textarea, h1, h2, p')].filter((el) => {
+    const box = el.getBoundingClientRect();
+    return box.width > 0 && !el.closest('[role=tablist]') && (box.left < 40 || box.right > innerWidth - 40);
+  }).map((el) => el.getAttribute('aria-label') ?? el.textContent?.slice(0, 40)));
+  expect(await hidden('.app')).toEqual([]);
+  await createPlainStory(page, uniqueMarker('SIDE'), 'The bell rings.');
+  expect(await hidden('.app')).toEqual([]);
+  await button(page, 'Settings').click();
+  expect(await hidden('.drawer')).toEqual([]);
 });

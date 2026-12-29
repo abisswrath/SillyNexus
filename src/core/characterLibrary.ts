@@ -1407,7 +1407,7 @@ export const characterLibrary = createCharacterLibrary();
  * tell the player about the rest. Throws when the library cannot be opened.
  */
 export async function castToLibrary(stories: readonly Story[], media: readonly MediaExport[]): Promise<{ count: number; notes: string[] }> {
-  if (!await characterLibrary.ensureUnlocked(false)) throw new Error('The Character Library could not be opened.');
+  if (!await characterLibrary.ensureUnlocked()) throw new Error('The Character Library could not be opened.');
   const byId = new Map(media.map((m) => [m.id, m]));
   let count = 0;
   const notes: string[] = [];

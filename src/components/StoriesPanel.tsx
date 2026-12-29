@@ -98,7 +98,9 @@ function placeLabel(s: LocalStoryMeta, online: boolean): string {
 type LibraryItem = LocalStoryMeta | VaultEntry;
 const isVault = (s: LibraryItem): s is VaultEntry => 'sync' in s;
 
-const date = (t: number) => new Date(t).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+// One for every card: making one each time took half of the time to draw a large library.
+const calendar = new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+const date = (t: number) => Number.isNaN(new Date(t).getTime()) ? 'an unknown date' : calendar.format(new Date(t));
 /** By calendar days: something played late last night was played yesterday. */
 function ago(t: number): string {
   const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / 86_400_000);

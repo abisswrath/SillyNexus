@@ -1642,16 +1642,16 @@ export default function App() {
   const last = story.turns[story.turns.length - 1];
   const undoable = canUndo(story);
 
-  const undo = () => {
+  /** Takes the last turn away where the player can see it, with a way back until something else changes. */
+  const takeLast = (notice: string): boolean => {
     const prev = busy ? null : undoLast(story);
-    if (!prev) return;
+    if (!prev) return false;
     const undone = story;
     replaceStory(prev);
     setPanel(null);
-    setStatus('Last turn undone; the world, sheets, codex and scene were restored.');
     const rev = revRef.current;
     toast.dismiss(undoNotice.current);
-    undoNotice.current = toast.push('Last turn undone.', 'ok', { label: 'Put it back', run: () => {
+    undoNotice.current = toast.push(notice, 'ok', { label: 'Put it back', run: () => {
       if (busyRef.current || revRef.current !== rev || openNow()?.epoch !== epoch) {
         toast.push('The story has changed since then, so that turn cannot be put back.', 'error');
         return;
@@ -1659,14 +1659,12 @@ export default function App() {
       replaceStory({ ...undone, updatedAt: Date.now() });
       setStatus('The last turn is back.');
     } });
+    return true;
   };
+  const undo = () => { if (takeLast('Last turn undone.')) setStatus('Last turn undone; the world, sheets, codex and scene were restored.'); };
   const editLast = () => {
-    if (busy || last?.kind !== 'action') return;
-    const prev = undoLast(story);
-    if (!prev) return;
-    replaceStory(prev);
+    if (last?.kind !== 'action' || !takeLast('Last turn undone. Its input is back in the box.')) return;
     composerRef.current?.setDraft(last.input);
-    setPanel(null);
     setStatus('Last turn undone; its input is back in the box.');
   };
   /** Packages blocks oldest first. Runs beside the composer; the freeze waits for any turn in flight. */
@@ -2266,7 +2264,7 @@ export default function App() {
       sheetBusy={busy || !!sheetUpdating || !!packaging || !!buildFromStoryPreview}
       loadModels={loadModels} loadProviders={loadProviders} catalog={catalog?.endpoint === settings.baseUrl ? catalog.value : undefined} onBrowseModels={openModels} onInspect={() => setPanel('inspector')} onUndo={undo} onEditLast={editLast} undoable={!busy && undoable} policy={labOpen ? undefined : { unencrypted: localSnap.open !== null, busy }}
       panels={{
-        cast: <CastWing story={story} update={updateStory} onRemove={removeCharacter} onSheet={openSheets} />,
+        cast: <CastWing story={story} update={updateStory} remoteOn={snap.remote === 'on'} onRemove={removeCharacter} onSheet={openSheets} />,
         gallery: <GalleryPanel story={story} update={updateStory} onReleased={(ids) => offerOrphanCleanup(ids)} focus={galleryFocus} />,
         prompts: <PromptsPanel story={story} update={updateStory} />,
         codex: <CodexPanel story={story} update={updateStory} />,

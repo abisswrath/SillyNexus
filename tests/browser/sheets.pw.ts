@@ -427,11 +427,12 @@ test('touching the character panel or pressing Stop costs neither the reply nor 
 
   // The reply is saved over the story it started from, so nothing else may change that story meanwhile.
   await fixture('gate');
-  await page.getByRole('button', { name: 'Continue', exact: true }).click();
-  await expect(page.locator('.pending-turn .prose')).toContainText('You push');
-  await expect(point).toBeDisabled();
-  await expect(page.locator('.direction-reminder').getByRole('button', { name: 'Clear', exact: true })).toBeDisabled();
-  await fixture('release');
+  try {
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(page.locator('.pending-turn .prose')).toContainText('You push');
+    await expect(point).toBeDisabled();
+    await expect(page.locator('.direction-reminder').getByRole('button', { name: 'Clear', exact: true })).toBeDisabled();
+  } finally { await fixture('release'); }
   await finishReply(page);
   await expect(page.locator('.turn')).toHaveCount(2);
   await expect(point).toBeEnabled();

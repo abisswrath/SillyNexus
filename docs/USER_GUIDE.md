@@ -116,7 +116,7 @@ What the narrator does with your text depends on **Who writes your character** i
 | **/** | Quick commands: **Scene direction…** (next reply or until cleared), **Gallery**, **Chapters and memory**, **Inspect request**, **Send OOC direction**. Tab moves through the commands; Escape returns to the button. |
 | **⤢** | Expands the input box for long text. |
 | **Hold to view scene** (picture, bottom right) | Hold with the mouse, touch, Space or Enter to see the artwork across the entire window. Release to return to your draft. |
-| **■** | Stops a reply in progress. A stopped request may still be billed. If part of the reply had already arrived, choose **Keep what arrived** or **Discard**. The same choice appears when the connection drops. What you keep is marked **Reply cut**, and **Extend** goes on from there. |
+| **■** | Stops a reply in progress. A stopped request may still be billed. If part of the reply had already arrived, choose **Keep what arrived** or **Discard**. The same choice appears when the connection is lost and does not come back. What you keep is marked **Reply cut**, and **Extend** goes on from there. |
 
 ### Message actions
 
@@ -429,7 +429,7 @@ SillyNexus can be installed like an app. In Chrome or Edge on the computer, use 
 
 Run SillyNexus on one computer and play from your phone, tablet or laptop. In **Settings → Sync & Devices → Play on your phone or other devices**, turn on **At home, on the same Wi‑Fi**, **Anywhere, with Tailscale**, or both, and choose **No password (instant open)** for private networks or an optional access passphrase. The card then shows the address and a QR code to scan with the phone. Both passwordless and encrypted stories sync automatically through your server. Step-by-step help and troubleshooting: [remote access](REMOTE_ACCESS.md).
 
-A phone that goes to sleep cuts the reply it was receiving, so the app keeps the screen on while a reply is being written, if the browser allows it. Switching to another app can still cut the reply.
+While a reply is being written, the app keeps the screen on, if the browser allows it. If the connection is lost, the phone sleeps or you switch to another app, SillyNexus goes on receiving the reply for up to five minutes, and you get the rest when you come back. Closing the page ends the reply.
 
 ## Tips
 

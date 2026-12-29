@@ -27,7 +27,7 @@ function CoverEditor({ c, patch }: { c: Character; patch: (p: Partial<Character>
   );
 }
 
-export function CastWing({ story, update, onRemove, onSheet }: { story: Story; update: Update; onRemove: (c: Character) => void;
+export function CastWing({ story, update, remoteOn, onRemove, onSheet }: { story: Story; update: Update; remoteOn: boolean; onRemove: (c: Character) => void;
   onSheet?: (where: SheetDestination) => void }) {
   const master = useSyncExternalStore(masterVault.subscribe, masterVault.getSnapshot);
   const libSnap = useSyncExternalStore(characterLibrary.subscribe, characterLibrary.getSnapshot);
@@ -35,10 +35,11 @@ export function CastWing({ story, update, onRemove, onSheet }: { story: Story; u
   const [libBusy, setLibBusy] = useState(false);
   const [includeSheetIds, setIncludeSheetIds] = useState<Record<string, boolean>>({});
 
+  // On a new device the library may still be only on the server.
+  const libraryOpens = master.unlocked || !master.configured;
   useEffect(() => {
-    if (master.unlocked) void characterLibrary.ensureUnlocked(false);
-    else if (!master.configured) void characterLibrary.enableLocalMode();
-  }, [master.unlocked, master.configured]);
+    if (libraryOpens) void characterLibrary.ensureUnlocked(remoteOn).catch(() => {});
+  }, [libraryOpens, master.unlocked, remoteOn]);
 
   const patch = (id: string, p: Partial<Character>) => update((s) => {
     const oldChar = s.cast.find((c) => c.id === id);
@@ -143,10 +144,7 @@ export function CastWing({ story, update, onRemove, onSheet }: { story: Story; u
     setLibBusy(true);
     setLibNotice(null);
     try {
-      const ok = master.unlocked
-        ? await characterLibrary.ensureUnlocked(false)
-        : (!master.configured ? await characterLibrary.enableLocalMode() : false);
-      if (!ok) { setLibNotice('Unlock your Master Vault first to save characters.'); return; }
+      if (!libraryOpens || !(await characterLibrary.ensureUnlocked(remoteOn))) { setLibNotice('Unlock your Master Vault first to save characters.'); return; }
       const readBlob = async (id?: string): Promise<string | undefined> => {
         if (!id) return undefined;
         const url = await mediaUrl(id);
@@ -179,8 +177,8 @@ export function CastWing({ story, update, onRemove, onSheet }: { story: Story; u
         ...(linkedSheet ? reusableSheet(linkedSheet) : {}),
       }));
       setLibNotice(`Saved “${c.name}” (+${foregrounds.length} sprites${linkedSheet ? ', with sheet' : ''}) to Character Library.`);
-    } catch {
-      setLibNotice('Could not save character to Character Library.');
+    } catch (e) {
+      setLibNotice(`“${c.name}” was not saved to your Character Library. ${e instanceof Error ? e.message : ''}`.trim());
     } finally {
       setLibBusy(false);
     }

@@ -516,7 +516,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       const u = makeUrl(img.bytes, img.type);
       if (u) { urls.set(mid, u); mediaArrived(); }
     }
-    if (onDevice.some((m) => m.id === id && m.cover === mid)) { setCover(`${id}/${mid}`, img); relist(); }
+    if (onDevice.some((m) => m.id === id && m.cover === mid)) { setCover(`${id}/${mid}`, img); relistSoon(); }
     return kept;
   }
 
@@ -551,7 +551,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
     // A later version may have brought its own images meanwhile.
     if (left === noted || (notes().images[id] ?? null) !== noted) return;
     mark('images', id, left);
-    relist();
+    relistSoon();
   }
 
   /** While stories are still coming, only covers and the open story get images. */
@@ -651,7 +651,7 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
       clearPendingForce(id);
       clearConflicted(id);
       mark('images', id, collectMediaRefs(theirs).size ? -theirs.updatedAt : null);
-      await refreshEntry(theirs);
+      await refreshEntry(theirs, relistSoon);
       return theirs;
     })().finally(() => { pulls.delete(id); });
     pulls.set(id, pulling);
@@ -828,8 +828,14 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
   let listStale = false;
   const byDate = (a: { updatedAt: number }, b: { updatedAt: number }) => b.updatedAt - a.updatedAt;
 
+  let relisting: ReturnType<typeof setTimeout> | null = null;
+  /** For what arrives by itself. Drawing a large library for each story and cover would keep a phone busy longer than fetching them. */
+  function relistSoon(): void {
+    relisting ??= setTimeout(relist, Math.min(1000, 100 + 5 * snap.stories.length));
+  }
   /** Shows the stories of this device and, once the server has named its own, the ones that are only there. */
   function relist(): void {
+    if (relisting) { clearTimeout(relisting); relisting = null; }
     const n = notes(), stored = new Set(onDevice.map((m) => m.id)), deleted = pendingDeletes();
     const stories = onDevice.map((m): LocalStoryMeta => {
       const both = onServer ? onServer.has(m.id) : (n.base[m.id] ?? 0) > 0;
@@ -863,12 +869,12 @@ export function createLocalStoryController(opts: { backend?: LocalStoryBackend; 
   }
 
   /** A save changes one entry. Reading the list again would load every story in the library. */
-  async function refreshEntry(story: Story) {
+  async function refreshEntry(story: Story, show = relist) {
     if (listing) listStale = true;
     const entry = metaOf(story), old = onDevice.find((m) => m.id === story.id);
     onDevice = [entry, ...onDevice.filter((m) => m !== old)].sort(byDate);
     if (old?.cover !== entry.cover) { dropOldCovers(); await loadCover(entry); }
-    relist();
+    show();
   }
   function dropEntry(id: string): void {
     if (listing) listStale = true;

@@ -293,7 +293,13 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
     }
     return out.sort((a, b) => b.updatedAt - a.updatedAt);
   }
+  let rebuilding: ReturnType<typeof setTimeout> | null = null;
+  /** For stories that arrive one after another: a phone would spend more time drawing the library than fetching them. */
+  function rebuildSoon() {
+    rebuilding ??= setTimeout(rebuild, Math.min(1000, 100 + 5 * snap.library.length));
+  }
   function rebuild() {
+    if (rebuilding) { clearTimeout(rebuilding); rebuilding = null; }
     publish({ library: buildLibrary(), legacy: buildLegacy(), conflicts: conflictCopies(), open: openSnapshot(), busy, remote: remoteStatus, listed, problem, sync: syncState });
   }
 
@@ -365,7 +371,9 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
   /** Waits for the running operation, but not for ever. A sync that needs more than `grace` stops at its next step for this. */
   async function free(grace: number): Promise<boolean> {
     if (!running) return true;
-    const hurry = setTimeout(() => { if (busy?.op === 'sync' && !busy.id) pause = true; }, grace);
+    const makeRoom = () => { if (busy?.op === 'sync' && !busy.id) pause = true; };
+    if (!grace) makeRoom();
+    const hurry = setTimeout(makeRoom, grace);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timedOut = await new Promise<boolean>((resolve) => {
       timer = setTimeout(() => resolve(true), LOCK_WAIT_MS);
@@ -1027,7 +1035,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
           if (d.ok) { apply(id, d.value.updatedAt); delete meta.conflicted[id]; } else failed.add(id);
         }
       } catch { failed.add(id); } finally {
-        if (recs.get(id) !== local) { writeSyncMeta(storage, meta); rebuild(); }
+        if (recs.get(id) !== local) { writeSyncMeta(storage, meta); rebuildSoon(); }
       }
     }
     if (!remoteOn) {

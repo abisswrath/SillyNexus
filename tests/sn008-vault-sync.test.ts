@@ -65,10 +65,10 @@ describe('vault controller sync', () => {
       must(await a.ctl.create({ story: { ...richStory(), id: `s_${title.toLowerCase()}`, title, updatedAt: 1000 + i }, password: PASSWORD, recovery: false }));
     }
     must(await a.ctl.sync());
-    const { getStory } = server.remote, asked: string[] = [];
+    const { getStory } = server.remote, asked: string[] = [], latest = await getStory('s_new');
     let free = () => {};
     const slow = new Promise<void>((resolve) => { free = resolve; });
-    server.remote.getStory = async (id) => { asked.push(id); if (id === 's_new') await slow; return getStory(id); };
+    server.remote.getStory = async (id) => { asked.push(id); if (id !== 's_new') return getStory(id); await slow; return latest; };
 
     const c = makeDevice(server, { autoSyncDelayMs: 5 });
     await c.ctl.start();
