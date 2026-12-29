@@ -87,6 +87,18 @@ describe('Story Studio core', () => {
     expect(story.codex.map((e) => [e.title, e.content])).toEqual([['Untitled', 'The tide keeps its debts.']]);
   });
 
+  it('takes every Codex entry the AI writes, whole', () => {
+    const concept = { idea: 'Quay', genre: '', tone: '', language: 'English', openingCount: 1 as const, playStyle: DEFAULT_PLAY_STYLE, mechanicsPack: 'none' as const };
+    const keywords = Array.from({ length: 30 }, (_, i) => `${'k'.repeat(70)} ${i}`);
+    const codex = (what: string) => Array.from({ length: 60 }, (_, i) => ({ title: `${what} ${i} ${'t'.repeat(200)}`, content: 'c'.repeat(25_000), description: 'd'.repeat(300), callWhen: 'w'.repeat(300), keywords }));
+    const parsed = parseStudioDraft(JSON.stringify({ title: 'Quay', premise: 'A quiet night.', cast: [{ name: 'Wren', isPlayer: true }], codex: codex('Draft') }), concept);
+    if (!parsed.ok) throw new Error(parsed.message);
+    const { next } = applyDraftBatchEdits(parsed.draft, { codex: codex('Architect') });
+    const story = buildStoryFromStudio(next);
+    expect(story.codex).toHaveLength(120);
+    for (const [i, e] of [codex('Draft')[59]!, codex('Architect')[59]!].entries()) expect(story.codex[i * 60 + 59]).toMatchObject(e);
+  });
+
   it('keeps the same profile and sheet rules from a Studio draft through partial Architect edits and play', () => {
     const concept = { idea: 'Quay', genre: '', tone: '', language: 'English', openingCount: 1 as const, playStyle: DEFAULT_PLAY_STYLE, mechanicsPack: 'none' as const };
     const input = {

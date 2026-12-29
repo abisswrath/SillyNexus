@@ -64,8 +64,9 @@ function parseObject(raw: string): Obj | undefined {
 }
 
 /** Models sometimes wrap or slightly break the JSON. Recover only what has one reading. */
-function readArgs(raw: string): Obj {
-  if (new TextEncoder().encode(raw).length > MAX_ARGS_BYTES) fail('invalid_json', 'The arguments are over 16 KB. Split them into several calls');
+function readArgs(raw: string, tool: string): Obj {
+  // A Codex entry may be longer than any other argument.
+  if (tool !== 'update_codex' && new TextEncoder().encode(raw).length > MAX_ARGS_BYTES) fail('invalid_json', 'The arguments are over 16 KB. Split them into several calls');
   if (!raw.trim()) return {};
   const inner = raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1);
   return parseObject(raw) ?? parseObject(inner) ?? parseObject(inner.replace(/,\s*([}\]])/g, '$1'))
@@ -207,7 +208,7 @@ export function lateCalls(story: Story): string {
 function lookup(story: Story, scan: string, ...cues: unknown[]): CodexEntry {
   const cue = cues.find((c): c is string => typeof c === 'string' && !!c.trim());
   const open = story.codex.filter(e => available(e, scan));
-  const slugs = open.length ? `. Available slugs: ${open.slice(0, 40).map(e => e.slug).join(', ')}` : '. No entry is available right now';
+  const slugs = open.length ? `. Available slugs: ${open.map(e => e.slug).join(', ')}` : '. No entry is available right now';
   if (!cue) fail('invalid_arguments', `Give the slug of one entry${slugs}`);
   const key = fold(cue);
   const hero = story.cast.find(c => c.isPlayer)?.name;
@@ -280,7 +281,7 @@ export async function executeNarratorCall(work: Story, call: ToolCall, round: nu
     if (!catalogue.some(t => t.function.name === name)) {
       fail('unknown_function', `There is no function called ${name.slice(0, 64)}. Available: ${catalogue.map(t => t.function.name).join(', ')}`);
     }
-    const a = readArgs(args);
+    const a = readArgs(args, name);
     receipt.key = operationKey(name, a);
     const duplicate = name.startsWith('read_') || name === 'update_sheets' ? undefined : ctx.receipts.find(r => r.ok && r.key === receipt.key);
     if (duplicate) {
@@ -319,14 +320,13 @@ export async function executeNarratorCall(work: Story, call: ToolCall, round: nu
           ctx.readIds.add(e.id);
           fail('read_first', `Check the current text before changing it, then call again:\n${e.content}`);
         }
-        const replacement = text(a.content, 'content', 20000);
+        const replacement = text(a.content, 'content', Infinity);
         let next = replacement;
         if (typeof a.replace === 'string' && a.replace.trim()) {
           const found = e.content.split(a.replace).length - 1;
           if (found !== 1) fail('invalid_arguments', `The "replace" passage appears ${found} times in the entry; it must match exactly once. Current text:\n${e.content}`);
           next = e.content.replace(a.replace, () => replacement);
         }
-        if (next.length > 20000) fail('limit_reached', 'The entry would exceed 20,000 characters. Shorten it');
         e.content = next;
         receipt.lines = [e.revealed && !e.hiddenFromPlayer && !e.spoiler
           ? `Updated: ${resolveCodexUser(e.title, work.cast.find(c => c.isPlayer)?.name)}` : 'LIVE record updated.'];

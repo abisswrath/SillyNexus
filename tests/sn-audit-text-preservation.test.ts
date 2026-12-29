@@ -77,6 +77,20 @@ describe('AUD-A2: free story text is reopened losslessly', () => {
     expect(h.foregrounds).toEqual([{ label: 'Foreground', media: img(3) }]);
   });
 
+  it('keeps a Codex of any size whole', () => {
+    const s = createSampleStory(false);
+    const words = Array.from({ length: 50 }, (_, i) => pad(90, ` word ${i}`));
+    const entry = { ...s.codex[0]!, pinned: false, title: pad(400, 'TITLE-END'), description: pad(400, 'NOTE-END'), callWhen: pad(400, 'CUE-END'), lockedHint: pad(400, 'HINT-END'), keywords: words, negativeKeywords: words };
+    s.codex = [entry, ...Array.from({ length: 700 }, (_, i) => ({ ...s.codex[1]!, id: `x_${i}`, slug: `entry-${i}`, title: `Entry ${i}` }))];
+    const suggestion = { chapterId: '', chapterLabel: '', category: 'lore' as const, title: 'A door', keywords: words, content: pad(5000, 'IDEA-END'), createdAt: 1 };
+    s.codexSuggestions = Array.from({ length: 150 }, (_, i) => ({ ...suggestion, id: `sug_${i}` }));
+    const h = reopen(s);
+    expect(h.codex).toHaveLength(701);
+    expect(h.codex[0]).toMatchObject({ title: entry.title, description: entry.description, callWhen: entry.callWhen, lockedHint: entry.lockedHint, keywords: words, negativeKeywords: words });
+    expect(h.codexSuggestions).toHaveLength(150);
+    expect(h.codexSuggestions![0]).toMatchObject({ content: suggestion.content, keywords: words });
+  });
+
   it('still hydrates more than 2000 turns', () => {
     const s = createSampleStory();
     const base = { ...(s.turns[0] ?? {}), kind: 'action', input: 'i', narration: 'n', createdAt: 1, source: 'api', model: 'm1', usage: null, toolEvents: [], exchange: [], snapshot: null, rounds: [], prefixHash: null, firstDiff: null, stats: null } as never as Story['turns'][number];

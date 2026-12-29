@@ -1,11 +1,10 @@
 import { expandMacros } from './macros.ts';
 import type { CodexEdit, CodexEntry, Turn } from './types.ts';
 
-/** Keyword lore: unpinned codex entries with trigger words ride along with the message that mentions them. */
-export const MAX_KEYS = 20;
-export const KEY_MAX = 60;
-/** At most this many entries join one message; the earliest mentions win. */
-export const MAX_LORE_PER_TURN = 6;
+/*
+ * Keyword lore: unpinned codex entries with trigger words ride along with the message that mentions them. All of them do:
+ * the Codex has no limit on entries, on words or on how many join one message. Only the model's context bounds it.
+ */
 
 /** Trigger words as typed: one line each, no control characters, duplicates (ignoring case) dropped. */
 export function cleanKeys(v: unknown): string[] {
@@ -14,11 +13,10 @@ export function cleanKeys(v: unknown): string[] {
   const seen = new Set<string>();
   for (const x of list) {
     if (typeof x !== 'string') continue;
-    const key = x.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, KEY_MAX);
+    const key = x.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
     if (!key || seen.has(key.toLowerCase())) continue;
     seen.add(key.toLowerCase());
     out.push(key);
-    if (out.length >= MAX_KEYS) break;
   }
   return out;
 }
@@ -48,15 +46,20 @@ export function properKey(word: string): RegExp {
   return new RegExp(`(?<=[\\p{L}\\p{N},;]['’"”»)*_]*[^\\S\\n]+[*_(]*)${name}|(?<![\\p{L}\\p{N}_])${name}(?=['’]s\\b|[,!?])`, 'u');
 }
 
+/** The same for any two letters that a search without case takes as one. */
+const anyCase = (s: string) => s.toLowerCase().toUpperCase();
+
 /** Reuse a passage's normalized text across the roster, never across requests. */
 export function mentionFinder(text: string) {
-  let folded: string | undefined;
+  let folded: string | undefined, plain: string | undefined;
   return (keywords?: readonly MentionKey[]): number => {
     let best = -1;
     for (const rawKey of keywords ?? []) {
       const key = typeof rawKey === 'string' ? foldLatin(rawKey) : rawKey;
       if (!key) continue;
       folded ??= foldLatin(text);
+      // Most words of a large Codex are not in the text at all, and this says so much sooner than a pattern for each.
+      if (typeof key === 'string' && !(plain ??= anyCase(folded)).includes(anyCase(key))) continue;
       const at = folded.search(typeof key === 'string' ? keyPattern(key) : key);
       if (at === 0) return at;
       if (at > 0 && (best < 0 || at < best)) best = at;
@@ -110,19 +113,18 @@ export function triggeredLoreEntries(
 ): TriggeredLoreResult {
   if (!scan.trim()) return { blocks: [], ids: [] };
   const inContext = new Set(history.flatMap((t) => t.lore ?? []));
+  const find = mentionFinder(scan);
   const hits = codex
     .filter((e) => {
       if (e.pinned || !e.keywords?.length || !e.content.trim()) return false;
       if (e.readOnce && e.consumed) return false;
-      const eligible = e.revealed || e.unlockable === true || e.hiddenFromPlayer === true;
-      if (!eligible) return false;
-      if (isBlockedByNegativeKeys(e, scan)) return false;
-      return true;
+      return e.revealed || e.unlockable === true || e.hiddenFromPlayer === true;
     })
-    .map((e) => ({ id: e.id, block: loreBlock(e, protagonistName), at: firstMention(e, scan) }))
-    .filter((x) => x.at >= 0 && !inContext.has(x.block))
-    .sort((a, b) => a.at - b.at)
-    .slice(0, MAX_LORE_PER_TURN);
+    .map((e) => ({ e, at: find(e.keywords) }))
+    .filter(({ e, at }) => at >= 0 && find(e.negativeKeywords) < 0)
+    .map(({ e, at }) => ({ id: e.id, block: loreBlock(e, protagonistName), at }))
+    .filter((x) => !inContext.has(x.block))
+    .sort((a, b) => a.at - b.at);
   return { blocks: hits.map((x) => x.block), ids: hits.map((x) => x.id) };
 }
 

@@ -22,6 +22,7 @@ import { CODEX_CATEGORIES, EXPANSION_PACK_IDS } from './types.ts';
 import { DEFAULT_PROMPTS, defaultMemory, defaultPlay } from './defaults.ts';
 import { defaultRpg, MAX_CAST, newCharacter, uniqueSlug } from './factory.ts';
 import { newId } from './ids.ts';
+import { cleanKeys } from './lore.ts';
 import { splitThinking } from './notes.ts';
 import { DEFAULT_PLAY_STYLE } from './playStyle.ts';
 import { defaultStorySheets, migrateLegacyMechanics, sheetContent } from './sheets.ts';
@@ -296,7 +297,7 @@ export function buildStudioRequest(concept: StudioConcept, settings: Settings): 
     '    "foregrounds": ["transparent sprite prompt for character 1", "transparent sprite prompt for character 2"]',
     '  }',
     '}',
-    'Rules: include exactly 1 cast member with isPlayer=true and 2-4 distinct NPCs. Pin only 1-2 essential codex entries and put keywords on the rest so they activate dynamically. Write all story content in the requested language.',
+    'Rules: include exactly 1 cast member with isPlayer=true and 2-4 distinct NPCs. Pin only the essential codex entries and put keywords on the rest so they activate dynamically. Write all story content in the requested language.',
     'Dynamic Cast defaults to permanent for the protagonist and auto for others. Names, aliases and keywords in visible text can load details. Keep secrets out of the permanent identity and do not duplicate profiles in pinned lore. Put current values in sheet, never in profile fields.',
   ].join('\n');
 
@@ -381,23 +382,21 @@ export function parseStudioDraft(raw: string, concept: StudioConcept): { ok: tru
 
   const codex: StudioCodexDraft[] = [];
   if (Array.isArray(parsed.codex)) {
-    for (const rawE of parsed.codex.slice(0, 40)) {
+    for (const rawE of parsed.codex) {
       if (!isObj(rawE)) continue;
-      const eTitle = txt(rawE.title, 160);
-      const content = txt(rawE.content, 20000);
+      const eTitle = txt(rawE.title, Infinity);
+      const content = txt(rawE.content, Infinity);
       if (!eTitle || !content) continue;
       const category = CODEX_CATEGORIES.find((c) => c === rawE.category) ?? 'lore';
-      const keywords = Array.isArray(rawE.keywords)
-        ? [...new Set(rawE.keywords.filter((k): k is string => typeof k === 'string' && !!k.trim()).map((k) => k.trim().slice(0, 60)))].slice(0, 15)
-        : [];
+      const keywords = Array.isArray(rawE.keywords) ? cleanKeys(rawE.keywords) : [];
       codex.push({
         title: eTitle,
         category,
-        description: txt(rawE.description, 240),
+        description: txt(rawE.description, Infinity),
         content,
         pinned: rawE.pinned === true,
         ...(typeof rawE.writable === 'boolean' ? { writable: rawE.writable } : {}),
-        ...(txt(rawE.callWhen, 240) ? { callWhen: txt(rawE.callWhen, 240) } : {}),
+        ...(txt(rawE.callWhen, Infinity) ? { callWhen: txt(rawE.callWhen, Infinity) } : {}),
         keywords,
       });
     }
@@ -551,15 +550,15 @@ export function buildStoryFromStudio(
     codex.push({
       id: newId('x'),
       slug: uniqueSlug(codex, title),
-      title: title.slice(0, 200),
-      description: e.description.trim().slice(0, 240),
+      title,
+      description: e.description.trim(),
       content: e.content.trim(),
       category: e.category,
       writable: e.writable === true,
       origin: 'author',
       pinned: e.pinned,
       revealed: true,
-      ...(e.callWhen?.trim() ? { callWhen: e.callWhen.trim().slice(0, 240) } : {}),
+      ...(e.callWhen?.trim() ? { callWhen: e.callWhen.trim() } : {}),
       ...(e.keywords.length ? { keywords: e.keywords } : {}),
     });
   }

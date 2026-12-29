@@ -266,7 +266,6 @@
         },
         "codex": {
           "type": "array",
-          "maxItems": 500,
           "items": {
             "$ref": "#/definitions/codexEntry"
           }
@@ -644,16 +643,13 @@
         },
         "title": {
           "type": "string",
-          "maxLength": 200,
           "pattern": "\\S"
         },
         "description": {
-          "type": "string",
-          "maxLength": 300
+          "type": "string"
         },
         "content": {
-          "type": "string",
-          "maxLength": 20000
+          "type": "string"
         },
         "category": {
           "enum": [
@@ -675,7 +671,7 @@
           "type": "boolean",
           "description": "LIVE: allow the narrator to edit this pinned or called record when Narrator Tools is on."
         },
-        "callWhen": { "type": "string", "maxLength": 240, "description": "A cue for on-demand lookup by the narrator, separate from automatic keywords and the private description." },
+        "callWhen": { "type": "string", "description": "A cue for on-demand lookup by the narrator, separate from automatic keywords and the private description." },
         "origin": {
           "enum": [
             "author",
@@ -693,22 +689,18 @@
         "unlockable": { "type": "boolean" },
         "hiddenFromPlayer": { "type": "boolean" },
         "spoiler": { "type": "boolean" },
-        "lockedHint": { "type": "string", "maxLength": 240 },
+        "lockedHint": { "type": "string" },
         "negativeKeywords": {
           "type": "array",
-          "maxItems": 20,
           "items": {
             "type": "string",
-            "maxLength": 60,
             "pattern": "\\S"
           }
         },
         "keywords": {
           "type": "array",
-          "maxItems": 20,
           "items": {
             "type": "string",
-            "maxLength": 60,
             "pattern": "\\S"
           }
         }

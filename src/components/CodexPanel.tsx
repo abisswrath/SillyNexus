@@ -5,7 +5,7 @@ import { newId } from '../core/ids.ts';
 import { uniqueSlug } from '../core/factory.ts';
 import { Field, handleTablistKeyDown } from './common.tsx';
 import { KeysField } from './KeysField.tsx';
-import { MAX_KEYS, resolveCodexUser } from '../core/lore.ts';
+import { resolveCodexUser } from '../core/lore.ts';
 import { estimateTokens } from '../core/prompts.ts';
 import './CodexPanel.css';
 
@@ -176,7 +176,6 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
         <button
           type="button"
           className="ghost small-btn"
-          disabled={story.codex.length >= 300}
           onClick={() => {
             const id = newId('x');
             const category: CodexCategory = catFilter === 'all' ? 'lore' : catFilter;
@@ -227,7 +226,8 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
                   </span>
                 </summary>
 
-                {isPlayerView ? (
+                {/* Hundreds of closed forms would make this screen slow to open. */}
+                {open === e.id && (isPlayerView ? (
                   <div className="codex-player-body">
                     {isLocked ? (
                       <div className="stack tight">
@@ -253,7 +253,7 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
                 ) : (
                   <div className="stack">
                     <div className="row">
-                      <Field label="Title"><input value={e.title} maxLength={160} onChange={(ev) => set(e.id, { title: ev.target.value })} /></Field>
+                      <Field label="Title"><input value={e.title} onChange={(ev) => set(e.id, { title: ev.target.value })} /></Field>
                       <Field label="Category">
                         <select value={e.category} onChange={(ev) => set(e.id, { category: ev.target.value as CodexCategory })}>
                           {CODEX_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
@@ -264,7 +264,7 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
                       <input className="mono" value={e.slug} maxLength={60} onChange={(ev) => set(e.id, { slug: ev.target.value.toLowerCase().replace(/[^\w-]/g, '-') })} />
                     </Field>
                     <Field label="Trigger note / description" hint="Reminds you when this entry matters. Not sent to the narrator.">
-                      <input value={e.description} maxLength={240} placeholder="e.g. Read when tracking factions or approaching the northern ruins" onChange={(ev) => set(e.id, { description: ev.target.value })} />
+                      <input value={e.description} placeholder="e.g. Read when tracking factions or approaching the northern ruins" onChange={(ev) => set(e.id, { description: ev.target.value })} />
                     </Field>
                     <Field label={`Content (~${tokens} tokens)`} hint="Supports {{user}} placeholder for the protagonist's name.">
                       <textarea rows={6} value={e.content} onChange={(ev) => set(e.id, { content: ev.target.value })} />
@@ -283,11 +283,11 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
                         <Field label="Call when" hint={story.packs?.narratorTools && story.packs.codex !== false
                           ? 'Show this cue, title and slug to the narrator. It can fetch the entry before writing, even without a keyword.'
                           : 'Enable Narrator Tools and Codex in Packs to let the narrator look up this entry.'}>
-                          <input value={e.callWhen ?? ''} maxLength={240} placeholder="A witness breaks the guild oath" onChange={ev => set(e.id, { callWhen: ev.target.value })} />
+                          <input value={e.callWhen ?? ''} placeholder="A witness breaks the guild oath" onChange={ev => set(e.id, { callWhen: ev.target.value })} />
                         </Field>
                         <KeysField
                           label="Trigger words"
-                          hint={`Comma-separated, up to ${MAX_KEYS}. Whole words, accent-insensitive.`}
+                          hint="Comma-separated, as many as you want. Whole words, accent-insensitive."
                           placeholder="e.g. Marrow Quay, Lantern Guild, lighthouse"
                           keys={e.keywords ?? []}
                           onChange={(keywords) => set(e.id, { keywords })}
@@ -348,7 +348,6 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
                     {(e.unlockable || e.hiddenFromPlayer) && (
                       <Field label="Locked-row teaser hint (optional)" hint="One-line riddle or rumor visible to players before discovery. Never sent to the AI.">
                         <input
-                          maxLength={240}
                           placeholder="e.g. Rumors speak of a sealed vault beneath the lantern house…"
                           value={e.lockedHint ?? ''}
                           onChange={(ev) => set(e.id, { lockedHint: ev.target.value })}
@@ -365,7 +364,7 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
                       <button type="button" className="ghost danger small-btn" onClick={() => update((s) => ({ ...s, codex: s.codex.filter((x) => x.id !== e.id) }))}>Delete entry</button>
                     </div>
                   </div>
-                )}
+                ))}
               </details>
             );
           })}

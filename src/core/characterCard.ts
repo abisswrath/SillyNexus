@@ -1,6 +1,6 @@
 // SillyTavern-style character cards (V1, V2 `chara_card_v2`, V3 `chara_card_v3`), as JSON or inside a PNG.
 // A card becomes an ordinary `sillynexus.story` v2 document, so it goes through the same schema and checks as a package.
-import { cleanKeys, KEY_MAX, MAX_KEYS } from './lore.ts';
+import { cleanKeys } from './lore.ts';
 
 /** Package path the card's own picture is given; the importer maps it to the stored image. */
 export const CARD_AVATAR = 'images/card-avatar.png';
@@ -138,10 +138,7 @@ function readBook(book: unknown): Pick<CharacterCard, 'book' | 'leftOut' | 'patt
     const not = ext.selectiveLogic === 2 || (ext.selectiveLogic === 1 && second.length === 1);
     const notKeys = not ? cleanKeys(second.filter((k) => !isPattern(k))) : [];
     if (notKeys.length < second.length) add(unused, 'conditions on secondary keys');
-    if (!constant) {
-      patterns.push(...all.filter(isPattern));
-      if (plain.length > MAX_KEYS || plain.some((k) => k.length > KEY_MAX)) add(unused, `trigger words beyond ${MAX_KEYS} per entry or ${KEY_MAX} characters`);
-    }
+    if (!constant) patterns.push(...all.filter(isPattern));
     if (ext.useProbability !== false && typeof ext.probability === 'number' && ext.probability < 100) add(unused, 'trigger probability');
     if (typeof ext.position === 'number' && ext.position > 1) add(unused, 'insertion depth');
     if ([ext.sticky, ext.cooldown, ext.delay].some((n) => typeof n === 'number' && n > 0)) add(unused, 'sticky, cooldown or delay');
@@ -226,22 +223,14 @@ export function cardToStoryDocument(card: CharacterCard, avatar: boolean): { doc
   const examples = m(card.exampleMessages.replace(/<START>/gi, '---'));
   if (examples) addField('Dialogue examples', `Style reference, not events of this story.\n\n${examples}`);
   const instructions = [card.systemPrompt, card.postHistory, card.note].map(m).filter(Boolean).join('\n\n');
-  if (instructions) codex.push({ title: 'Card instructions', content: cut(instructions, 20000), category: 'rule', pinned: true });
-  if (instructions.length > 20000) warnings.push('The card’s system prompt and notes were shortened to 20,000 characters. The rest was left out.');
-  const lore = card.book.map((e) => ({ ...e, content: m(e.content) }));
-  lore.forEach((e, i) => {
+  if (instructions) codex.push({ title: 'Card instructions', content: instructions, category: 'rule', pinned: true });
+  card.book.forEach((e, i) => {
     codex.push({
-      title: cut(m(e.title) || `Entry ${i + 1}`, 200), content: cut(e.content, 20000), category: 'lore', pinned: e.constant,
+      title: m(e.title) || `Entry ${i + 1}`, content: m(e.content), category: 'lore', pinned: e.constant,
       ...(e.constant ? {} : { keywords: cleanKeys(e.keys.map(m)) }),
       ...(e.notKeys.length ? { negativeKeywords: cleanKeys(e.notKeys.map(m)) } : {}),
     });
   });
-  const long = lore.filter((e) => e.content.length > 20000).length;
-  if (long) warnings.push(`${long} lorebook ${long === 1 ? 'entry was' : 'entries were'} shortened to 20,000 characters.`);
-  if (codex.length > 500) {
-    warnings.push(`${codex.length - 500} lorebook entries beyond the limit of 500 were left out.`);
-    codex.length = 500;
-  }
   const out = [...card.leftOut.values()].reduce((n, x) => n + x, 0);
   if (out) warnings.push(`${out} lorebook ${out === 1 ? 'entry was' : 'entries were'} left out: ${[...card.leftOut].map(([why, n]) => `${n} ${why}`).join(', ')}.`);
   if (card.patterns.length) warnings.push(`Regular expressions do not work as trigger words here, so these were left out: ${listed(card.patterns, 3)}. Their entries keep their other trigger words.`);

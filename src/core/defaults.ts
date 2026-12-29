@@ -591,7 +591,7 @@ export const DEFAULT_PROMPTS: Prompts = {
     '"+ text" adds one that these turns opened, in one short line, four at most. "- T3" closes T3 because these turns settled it.',
     '',
     '## Lore',
-    'Up to {{maxLore}} places, groups, objects or rules of the world that these turns established and that will matter again. No people and no events. One per line:',
+    'Every place, group, object or rule of the world that these turns established and that will matter again. No people and no events. One per line:',
     'category | Title | keywords separated by commas | what is known, in one to three sentences',
     'Categories: location, faction, item, rule, lore. Skip what is already in this list: {{knownLore}}',
   ].join('\n'),
@@ -629,6 +629,9 @@ export const SN039_MECHANICS_TOOLS = [
   '{{dice}}',
 ].join('\n');
 export const SN039_MECHANICS_RECORD = '[Game mechanics of this turn, confirmed by the app; where the narration disagrees, these results are what happened:\n{{applied}}\nAttempted but rejected, so they did not happen:\n{{rejected}}]';
+
+/** Shipped through 0.22.0, when a chapter could propose three Codex entries at most. Upgraded when untouched. */
+export const V022_SUMMARY_EXTRAS = DEFAULT_PROMPTS.summaryExtras.replace('Every place, group, object or rule', 'Up to {{maxLore}} places, groups, objects or rules');
 
 /** Pre-SN-021 defaults, upgraded only when a story still carries them unchanged. */
 export const LEGACY_REMINDER = 'Bring the directed protagonist actions and dialogue onto the page before their consequences. Continue the scene rather than commenting on the request.';
@@ -791,7 +794,7 @@ export const PROMPT_LABELS: Record<keyof Prompts, { label: string; hint: string 
   panelSettled: { label: 'Panel changes — not narrated', hint: 'Added to your message when "Narrate these changes" is off. Variables: {{name}} {{changes}}.' },
   sheetUpdate: { label: 'Sheet AI', hint: 'What to track. The app adds the required edit format. Variables: {{sections}} {{name}} {{maxNew}}.' },
   sheetUpdateTurn: { label: 'Sheet AI — each update', hint: 'Include {{passage}}. The app supplies {{sheets}} and {{recorded}} if omitted. Optional: {{memory}} {{world}} {{profiles}}.' },
-  summaryExtras: { label: 'Chapter summary — title, threads and codex', hint: 'Added after the chapter summary request. Variables: {{threads}} {{maxLore}} {{knownLore}}.' },
+  summaryExtras: { label: 'Chapter summary — title, threads and codex', hint: 'Added after the chapter summary request. Variables: {{threads}} {{knownLore}}.' },
   summaryArc: { label: 'Chapter summary — joining chapters', hint: 'Joins five chapters into one part. Variables: {{chapters}} {{fromTurn}} {{toTurn}} {{maxWords}}.' },
   summaryGuidance: { label: 'Chapter summary — your direction', hint: 'Added when you rewrite a summary with a direction. Variable: {{guidance}}.' },
   mechanics: { label: 'Game mechanics', hint: 'Cached system section, only when sheets are on. Variable: {{rules}} (the campaign rules from the story\'s Mechanics settings).' },

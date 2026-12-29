@@ -228,7 +228,7 @@ export function MemoryPanel({
             <span>Suggest codex entries</span>
             <input type="checkbox" role="switch" checked={m.suggestCodex !== false} onChange={(e) => setMemory({ suggestCodex: e.target.checked })} />
           </label>
-          <p className="hint">Proposes up to 3 unpinned codex entries when a chapter closes, at zero extra requests.</p>
+          <p className="hint">Proposes unpinned codex entries when a chapter closes, at zero extra requests.</p>
         </div>
         {packaging ? (
           <div className="mem-run" role="status">

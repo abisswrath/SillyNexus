@@ -333,6 +333,15 @@ describe('SN-008J story import', () => {
     fail(doc({ ...minimal, turns: Array.from({ length: 2001 }, () => ({ narration: 'x' })) }));
   });
 
+  it('imports a Codex of any size', () => {
+    const words = Array.from({ length: 50 }, (_, i) => `${'w'.repeat(80)} ${i}`);
+    const big = { title: 't'.repeat(400), description: 'd'.repeat(400), content: 'c'.repeat(30_000), callWhen: 'w'.repeat(400), lockedHint: 'h'.repeat(400), keywords: words, negativeKeywords: words };
+    const r = parseStoryImport(JSON.stringify({ format: 'sillynexus.story', version: 3, story: { ...minimal, codex: [big, ...Array.from({ length: 700 }, (_, i) => ({ title: `Entry ${i}` }))] } }));
+    if (!r.ok) throw new Error(r.errors.join('; '));
+    expect(r.stories[0]!.codex).toHaveLength(701);
+    expect(r.stories[0]!.codex[0]).toMatchObject(big);
+  });
+
   it('rejects prototype keys', () => {
     fail(`{"format":"sillynexus.story","version":2,"story":{"title":"T","premise":"P","prompts":{"__proto__":"x"}}}`);
     fail(`{"format":"sillynexus.story","version":2,"story":{"title":"T","premise":"P","cast":[{"name":"A","expressions":{"constructor":""}}]}}`);

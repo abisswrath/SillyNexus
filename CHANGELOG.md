@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.22.1 — A Codex without limits
+
+- **Every Codex entry a message mentions is sent.** Only the first six were, and nothing told you about the rest.
+- **As many entries and trigger words as you want, as long as you want.** A story could have 500 entries, and an entry 20 trigger words. Cards with a larger lorebook lost the rest, and packages were refused.
+- **Chapters propose every entry worth keeping**, not three at most. Nothing enters your Codex without your click. If you changed that prompt, yours stays as it is.
+- **The AI writes as much Codex as it needs.** The Story Architect and **Create Storyline** took 40 entries at a time, and Narrator Tools could not take a **LIVE** entry past 20,000 characters.
+- **A large Codex stays quick.** On a PC slowed to a phone's speed, Story settings open in 0.6 seconds with 300 entries instead of 1.6, and in 0.7 with 1,000.
+
+What fits now depends only on your model. Every entry sent costs tokens and stays in the story, so a very common trigger word can be expensive. You are still warned before a story outgrows its model. SillyNexus also refused requests of more than 2 MB, about 500,000 tokens; now it takes up to 32 MB.
+
 ## 0.22.0 — Smooth long stories, and what you play is kept
 
 The whole app was reviewed, from importing a card to reply number 600, and this version fixes what was found. Most of these problems had been there for several versions. It also contains 0.21.1, which was never published on its own.

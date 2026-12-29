@@ -23,6 +23,7 @@ import { parseAntiSlop, parseFlavor, parseFraming, parseFriction, parseProse, pa
 import { visibleProseOnly } from './notes.ts';
 import { auxiliaryCast, PROFILE_KEYS } from './contextSettings.ts';
 import { MAX_CAST } from './factory.ts';
+import { cleanKeys } from './lore.ts';
 import { parseCharacterOptions, parseStoryContext } from './storage.ts';
 import { CODEX_CATEGORIES, CUSTOM_ACTION_KINDS, CUSTOM_ACTION_WHEN, CUSTOM_COLUMN_TYPES, EXPANSION_PACK_IDS } from './types.ts';
 import type { ClientResult, ClientMcpServer, ScaffoldMcpRequest, WebBrowserPage } from '../api.ts';
@@ -335,7 +336,7 @@ export function buildArchitectTools(perms: ArchitectPermissions, mcpServers: rea
                   content: { type: 'string' },
                   pinned: { type: 'boolean' },
                   writable: { type: 'boolean' },
-                  callWhen: { type: 'string', maxLength: 240 },
+                  callWhen: { type: 'string' },
                   keywords: { type: 'array', items: { type: 'string' } },
                 },
               },
@@ -879,25 +880,23 @@ export function applyDraftBatchEdits(
 
   if (Array.isArray(args.codex) && args.codex.length) {
     let added = 0, updated = 0;
-    for (const raw of args.codex.slice(0, 40)) {
+    for (const raw of args.codex) {
       if (!isObj(raw)) continue;
-      const title = str(raw.title, 160);
-      const content = str(raw.content, 20000);
+      const title = str(raw.title, Infinity);
+      const content = str(raw.content, Infinity);
       if (!title || !content) continue;
       const idx = next.codex.findIndex((e) => e.title.trim().toLowerCase() === title.toLowerCase());
       const prev = idx >= 0 ? next.codex[idx] : undefined;
       const category = CODEX_CATEGORIES.find((c) => c === raw.category) ?? prev?.category ?? 'lore';
-      const keywords = Array.isArray(raw.keywords)
-        ? [...new Set(raw.keywords.filter((k): k is string => typeof k === 'string' && !!k.trim()).map((k) => k.trim().slice(0, 60)))].slice(0, 15)
-        : (prev?.keywords ?? []);
+      const keywords = Array.isArray(raw.keywords) ? cleanKeys(raw.keywords) : (prev?.keywords ?? []);
       const entry = {
         title,
         category: category as CodexCategory,
-        description: str(raw.description, 240) || prev?.description || title,
+        description: str(raw.description, Infinity) || prev?.description || title,
         content,
         pinned: typeof raw.pinned === 'boolean' ? raw.pinned : (prev?.pinned ?? false),
         writable: typeof raw.writable === 'boolean' ? raw.writable : prev?.writable,
-        callWhen: typeof raw.callWhen === 'string' ? str(raw.callWhen, 240) : prev?.callWhen,
+        callWhen: typeof raw.callWhen === 'string' ? str(raw.callWhen, Infinity) : prev?.callWhen,
         keywords,
       };
       if (idx >= 0) { next.codex[idx] = entry; updated++; }
@@ -905,7 +904,7 @@ export function applyDraftBatchEdits(
       opsCount++;
     }
     const skipped = args.codex.length - added - updated;
-    summary.push(`codex: +${added} added, ${updated} updated${skipped ? `, ${skipped} skipped (no title or content, or more than 40 in one call)` : ''}`);
+    summary.push(`codex: +${added} added, ${updated} updated${skipped ? `, ${skipped} skipped (no title or content)` : ''}`);
   }
 
   if (Array.isArray(args.openings) && args.openings.length) {
@@ -1026,9 +1025,7 @@ function summarizeExistingStory(story: Story, include: Set<string>, turnsRange?:
     }));
   }
   if (include.has('codex')) {
-    out.codex = story.codex.slice(0, 30).map((e) => ({
-      title: e.title, category: e.category, pinned: e.pinned, keywords: e.keywords ?? [], content: e.content.slice(0, 2500),
-    }));
+    out.codex = story.codex.map((e) => ({ title: e.title, category: e.category, pinned: e.pinned, keywords: e.keywords ?? [], content: e.content }));
   }
   if (include.has('openings')) {
     out.openings = (story.openings ?? []).map((o) => ({ title: o.title, narration: o.narration.slice(0, 3000) }));

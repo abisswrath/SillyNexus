@@ -82,7 +82,7 @@ describe('Phase 4 — Multi-level memory, 5-chapter Arcs, Open Threads & Codex s
       '- faction | Lantern Smugglers | lantern, smugglers: Night couriers who bypass harbor tolls.',
       '- character | Ignored Person | person: Characters do not belong in lore suggestions.',
       '- item | Brass Whistle | whistle: Summons the fog ferry.',
-      '- item | Extra Fourth | extra: Over the max 3 limit.',
+      '- item | Tide Table | tide, table: More than was asked for, and kept.',
     ].join('\n');
 
     const parsed = parseSummaryResponse(raw);
@@ -90,8 +90,7 @@ describe('Phase 4 — Multi-level memory, 5-chapter Arcs, Open Threads & Codex s
     expect(parsed.title).toBe('The Third Bell');
     expect(parsed.addThreads).toEqual(['Debt owed to the lantern smugglers']);
     expect(parsed.closeThreads).toEqual([1]);
-    expect(parsed.lore).toHaveLength(3);
-    expect(parsed.lore.map((l) => l.title)).toEqual(['Glass Pier', 'Lantern Smugglers', 'Brass Whistle']);
+    expect(parsed.lore.map((l) => l.title)).toEqual(['Glass Pier', 'Lantern Smugglers', 'Brass Whistle', 'Tide Table']);
     expect(parsed.lore[0]!.keywords).toEqual(['pier', 'glass', 'dock']);
   });
 

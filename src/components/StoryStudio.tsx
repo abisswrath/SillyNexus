@@ -506,7 +506,7 @@ export function StoryStudio({
                 keys={entry.keywords}
                 onChange={(keywords) => setDraft({ ...draft, codex: draft.codex.map((x, idx) => (idx === i ? { ...x, keywords } : x)) })}
               />
-              <Field label="Call when"><input maxLength={240} value={entry.callWhen ?? ''} onChange={e => setDraft({ ...draft, codex: draft.codex.map((x, idx) => idx === i ? { ...x, callWhen: e.target.value } : x) })} /></Field>
+              <Field label="Call when"><input value={entry.callWhen ?? ''} onChange={e => setDraft({ ...draft, codex: draft.codex.map((x, idx) => idx === i ? { ...x, callWhen: e.target.value } : x) })} /></Field>
               <Field label="Content"><textarea rows={3} value={entry.content} onChange={(e) => setDraft({ ...draft, codex: draft.codex.map((x, idx) => (idx === i ? { ...x, content: e.target.value } : x)) })} /></Field>
               <div className="row tight wrap">
                 <label className="check">

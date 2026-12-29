@@ -297,7 +297,6 @@ export function planStoryUpdate(current: Story, edition: Story, keep: ReadonlySe
       ...(previous.spoiler ? { spoiler: true } : {}),
     };
   }
-  if (codex.length > 500) throw new Error('The merged Codex exceeds 500 entries. Resolve unmatched slugs first.');
 
   const st = current.sheets ?? defaultStorySheets(false);
   const templates = new Map(current.packageBase?.sheets.map(s => [s.id, s.text]));
