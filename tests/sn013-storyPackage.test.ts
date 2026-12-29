@@ -12,7 +12,7 @@ import { parseStoryImport } from '../src/core/storyImport.ts';
 
 const enc = new TextEncoder();
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 1, 2, 3, 4]);
-const codec: ImageCodec = { size: async () => ({ width: 160, height: 200 }), encodeWebp: async () => null };
+const codec: ImageCodec = { size: async () => ({ width: 160, height: 200 }), encode: async () => null };
 
 interface Ent { name: string; data: Uint8Array; deflate?: boolean; crc?: number; flags?: number }
 const u16 = (n: number) => [n & 255, (n >> 8) & 255];
@@ -156,7 +156,7 @@ describe('SN-013 story package', () => {
   });
   it('warns about unused files and only the out-of-range roles that actually crop', async () => {
     const r = await readStoryPackage(zip([...good(), img('extra.png')]), {
-      codec: { size: async () => ({ width: 300, height: 100 }), encodeWebp: async () => null },
+      codec: { size: async () => ({ width: 300, height: 100 }), encode: async () => null },
     });
     expect(r.ok).toBe(true);
     if (r.ok) {
@@ -167,10 +167,10 @@ describe('SN-013 story package', () => {
     }
   });
   it('refuses an image that cannot be decoded, and still warns for a horizontal background with optimisation off', async () => {
-    const broken = await readStoryPackage(zip(good()), { codec: { size: async () => null, encodeWebp: async () => null } });
+    const broken = await readStoryPackage(zip(good()), { codec: { size: async () => null, encode: async () => null } });
     expect(broken.ok).toBe(false);
     if (!broken.ok) expect(broken.errors.join('\n')).toMatch(/could not be decoded/);
-    const wide = await readStoryPackage(zip(good()), { optimize: false, codec: { size: async () => ({ width: 1600, height: 900 }), encodeWebp: async () => null } });
+    const wide = await readStoryPackage(zip(good()), { optimize: false, codec: { size: async () => ({ width: 1600, height: 900 }), encode: async () => null } });
     expect(wide.ok).toBe(true);
     if (wide.ok) {
       expect(wide.warnings.find(w => w.includes('bg/quay.png'))).toMatch(/1600×900.*2:3/);
@@ -202,7 +202,7 @@ describe('importing many files', () => {
   const target = (over: Partial<BulkTarget> = {}): BulkTarget => ({ story: async () => ({}), sealed: async () => ({}), ...over });
 
   it('checks each kind of file without decoding images, and explains what cannot be imported', async () => {
-    const refuse: ImageCodec = { size: async () => { throw new Error('decoded'); }, encodeWebp: async () => { throw new Error('decoded'); } };
+    const refuse: ImageCodec = { size: async () => { throw new Error('decoded'); }, encode: async () => { throw new Error('decoded'); } };
     const pkg = await checkBulkItem(newBulkItem(file(zip(good()), 'pkg.zip'), 0), none, { codec: refuse });
     expect(pkg).toMatchObject({ state: 'ready', chosen: true, titles: ['Pkg'], images: 3, characters: 1 });
     expect(await check(file(text('Harbor'), 'harbor.json'))).toMatchObject({ state: 'ready', chosen: true, titles: ['Harbor'] });
