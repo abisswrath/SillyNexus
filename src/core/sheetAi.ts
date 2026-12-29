@@ -3,16 +3,18 @@
  * Reads the newest passage (up to 5 turns / 40,000 chars per request) with a cheap model
  * and applies free-text diffs cleanly without blocking reading or touching narration.
  */
-import type { ChatBody, GenerateResponse, ProviderChoice, SheetUpdateRecord, Story, TextSheet, Turn } from './types.ts';
+import type { ChatBody, GenerateResponse, ProviderChoice, SheetReadPart, SheetUpdateRecord, Story, StorySheets, TextSheet, Turn } from './types.ts';
 import type { ModelDescriptor } from './models.ts';
 import type { ProviderDiscovery } from './providers.ts';
 import type { RunRequest, TransportResult } from './runTurn.ts';
 import type { SpendRequest } from './spend.ts';
 import { DEFAULT_MEDIA_MODEL } from './defaults.ts';
 import { localKeyApplies } from './endpoint.ts';
+import { fnv1a } from './ids.ts';
+import { expandMacros, namesIn } from './macros.ts';
 import { storyOnConnection } from './modelChoice.ts';
 import { MENU_VALUES, passageMenus } from './menus.ts';
-import { visibleProseOnly, visibleTurnText } from './notes.ts';
+import { splitThinking, visibleProseOnly, visibleTurnText } from './notes.ts';
 import { auxiliaryCast, profileMode } from './contextSettings.ts';
 import { mentionFinder } from './lore.ts';
 import { storyDirectory } from './sceneCast.ts';
@@ -65,10 +67,12 @@ export interface PendingBatchPlan {
   needsConfirm: boolean;
 }
 
-/** Formats one turn for PASSAGE (ACT-11, ACT-13, ACT-14). */
+/** Formats one turn for PASSAGE (ACT-11, ACT-13, ACT-14). `extensionOnly`: what Extend added to a reply that was already read. */
 export function formatPassageTurn(turn: Turn, oneBasedIndex: number, extensionOnly?: string): string {
   const lines = [`[Turn ${oneBasedIndex}]`];
-  if (turn.kind === 'continue') {
+  if (extensionOnly !== undefined) {
+    lines.push('Player: (asked for more of this reply; what came before is already recorded)');
+  } else if (turn.kind === 'continue') {
     lines.push('Player: (asked the narrator to continue)');
   } else if (turn.kind === 'action' && turn.input.trim()) {
     lines.push(`Player: ${turn.input.trim()}`);
@@ -78,10 +82,33 @@ export function formatPassageTurn(turn: Turn, oneBasedIndex: number, extensionOn
   return lines.join('\n');
 }
 
+/** What the sheets know of a reply once they have read it as it is now. */
+export function readPartOf(turn: Turn): SheetReadPart {
+  const text = visibleProseOnly(turn.narration).trimEnd();
+  return { chars: text.length, hash: fnv1a(text) };
+}
+
+/** The prose that follows the part already read. Undefined when this is no longer the passage that was read. */
+function unreadPart(turn: Turn, read: SheetReadPart | undefined): string | undefined {
+  const text = visibleProseOnly(turn.narration);
+  return read && fnv1a(text.slice(0, read.chars)) === read.hash ? text.slice(read.chars).trim() : undefined;
+}
+
+/** How far the sheets have read once an update made from `read` is saved in `now`. Extend may have added to its last reply meanwhile. */
+export function sheetsReadTo(read: Story, now: Story, toTurn: number): Pick<StorySheets, 'readToTurn' | 'readPart'> {
+  const last = read.turns[toTurn - 1], index = now.turns.findIndex((t) => t.id === last?.id);
+  const done = now.sheets?.readToTurn ?? 0;
+  if (!last || index < 0 || done > index) return { readToTurn: Math.max(done, Math.min(toTurn, now.turns.length)), readPart: undefined };
+  const readPart = readPartOf(last);
+  return unreadPart(now.turns[index]!, readPart) ? { readToTurn: index, readPart } : { readToTurn: index + 1, readPart: undefined };
+}
+
 export function planPendingSheets(story: Story): PendingBatchPlan {
   const st = story.sheets;
   const total = story.turns.length;
-  const from = st?.settings.updates === 'direct' ? total : Math.min(st?.readToTurn ?? total, total);
+  let from = st?.settings.updates === 'direct' ? total : Math.min(st?.readToTurn ?? total, total);
+  // What Extend added was edited out again.
+  if (from < total && unreadPart(story.turns[from]!, st?.readPart) === '') from++;
   const waiting = Math.max(0, total - from);
   if (waiting === 0) return { fromTurn: total, toTurn: total, waitingTurns: 0, requestsNeeded: 0, needsConfirm: false };
 
@@ -101,6 +128,15 @@ export function planPendingSheets(story: Story): PendingBatchPlan {
     requestsNeeded,
     needsConfirm: waiting > MAX_BATCH_TURNS,
   };
+}
+
+/** Starts `next` once no update is running, in the same step as the last check. Nothing starts after an update the player stopped. */
+export async function afterUpdate(running: () => { job: Promise<unknown>; signal?: AbortSignal } | null, next: () => Promise<void>): Promise<void> {
+  for (let now = running(); now; now = running()) {
+    await now.job.catch(() => undefined);
+    if (now.signal?.aborted) return;
+  }
+  return next();
 }
 
 /** True when automatic Sheet AI should fire after the current reply (ACT-5, ACT-7, ACT-8). */
@@ -165,7 +201,7 @@ function sheetAiContext(story: Story, passage: string, task?: Pick<SheetTask, 'k
     for (const name of task.create ?? []) newNames.add(fold(name));
     for (const person of directory.people) {
       const c = person.character;
-      const affected = named ? named.has(person) : find(person.names) >= 0;
+      const affected = named ? named.has(person) : find(person.keys) >= 0;
       if (!affected && !(c && newNames.has(fold(c.name)))) continue;
       if (c && hidden.has(c.id)) continue;
       if (c) mentioned.add(c.id);
@@ -223,7 +259,7 @@ export function buildSheetUpdateRequest(
   endpoint: string,
   includeUsage: boolean,
   fallbackModel = '',
-  opts: { extensionOnly?: string; buildFromStory?: boolean; memoryText?: string; task?: SheetTask } = {},
+  opts: { buildFromStory?: boolean; memoryText?: string; task?: SheetTask } = {},
 ): SheetBuildResult {
   const st = storyOnConnection(story, endpoint).sheets;
   if (!st) return { ok: false, reason: 'Character sheets are not configured.' };
@@ -240,11 +276,13 @@ export function buildSheetUpdateRequest(
   if (!routing.ok) return { ok: false, reason: routing.reason };
 
   const turns = opts.task ? [] : story.turns.slice(fromTurn, toTurn);
+  // Reading an extended reply again from its start would count its events twice.
+  const added = opts.buildFromStory || fromTurn !== st.readToTurn || !turns[0] ? undefined : unreadPart(turns[0], st.readPart);
   const passage = opts.task?.passage ?? turns
-    .map((t, i) => formatPassageTurn(t, fromTurn + i + 1, i === turns.length - 1 ? opts.extensionOnly : undefined))
+    .map((t, i) => formatPassageTurn(t, fromTurn + i + 1, i === 0 ? added : undefined))
     .join('\n\n');
 
-  const visible = opts.task?.passage ?? turns.map((t, i) => visibleTurnText(t, i === turns.length - 1 ? opts.extensionOnly : undefined)).join('\n');
+  const visible = opts.task?.passage ?? turns.map((t, i) => visibleTurnText(t, i === 0 ? added : undefined)).join('\n');
   const context = sheetAiContext(story, visible, opts.task);
   const { cast, heroSheet, mentioned, mentionedSheets, newNames } = context;
   const targeted = opts.task?.kind === 'narrator';
@@ -265,7 +303,7 @@ export function buildSheetUpdateRequest(
   let world = '';
   if (needHero || opts.buildFromStory || opts.task?.kind === 'reconcile') {
     const ruleEntries = story.packs?.codex === false ? [] : story.codex.filter((e) => e.pinned && e.category === 'rule').map((e) => `### ${e.title}\n${e.content.trim()}`);
-    world = [story.premise.trim(), ...ruleEntries].filter(Boolean).join('\n\n').slice(0, MAX_WORLD_CHARS);
+    world = expandMacros([story.premise.trim(), ...ruleEntries].filter(Boolean).join('\n\n'), namesIn(story)).slice(0, MAX_WORLD_CHARS);
   }
 
   // PROFILES: characters mentioned in passage without a sheet (and not excluded), or receiving their first read (FIC-17)
@@ -567,7 +605,7 @@ export async function executeSheetUpdate(
   toTurn: number,
   endpoint: string,
   deps: SheetRunDeps,
-  opts: { signal?: AbortSignal; extensionOnly?: string; buildFromStory?: boolean; memoryText?: string; currentSheets?: () => readonly TextSheet[]; task?: SheetTask } = {},
+  opts: { signal?: AbortSignal; buildFromStory?: boolean; memoryText?: string; currentSheets?: () => readonly TextSheet[]; task?: SheetTask } = {},
 ): Promise<SheetRunOutcome> {
   if (opts.signal?.aborted) return { aborted: true, record: { status: 'pending', changes: [], rejected: [] }, request: { response: null } };
   const built = buildSheetUpdateRequest(story, fromTurn, toTurn, endpoint, deps.includeUsage, deps.fallbackModel, opts);
@@ -653,7 +691,7 @@ export async function executeSheetUpdate(
   }
 
   const turnId = opts.task?.kind === 'narrator' ? opts.task.turnId : story.turns[toTurn - 1]?.id;
-  const applied = applySheetUpdate(res.content, startedSheets, {
+  const applied = applySheetUpdate(splitThinking(res.content).text, startedSheets, {
     maxNew: built.maxNew,
     cutOff: false,
     excluded: story.sheets?.excluded,

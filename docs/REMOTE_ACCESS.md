@@ -11,9 +11,11 @@ By default only the computer that runs SillyNexus can open it, and there is no l
 
 Whichever you choose:
 
-- **Login passphrase is optional.** In **Settings → Sync & Devices → Play on your phone or other devices** (or during first start), choose either **No password (instant open)** for private networks you control (such as your personal Tailscale tailnet or trusted home Wi‑Fi, written as `SILLYNEXUS_NO_AUTH=on`) or **Require access passphrase** (12+ characters). When running without a passphrase, host-level admin actions (`/api/remote`, `/api/server-key`, `/api/update`) and local `stdio` MCP management remain locked to direct `localhost` on the host computer.
+- **Login passphrase is optional.** In **Settings → Sync & Devices → Play on your phone or other devices** (or during first start), choose either **No password (instant open)** for private networks you control (such as your personal Tailscale tailnet or trusted home Wi‑Fi, written as `SILLYNEXUS_NO_AUTH=on`) or **Require access passphrase** (12+ characters). When running without a passphrase, host-level admin actions (`/api/remote`, `/api/server-key`, `/api/update`) and local `stdio` MCP servers, which run programs on that computer, remain locked to direct `localhost` on the host computer.
 - **Stories stay on the computer that runs SillyNexus.** Passwordless stories and characters sync automatically across all your devices; encrypted stories sync strictly as ciphertext and still require their password (or Master Vault) on each device.
 - **API keys stay on that computer.** Save your key on the server (**Settings → Connection → Save key on server**) so that every device can play without typing it.
+- **A model on that computer works from every device.** Use it once on the computer itself (test the connection or play a turn). After that, your other devices can use it at the same address, for example `http://localhost:11434/v1`. They cannot reach anything else on that computer or its network.
+- **A lost connection does not lose the reply.** If the phone sleeps or changes networks while a reply is being written, SillyNexus goes on receiving it for up to five minutes, and the page gets the rest when it is back. **Stop**, or closing the page, ends it at once.
 
 ## At home (same Wi‑Fi)
 
@@ -58,7 +60,9 @@ The card stores its choices in `.env.local`. You can also set them yourself and 
 | Setting | Meaning |
 | --- | --- |
 | `SILLYNEXUS_PASSPHRASE` | Optional access passphrase (12+ characters). Use a long, unique phrase when enabling login protection. |
-| `SILLYNEXUS_NO_AUTH` | `on` allows passwordless remote access on trusted private networks (e.g. Tailscale tailnet or home Wi‑Fi). Admin routes and local `stdio` MCP setup still require direct `localhost`. |
+| `SILLYNEXUS_NO_AUTH` | `on` allows passwordless remote access on trusted private networks (e.g. Tailscale tailnet or home Wi‑Fi). Admin routes and local `stdio` MCP servers still require direct `localhost`. |
+| `SILLYNEXUS_LOCAL_MODELS` | Addresses of model servers on this computer or its network that other devices may use, separated by spaces. SillyNexus adds the ones you use on this computer. |
+| `SILLYNEXUS_ALLOW_REMOTE_MCP` | `on` lets other devices start and use local `stdio` MCP servers without a passphrase and, with a passphrase, add them. |
 | `SILLYNEXUS_LAN` | `on` adds the home-network HTTPS address with a self-signed certificate (kept in the `.tls` folder). |
 | `SILLYNEXUS_LAN_PORT` | Port for that address. Default `5443`. |
 | `SILLYNEXUS_TAILSCALE_HOST` | The Tailscale name SillyNexus is published at, with `:port` unless it is 443. |
@@ -106,10 +110,10 @@ SILLYNEXUS_PASSPHRASE=a long phrase only you know
 - While a story is open its text is decrypted in that tab and sent to your AI provider for each reply. Encryption does not protect against a compromised device, a malicious browser extension or a malicious app update while a story is unlocked.
 - Keys saved on the server stay there. They are stripped from synced files, and a save containing one is rejected.
 - Sessions use an `HttpOnly`, `SameSite=Strict` cookie that lasts 30 days. The cookie is marked `Secure` behind HTTPS, and signing out ends the session.
+- Devices stay signed in when the server restarts. For that, `data/.sessions.json` holds a hash of each session, which is no use for signing in. Changing the passphrase signs every device out at the next start.
 - Requests with a Host or Origin header that is not listed are refused. That blocks DNS rebinding and cross-site requests.
 - After 5 wrong passphrases from one address, login is blocked for a minute. Behind a local proxy every visitor shares one address, so the lockout applies to everyone.
-- The server is unauthenticated for anyone who can run code on the server computer itself. Protect that machine and its `data/` folder.
-- Restarting the server signs every device out.
+- The server is unauthenticated for anyone who can run code on the server computer itself. Protect that machine and its `data/` folder. On Linux and macOS, what SillyNexus creates there can be read only by the user who runs it; folders that existed before keep their permissions.
 
 ## How sync behaves
 
@@ -129,6 +133,7 @@ SILLYNEXUS_PASSPHRASE=a long phrase only you know
   - An open story is never replaced silently: a newer version from another device shows a reload notice. Reload before you continue, or your next change becomes a conflict copy.
 - In a story **without a password**, the first device to save wins and the other shows a notice. **Reload** there opens the saved version and adds the turns played only on that device as another [playthrough](USER_GUIDE.md#playthroughs). Tabs of the same browser follow each other, and do the same when both play at once. As a safety net, the server also keeps the last few refused versions as `plain/<id>.conflict-<time>.json`. Deleting the story deletes them.
 - Deleting a protected story deletes it everywhere, together with its conflict copies, unless another device changed it after you last synced.
+- Deleting a story without a password also deletes it everywhere. If the device has no connection at that moment, the deletion waits for it. A story that another device played after that stays, and comes back on the device that deleted it.
 - **Clear all data** only clears this browser (its encrypted copies and any old readable copies). Synced copies come back on the next sync; delete stories individually to remove them from the server.
 - Images travel inside each story's encrypted copy. They are never sent to the visual-selection model; it receives labels only.
 - Stories saved before encryption appear as **Unprotected stories**. Protect them from the Stories panel: each one is encrypted, reopened and compared before it counts as verified, and only then can you delete the readable copies. Copies outside the app (old exports, cloud-drive versions) are not affected.

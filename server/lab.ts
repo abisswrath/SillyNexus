@@ -1,11 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createReadStream } from 'node:fs';
-import { appendFile, lstat, mkdir, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, readdir, rm, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { DEFAULT_MAX_STORY_BYTES, STORY_ID } from './library.ts';
-import { atomicWriteFile, redactSecrets, safeReadBuffer as safeReadFileBuf } from './fsStore.ts';
+import { atomicWriteFile, PRIVATE_DIR, PRIVATE_FILE, redactSecrets, safeReadBuffer as safeReadFileBuf } from './fsStore.ts';
 import { MAX_MEDIA_COUNT_V2, MAX_MEDIA_ITEM_BYTES, MAX_MEDIA_TOTAL_BYTES_V2, MEDIA_ID_RE } from '../src/core/vaultEnvelope.ts';
 import { sniffImage } from '../src/core/media.ts';
 import { fmtUsd } from '../src/core/spend.ts';
@@ -122,12 +122,12 @@ async function nextSeq(dir: string): Promise<number> {
 async function appendEvents(dataDir: string, id: string, source: LabSource, events: LabEvent[], maxBytes = MAX_LAB_LOG_BYTES): Promise<boolean> {
   if (!events.length) return true;
   const dir = storyDir(dataDir, id);
-  await mkdir(dir, { recursive: true });
+  await mkdir(dir, { recursive: true, mode: PRIVATE_DIR });
   const currentBytes = await logSizeBytes(dir);
   let text = '';
   for (const event of events) text += `${JSON.stringify({ t: Date.now(), seq: await nextSeq(dir), source, event })}\n`;
   if (currentBytes + Buffer.byteLength(text, 'utf8') > maxBytes) return false;
-  await appendFile(join(dir, LOG_FILE), text, 'utf8');
+  await appendFile(join(dir, LOG_FILE), text, { encoding: 'utf8', mode: PRIVATE_FILE });
   return true;
 }
 
@@ -172,7 +172,7 @@ export async function writeCapture(dataDir: string, input: CaptureInput, secrets
       const dir = storyDir(dataDir, id);
       if (!(await labStoryExists(dataDir, id))) return;
       const capDir = join(dir, 'captures');
-      await mkdir(capDir, { recursive: true });
+      await mkdir(capDir, { recursive: true, mode: PRIVATE_DIR });
       const names = await readdir(capDir);
       const n = names.reduce((m, f) => { const k = /^(\d+)\.json$/.exec(f); return k ? Math.max(m, Number(k[1])) : m; }, 0) + 1;
       const redact = (s: string) => redactSecrets(s, secrets);
@@ -187,11 +187,11 @@ export async function writeCapture(dataDir: string, input: CaptureInput, secrets
           await atomicWrite(capDir, `${n}.sse.gz`, rawGz);
           rawStored = true;
         } else {
-          await writeFile(join(dir, FULL_MARK), String(Date.now()), 'utf8');
+          await atomicWrite(dir, FULL_MARK, String(Date.now()));
           events.push({ type: 'log-full', message: LAB_FULL_NOTE });
         }
       } else if (!alreadyFull) {
-        await writeFile(join(dir, FULL_MARK), String(Date.now()), 'utf8');
+        await atomicWrite(dir, FULL_MARK, String(Date.now()));
         events.push({ type: 'log-full', message: LAB_FULL_NOTE });
       }
       const summary = JSON.stringify({

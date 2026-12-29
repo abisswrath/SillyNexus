@@ -9,6 +9,7 @@ import type { MessagePart } from '../core/actions.ts';
 import { isNotesOnlyReply, narratorNotes, visibleNarration } from '../core/notes.ts';
 import { DEFAULT_PRESENTATION } from '../core/defaults.ts';
 import { estimateTokens } from '../core/prompts.ts';
+import { cutReason } from '../core/stream.ts';
 import { fmtPct, fmtTokens, hasModelRequests, statsOf } from './stats.ts';
 import { allVersionsTotal, fmtTotal, fmtUsd, usdOf } from '../core/spend.ts';
 import { goBill, ofFiveHours } from '../core/openCode.ts';
@@ -61,8 +62,8 @@ interface Props {
   onCancelSheetUpdate?: () => void;
   onRunSheetUpdate?: () => void;
   onUndoSheetChanges?: (turnId: string, changeIds: string[]) => void;
-  onApplyReviewSheets?: () => void;
-  onDiscardReviewSheets?: () => void;
+  onApplyReviewSheets?: (turnId: string) => void;
+  onDiscardReviewSheets?: (turnId: string) => void;
 }
 
 export function reasoningOf(t: Turn): string {
@@ -170,6 +171,7 @@ export const TurnView = memo(function TurnView({
     : 'written by you';
   const generated = t.source !== 'author';
   const canRegen = retryable && !busy;
+  const cut = latest && !pending && t.narration ? cutReason(t) : null;
   const stats = statsOf(t);
 
   // With its reply deleted, the input is the only message left in the turn.
@@ -224,7 +226,7 @@ export const TurnView = memo(function TurnView({
     <div ref={menuRef} id={`turn-menu-${t.id}`} className={`message-menu${part === 'input' ? ' input-menu' : ''}`} role="group"
       aria-label={part === 'input' ? `Actions for your message in turn ${index + 1}` : `Message actions for turn ${index + 1}`}>
       <div className="message-menu-buttons">{items(part)}</div>
-      {!editable && <p className="hint">This turn belongs to a frozen chapter. Unfreeze it under Memory in story settings before editing.</p>}
+      {!editable && <p className="hint">This turn is already in a chapter. To edit it, delete that chapter and any later ones under Memory in story settings.</p>}
       {editable && !retryable && <p className="hint">Retry is unavailable because the pre-turn state is no longer retained. Editing and deleting its text remain available.</p>}
     </div>
   );
@@ -241,7 +243,7 @@ export const TurnView = memo(function TurnView({
   </>;
 
   return (
-    <article ref={articleRef} className={`turn${latest ? ' latest' : ''}${editing ? ' editing' : ''}${pending ? ' pending-turn' : ''}${menuOpen ? ' menu-open' : ''}`} aria-label={`Turn ${index + 1}`}
+    <article ref={articleRef} className={`turn${latest ? ' latest' : ''}${editing ? ' editing' : ''}${pending ? ' pending-turn' : ''}${menuOpen || usageModalOpen ? ' menu-open' : ''}`} aria-label={`Turn ${index + 1}`}
       tabIndex={pending ? undefined : 0}
       onTouchStart={(event) => {
         const touch = event.touches[0];
@@ -330,6 +332,12 @@ export const TurnView = memo(function TurnView({
                 ? <p className="warn" role="status">The model returned only private narrator notes and no visible narration. Use Retry to generate a scene without revealing private notes.</p>
                 : <Narration key={revealKey ?? 'saved'} text={visibleNarration(t.narration, streaming)} from={revealFrom} dock={revealDock} speed={presentation.wordsPerMinute} onDone={onRevealDone} onProgress={onRevealProgress} streaming={streaming} customMenus={customMenus} />)
             : <p className="hint reply-deleted">Reply deleted. Your message was kept: Retry writes a new reply for it.</p>}
+          {cut && (
+            <p className="warn" role="status">
+              <b>Reply cut.</b> {cut} Extend continues it from here.{' '}
+              <button type="button" className="ghost small-btn" style={{ minHeight: 44 }} disabled={busy || !editable} onClick={actions.extend}>Extend this reply</button>
+            </p>
+          )}
           {!pending && <OutcomeChips receipts={swipe ? swipe.receipts : t.receipts} />}
           {!pending && (() => {
             const rec = sheetUpdate ?? (swipe ? swipe.sheetUpdate : t.sheetUpdate);
@@ -361,8 +369,8 @@ export const TurnView = memo(function TurnView({
                     ))}
                   </div>
                   <div className="row tight">
-                    {onApplyReviewSheets && <button type="button" className="small-btn" onClick={onApplyReviewSheets}>Apply</button>}
-                    {onDiscardReviewSheets && <button type="button" className="ghost small-btn" onClick={onDiscardReviewSheets}>Discard</button>}
+                    {onApplyReviewSheets && <button type="button" className="small-btn" disabled={busy} onClick={() => onApplyReviewSheets(t.id)}>Apply</button>}
+                    {onDiscardReviewSheets && <button type="button" className="ghost small-btn" disabled={busy} onClick={() => onDiscardReviewSheets(t.id)}>Discard</button>}
                   </div>
                 </div>
               );

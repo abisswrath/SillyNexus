@@ -15,28 +15,30 @@ import {
   wakeWaitingSheets,
 } from '../src/core/sheets.ts';
 import {
+  afterUpdate,
   buildSheetUpdateRequest,
   estimateNextSheetUpdate,
   executeSheetUpdate,
   planPendingSheets,
   resolveSheetAiPricing,
+  sheetsReadTo,
   shouldAutoRunSheetAi,
 } from '../src/core/sheetAi.ts';
 import { DEFAULT_SETTINGS, defaultMemory } from '../src/core/defaults.ts';
 import { buildArcRequest, buildChapterRequest } from '../src/core/chapters.ts';
 import { buildMediaRequest } from '../src/core/mediaPicker.ts';
-import { authoredOpening } from '../src/core/factory.ts';
+import { authoredOpening, newCharacter } from '../src/core/factory.ts';
 import { parseMenuBlock } from '../src/core/menus.ts';
 import { parseStoryImport } from '../src/core/storyImport.ts';
 import { hydrateStory } from '../src/core/storage.ts';
 import { buildRequest, prefixHash } from '../src/core/prompts.ts';
-import { runTurn, undoLast, type Transport } from '../src/core/runTurn.ts';
-import { deleteMessage, retryLast, selectSwipe } from '../src/core/actions.ts';
+import { runTurn, undoLast, type RunResult, type Transport } from '../src/core/runTurn.ts';
+import { continueLast, deleteFrom, deleteMessage, editTurn, forkStoryAtTurn, retryFrom, retryLast, selectSwipe } from '../src/core/actions.ts';
 import { parseSave, serializeSave } from '../src/core/storage.ts';
 import { createSheet, defaultMechanics } from '../src/core/mechanics/index.ts';
-import type { GenerateOk, TextSheet } from '../src/core/types.ts';
+import type { Character, GenerateOk, Story, TextSheet } from '../src/core/types.ts';
 import { createSampleStory } from './fixtures.ts';
-import { applyReconciliation, reconcileSheets, reconciliationPages, sheetDifferences } from '../src/core/sheetReconcile.ts';
+import { applyBuiltSheets, applyReconciliation, reconcileSheets, reconciliationPages, sheetDifferences } from '../src/core/sheetReconcile.ts';
 
 const settings = { ...DEFAULT_SETTINGS, model: 'synthetic/narrator', provider: undefined, reasoning: undefined };
 
@@ -133,6 +135,20 @@ describe('Gameplay records', () => {
     expect(refused).toMatchObject({ ok: false, error: expect.stringContaining('protagonist panel') });
   });
 
+  it('does not read the story again after Undo when corrected or rebuilt sheets had covered it', async () => {
+    const story = createSampleStory();
+    story.sheets = { ...defaultStorySheets(true), list: [makeHeroSheet('Money:\nGold: 50\nVitals:\nHP: 10/10')] };
+    const turn = await runTurn(story, settings, 'Wait.', async () => okReply('A stone hits you.'));
+    if (!turn.ok) throw new Error('Turn failed');
+    const hero = turn.story.sheets!.list[0]!;
+    hero.text = hero.text.replace('10/10', '6/10');
+    const sheets = [{ ...hero, text: hero.text.replace('50', '12') }];
+    for (const saved of [applyReconciliation(turn.story, { sheets, changes: [], skipped: [] }), applyBuiltSheets(turn.story, { sheets, changes: [] })]) {
+      expect(saved.sheets).toMatchObject({ readToTurn: 2, list: [{ text: 'Money:\nGold: 12\nVitals:\nHP: 6/10' }] });
+      expect(undoLast(saved)!.sheets).toMatchObject({ readToTurn: 1, list: [{ text: 'Money:\nGold: 12\nVitals:\nHP: 10/10' }] });
+    }
+  });
+
   it('shows only changed fields in a review, retaining duplicates and grouping by section', () => {
     expect(sheetDifferences('HP: 8/10\nInventory:\nOil x2\nOil x1\nMoney:\nGold: 15', 'HP: 8/10\nInventory:\nOil x1\nMap\nMoney:\nGold: 8')).toEqual([
       { section: 'Inventory', before: 'Oil x2\nOil x1', after: 'Oil x1' },
@@ -215,6 +231,161 @@ describe('Full-story sheet reconciliation', () => {
       expect(s.sheets.list[0]!.text).toContain('Gold: 8');
       expect(s.sheets.readToTurn).toBe(0);
     }
+  });
+});
+
+describe('Taking back a reply, or adding to it', () => {
+  const start = (every?: number): Story => {
+    const story = createSampleStory(), st = defaultStorySheets(true);
+    story.sheets = { ...st, readToTurn: story.turns.length, list: [makeHeroSheet('Vitals:\nHP: 20/20')],
+      settings: { ...st.settings, ...(every ? { updates: 'interval' as const, every } : {}) } };
+    return story;
+  };
+  const done = (r: RunResult): Story => {
+    if (!r.ok) throw new Error(r.aborted ? 'aborted' : r.message);
+    return r.story;
+  };
+  const says = (text: string): Transport => async () => okReply(text);
+  const play = async (story: Story, text: string) => done(await runTurn(story, settings, 'I hold on.', says(text)));
+  const reopen = (story: Story) => {
+    const save = parseSave(serializeSave([story]));
+    if (!save.ok) throw new Error('Save failed');
+    return save.stories[0]!;
+  };
+  /** One Sheet AI update, saved as the app saves it. `now` is the story by the time the answer arrives. */
+  const update = async (read: Story, answer: string, now = read) => {
+    const plan = planPendingSheets(read);
+    let sent = '';
+    const { record } = await executeSheetUpdate(read, plan.fromTurn, plan.toTurn, settings.baseUrl, {
+      includeUsage: true, fallbackModel: settings.model, generate: async (body) => { sent = body.messages[1]!.content ?? ''; return okReply(answer); },
+    });
+    const id = read.turns[plan.toTurn - 1]!.id;
+    const story: Story = {
+      ...now,
+      sheets: { ...now.sheets!, list: record.sheets!, ...sheetsReadTo(read, now, plan.toTurn), history: [...now.sheets!.history, ...record.changes] },
+      turns: now.turns.map((t) => (t.id !== id ? t : {
+        ...t, sheetUpdate: { ...record, sheets: undefined }, swipes: t.swipes?.map((sw, i) => (i === t.swipeIndex ? { ...sw, sheetUpdate: record } : sw)),
+      })),
+    };
+    return { story, passage: sent.slice(sent.indexOf('PASSAGE')) };
+  };
+  const sheetNames = (story: Story | null) => story!.sheets!.list.map((s) => s.name);
+
+  it('keeps the characters and sheets the player added or deleted since, and leaves a branch as it was', async () => {
+    const base = start(), oren = base.cast.find((c) => c.name === 'Oren Vale')!;
+    const sheet = (c: Character): TextSheet => ({ ...makeHeroSheet('Vitals:\nHP: 8/8'), id: `sh_${c.id}`, name: c.name, castId: c.id, aliases: [], isProtagonist: false });
+    base.sheets!.list.push(sheet(oren));
+    const played = await play(await play(base, 'The ladder creaks.'), 'A captain waves from the pier.');
+    const captain = newCharacter({ name: 'Rourke', present: true });
+    const edited: Story = {
+      ...played, cast: [...played.cast.filter((c) => c.id !== oren.id), captain],
+      sheets: { ...played.sheets!, list: [...played.sheets!.list.filter((s) => s.castId !== oren.id), sheet(captain)] },
+    };
+    const names = (story: Story | null) => [story!.cast.map((c) => c.name), sheetNames(story)];
+    let sent = '';
+    const retry = done(await retryLast(edited, settings, async (body) => { sent = JSON.stringify(body); return okReply('Another captain.'); }));
+    expect(sent).toContain('Rourke');
+    for (const story of [
+      undoLast(edited), retry, selectSwipe(retry, 2, 0), done(await retryFrom(edited, 1, settings, says('The ladder holds.'))),
+      deleteMessage(edited, 2, 'reply'), deleteFrom(edited, 2), deleteFrom(edited, 1, 'reply'),
+    ]) expect(names(story)).toEqual(names(edited));
+    expect(names(forkStoryAtTurn(edited, 1))).toEqual(names(base));
+  });
+
+  it('drops a sheet with the reply that started it and shows it again with that version', async () => {
+    const { story } = await update(await play(start(), 'Mira steps out.'), '## Mira (new)\nVitals:\nHP: 14/14');
+    const retry = done(await retryLast(story, settings, says('Nobody is there.')));
+    for (const s of [undoLast(story), retry, deleteMessage(story, 1, 'reply'), deleteFrom(await play(story, 'She waits.'), 1, 'reply')]) expect(sheetNames(s)).toEqual(['Kael']);
+    expect(sheetNames(selectSwipe(retry, 1, 0))).toEqual(['Kael', 'Mira']);
+    expect(sheetNames(undoLast(await play(story, 'She waits.')))).toEqual(['Kael', 'Mira']);
+  });
+
+  it('reads the earlier replies again when Undo, Retry or Delete takes back the update that had read them', async () => {
+    let story = start(3);
+    for (const text of ['The first blow lands.', 'The second blow lands.', 'The third blow lands.']) story = await play(story, text);
+    const read = reopen((await update(story, '## Kael\nVitals:\nHP: 5/20')).story);
+    expect(read.sheets).toMatchObject({ readToTurn: 4, list: [{ text: 'Vitals:\nHP: 5/20' }] });
+    const retry = done(await retryLast(read, settings, says('The third blow misses.')));
+    for (const s of [undoLast(read), retry, deleteMessage(read, 3, 'reply'), deleteFrom(read, 3)]) {
+      expect(s!.sheets).toMatchObject({ readToTurn: 1, list: [{ text: 'Vitals:\nHP: 20/20' }] });
+    }
+    expect((await update(retry, 'No changes.')).passage).toMatch(/first blow[^]*second blow[^]*misses/);
+    expect(selectSwipe(retry, 3, 0)!.sheets).toMatchObject({ readToTurn: 4, list: [{ text: 'Vitals:\nHP: 5/20' }] });
+    const earlier = done(await retryFrom(await play(read, 'Silence.'), 3, settings, says('The third blow misses.')));
+    expect(selectSwipe(earlier, 3, 0)!.sheets).toMatchObject({ readToTurn: 4, list: [{ text: 'Vitals:\nHP: 5/20' }] });
+    // Nothing is read twice when the update had changed nothing.
+    expect(undoLast((await update(story, 'No changes.')).story)!.sheets!.readToTurn).toBe(3);
+    // A story saved before 0.22.0 does not know how far it had read.
+    for (const t of read.turns) delete t.snapshot?.readToTurn;
+    expect(undoLast(read)!.sheets!.readToTurn).toBe(3);
+  });
+
+  it('does not read later replies twice when an earlier one is deleted', async () => {
+    let story = start(3);
+    for (const text of ['One.', 'Two.', 'Three.', 'Four.']) story = await play(story, text);
+    const { story: read } = await update(story, '## Kael\nVitals:\nHP: 5/20');
+    const noReply = deleteMessage(read, 1, 'reply')!;
+    expect(planPendingSheets(noReply).waitingTurns).toBe(0);
+    const early = await play((await update(await play(start(3), 'One.'), 'No changes.')).story, 'Two.');
+    const late = (await update(await play(early, 'Three.'), '## Kael\nVitals:\nHP: 5/20')).story;
+    const shorter = undoLast(deleteMessage(deleteMessage(late, 1, 'reply')!, 1)!)!;
+    expect((await update(shorter, 'No changes.')).passage).toContain('Two.');
+  });
+
+  it('reads only what Extend added to a reply it had already read', async () => {
+    const extend = async (story: Story) => done(await continueLast(story, settings, says('Mara drags you away.')));
+    const first = await play(start(), 'The blow costs you five.');
+    const { story: read } = await update(first, '## Kael\nVitals:\nHP: 15/20');
+    const extended = await extend(read);
+    const other = done(await retryLast(extended, settings, says('Nothing happens.')));
+    // The last one: the answer arrived after Extend had added to the reply it was reading.
+    const late = (await update(first, '## Kael\nVitals:\nHP: 15/20', await extend(first))).story;
+    for (const story of [extended, reopen(extended), await extend(extended), selectSwipe(other, 1, 0)!, late]) {
+      expect(story.sheets!.list[0]!.text).toContain('HP: 15/20');
+      const next = await update(story, 'No changes.');
+      expect(next.passage).toContain('Mara drags you away.');
+      expect(next.passage).not.toMatch(/blow|I hold on/);
+      expect(planPendingSheets(next.story).waitingTurns).toBe(0);
+    }
+    const edited = (narration: string) => editTurn(extended, 1, { narration })!;
+    expect(planPendingSheets(edited('The blow costs you five.')).waitingTurns).toBe(0);
+    expect((await update(edited('Nothing hits you. Mara drags you away.'), 'No changes.')).passage).toContain('Nothing hits you.');
+  });
+
+  it('starts the next update only once the running one is saved, and none after the player stops it', async () => {
+    let story = await play(start(), 'One.');
+    let running: { job: Promise<void>; signal: AbortSignal } | null = null;
+    const passages: string[] = [], waiting: Array<() => void> = [];
+    const run = (signal = new AbortController().signal) => afterUpdate(() => running, async () => {
+      const read = story;
+      if (!planPendingSheets(read).waitingTurns) return;
+      const job = (async () => {
+        await new Promise<void>((answer) => { waiting.push(answer); });
+        const next = await update(read, 'No changes.', story);
+        passages.push(next.passage);
+        if (!signal.aborted) story = next.story;
+        running = null;
+      })();
+      running = { job, signal };
+      await job;
+    });
+    const first = run();
+    story = await play(story, 'Two.');
+    const others = [run(), run()];
+    waiting.shift()!();
+    await first;
+    await new Promise((r) => setTimeout(r));
+    expect(waiting).toHaveLength(1);
+    waiting.shift()!();
+    await Promise.all(others);
+    expect(passages.map((p) => p.match(/One|Two/g))).toEqual([['One'], ['Two']]);
+
+    story = await play(story, 'Three.');
+    const stop = new AbortController(), stopped = run(stop.signal), queued = run();
+    stop.abort();
+    waiting.shift()!();
+    await Promise.all([stopped, queued]);
+    expect(passages).toHaveLength(3);
   });
 });
 
@@ -416,6 +587,18 @@ describe('Menu and sheet formats', () => {
     expect(mixed.record.sheets?.[0]?.text).toBe('Vitals:\nSecret: 8/10\nMoney:\nGold: 7');
     expect(mixed.record.changes).toHaveLength(1);
     expect(mixed.record.rejected).toHaveLength(1);
+  });
+
+  it('does not apply what a model only considered inside <think>', async () => {
+    const story = createSampleStory(false);
+    story.sheets = { ...defaultStorySheets(true), list: [makeHeroSheet('Money:\nGold: 10')] };
+    story.turns = [authoredOpening('Kael pays three coins.')];
+    const out = await executeSheetUpdate(story, 0, 1, settings.baseUrl, {
+      includeUsage: false, fallbackModel: settings.model,
+      generate: async () => okReply('<think>\n## Kael\nMoney:\nGold: 13\nNo, he pays.\n</think>\n## Kael\nMoney:\nGold: 7'),
+    });
+    expect(out.record.changes).toHaveLength(1);
+    expect(out.record.sheets?.[0]?.text).toBe('Money:\nGold: 7');
   });
 });
 

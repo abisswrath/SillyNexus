@@ -71,8 +71,8 @@ function remoteClient(base: string): PlainStoryRemote {
       const j = await r.json() as { updatedAt?: number };
       return r.ok ? { ok: true, updatedAt: j.updatedAt ?? Date.now() } : { ok: false, status: r.status, message: 'err' };
     },
-    async deletePlainStory(id) {
-      const r = await fetch(`${base}/api/plain-stories/${encodeURIComponent(id)}`, { method: 'DELETE', headers: h });
+    async deletePlainStory(id, at) {
+      const r = await fetch(`${base}/api/plain-stories/${encodeURIComponent(id)}${at === undefined ? '' : `?at=${at}`}`, { method: 'DELETE', headers: h });
       return r.ok ? { ok: true } : { ok: false, status: r.status, message: 'err' };
     },
     async missingPlainMedia(storyId, ids) {
@@ -108,15 +108,16 @@ function newBrowser() {
     storage: { getItem: (k: string) => notes.get(k) ?? null, setItem: (k: string, v: string) => { notes.set(k, v); }, removeItem: (k: string) => { notes.delete(k); } },
   };
 }
-/** A server whose answers can be held back, for all stories or for one. */
+/** A server whose answers can be held back, for all stories or for one. `asked` lists every call in order. */
 function slowServer(base: string) {
-  const held = new Map<string, { until: Promise<void>; free: () => void }>();
+  const held = new Map<string, { until: Promise<void>; free: () => void }>(), asked: string[] = [];
   const remote = Object.fromEntries(Object.entries(remoteClient(base)).map(([name, call]) => [name, async (...args: unknown[]) => {
+    asked.push(`${name} ${String(args[0])}`);
     await (held.get(`${name} ${String(args[0])}`) ?? held.get(name))?.until;
     return (call as (...a: unknown[]) => Promise<unknown>)(...args);
   }])) as unknown as PlainStoryRemote;
   return {
-    remote,
+    remote, asked,
     hold: (what: string) => { let free = () => {}; held.set(what, { until: new Promise<void>((resolve) => { free = resolve; }), free }); },
     release: (what: string) => { held.get(what)!.free(); held.delete(what); },
   };
@@ -220,7 +221,8 @@ describe('two devices that play on from the same save', () => {
     phone.setRemote(true);
     await phone.sync();
     expect(phone.getSnapshot().open?.newer).toBe(true);
-    expect(await phone.reloadOpen()).toEqual({ ok: true, value: undefined });
+    // No turns, so no playthrough. It does say what is gone.
+    expect(await phone.reloadOpen()).toEqual({ ok: true, value: 'Your changes to Custom prompts here were replaced by the newer version.' });
     expect(runs(phone)).toEqual([['Playthrough 1', 'pc2 happens.', true], ['Night road', 'night1 happens.', false]]);
 
     // Another version of a reply counts too, even with the first one on screen.
@@ -231,6 +233,37 @@ describe('two devices that play on from the same save', () => {
     await phone.sync();
     const kept = await phone.reloadOpen();
     expect(kept.ok && kept.value).toContain('“Playthrough 1 (unsynced turns)”');
+  });
+
+  it('names what Reload replaced here, also after the page was closed, and nothing else', async () => {
+    const { base } = await startTestApp();
+    const pc = await newDevice(base);
+    await pc.create({ ...createSampleStory(false), turns: [turn('start')] }, [], true);
+    const id = story(pc).id, browser = newBrowser(), notes = (text: string) => (s: Story): Story => ({ ...s, cast: s.cast.map((x, i) => (i ? x : { ...x, notes: text })) });
+    const phone = await newDevice(base, browser);
+    await phone.open(id);
+    phone.setRemote(false);
+    // One change that both make, and two only the phone makes.
+    await edit(phone, (s) => ({ ...s, premise: 'The same premise.' }));
+    await edit(phone, notes('Afraid of deep water.'));
+    await edit(phone, (s) => ({ ...s, codex: s.codex.slice(1) }));
+    await edit(pc, (s) => ({ ...add('pc1')(s), premise: 'The same premise.', coreMemories: ['Only on the computer.'] }));
+
+    const later = await newDevice(base, browser);
+    await later.open(id);
+    expect(newer(later)).toBe(true);
+    expect(await later.reloadOpen()).toEqual({ ok: true, value: 'Your changes to Protagonist & cast and Codex & lore here were replaced by the newer version.' });
+
+    // What was played here is kept with its characters, but a story has one title for all its playthroughs.
+    await later.sync();
+    await pc.sync();
+    later.setRemote(false);
+    await edit(later, (s) => ({ ...notes('Learned to swim.')(add('phone1')(s)), title: 'Deep water' }));
+    await say(pc, 'pc2');
+    later.setRemote(true);
+    await later.sync();
+    const reloaded = await later.reloadOpen();
+    expect(reloaded.ok && reloaded.value).toBe('What you played only here was kept in Playthroughs: “Playthrough 1 (unsynced turns)”. Your changes to the title here were replaced by the newer version.');
   });
 
   it('never sends a queued older version over what Reload just opened', async () => {
@@ -387,7 +420,32 @@ describe('two devices that play on from the same save', () => {
   });
 });
 
-describe('when this browser cannot save', () => {
+describe('when this browser cannot use its storage', () => {
+  it('leaves no images behind when a story cannot be stored', async () => {
+    const stored = createMemoryLocalStoryBackend(), pic = picture(1);
+    const c = createLocalStoryController({ backend: { ...stored, putStory: async () => { throw new Error('Browser storage is full.'); } }, remote: null });
+    expect(await c.create({ ...createSampleStory(false), id: 's_full', cover: pic.id }, [pic], false)).toMatchObject({ ok: false, message: 'Browser storage is full.' });
+    expect(await stored.mediaIds('s_full')).toEqual([]);
+  });
+
+  it('keeps the library it could read last, and says that it cannot read it now', async () => {
+    const stored = createMemoryLocalStoryBackend();
+    let broken = true;
+    const read = <A extends unknown[], R>(f: (...args: A) => Promise<R>) => async (...args: A) => { if (broken) throw new Error('Connection to Indexed Database server lost.'); return f(...args); };
+    const c = createLocalStoryController({ backend: { ...stored, list: read(stored.list), getStory: read(stored.getStory), rev: read(stored.rev) }, remote: null, saveDelayMs: 1 });
+    await stored.putStory({ ...createSampleStory(false), id: 's_a' });
+    await c.start();
+    // Nothing is known yet, which is not the same as an empty library.
+    expect([c.getSnapshot().ready, c.getSnapshot().problem?.includes('cannot read')]).toEqual([false, true]);
+    broken = false;
+    await c.refresh();
+    expect([c.getSnapshot().ready, c.getSnapshot().problem, cards(c).length]).toEqual([true, undefined, 1]);
+    broken = true;
+    await c.refresh();
+    expect([c.getSnapshot().problem?.includes('cannot read'), cards(c).length]).toEqual([true, 1]);
+    expect(await c.open('s_a')).toMatchObject({ ok: false });
+  });
+
   it('goes back to the stored version if the player gives up the changes', async () => {
     const stored = createMemoryLocalStoryBackend();
     let full = false;
@@ -447,7 +505,8 @@ describe('two tabs of one browser', () => {
     await one.sync();
     await save(two, add('two2'));
     await save(one, add('one2'));
-    expect((await one.close()).ok).toBe(true);
+    const left = await one.close();
+    expect(left.ok && left.value).toContain('kept in Playthroughs');
     for (const c of [one, two]) { c.setRemote(true); await c.sync(); }
     expect(runs(two)).toEqual([
       ['Playthrough 1', 'two2 happens.', true], ['Playthrough 1 (unsynced turns)', 'two1 happens.', false], ['Playthrough 1 (unsynced turns 2)', 'one2 happens.', false],
@@ -482,6 +541,239 @@ describe('two tabs of one browser', () => {
     for (const c of [two, one]) await c.sync();
     expect((await server()).playthroughs?.map((p) => p.last)).toEqual(['two1 happens.']);
     expect(one.getSnapshot().stories.map((s) => s.id)).toEqual([id]);
+  });
+});
+
+const picture = (n: number) => ({ id: String(n).repeat(32), type: 'image/png', bytes: new Uint8Array(TINY_PNG) });
+/** Where the cards say each story is, and whether the server still lacks something of it. */
+const cards = (c: LocalStoryController) => c.getSnapshot().stories.map((s) => [s.id, s.stored, s.unsent ?? false]);
+
+describe('a device that has nothing yet', () => {
+  /** Three stories, the newest one last, each with a cover and a background. */
+  const shelf = async () => {
+    const { base } = await startTestApp();
+    const pc = await newDevice(base);
+    for (const [i, id] of ['s_old', 's_mid', 's_new'].entries()) {
+      const cover = picture(2 * i + 1), quay = picture(2 * i + 2);
+      await pc.create({ ...createSampleStory(false), id, turns: [turn(id)], cover: cover.id, backgrounds: [{ label: 'Quay', media: quay.id }] }, [cover, quay], false);
+      await new Promise((resolve) => setTimeout(resolve, 3));
+    }
+    const browser = newBrowser(), line = slowServer(base);
+    const phone = createLocalStoryController({ ...browser, remote: line.remote, saveDelayMs: 1 });
+    await phone.start();
+    return { base, browser, line, phone };
+  };
+  const everything = [['s_new', 'both', false], ['s_mid', 'both', false], ['s_old', 'both', false]];
+
+  it('lists what the server has at once, and opens any story before the others have arrived', async () => {
+    const { line, phone } = await shelf();
+    line.hold('getPlainStory s_new');
+    phone.setRemote(true);
+    await vi.waitFor(() => expect(cards(phone)).toEqual([['s_new', 'server', false], ['s_mid', 'server', false], ['s_old', 'server', false]]));
+    expect(phone.getSnapshot().listed).toBe(true);
+    expect((await phone.open('s_old')).ok).toBe(true);
+    expect(turnIds(phone)).toEqual(['s_old']);
+    // Its images come while it is open.
+    await vi.waitFor(() => expect(phone.mediaUrl(picture(2).id)).toMatch(/^blob:/));
+    line.release('getPlainStory s_new');
+    await phone.sync();
+    expect(cards(phone)).toEqual(everything);
+  });
+
+  it('brings the stories first, newest first, and their images later, even after the page was closed', async () => {
+    const { base, browser, line, phone } = await shelf();
+    line.hold('getPlainMedia');
+    phone.setRemote(true);
+    await phone.sync();
+    expect(line.asked.filter((x) => x.startsWith('getPlainStory'))).toEqual(['getPlainStory s_new', 'getPlainStory s_mid', 'getPlainStory s_old']);
+    expect(cards(phone)).toEqual(everything);
+    phone.setRemote(false);
+    line.release('getPlainMedia');
+    await vi.waitFor(async () => expect(await browser.backend.mediaIds('s_new')).toEqual([picture(5).id]));
+    // The page was closed there. The next one goes on.
+    const next = await newDevice(base, browser);
+    await vi.waitFor(async () => { for (const id of ['s_new', 's_mid', 's_old']) expect(await browser.backend.mediaIds(id)).toHaveLength(2); });
+    await vi.waitFor(() => expect(next.coverUrl('s_old', picture(1).id)).toMatch(/^blob:/));
+  });
+
+  it('brings every cover before other images, also of stories that arrive meanwhile', async () => {
+    const { line, phone } = await shelf();
+    line.hold('getPlainMedia s_new');
+    phone.setRemote(true);
+    await phone.sync();
+    line.release('getPlainMedia s_new');
+    const images = () => line.asked.filter((x) => x.startsWith('getPlainMedia')).map((x) => x.split(' ')[1]);
+    await vi.waitFor(() => expect(images()).toHaveLength(6));
+    expect(images()).toEqual(['s_new', 's_mid', 's_old', 's_new', 's_mid', 's_old']);
+  });
+
+  it('tells a server without stories from one that does not answer', async () => {
+    const { base } = await startTestApp();
+    let down = true;
+    const line = remoteClient(base);
+    const phone = await newDevice(base, { remote: { ...line, listPlainStories: async () => (down ? { ok: false, status: 0, message: 'down' } : line.listPlainStories()) } });
+    expect(phone.getSnapshot()).toMatchObject({ listed: false, unreachable: true });
+    down = false;
+    await phone.sync();
+    expect(phone.getSnapshot()).toMatchObject({ listed: true, unreachable: false, stories: [] });
+  });
+
+  it('can copy, move or delete a story it only knows by name', async () => {
+    const { base, line, phone } = await shelf();
+    line.hold('getPlainStory s_new');
+    phone.setRemote(true);
+    await vi.waitFor(() => expect(phone.getSnapshot().stories).toHaveLength(3));
+    const copy = await phone.duplicate('s_mid');
+    const read = await phone.readForMigration(copy.ok ? copy.value : '');
+    expect(read.ok && read.value.media.map((m) => m.id).sort()).toEqual([picture(3).id, picture(4).id]);
+    await phone.remove('s_old');
+    line.release('getPlainStory s_new');
+    await phone.sync();
+    expect((await remoteClient(base).getPlainStory('s_old')).ok).toBe(false);
+    expect(phone.getSnapshot().stories.map((s) => s.id).sort()).toEqual([copy.ok && copy.value, 's_mid', 's_new'].sort());
+  });
+});
+
+describe('what a card says about the server', () => {
+  it('calls a story sent only when the server has this version of it', async () => {
+    const { base } = await startTestApp();
+    let down = true;
+    const line = remoteClient(base);
+    const c = await newDevice(base, { remote: { ...line, putPlainStory: async (...args) => (down ? { ok: false, status: 0, message: 'down' } : line.putPlainStory(...args)) } });
+    await c.create({ ...createSampleStory(false), id: 's_a' }, [], true);
+    expect(cards(c)).toEqual([['s_a', 'device', true]]);
+    down = false;
+    await c.sync();
+    expect(cards(c)).toEqual([['s_a', 'both', false]]);
+    down = true;
+    await say(c, 't1');
+    expect(cards(c)).toEqual([['s_a', 'both', true]]);
+    down = false;
+    await c.sync();
+    expect(cards(c)).toEqual([['s_a', 'both', false]]);
+  });
+
+  it('sends the turns even if an image cannot be sent, says so, and tries the image again', async () => {
+    const { base } = await startTestApp();
+    let refuse = true;
+    const line = remoteClient(base), browser = newBrowser(), pic = picture(1);
+    const remote: PlainStoryRemote = { ...line, putPlainMedia: async (...args) => !refuse && line.putPlainMedia(...args) };
+    const c = await newDevice(base, { ...browser, remote });
+    await c.create({ ...createSampleStory(false), id: 's_a', turns: [turn('start')], cover: pic.id }, [pic], true);
+    await say(c, 't1');
+    expect([await storedTurns(base, 's_a'), cards(c)]).toEqual([['start', 't1'], [['s_a', 'both', true]]]);
+    refuse = false;
+    const next = await newDevice(base, { ...browser, remote });
+    await vi.waitFor(() => expect(cards(next)).toEqual([['s_a', 'both', false]]));
+    expect(await line.missingPlainMedia('s_a', [pic.id])).toEqual({ ok: true, missing: [] });
+  });
+});
+
+describe('a story deleted without a connection', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('comes back if it was played elsewhere afterwards, and only then', async () => {
+    const { base } = await startTestApp();
+    const pc = await newDevice(base);
+    for (const id of ['s_played', 's_left', 's_ahead']) await pc.create({ ...createSampleStory(false), id, turns: [turn('start')] }, [], false);
+    // Saved by a device whose clock runs an hour ahead, and known to the phone.
+    await pc.open('s_ahead');
+    pc.update(pc.getSnapshot().open!.epoch, { ...story(pc), premise: 'Later.', updatedAt: Date.now() + 3_600_000 });
+    await pc.flush();
+    await pc.sync();
+    // The phone goes through src/api.ts, as the app does.
+    const real = globalThis.fetch;
+    vi.stubGlobal('fetch', (url: string, init: RequestInit = {}) => {
+      const headers = new Headers(init.headers);
+      headers.set('origin', base);
+      return real(url.startsWith('/') ? base + url : url, { ...init, headers });
+    });
+    const phone = await newDevice(base, { remote: undefined });
+    phone.setRemote(false);
+    for (const { id } of phone.getSnapshot().stories) await phone.remove(id);
+    await pc.open('s_played');
+    await say(pc, 'pc1');
+
+    phone.setRemote(true);
+    await phone.sync();
+    await pc.sync();
+    for (const c of [phone, pc]) expect(c.getSnapshot().stories.map((s) => [s.id, s.turns])).toEqual([['s_played', 2]]);
+    // With a connection there is nothing to wait for: it goes, whatever was played.
+    await say(pc, 'pc2');
+    await phone.remove('s_played');
+    await pc.close();
+    await pc.sync();
+    expect(pc.getSnapshot().stories).toEqual([]);
+  });
+});
+
+describe('adding a story whose id is taken', () => {
+  // A story keeps its id when its password is removed. If that is done twice, the first copy may have been played since.
+  const first = () => ({ ...createSampleStory(false), id: 's_open', turns: [turn('start')] });
+  const second = (s: Story) => ({ ...s, turns: [...s.turns, turn('sealed1')] });
+
+  it('never replaces the one that is there, on this device or only on the server', async () => {
+    const { base } = await startTestApp();
+    const pc = await newDevice(base);
+    const sealed = first();
+    await pc.create(sealed, [], true);
+    await say(pc, 'pc1');
+    const phone = createLocalStoryController({ ...newBrowser(), remote: remoteClient(base), saveDelayMs: 1 });
+    phone.setRemote(true);
+    for (const c of [pc, phone]) {
+      const added = await c.create(second(sealed), [], false);
+      const id = added.ok ? added.value : '';
+      expect(id).not.toBe('s_open');
+      expect(await storedTurns(base, id)).toEqual(['start', 'sealed1']);
+    }
+    await pc.sync();
+    expect([await storedTurns(base, 's_open'), turnIds(pc)]).toEqual([['start', 'pc1'], ['start', 'pc1']]);
+  });
+
+  it('keeps both when it was added without a connection', async () => {
+    const { base } = await startTestApp();
+    const phone = await newDevice(base);
+    phone.setRemote(false);
+    const sealed = first();
+    await phone.create(second(sealed), [], true);
+    const pc = await newDevice(base);
+    await pc.create(sealed, [], true);
+    await say(pc, 'pc1');
+    await save(phone, add('phone1'));
+    phone.setRemote(true);
+    await phone.sync();
+    expect([await storedTurns(base, 's_open'), turnIds(phone), newer(phone)]).toEqual([['start', 'pc1'], ['start', 'sealed1', 'phone1'], true]);
+    expect((await phone.reloadOpen()).ok).toBe(true);
+    expect(runs(phone).map(([, last]) => last)).toEqual(['pc1 happens.', 'phone1 happens.']);
+  });
+
+  it('adds nothing when it is the same story, and goes on after an answer that got lost', async () => {
+    const { base } = await startTestApp();
+    let lost = true;
+    const line = remoteClient(base);
+    const pc = await newDevice(base, { remote: { ...line, putPlainStory: async (...args) => { const r = await line.putPlainStory(...args); return lost ? { ok: false, status: 0, message: 'timeout' } : r; } } });
+    const story = first();
+    expect(await pc.create(story, [], false)).toEqual({ ok: true, value: 's_open' });
+    lost = false;
+    await pc.open('s_open');
+    await say(pc, 'pc1');
+    expect([await storedTurns(base, 's_open'), newer(pc)]).toEqual([['start', 'pc1'], false]);
+    await pc.create({ ...story, id: 's_twice' }, [], false);
+    expect(await pc.create({ ...story, id: 's_twice' }, [], false)).toEqual({ ok: true, value: 's_twice' });
+    expect(pc.getSnapshot().stories).toHaveLength(2);
+  });
+
+  it('completes the images of a copy that is already there, because the original is deleted next', async () => {
+    const { base } = await startTestApp();
+    const line = remoteClient(base), pic = picture(1), same = { ...first(), cover: pic.id };
+    // The first device sent the text, but not the image.
+    const pc = await newDevice(base, { remote: { ...line, putPlainMedia: async () => false } });
+    await pc.create(same, [pic], false);
+    const browser = newBrowser(), phone = await newDevice(base, browser);
+    expect(await browser.backend.mediaIds('s_open')).toEqual([]);
+    expect(await phone.create(same, [pic], false)).toEqual({ ok: true, value: 's_open' });
+    expect(await browser.backend.mediaIds('s_open')).toEqual([pic.id]);
+    await vi.waitFor(async () => expect(await line.missingPlainMedia('s_open', [pic.id])).toEqual({ ok: true, missing: [] }));
   });
 });
 

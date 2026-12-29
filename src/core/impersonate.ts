@@ -2,7 +2,7 @@ import type { Character, ChatBody, ChatMessage, Settings, Story } from './types.
 import type { RunRequest, Transport } from './runTurn.ts';
 import { SCENE_PIVOTS_PROMPT, defaultPlay } from './defaults.ts';
 import { cleanLanguage } from './playStyle.ts';
-import { visibleProseOnly, visibleTurnText } from './notes.ts';
+import { splitThinking, visibleProseOnly, visibleTurnText } from './notes.ts';
 import { auxiliaryCast } from './contextSettings.ts';
 import { finalizeChatBody, pastContinue } from './prompts.ts';
 import { mentionedCast, sheetContextText } from './sheets.ts';
@@ -244,7 +244,9 @@ function buildImpersonateSystem(story: Story, instructions: string, mode: Impers
   const storyBits: string[] = [];
   if (story.title.trim()) storyBits.push(`Title: ${story.title.trim()}`);
   if (story.premise.trim()) storyBits.push(`Premise: ${story.premise.trim()}`);
-  const sceneBits = [story.scene.scenery, story.scene.time, story.scene.background].filter((x) => typeof x === 'string' && x.trim());
+  const { scenery, time, background } = story.scene;
+  // Every story starts at a painted harbor at dusk. That says nothing about where this one takes place.
+  const sceneBits = [...(scenery === 'harbor' && time === 'dusk' ? [] : [scenery, time]), background].filter((x) => typeof x === 'string' && x.trim());
   if (sceneBits.length) storyBits.push(`Current scene: ${sceneBits.join(' · ')}`);
   if (storyBits.length) sections.push(`## Story context\n${storyBits.join('\n')}`);
 
@@ -343,9 +345,10 @@ export async function runImpersonate(
     if (delta.reasoning) reasoning += delta.reasoning;
     if (delta.content) content += delta.content;
     if (opts.onProgress) {
+      const { text } = splitThinking(content, true);
       opts.onProgress({
-        phase: content.trim() ? 'drafting' : 'thinking',
-        options: parseImpersonateOptions(content, { partial: true }),
+        phase: text.trim() ? 'drafting' : 'thinking',
+        options: parseImpersonateOptions(text, { partial: true }),
       });
     }
   });
@@ -362,7 +365,7 @@ export async function runImpersonate(
     return { ok: false, aborted: false, message: response.error.message, requests: [req] };
   }
 
-  const options = parseImpersonateOptions(response.content);
+  const options = parseImpersonateOptions(splitThinking(response.content).text);
   if (!options.length) {
     return {
       ok: false,

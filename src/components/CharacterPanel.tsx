@@ -236,13 +236,13 @@ export function CharacterPanel({
               {pills.map((p) => (
                 <div key={`${p.kind}:${p.key}`} className="cp-pending-item">
                   <span>{p.label}</span>
-                  <button type="button" className="ghost cp-mini-btn" onClick={() => undoPill(p.kind, p.key)}>Undo</button>
+                  <button type="button" className="ghost cp-mini-btn" disabled={busy} onClick={() => undoPill(p.kind, p.key)}>Undo</button>
                 </div>
               ))}
             </div>
             <label className="switch cp-narrate-switch">
               <span>Narrate these changes</span>
-              <input type="checkbox" role="switch" checked={narrate} onChange={(e) => setNarrate(e.target.checked)} />
+              <input type="checkbox" role="switch" checked={narrate} disabled={busy} onChange={(e) => setNarrate(e.target.checked)} />
             </label>
             <div className="cp-pending-foot">
               <span className="hint">{narrate ? `Told in the next reply.` : 'Applied silently.'}</span>
@@ -266,7 +266,7 @@ export function CharacterPanel({
           </div>
         ) : editing ? (
           <div className="cp-editor">
-            <SheetEditor key={hero.id} text={baseText} onSave={saveDirectEdit} onCancel={() => setEditing(false)} />
+            <SheetEditor key={hero.id} text={baseText} disabled={busy} onSave={saveDirectEdit} onCancel={() => setEditing(false)} />
           </div>
         ) : (
           <>
@@ -346,7 +346,7 @@ export function CharacterPanel({
                               <button
                                 type="button"
                                 className="ghost cp-step-btn"
-                                disabled={curVal <= baseVal}
+                                disabled={busy || curVal <= baseVal}
                                 aria-label={`Take back a point from ${attrLabel}`}
                                 onClick={() => pushAction({ type: 'point', name: attrLabel, by: -1 }, `Took back a point from ${attrLabel}`)}
                               >
@@ -356,7 +356,7 @@ export function CharacterPanel({
                               <button
                                 type="button"
                                 className="ghost cp-step-btn"
-                                disabled={unspent <= 0}
+                                disabled={busy || unspent <= 0}
                                 aria-label={`Add a point to ${attrLabel}`}
                                 onClick={() => pushAction({ type: 'point', name: attrLabel, by: 1 }, `Added a point to ${attrLabel}`)}
                               >
@@ -435,7 +435,7 @@ export function CharacterPanel({
                         {locked ? (
                           <GameIcon name="lock" className="cp-lock-ic" />
                         ) : (
-                          <button type="button" className="ghost cp-action-btn" onClick={() => pushAction({ type: 'unequip', item }, `Unequipped ${item}`)}>
+                          <button type="button" className="ghost cp-action-btn" disabled={busy} onClick={() => pushAction({ type: 'unequip', item }, `Unequipped ${item}`)}>
                             Unequip
                           </button>
                         )}
@@ -481,6 +481,7 @@ export function CharacterPanel({
                               <button
                                 type="button"
                                 className={`ghost cp-action-btn${choosingSlotFor === item ? ' is-active' : ''}`}
+                                disabled={busy}
                                 onClick={() => { setItemMenuFor(null); setChoosingSlotFor(choosingSlotFor === item ? null : item); }}
                               >
                                 Equip
@@ -488,6 +489,7 @@ export function CharacterPanel({
                               <button
                                 type="button"
                                 className="ghost cp-action-btn"
+                                disabled={busy}
                                 onClick={() => pushAction({ type: 'sell', item, on: !selling }, selling ? `Kept ${item}` : `Marked ${item} to sell`)}
                               >
                                 {selling ? 'Keep' : 'Sell'}
@@ -495,6 +497,7 @@ export function CharacterPanel({
                               <button
                                 type="button"
                                 className={`ghost cp-action-btn cp-more-btn${itemMenuFor === item ? ' is-active' : ''}`}
+                                disabled={busy}
                                 aria-label={`More actions for ${item}`}
                                 onClick={() => { setChoosingSlotFor(null); setItemMenuFor(itemMenuFor === item ? null : item); }}
                               >
@@ -503,7 +506,7 @@ export function CharacterPanel({
                             </div>
                           )}
                         </div>
-                        {choosingSlotFor === item && (
+                        {!busy && choosingSlotFor === item && (
                           <div className="cp-subtray">
                             <span className="cp-subtray-lbl">Slot:</span>
                             {slots.map((sl) => (
@@ -543,7 +546,7 @@ export function CharacterPanel({
                             </button>
                           </div>
                         )}
-                        {itemMenuFor === item && (
+                        {!busy && itemMenuFor === item && (
                           <div className="cp-subtray">
                             <button type="button" className="ghost danger cp-mini-btn" onClick={() => pushAction({ type: 'drop', item }, `Dropped ${item}`)}>
                               Drop {item}

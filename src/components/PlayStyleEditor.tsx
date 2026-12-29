@@ -452,7 +452,7 @@ export function PlayStyleEditor({
                 <span>Compact system core (≈ 290 tokens)</span>
                 <input type="checkbox" role="switch" checked={value.compactCore === true} onChange={(e) => set({ compactCore: e.target.checked })} />
               </label>
-              <p className="hint">Saves ~790 cached tokens by swapping the full System prompt examples for a tight core (ideal for small or fast models; ignored if System prompt is customized).</p>
+              <p className="hint">Saves about 1,400 cached tokens by swapping the full System prompt examples for a tight core (ideal for small or fast models; ignored if System prompt is customized).</p>
               {promptEditor('compactCore', 'Compact system core', value.compactCore === true)}
             </div>
           </fieldset>

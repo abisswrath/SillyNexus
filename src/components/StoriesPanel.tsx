@@ -9,12 +9,13 @@ import { droppedFiles } from '../core/droppedFiles.ts';
 import { importKind, readImportFile } from '../core/importFile.ts';
 import type { ConflictCopy, ConflictPreview, ImportedVaults, VaultController, VaultEntry, VaultResult, VaultSnapshot } from '../core/vaultTypes.ts';
 import type { LocalStoryController, LocalStoryMeta, LocalStorySnapshot } from '../core/localStories.ts';
-import { generateStorySecret, masterVault } from '../core/masterVault.ts';
-import { LIBRARY_SORTS, playedAt, readLibrarySort, recentlyPlayed, saveLibrarySort, sortLibrary } from '../core/libraryIndex.ts';
+import { generateStorySecret, masterVault, type MasterStoryEntry } from '../core/masterVault.ts';
+import { LIBRARY_SORTS, playedAt, readLibrarySort, recentlyPlayed, saveLibrarySort, serverStories, sortLibrary } from '../core/libraryIndex.ts';
 import type { LibrarySort, LibrarySortKey } from '../core/libraryIndex.ts';
+import { forgetNewStory, keepNewStory, newStoryDraft } from '../core/drafts.ts';
 import { Field } from './common.tsx';
 import { ChangePasswordDialog, cleanupOrder, ConfirmDialog, ConflictDialog, copyLabel, legacySummary, MigrationDialog, SetPasswordDialog, UnlockDialog } from './VaultFlows.tsx';
-import { emptySecret } from './VaultDialog.tsx';
+import { emptySecret, RecoveryKeyDialog } from './VaultDialog.tsx';
 import { initialProtectionMode, ProtectionChoice, protectionReady, type ProtectionMode } from './ProtectionChoice.tsx';
 import { MasterVaultBanner } from './MasterVaultPanel.tsx';
 import { BulkImportDialog } from './BulkImportDialog.tsx';
@@ -48,12 +49,15 @@ export interface StoriesProps {
   /** Optional local (unencrypted browser-only) stories controller & snapshot. */
   localSnap?: LocalStorySnapshot;
   localController?: LocalStoryController;
-  onOpenLocal?: (id: string) => void;
+  /** Whether the server answers. While that is not known, an empty library says nothing about it. */
+  server?: 'checking' | 'down' | 'up';
+  onRetryServer?: () => void;
+  onOpenLocal?: (id: string) => void | Promise<void>;
   onCreateLocal?: (story: Story, media?: readonly VaultMediaItem[]) => Promise<string | null>;
   onImportLocal?: (stories: Story[], media: MediaExport[]) => Promise<VaultResult<ImportedVaults>>;
   /** Optional: preselect password encryption for new and imported stories (off by default). */
   encryptByDefault?: boolean;
-  /** Opens the integrated Story Studio. */
+  /** Opens Create Storyline. */
   onOpenStudio?: () => void;
   /** Locks any open story and wipes the Master Vault from RAM. */
   onLockVault?: () => Promise<void>;
@@ -72,15 +76,23 @@ type Dialog =
   | { kind: 'encrypt-local'; entry: LocalStoryMeta }
   | { kind: 'decrypt-vault'; entry: VaultEntry }
   | { kind: 'readable'; entry: VaultEntry }
+  | { kind: 'exported'; title: string; key: MasterStoryEntry }
   | { kind: 'package'; file?: File; prepared?: PreparedImport }
   | { kind: 'bulk'; files: File[] }
   | { kind: 'migrate'; ids: string[] }
   | { kind: 'conflict'; conflict: ConflictCopy; preview: VaultResult<ConflictPreview> | null };
 
+const NOT_HERE_YET = 'On your server · not on this device yet';
 function storedLabel(e: VaultEntry): string {
+  if (e.stored === 'server' && e.sync === 'pending') return NOT_HERE_YET;
   const where = e.stored === 'both' ? 'This device and server' : e.stored === 'server' ? 'Server only' : 'This device only';
   const sync = { synced: 'synced', pending: 'sync pending', conflict: 'sync conflict', failed: 'sync failed', 'device-only': '' }[e.sync];
   return sync ? `${where} · ${sync}` : where;
+}
+function placeLabel(s: LocalStoryMeta, online: boolean): string {
+  if (s.stored === 'server') return NOT_HERE_YET;
+  if (s.stored !== 'both') return online ? 'This device · not on the server yet' : 'This device only';
+  return `This device and server · ${s.unsent ? 'changes not sent yet' : s.behind ? 'newer version on the server' : 'synced'}`;
 }
 
 type LibraryItem = LocalStoryMeta | VaultEntry;
@@ -115,18 +127,18 @@ const SORT_NOTES: Partial<Record<LibrarySortKey, string>> = {
 };
 /** Rows under the latest story before "Show all": on a wide page and on a phone. */
 const RECENT_WIDE = 6, RECENT_NARROW = 3;
-/** Longest wait for the server's story list before an empty library is treated as a first run. */
-const LIST_WAIT_MS = 10_000;
 
 export function StoriesPanel(p: StoriesProps) {
   const { snap, controller: c } = p;
   const master = useSyncExternalStore(masterVault.subscribe, masterVault.getSnapshot);
-  const [title, setTitle] = useState('');
-  const [premise, setPremise] = useState('');
-  const [opening, setOpening] = useState('');
-  const [media, setMedia] = useState(true);
-  const [style, setStyle] = useState<PlayStyle>(p.playStyle ?? DEFAULT_PLAY_STYLE);
-  const [hero, setHero] = useState('');
+  const usualStyle = p.playStyle ?? DEFAULT_PLAY_STYLE;
+  const [kept] = useState(newStoryDraft);
+  const [title, setTitle] = useState(kept?.title ?? '');
+  const [premise, setPremise] = useState(kept?.premise ?? '');
+  const [opening, setOpening] = useState(kept?.opening ?? '');
+  const [media, setMedia] = useState(kept?.media ?? true);
+  const [style, setStyle] = useState<PlayStyle>(kept?.style ?? usualStyle);
+  const [hero, setHero] = useState(kept?.hero ?? '');
   const [protectionMode, setProtectionMode] = useState<ProtectionMode>(() => initialProtectionMode(master.unlocked, p.encryptByDefault));
   const [secret, setSecret] = useState({ ...emptySecret });
   const [creating, setCreating] = useState(false);
@@ -137,7 +149,11 @@ export function StoriesPanel(p: StoriesProps) {
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [notes, setNotes] = useState<string[]>([]);
-  const [newOpen, setNewOpen] = useState(false);
+  const [newOpen, setNewOpen] = useState(kept?.open ?? false);
+  // Another section of the Library replaces this one, so what was typed waits outside.
+  useEffect(() => {
+    keepNewStory({ title, premise, opening, hero, media, open: newOpen, ...(style === usualStyle ? {} : { style }) });
+  }, [title, premise, opening, hero, media, newOpen, style]);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState(readLibrarySort);
   const [allRecent, setAllRecent] = useState(false);
@@ -160,18 +176,16 @@ export function StoriesPanel(p: StoriesProps) {
   const disabled = !snap.secure || p.busy;
   const localStories = p.localSnap?.stories ?? [];
   const localOpen = p.localSnap?.open ?? null;
-  const emptyHere = snap.ready && snap.library.length === 0 && snap.legacy.length === 0 && localStories.length === 0;
-  // A new device starts empty: wait for the server's list before calling it a first run, or the form
+  const problem = p.localSnap?.problem ?? snap.problem;
+  const ready = snap.ready && (p.localSnap?.ready !== false || !!problem);
+  const emptyHere = ready && !problem && snap.library.length === 0 && snap.legacy.length === 0 && localStories.length === 0;
+  // A new device starts empty: wait for the server's lists before calling it a first run, or the form
   // would sit at the top and then jump below the stories the server returns (losing what was typed).
-  const listing = emptyHere && snap.remote === 'on' && snap.sync.at === undefined && snap.sync.state !== 'failed';
-  const [waitedForList, setWaitedForList] = useState(false);
-  useEffect(() => {
-    if (!listing) return;
-    const t = setTimeout(() => setWaitedForList(true), LIST_WAIT_MS);
-    return () => clearTimeout(t);
-  }, [listing]);
-  const waiting = listing && !waitedForList;
-  const firstRun = emptyHere && !waiting;
+  const elsewhere = serverStories(p.server ?? 'up',
+    { on: snap.remote !== 'off', listed: snap.listed, failed: snap.sync.state === 'failed' },
+    { on: !!p.localSnap?.remote, listed: !!p.localSnap?.listed, failed: !!p.localSnap?.unreachable });
+  const waiting = emptyHere && elsewhere === 'waiting';
+  const firstRun = emptyHere && elsewhere === 'known';
   const unprotected = snap.legacy.filter((l) => !(l.protectedCopy && l.leftover === 'same'));
   const remoteOn = snap.remote === 'on';
   const open = snap.open;
@@ -244,6 +258,7 @@ export function StoriesPanel(p: StoriesProps) {
       if (protectionMode === 'local' && p.onCreateLocal) {
         const errMsg = await p.onCreateLocal(story, []);
         if (errMsg) { if (mountedRef.current) setCreateError(errMsg); return; }
+        forgetNewStory();
         if (mountedRef.current) {
           setTitle(''); setPremise(''); setOpening(''); setHero(''); setStyle(p.playStyle ?? DEFAULT_PLAY_STYLE); setSecret({ ...emptySecret }); setPolicy(noPolicy); setProtagonist(noProtagonist); setNewOpen(false);
         }
@@ -259,6 +274,7 @@ export function StoriesPanel(p: StoriesProps) {
         catch { keyringFailed = true; }
       }
       if (!r.ok) { if (mountedRef.current) setCreateError(r.message); return; }
+      forgetNewStory();
       if (mountedRef.current) {
         setTitle(''); setPremise(''); setOpening(''); setHero(''); setStyle(p.playStyle ?? DEFAULT_PLAY_STYLE); setSecret({ ...emptySecret }); setPolicy(noPolicy); setProtagonist(noProtagonist); setNewOpen(false);
       }
@@ -342,6 +358,7 @@ export function StoriesPanel(p: StoriesProps) {
       }
       const created = await p.localController.create(story, mediaItems, false);
       if (!created.ok) return created.message;
+      const now = p.localController.getSnapshot().stories.find((s) => s.id === created.value);
       const removed = await c.remove(entry.id);
       if (!removed.ok) {
         return `“${entry.title}” was copied to passwordless storage, but removing the old encrypted copy failed: ${removed.message}`;
@@ -349,7 +366,9 @@ export function StoriesPanel(p: StoriesProps) {
       if (masterVault.getSnapshot().unlocked && masterVault.hasStorySecret(entry.id)) {
         try { await masterVault.removeStorySecret(entry.id); } catch { /* non-fatal */ }
       }
-      if (mountedRef.current) setMsg(`“${entry.title}” no longer requires a password${p.localSnap?.remote ? ' and is synced to your server' : ''}.`);
+      if (mountedRef.current) setMsg(created.value === story.id
+        ? `“${entry.title}” no longer requires a password${now?.stored === 'both' && !now.unsent ? ' and is synced to your server' : ''}.`
+        : `“${entry.title}” no longer requires a password. You already had a copy of it without one, so this one was added as a separate story.`);
       return null;
     } catch (e) {
       return e instanceof Error ? e.message : 'Could not remove the story password.';
@@ -405,8 +424,12 @@ export function StoriesPanel(p: StoriesProps) {
     try {
       const r = await c.exportEncrypted(id);
       if (!mountedRef.current) return;
-      if (r.ok) { download(r.value.name, r.value.blob); setMsg('Exported an encrypted file. It needs the story password to open.'); }
-      else setMsg(r.message);
+      if (!r.ok) { setMsg(r.message); return; }
+      download(r.value.name, r.value.blob);
+      setMsg(`Exported an encrypted file. It needs the story password to open.${master.configured && !master.unlocked ? ' If your Master Vault keeps that password, unlock the vault and export again to see it.' : ''}`);
+      // The vault makes up the passwords of its stories and forgets them with the story. Nobody could open this file then.
+      const key = master.unlocked ? masterVault.getStorySecret(id) : null;
+      if (key) setDialog({ kind: 'exported', title: snap.library.find((s) => s.id === id)?.title ?? 'this story', key });
     } catch (e) {
       if (mountedRef.current) setMsg(e instanceof Error ? e.message : 'Could not export the story.');
     }
@@ -456,7 +479,7 @@ export function StoriesPanel(p: StoriesProps) {
     </form>
   );
 
-  const formReady = snap.ready && !waiting;
+  const formReady = ready && !waiting;
   const showForm = newOpen;
   const needle = query.trim().toLocaleLowerCase();
   const everything: LibraryItem[] = [...(p.localController && p.onOpenLocal ? localStories : []), ...snap.library];
@@ -466,7 +489,13 @@ export function StoriesPanel(p: StoriesProps) {
   const [latest, ...earlier] = recent;
   const isOpen = (s: LibraryItem) => (isVault(s) ? open : localOpen)?.id === s.id;
   const reorder = (next: LibrarySort) => { setSort(next); saveLibrarySort(next); };
-  const openLocalEntry = (s: LocalStoryMeta) => localOpen?.id === s.id ? p.onOpened() : p.onOpenLocal?.(s.id);
+  const openLocalEntry = (s: LocalStoryMeta) => {
+    if (localOpen?.id === s.id) { p.onOpened(); return; }
+    if (openingId) return;
+    // One that is only on the server has to be fetched first.
+    setOpeningId(s.id);
+    void Promise.resolve(p.onOpenLocal?.(s.id)).finally(() => { if (mountedRef.current) setOpeningId(null); });
+  };
   const openEntry = (s: VaultEntry) => {
     if (open?.id === s.id) { p.onOpened(); return; }
     if (openingId) return;
@@ -492,7 +521,7 @@ export function StoriesPanel(p: StoriesProps) {
     setDialog({ kind: 'unlock', entry: s });
   };
   const openItem = (s: LibraryItem) => (isVault(s) ? openEntry(s) : openLocalEntry(s));
-  const blocked = (s: LibraryItem) => (isVault(s) ? (disabled && !isOpen(s)) || openingId === s.id : p.busy);
+  const blocked = (s: LibraryItem) => (isVault(s) ? disabled && !isOpen(s) : p.busy) || openingId === s.id;
   /** Under the title in "Continue playing". A locked story says so, because it will ask for its password. */
   const resume = (s: LibraryItem) => `${facts(s)}${isVault(s) && !isOpen(s) && !(master.unlocked && masterVault.hasStorySecret(s.id)) ? ' · locked' : ''}`;
   const coverOf = (s: LibraryItem) => {
@@ -523,16 +552,16 @@ export function StoriesPanel(p: StoriesProps) {
           <strong className="library-book-title" title={ls.title}>{ls.title}</strong>
           <span className="library-state">{here ? 'Open' : 'Ready · No password'}</span>
           <span className="library-sub" title={`Created ${date(ls.createdAt)}`}>{facts(ls, sort.by)}</span>
-          <span className="library-sub">{ls.stored === 'both' ? 'This device and server · synced' : 'This device only'}</span>
+          <span className="library-sub">{placeLabel(ls, !!p.localSnap?.remote)}</span>
         </div>
         <div className="library-actions">
           <button
             type="button"
             className="library-primary"
-            disabled={p.busy}
+            disabled={blocked(ls)}
             onClick={() => openLocalEntry(ls)}
           >
-            {here ? 'Return to story' : 'Open'}
+            {here ? 'Return to story' : openingId === ls.id ? 'Opening…' : 'Open'}
           </button>
           <details className="library-more">
             <summary aria-label={`More actions for “${ls.title}”`}>More</summary>
@@ -629,8 +658,8 @@ export function StoriesPanel(p: StoriesProps) {
             </button>
           )}
           {formReady && !firstRun && p.onOpenStudio && (
-            <button type="button" className="ghost library-new-toggle" title="Story Studio" disabled={disabled} onClick={p.onOpenStudio}>
-              <Icon kind="writing" size={18} /><span>Story Studio</span>
+            <button type="button" className="ghost library-new-toggle" title="Create Storyline" disabled={disabled} onClick={p.onOpenStudio}>
+              <Icon kind="writing" size={18} /><span>Create Storyline</span>
             </button>
           )}
           <div
@@ -651,16 +680,23 @@ export function StoriesPanel(p: StoriesProps) {
           </div>
         </div>
       </header>
-      {!snap.ready && <p className="note" role="status">Opening your library…</p>}
+      {!ready && <p className="note" role="status">Opening your library…</p>}
+      {problem && <p className="warn" role="alert">{problem}</p>}
       {waiting && <p className="note" role="status">Looking for your stories on the server…</p>}
+      {ready && elsewhere === 'unreachable' && (
+        <div className="row tight wrap" role="status">
+          <p className="note">Your SillyNexus server is not answering, so stories saved only there are not shown.</p>
+          {p.onRetryServer && <button type="button" className="ghost small-btn" onClick={p.onRetryServer}>Try again</button>}
+        </div>
+      )}
       {firstRun && formReady && !newOpen && (
         <section className="library-invite" aria-labelledby="library-invite-title">
           <h3 id="library-invite-title">Start your first story</h3>
-          <p>Start with a title and a premise, or use Story Studio to build a cast, add artwork and write alternate openings.</p>
+          <p>Start with a title and a premise, or use Create Storyline to build a cast, add artwork and write alternate openings.</p>
           <div className="row tight wrap">
             <button type="button" aria-expanded={false} aria-controls="library-new" disabled={p.busy} onClick={toggleNew}><Icon kind="plus" size={18} />New story</button>
             {p.onOpenStudio && (
-              <button type="button" className="ghost" disabled={p.busy} onClick={p.onOpenStudio}><Icon kind="writing" size={18} />Story Studio</button>
+              <button type="button" className="ghost" disabled={p.busy} onClick={p.onOpenStudio}><Icon kind="writing" size={18} />Create Storyline</button>
             )}
           </div>
         </section>
@@ -885,10 +921,10 @@ export function StoriesPanel(p: StoriesProps) {
       })()}
       {dialog?.kind === 'delete-local' && (
         <ConfirmDialog
-          title={`Delete local story “${dialog.entry.title}”?`}
+          title={`Delete “${dialog.entry.title}”?`}
           danger
           confirmLabel="Delete story"
-          body={<p className="warn">This permanently deletes this unencrypted local story{dialog.entry.playthroughs ? `, its ${dialog.entry.playthroughs} playthroughs` : ''} and its images from this browser.</p>}
+          body={<p className="warn">This permanently deletes the story{dialog.entry.playthroughs ? `, its ${dialog.entry.playthroughs} playthroughs` : ''} and its images from this device, from your server and from every other device that syncs with it. Without a backup this cannot be undone.</p>}
           onClose={close}
           onConfirm={async () => {
             if (!p.localController) return 'Local storage unavailable.';
@@ -965,6 +1001,10 @@ export function StoriesPanel(p: StoriesProps) {
           />
         );
       })()}
+      {dialog?.kind === 'exported' && (
+        <RecoveryKeyDialog recoveryKey={dialog.key.secret} what={dialog.key.kind === 'recovery' ? 'recovery key' : 'password'} note="" onDone={close}
+          label={`The file you exported from “${dialog.title}” only opens with this. Your Master Vault keeps it for you, but deletes it together with the story.`} />
+      )}
       {dialog?.kind === 'readable' && (
         <ConfirmDialog
           title="Delete readable copies?"

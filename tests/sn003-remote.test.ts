@@ -5,12 +5,13 @@ import { once } from 'node:events';
 import { request } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../server/app.ts';
 import type { AppOptions } from '../server/app.ts';
-import { RateLimiter, resolveConfig } from '../server/auth.ts';
+import { RateLimiter, resolveConfig, SessionStore } from '../server/auth.ts';
 import { LibraryStore } from '../server/library.ts';
 import { createSampleStory } from './fixtures.ts';
 import { serializeSave } from '../src/core/storage.ts';
@@ -169,6 +170,54 @@ describe('passphrase login', () => {
       const r = await fetch(`http://127.0.0.1:${port}/api/library`, { headers: { cookie: stolen } });
       expect(r.status).toBe(401);
     });
+  });
+
+  it('keeps devices signed in after a restart, until they sign out or the passphrase changes', async () => {
+    const file = join(dir, '.sessions.json');
+    const signIn = async (port: number) => ((await client(port).login(PASS)).headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+    /** What the library answers to this cookie after a restart. */
+    const afterRestart = async (cookie: string, passphrase = PASS) => {
+      let status = 0;
+      await run({ passphrase, dataDir: dir }, async (port) => { status = (await raw(port, '/api/library', { host: `127.0.0.1:${port}`, cookie })).status; });
+      return status;
+    };
+    let phone = '', left = '';
+    await run({ passphrase: PASS, dataDir: dir }, async (port) => {
+      phone = await signIn(port);
+      left = await signIn(port);
+      expect((await raw(port, '/api/logout', { host: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port}`, cookie: left }, 'POST')).status).toBe(200);
+    });
+    expect([await afterRestart(phone), await afterRestart(left)]).toEqual([200, 401]);
+    // Whoever reads the file cannot sign in with it.
+    const saved = await readFile(file, 'utf8');
+    for (const secret of [PASS, phone.split('=')[1]!]) expect(saved).not.toContain(secret);
+    for (const hash of Object.keys(JSON.parse(saved) as object)) expect(await afterRestart(`sn_session=${hash}`)).toBe(401);
+    // Changed by hand in .env.local.
+    expect(await afterRestart(phone, 'another long passphrase')).toBe(401);
+
+    // Changed in the app: this server goes on until it is started again.
+    const remote = { apply: async () => ({ ok: true, restarting: false, tailscaleUrl: null }) } as unknown as AppOptions['remote'];
+    await run({ passphrase: PASS, dataDir: dir, remote }, async (port) => {
+      const c = client(port);
+      await c.login(PASS);
+      expect((await c.f('/api/remote', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ passphrase: 'another long passphrase' }) })).status).toBe(200);
+      expect((await c.f('/api/library')).status).toBe(200);
+      expect(existsSync(file)).toBe(false);
+    });
+  });
+
+  it('ends a session 30 days after it was last used, restarts included', async () => {
+    const day = 86_400_000, saved = { file: join(dir, '.sessions.json'), passphrase: PASS };
+    const token = await new SessionStore(saved, 0).create(0);
+    /** Uses the session on that day, and waits until the later date is on the disk: another sign-in is written after it. */
+    const useOn = async (n: number) => {
+      const store = new SessionStore(saved, n * day), valid = store.verify(token, n * day);
+      await store.create(n * day);
+      return valid;
+    };
+    expect(await useOn(20)).toBe(true);
+    expect(await useOn(49)).toBe(true);
+    expect(await useOn(80)).toBe(false);
   });
 
   it('rate-limits repeated failures', async () => {

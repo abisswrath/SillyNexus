@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createSampleStory } from './fixtures.ts';
-import { DEFAULT_PROMPTS, LEGACY_SUMMARY, RESERVED_TURNS, defaultMemory } from '../src/core/defaults.ts';
-import { SUMMARY_TIMEOUT_MS, buildChapterRequest, clampChapterTurns, freezeChapters, historyLimitWarning, packageBlocks, planBlocks, summaryModelCost } from '../src/core/chapters.ts';
+import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, LEGACY_SUMMARY, RESERVED_TURNS, defaultMemory } from '../src/core/defaults.ts';
+import { SUMMARY_TIMEOUT_MS, buildChapterRequest, clampChapterTurns, deleteChapter, freezeChapters, historyLimitWarning, memoryOf, packageBlocks, planBlocks, summaryModelCost } from '../src/core/chapters.ts';
+import { blankStory } from '../src/core/blankStory.ts';
 import { parseModel } from '../src/core/models.ts';
+import { historyTurns } from '../src/core/prompts.ts';
+import { runTurn } from '../src/core/runTurn.ts';
 import { parseStory } from '../src/core/storage.ts';
 import { applySpend, ledgerTotal } from '../src/core/spend.ts';
 import type { Chapter, GenerateOk, GenerateResponse, MemorySettings, Story, Turn } from '../src/core/types.ts';
@@ -52,10 +55,33 @@ describe('SN-017 block arithmetic', () => {
     expect(p.frozen).toBe(20);
     expect(p.blocks).toEqual([{ from: 20, to: 30 }, { from: 30, to: 40 }, { from: 40, to: 50 }]);
   });
+  it('tells the player how to make room when the story no longer fits the model', async () => {
+    const refused = async (s: Story) => {
+      const r = await runTurn(s, { ...DEFAULT_SETTINGS, model: 'synthetic/model', provider: undefined, reasoning: undefined }, 'Go on.',
+        async () => ({ ok: false, error: { code: 'context_length', message: 'Too long.', upstreamStatus: 400 } }));
+      return r.ok || r.aborted ? '' : r.message;
+    };
+    expect(await refused(mk(60))).toBe('Too long. To make room, package the 2 chapters ready in Memory.');
+    expect(await refused(mk(30))).toBe('Too long. To make room, send fewer turns: Settings → Connection → History sent per request.');
+  });
   it('warns when the history limit is too small', () => {
     expect(historyLimitWarning(30, 20)).toContain('39');
     expect(historyLimitWarning(39, 20)).toBeNull();
     expect(historyLimitWarning(0, 20)).toBeNull();
+  });
+  it('never sends more turns than the history limit, and moves the start only now and then so cached turns stay cached', () => {
+    const sent = (turns: number, limit = 20) => historyTurns(mk(turns), limit).map((t) => t.id);
+    const starts = new Set<string>();
+    for (let n = 20; n <= 60; n++) {
+      const ids = sent(n);
+      expect(ids.length).toBeLessThanOrEqual(20);
+      expect(ids.length).toBeGreaterThanOrEqual(16);
+      expect(ids.at(-1)).toBe(`t${n - 1}`);
+      starts.add(ids[0]!);
+    }
+    expect([...starts]).toEqual(['t0', 't5', 't10', 't15', 't20', 't25', 't30', 't35', 't40']);
+    expect(sent(60, 1)).toEqual(['t59']);
+    expect(sent(60, 0)).toHaveLength(60);
   });
   it('clamps a typed chapter size only when committed', () => {
     expect(clampChapterTurns('30')).toBe(30);
@@ -185,6 +211,35 @@ describe('SN-017 runs', () => {
     expect((await packageBlocks(s, blocks, endpoint, deps([ok('cut', { finishReason: 'length' })]))).done).toHaveLength(0);
     expect((await packageBlocks(s, blocks, endpoint, deps([ok('  ')]))).error).toMatch(/empty/);
   });
+  it('never freezes a refusal, a filtered answer or a summary far too short for its turns', async () => {
+    const long = { ...mk(40), turns: mk(40).turns.map((t) => ({ ...t, narration: 'The tide pulls at the pier while Mara counts the coins twice. '.repeat(15) })) };
+    const blocks = planBlocks(long, 20).blocks;
+    const run = async (content: string, extra: Partial<GenerateOk> = {}, s: Story = long) => {
+      const res = await packageBlocks(s, blocks, endpoint, deps([ok(content, extra)]));
+      expect(res.requests).toHaveLength(1);
+      return res.done.length ? 'frozen' : res.error;
+    };
+    for (const refusal of ["I'm sorry, but I can't help with that request.", 'I cannot continue with this content.', 'As an AI language model, I must decline.',
+      'Lo siento, pero no puedo ayudarte con eso.', 'Je suis désolé, mais je ne peux pas résumer ce texte.', 'Es tut mir leid, dabei kann ich nicht helfen.',
+      'Mi dispiace, ma non posso aiutarti.', 'Desculpe, mas não posso ajudar com isso.', '抱歉，我无法处理这个请求。', '## Summary\nI’m unable to summarize this.']) {
+      expect(await run(refusal), refusal).toMatch(/is a refusal/);
+      expect(await run(refusal, {}, mk(40)), refusal).toMatch(/is a refusal/);
+    }
+    expect(await run('The protagonist sold the', { finishReason: 'content_filter' })).toMatch(/filter/);
+    expect(await run('The protagonist met Mara at the pier.')).toMatch(/only 37 characters/);
+    expect(await run('The protagonist apologized to Mara, who said she could not help. '.repeat(6))).toBe('frozen');
+    expect(await run('As an AI built to run the station, the protagonist kept the lights on for Mara. '.repeat(4))).toBe('frozen');
+    expect(await run('Short, but so were the turns.', {}, mk(40))).toBe('frozen');
+    const thought = await packageBlocks(long, blocks, endpoint, deps([ok(`<think>List the events.</think>\n${'The protagonist met Mara at the pier. '.repeat(8)}`)]));
+    expect(thought.done[0]!.chapter.summary).not.toContain('List the events');
+  });
+  it('waits for the player after they delete the newest chapter, instead of writing it again', () => {
+    const s = mk(80, { auto: true }, [chapter(0, 20), chapter(20, 40)]);
+    const newest = deleteChapter(s, 'c20');
+    expect(newest.memory?.auto).toBe(false);
+    expect(planBlocks(newest, 20).blocks[0]).toEqual({ from: 20, to: 40 });
+    expect(deleteChapter(s, 'c0').memory?.auto).toBe(true);
+  });
   it('discards results when the turns changed', async () => {
     const s = mk(40);
     const res = await packageBlocks(s, planBlocks(s, 20).blocks, endpoint, deps([ok('A')]));
@@ -227,6 +282,12 @@ describe('SN-017 storage upgrades', () => {
     const r = roundtrip(s);
     expect(r.chapters).toHaveLength(1);
     expect(r.chapters[0]!.summary).toBe('sum 0');
+  });
+  it('writes chapters by itself in a story from the New story form, and leaves one saved without that setting alone', () => {
+    const s = blankStory('Harbor', 'A quiet town.', 'Fog.', false);
+    expect(roundtrip(s).memory?.auto).toBe(true);
+    delete s.memory;
+    expect(memoryOf(roundtrip(s)).auto).toBeUndefined();
   });
   it('clamps chapter size', () => {
     expect(roundtrip(mk(1, { chapterTurns: 1000 })).memory?.chapterTurns).toBe(100);

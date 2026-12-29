@@ -6,6 +6,7 @@ import { MAX_IMAGE_DECODE_BYTES, sniffImageFormat, toBase64 } from './media.ts';
 import type { MediaExport } from './storage.ts';
 import { collectImagePaths, parseStoryImport, type ImagePath } from './storyImport.ts';
 import { CARD_AVATAR, readCardPng } from './characterCard.ts';
+import { otherZip } from './otherFiles.ts';
 import type { PlayStyle, Story } from './types.ts';
 import { MAX_MEDIA_COUNT_V2, MAX_MEDIA_ITEM_BYTES, MAX_MEDIA_TOTAL_BYTES_V2 } from './vaultEnvelope.ts';
 import { openZip, ZipError, ZIP_MAX_ENTRY_BYTES, type ZipArchive, type ZipEntry } from './zipReader.ts';
@@ -136,7 +137,10 @@ export async function readStoryPackage(file: Blob, opts: PackageOptions = {}): P
 
   const files = zip.entries.filter((e) => !e.directory);
   const found = findManifest(files.filter((e) => !JUNK.test(e.name)));
-  if (typeof found === 'string') return fail(NOT_A_PACKAGE, [found]);
+  if (typeof found === 'string') {
+    const other = otherZip(files.map((e) => e.name));
+    return other ? { ok: false, reason: other, errors: [] } : fail(NOT_A_PACKAGE, [found]);
+  }
 
   onProgress?.({ phase: 'manifest', done: 0, total: 1 });
   let text: string;

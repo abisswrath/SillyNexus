@@ -2,12 +2,18 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { WithLinks } from './common.tsx';
 
 export type ToastKind = 'info' | 'error' | 'ok';
+export interface ToastAction { label: string; run: () => void }
 export interface Toast {
   id: number;
   kind: ToastKind;
   text: string;
+  action?: ToastAction;
 }
 
+/** Time to notice the button, read it and reach it. */
+const ACTION_MS = 12_000;
+
+/** `push` and `dismiss` never change, the object does: depend on them, not on it. */
 export function useToasts() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const seq = useRef(0);
@@ -19,10 +25,11 @@ export function useToasts() {
     timers.current.delete(id);
   }, []);
   const push = useCallback(
-    (text: string, kind: ToastKind = 'info') => {
+    (text: string, kind: ToastKind = 'info', action?: ToastAction): number => {
       const id = ++seq.current;
-      setToasts((ts) => [...ts.slice(-3), { id, kind, text }]);
-      timers.current.set(id, window.setTimeout(() => dismiss(id), Math.max(kind === 'error' ? 7000 : 3800, text.length * 70)));
+      setToasts((ts) => [...ts.slice(-3), { id, kind, text, action }]);
+      timers.current.set(id, window.setTimeout(() => dismiss(id), Math.max(kind === 'error' ? 7000 : 3800, text.length * 70, action ? ACTION_MS : 0)));
+      return id;
     },
     [dismiss],
   );
@@ -39,6 +46,9 @@ export function Toasts({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id:
       {toasts.map((t) => (
         <div key={t.id} className={`toast t-${t.kind}`}>
           <span><WithLinks text={t.text} /></span>
+          {t.action && (
+            <button type="button" className="ghost toast-act" onClick={() => { onDismiss(t.id); t.action?.run(); }}>{t.action.label}</button>
+          )}
           <button type="button" className="toast-x" aria-label="Dismiss" onClick={() => onDismiss(t.id)}>
             ×
           </button>

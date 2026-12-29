@@ -3,7 +3,7 @@ import { createReadStream } from 'node:fs';
 import { appendFile, lstat, mkdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { redactSecrets } from './fsStore.ts';
+import { PRIVATE_DIR, PRIVATE_FILE, redactSecrets } from './fsStore.ts';
 import { STORY_ID } from './library.ts';
 
 export const MAX_TELEMETRY_FILE_BYTES = 64 * 1024 * 1024;
@@ -28,6 +28,12 @@ const serial = <T>(fn: () => Promise<T>): Promise<T> => {
 
 const logDir = (dataDir: string) => join(dataDir, 'telemetry');
 const logPath = (dataDir: string, id: string) => join(logDir(dataDir), `${id}.jsonl`);
+
+/** A log can hold the text of its story, so it goes when the story is deleted or encrypted. One that is still there without a password keeps it. */
+export async function deleteStoryLog(dataDir: string, id: string): Promise<void> {
+  if (await lstat(join(dataDir, 'plain', `${id}.json`)).then(() => true, () => false)) return;
+  await serial(() => unlink(logPath(dataDir, id))).catch(() => undefined);
+}
 
 /**
  * Opt-in per-story JSONL telemetry log endpoint (`/api/telemetry/:storyId`).
@@ -87,7 +93,7 @@ export async function telemetryRoute(req: IncomingMessage, res: ServerResponse, 
     const line = `${redactSecrets(JSON.stringify({ serverAt: Date.now(), storyId: id, entry: parsed }), kit.secrets)}\n`;
     const addedBytes = Buffer.byteLength(line, 'utf8');
     const wrote = await serial(async () => {
-      await mkdir(logDir(kit.dataDir), { recursive: true });
+      await mkdir(logDir(kit.dataDir), { recursive: true, mode: PRIVATE_DIR });
       let current = 0;
       try {
         const st = await lstat(file);
@@ -95,7 +101,7 @@ export async function telemetryRoute(req: IncomingMessage, res: ServerResponse, 
         current = st.size;
       } catch { /* new file */ }
       if (current + addedBytes > MAX_TELEMETRY_FILE_BYTES) return false;
-      await appendFile(file, line, 'utf8');
+      await appendFile(file, line, { encoding: 'utf8', mode: PRIVATE_FILE });
       return true;
     });
     if (!wrote) return kit.fail(res, 413, 'too_large', 'The telemetry log for this story reached the 64 MB cap.');

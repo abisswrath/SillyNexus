@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { authoredOpening } from '../src/core/factory.ts';
-import { lastReplyAt, playedAt, recentlyPlayed, sortLibrary, storyStats } from '../src/core/libraryIndex.ts';
+import { lastReplyAt, playedAt, recentlyPlayed, serverStories, sortLibrary, storyStats } from '../src/core/libraryIndex.ts';
 import type { LibraryStory } from '../src/core/libraryIndex.ts';
 import { createLocalStoryController, createMemoryLocalStoryBackend } from '../src/core/localStories.ts';
 import { addOpenPlaythrough, freshStart } from '../src/core/playthroughs.ts';
@@ -15,6 +15,19 @@ const usage = (promptTokens: number, completionTokens: number): Usage => ({ prom
 const reply = (at: number, extra: Partial<Turn> = {}): Turn => ({ ...authoredOpening('Rain.', at), kind: 'action', input: 'Look', source: 'api', ...extra });
 const story = (extra: Partial<Story> = {}): Story => ({ ...createSampleStory(), createdAt: 1000, updatedAt: 9000, ...extra });
 const titles = (list: LibraryStory[]) => list.map((s) => s.title);
+
+describe('an empty library', () => {
+  it('means a first run only once both lists of the server are known', () => {
+    const list = (listed: boolean, failed = false) => ({ on: true, listed, failed }), off = { on: false, listed: false, failed: false };
+    expect(serverStories('checking', off, off)).toBe('waiting');
+    expect(serverStories('down', off, off)).toBe('unreachable');
+    expect(serverStories('up', list(true), list(false))).toBe('waiting');
+    expect(serverStories('up', list(false), list(true))).toBe('waiting');
+    expect(serverStories('up', list(false, true), list(true))).toBe('unreachable');
+    // What was listed stays known if the server goes away later.
+    expect(serverStories('up', list(true, true), list(true))).toBe('known');
+  });
+});
 
 describe('library order', () => {
   it('dates a story by its last reply, not by its last change', async () => {
@@ -71,6 +84,8 @@ describe('library order', () => {
     expect(titles(recentlyPlayed(list))).toEqual(['tale 2', 'Tale 10', 'Zenith']);
     // Before a locked story has been opened here, a change after its creation is the best clue there is.
     expect(playedAt(s('locked', undefined, undefined, { createdAt: 1, updatedAt: 100_000 }))).toBe(100_000);
+    // The server tells how many turns a story has before it is on this device.
+    expect(playedAt(s('empty', undefined, undefined, { createdAt: 1, updatedAt: 100_000, turns: 0 }))).toBeNull();
   });
 
   it('updates one entry when a story is saved, without reading the rest of the library again', async () => {

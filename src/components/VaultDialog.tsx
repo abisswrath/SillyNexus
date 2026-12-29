@@ -3,17 +3,22 @@ import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { PASSWORD_MAX, PASSWORD_MIN } from '../core/vaultTypes.ts';
 import type { SaveStatus } from '../core/vaultTypes.ts';
+import { useBack } from './useBack.ts';
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled):not([hidden]), textarea:not(:disabled), select:not(:disabled), a[href], details > summary:first-of-type, [tabindex="0"]';
 const dialogStack: symbol[] = [];
 
-/** Centered modal with focus trap and nested-dialog stacking. `dismissible=false` ignores Escape and scrim clicks. The app behind it is inert. */
+/** Centered modal with focus trap and nested-dialog stacking. `dismissible=false` ignores Escape, Back and scrim clicks. The app behind it is inert. */
 export function VaultDialog({ title, onClose, dismissible = true, children, wide }: { title: string; onClose?: () => void; dismissible?: boolean; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
   const canDismiss = useRef(dismissible);
   canDismiss.current = dismissible;
+  useBack(true, () => {
+    if (!dismissible || !onClose) return false;
+    onClose();
+  });
   const id = useId();
   useEffect(() => {
     const token = Symbol('vault-dialog');
@@ -108,8 +113,9 @@ export function secretValid(v: { password: string; confirm: string }): boolean {
   return !weakness(v.password) && v.password === v.confirm;
 }
 
-/** Shown once after a recovery key is generated. Cannot be dismissed accidentally. */
-export function RecoveryKeyDialog({ recoveryKey, label, onDone }: { recoveryKey: string; label: string; onDone: () => void }) {
+/** Shown once after a recovery key is generated, or with a file that only opens with this password. Cannot be dismissed accidentally. */
+export function RecoveryKeyDialog({ recoveryKey, label, onDone, what = 'recovery key', note = 'This key is shown only once and is not stored anywhere. ' }:
+{ recoveryKey: string; label: string; onDone: () => void; what?: 'recovery key' | 'password'; note?: string }) {
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
@@ -122,7 +128,7 @@ export function RecoveryKeyDialog({ recoveryKey, label, onDone }: { recoveryKey:
     setCopyError(null);
     if (!navigator.clipboard?.writeText) {
       setCopied(false);
-      setCopyError('Clipboard copying is unavailable here. Select the recovery key above or use Download.');
+      setCopyError(`Clipboard copying is unavailable here. Select the ${what} above or use Download.`);
       return;
     }
     try {
@@ -131,21 +137,21 @@ export function RecoveryKeyDialog({ recoveryKey, label, onDone }: { recoveryKey:
     } catch {
       if (mountedRef.current) {
         setCopied(false);
-        setCopyError('Clipboard access was blocked. Select the recovery key above or use Download.');
+        setCopyError(`Clipboard access was blocked. Select the ${what} above or use Download.`);
       }
     }
   };
   const download = () => {
-    const url = URL.createObjectURL(new Blob([`SillyNexus recovery key\n${label}\n\n${recoveryKey}\n`], { type: 'text/plain' }));
+    const url = URL.createObjectURL(new Blob([`SillyNexus ${what}\n${label}\n\n${recoveryKey}\n`], { type: 'text/plain' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'sillynexus-recovery-key.txt';
+    a.download = `sillynexus-${what.replace(' ', '-')}.txt`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   return (
-    <VaultDialog title="Save your recovery key" dismissible={false}>
-      <p className="note">This key is shown only once and is not stored anywhere. {label}</p>
+    <VaultDialog title={what === 'password' ? 'Save this password' : 'Save your recovery key'} dismissible={false}>
+      <p className="note">{note}{label}</p>
       <code className="recovery-key" data-testid="recovery-key">{recoveryKey}</code>
       <div className="row tight wrap">
         <button type="button" className="ghost" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy'}</button>

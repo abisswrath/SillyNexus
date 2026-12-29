@@ -5,6 +5,7 @@ import { checkBulkItem, importBulkItem, newBulkItem, sameTitle, type BulkItem, t
 import { generateStorySecret, masterVault } from '../core/masterVault.ts';
 import { applyProtagonist, protagonistPreset } from '../core/protagonist.ts';
 import type { MediaExport } from '../core/storage.ts';
+import { writeNames } from '../core/storyUpdate.ts';
 import type { PlayStyle, Story } from '../core/types.ts';
 import type { ImportedVaults, ImportInput, ImportOptions, VaultResult } from '../core/vaultTypes.ts';
 import { whenFree } from '../core/whenFree.ts';
@@ -179,6 +180,7 @@ export function BulkImportDialog(p: Props) {
             ? { mode: 'reconcile', archiveOriginalInNotes: conflict.archive, keepOldNameAsAlias: conflict.alias, sheetSource: conflict.sheet, ...pick }
             : { mode: 'replace', ...pick });
         }
+        story = writeNames(story);
         const auto = mode === 'master';
         if (auto && !masterVault.getSnapshot().unlocked) return { error: 'Your Master Vault was locked, so the import stopped here. Unlock it and import the rest.', stop: true };
         const password = auto ? generateStorySecret() : secret.password;
@@ -206,7 +208,8 @@ export function BulkImportDialog(p: Props) {
         if (castToo && libraryReady && source.cast.length) {
           try {
             const added = await castToLibrary([source], media);
-            if (mounted.current) setCharacters((n) => n + added);
+            if (mounted.current) setCharacters((n) => n + added.count);
+            if (added.notes.length) out.note = [out.note, ...added.notes].filter(Boolean).join(' ');
           } catch {
             out.note = [out.note, 'Its characters could not be added to your Character Library.'].filter(Boolean).join(' ');
           }

@@ -1,6 +1,6 @@
 import type { Mechanics, Settings, Story, Swipe, TextSheet, Turn, TurnStats } from './types.ts';
 import type { RunOptions, RunResult, Transport } from './runTurn.ts';
-import { joinReasoning, pruneSnapshots, restoredSheets, restoreSnapshot, rewindEffects, runLoop, sumUsage, swipeOf } from './runTurn.ts';
+import { joinReasoning, pruneSnapshots, restoredSheets, restoreSnapshot, rewindEffects, rewindSheets, rewindTo, runLoop, sumUsage, swipeOf, takeBack } from './runTurn.ts';
 import { buildRequest, continueRequest, firstDiff, guidedRetry, liveFrom, prefixHash } from './prompts.ts';
 import { MAX_RECEIPTS } from './mechanics/ledger.ts';
 import { narratorNotes, ongoingNotes, visibleProseOnly, withNotes } from './notes.ts';
@@ -11,6 +11,7 @@ import { mechanicsOn, setStatus } from './mechanics/index.ts';
 import { replayCodexEdits } from './lore.ts';
 import { MAX_HISTORY_ENTRIES } from './sheets.ts';
 import { isSheetTool } from './narratorTools.ts';
+import { readPartOf } from './sheetAi.ts';
 
 export const MAX_SWIPES = 20;
 
@@ -126,13 +127,13 @@ export async function retryFrom(story: Story, index: number, settings: Settings,
   if (!canRetryFrom(story, index)) return { ok: false, aborted: false, message: 'This turn has no retained snapshot or is covered by a frozen chapter.', requests: [] };
   if (index === story.turns.length - 1) return retryLast(story, settings, transport, guidance, opts);
   const base = clone(story);
-  rewindEffects(base, index + 1);
+  const born = takeBack(base, index + 1);
   base.turns = base.turns.slice(0, index + 1);
   // The next turn captured exactly the state after the selected one.
   const after = story.turns[index + 1]?.snapshot;
   if (!after) return { ok: false, aborted: false, message: 'The state after this turn is no longer retained. Retry a newer turn.', requests: [] };
-  restoreSnapshot(base, after);
-  if (base.sheets) base.sheets = { ...base.sheets, readToTurn: Math.min(base.sheets.readToTurn, index) };
+  rewindTo(base, after, born);
+  if (base.sheets) base.sheets = { ...base.sheets, readToTurn: Math.min(base.sheets.readToTurn, index + 1) };
   return retryLast(base, settings, transport, guidance, opts);
 }
 
@@ -151,9 +152,9 @@ export async function retryLast(story: Story, settings: Settings, transport: Tra
   if (!canRetry(story, index)) return { ok: false, aborted: false, message: 'Only the latest live turn can be retried.', requests: [] };
   const old = story.turns[index]!;
   const before = clone(story);
-  rewindEffects(before, index);
+  const born = takeBack(before, index);
   before.turns.pop();
-  restoreSnapshot(before, old.snapshot!);
+  rewindTo(before, old.snapshot!, born);
   // Always rewind readToTurn to `index` so Sheet AI runs on the retried reply (preserving preReplySheets when present).
   if (before.sheets) {
     before.sheets = {
@@ -194,7 +195,8 @@ export async function retryLast(story: Story, settings: Settings, transport: Tra
   else delete work.sceneDirection;
   const now = Date.now();
   const firstSwipe = old.narration ? swipeOf(old, '', takeSnapshot(story)) : null;
-  if (firstSwipe?.sheetUpdate && !firstSwipe.sheetUpdate.sheets && story.sheets) {
+  // Sheets that have not read all of this version yet read it when it is shown again.
+  if (firstSwipe?.sheetUpdate && !firstSwipe.sheetUpdate.sheets && story.sheets && story.sheets.readToTurn > index) {
     firstSwipe.sheetUpdate = { ...firstSwipe.sheetUpdate, sheets: clone(story.sheets.list) };
   }
   const swipes = old.swipes?.length ? clone(old.swipes) : firstSwipe ? [firstSwipe] : [];
@@ -251,12 +253,12 @@ export function selectSwipe(story: Story, turnIndex: number, swipeIndex: number)
   const turn = next.turns[turnIndex]!;
   rememberCreatedSheets(turn.swipes?.[turn.swipeIndex ?? 0], next);
   const chosen = turn.swipes![swipeIndex]!;
-  rewindEffects(next, turnIndex);
+  const born = takeBack(next, turnIndex);
   mirror(turn, chosen);
   turn.swipeIndex = swipeIndex;
-  if (chosen.after) restoreSnapshot(next, chosen.after);
+  if (chosen.after) rewindTo(next, chosen.after, born);
   else if (turn.snapshot) {
-    restoreSnapshot(next, turn.snapshot);
+    rewindTo(next, turn.snapshot, born);
     const present = chosen.openingId ? next.openings?.find((o) => o.id === chosen.openingId)?.present : undefined;
     if (present) for (const c of next.cast) c.present = present.includes(c.id);
   }
@@ -269,14 +271,17 @@ export function selectSwipe(story: Story, turnIndex: number, swipeIndex: number)
     }
     const okSheetStatus = chosen.sheetUpdate?.status === 'updated' || chosen.sheetUpdate?.status === 'no_changes';
     if (okSheetStatus && chosen.sheetUpdate?.sheets) {
-      next.sheets = { ...next.sheets, list: restoredSheets(next.sheets.list, chosen.sheetUpdate.sheets), readToTurn: Math.max(next.sheets.readToTurn, turnIndex + 1) };
-    } else if (okSheetStatus) {
-      next.sheets = { ...next.sheets, readToTurn: Math.max(next.sheets.readToTurn, turnIndex + 1) };
+      next.sheets = { ...next.sheets, list: restoredSheets(next.sheets.list, chosen.sheetUpdate.sheets, born), readToTurn: Math.max(next.sheets.readToTurn, turnIndex + 1) };
     } else {
+      // Values go with how far they had read. Extend may have left only the end of this version unread. Without `after`, what it did is lost.
+      const read = okSheetStatus && !!chosen.after;
+      const list = read ? undefined : turn.preReplySheets;
+      const saved = list ? turn.snapshot : chosen.after;
+      const readToTurn = saved?.readToTurn ?? (read ? turnIndex + 1 : next.sheets.readToTurn);
       next.sheets = {
         ...next.sheets,
-        ...(turn.preReplySheets ? { list: restoredSheets(next.sheets.list, turn.preReplySheets) } : {}),
-        readToTurn: Math.min(next.sheets.readToTurn, turnIndex),
+        ...(list ? { list: restoredSheets(next.sheets.list, list, born) } : {}),
+        readToTurn: Math.min(readToTurn, read ? turnIndex + 1 : turnIndex), readPart: saved?.readPart,
       };
     }
   }
@@ -321,14 +326,14 @@ export async function continueLast(story: Story, settings: Settings, transport: 
   turn.stats = statsFromRounds(turn.rounds);
   turn.model = r.model;
   turn.media = r.media;
+  // F07: Extending an already-read turn rewinds readToTurn so Sheet AI reads the added prose, and only that: the rest would count twice.
+  if (extensionText && work.sheets && work.sheets.readToTurn > index) {
+    work.sheets = { ...work.sheets, readToTurn: index, readPart: readPartOf(old) };
+  }
   const si = turn.swipeIndex ?? -1;
   const active = turn.swipes?.[si];
   if (active) {
     turn.swipes![si] = swipeOf(turn, active.guidance, takeSnapshot(work), active.createdAt, active);
-  }
-  // F07: Extending an already-read turn rewinds readToTurn so Sheet AI processes the newly added prose.
-  if (work.sheets && work.sheets.readToTurn > index) {
-    work.sheets = { ...work.sheets, readToTurn: index };
   }
   work.updatedAt = Date.now();
   return { ok: true, story: work, turn, requests: r.requests, lastBody: r.lastBody, extensionText };
@@ -383,13 +388,13 @@ export function deleteFrom(story: Story, index: number, part: MessagePart = 'inp
   if (!snap) return null;
   const next = clone(story);
   if (part === 'reply') {
-    rewindEffects(next, index + 1);
+    const born = takeBack(next, index + 1);
     next.turns = next.turns.slice(0, index + 1);
-    return deleteMessage(next, index, 'reply');
+    return dropMessage(next, index, 'reply', born);
   }
-  rewindEffects(next, index);
+  const born = takeBack(next, index);
   next.turns = next.turns.slice(0, index);
-  restoreSnapshot(next, snap);
+  rewindTo(next, snap, born);
   if (next.sheets) next.sheets = { ...next.sheets, readToTurn: Math.min(next.sheets.readToTurn, index) };
   next.updatedAt = Date.now();
   return next;
@@ -401,6 +406,11 @@ export function deleteFrom(story: Story, index: number, part: MessagePart = 'inp
  * turn remains. Deleting the latest reply restores pre-reply sheets (keeping panel changes); deleting the turn restores pre-turn snapshot (7.7).
  */
 export function deleteMessage(story: Story, index: number, part?: MessagePart): Story | null {
+  return dropMessage(story, index, part);
+}
+
+/** `later`: sheets started by turns that have just gone from after this one. */
+function dropMessage(story: Story, index: number, part?: MessagePart, later: ReadonlySet<string> = new Set()): Story | null {
   if (!isLive(story, index)) return null;
   const next = clone(story);
   const turn = next.turns[index]!;
@@ -422,21 +432,26 @@ export function deleteMessage(story: Story, index: number, part?: MessagePart): 
   const latest = index === next.turns.length - 1;
   const hadReply = Boolean(turn.narration);
   const deletingWhole = turn.kind !== 'action' || !hadReply;
-  if (latest && hadReply) rewindEffects(next, index);
+  const born = new Set(later);
+  if (latest && hadReply) for (const id of takeBack(next, index)) born.add(id);
   if (deletingWhole) {
     if (latest && turn.snapshot) {
-      if (hadReply) restoreSnapshot(next, turn.snapshot);
-      else if (turn.snapshot.sheets && next.sheets) next.sheets = { ...next.sheets, list: restoredSheets(next.sheets.list, turn.snapshot.sheets) };
+      if (hadReply) rewindTo(next, turn.snapshot, born);
+      else rewindSheets(next, turn.snapshot);
     }
     next.turns.splice(index, 1);
+    for (const state of next.turns.flatMap((t) => [t.snapshot, ...(t.swipes ?? []).map((sw) => sw.after)])) {
+      if (state?.readToTurn !== undefined && state.readToTurn > index) state.readToTurn--;
+    }
     if (next.sheets) {
       const shifted = index < next.sheets.readToTurn ? Math.max(0, next.sheets.readToTurn - 1) : next.sheets.readToTurn;
       next.sheets = { ...next.sheets, readToTurn: Math.min(shifted, next.turns.length) };
     }
   } else {
-    // Deleting the reply only: keep player input + panel changes (preReplySheets), and rewind readToTurn.
+    // Deleting the reply only: keep player input + panel changes (preReplySheets), and rewind readToTurn. The sheets keep what an
+    // earlier reply did: later ones build on it, and reading those again would count them twice.
     if (latest && turn.snapshot) {
-      restoreSnapshot(next, turn.snapshot);
+      rewindTo(next, turn.snapshot, born);
       if (next.sheets) {
         next.sheets = {
           ...next.sheets,
@@ -444,8 +459,6 @@ export function deleteMessage(story: Story, index: number, part?: MessagePart): 
           readToTurn: Math.min(next.sheets.readToTurn, index),
         };
       }
-    } else if (next.sheets && index < next.sheets.readToTurn) {
-      next.sheets = { ...next.sheets, readToTurn: index };
     }
     turn.narration = '';
     turn.reasoning = null;

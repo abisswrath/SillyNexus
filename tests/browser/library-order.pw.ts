@@ -50,7 +50,8 @@ for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['mob
       await expect.poll(allNames).toEqual(['Atlas', 'Beta', 'Chapter 2', 'Chapter 10']);
       const card = (title: string) => all.locator('.library-book').filter({ hasText: `${title} ${tag}` });
 
-      expect(await recentNames()).toEqual(['Chapter 2', 'Chapter 10', 'Beta']);
+      // When a story was played is only known once it has arrived, and the list is there before that.
+      await expect.poll(recentNames).toEqual(['Chapter 2', 'Chapter 10', 'Beta']);
       await expect(card('Atlas')).toContainText('Not played yet · ~');
       await expect(card('Chapter 10')).toContainText('Played 3 days ago · 2 turns');
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

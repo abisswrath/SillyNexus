@@ -2,19 +2,23 @@
 // release source, overlays it on the app folder (never data/, .env.local, node_modules or .git) and asks the
 // launcher to restart, which reinstalls dependencies and rebuilds. Git checkouts are never overwritten.
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, sep } from 'node:path';
+import { fileProblem, renameWithRetry } from './fsStore.ts';
 
 export const DEFAULT_UPDATE_REPO = 'abisswrath/SillyNexus';
 /** Exit code that tells the launcher to install dependencies, rebuild and start again. */
 export const RESTART_EXIT_CODE = 75;
 /** Marker the launcher reads to run `npm install` before the next build. */
 export const UPDATE_MARKER = '.update-pending';
+/** Which version the launcher was last asked to install. It lives with the installed components, which no release contains. */
+const INSTALLED = join('node_modules', '.sillynexus-version');
+/** The download and the replaced files, until an update is finished. Beside the app, so moving a file is one quick step. */
+const UPDATE_FOLDER = '.update-files';
 const MAX_DOWNLOAD = 64 * 1024 * 1024;
 const CHECK_TTL_MS = 6 * 60 * 60 * 1000;
-const PROTECTED = new Set(['data', '.env.local', '.env', 'node_modules', '.git', 'dist', '.tls']);
+const PROTECTED = new Set(['data', '.env.local', '.env', '.env.opencode.json', 'node_modules', '.git', 'dist', '.tls']);
 const ALLOWED_DOWNLOAD_HOSTS = new Set(['api.github.com', 'codeload.github.com', 'github.com']);
 
 export interface UpdateOptions {
@@ -59,6 +63,25 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
+/**
+ * Whether the launcher still has to install and build this version: after an update, when the launcher that was replaced started the app
+ * without doing so, or when somebody unzipped a new version over the folder. Asks once for each version, so it can never go round in circles.
+ */
+export function installPending(appDir: string, version: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.SILLYNEXUS_LAUNCHER !== '1') return false;
+  const marker = join(appDir, UPDATE_MARKER), installed = join(appDir, INSTALLED);
+  try {
+    if (existsSync(installed) && readFileSync(installed, 'utf8').trim() === version) return false;
+    // The launcher sets SN_BUILD when it has just built the app from the files that are here now.
+    const pending = existsSync(marker) || !env.SN_BUILD;
+    if (pending) writeFileSync(marker, `${version}\n`);
+    writeFileSync(installed, `${version}\n`);
+    return pending;
+  } catch {
+    return false;
+  }
+}
+
 function tarExtract(archive: string, into: string, timeoutMs = 120_000): Promise<void> {
   // bsdtar (Windows 10+, macOS) and GNU tar both read .tar.gz; GitHub tarballs have one top-level folder.
   return new Promise((resolve, reject) => {
@@ -75,10 +98,11 @@ function tarExtract(archive: string, into: string, timeoutMs = 120_000): Promise
     };
     const timer = setTimeout(() => {
       try { p.kill('SIGKILL'); } catch { /* ignore */ }
-      finish(new Error('tar extraction timed out'));
+      finish(new Error('Unpacking the download took too long. Try again.'));
     }, timeoutMs);
-    p.on('error', (e) => finish(e));
-    p.on('exit', (code) => finish(code === 0 ? undefined : new Error(`tar exited with code ${code}`)));
+    const failed = (why: string) => finish(new Error(`The download could not be unpacked (${why}). Try again.`));
+    p.on('error', (e) => failed(e.message));
+    p.on('exit', (code) => (code === 0 ? finish() : failed(`tar ended with code ${code}`)));
   });
 }
 
@@ -178,23 +202,53 @@ export function createUpdater(opts: UpdateOptions) {
         return;
       }
       throw new Error('Too many redirects.');
+    } catch (e) {
+      // What fetch says ("fetch failed", "This operation was aborted") helps nobody.
+      if (ac.signal.aborted || e instanceof TypeError) throw new Error('The download from GitHub was cut off. Check your internet connection and try again.');
+      throw e;
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  /** Puts the new files in place, keeping the old ones in `keep`. When one cannot be replaced, all of them go back. Answers with the error, and whether that worked. */
+  async function replaceFiles(from: string, keep: string): Promise<{ error: unknown; restored: boolean } | null> {
+    const files = (await readdir(from, { recursive: true, withFileTypes: true }))
+      .filter((e) => e.isFile()).map((e) => relative(from, join(e.parentPath, e.name))).filter((f) => !PROTECTED.has(f.split(sep)[0]!));
+    // Last, so an update that was cut off still counts as the old version, and is offered again.
+    files.sort((a, b) => Number(a === 'package.json') - Number(b === 'package.json'));
+    const move = (a: string, b: string) => renameWithRetry(a, b).catch((e: NodeJS.ErrnoException) => { if (e.code !== 'ENOENT') throw e; });
+    const done: string[] = [];
+    try {
+      for (const f of files) {
+        await mkdir(dirname(join(keep, f)), { recursive: true });
+        await mkdir(dirname(join(opts.appDir, f)), { recursive: true });
+        await move(join(opts.appDir, f), join(keep, f));
+        done.push(f);
+        await renameWithRetry(join(from, f), join(opts.appDir, f));
+      }
+      return null;
+    } catch (error) {
+      let restored = true;
+      for (const f of done.reverse()) {
+        await rm(join(opts.appDir, f), { force: true }).then(() => move(join(keep, f), join(opts.appDir, f))).catch(() => { restored = false; });
+      }
+      return { error, restored };
     }
   }
 
   async function install(): Promise<{ ok: true; version: string; restarting: boolean } | UpdateFailure> {
     if (installing) return { ok: false, code: 'update_failed', message: 'An update is already being installed.' };
     installing = true;
-    let work: string | null = null;
+    const work = join(opts.appDir, UPDATE_FOLDER), marker = join(opts.appDir, UPDATE_MARKER);
+    let installed = false, keepOld = false;
     try {
       const status = await check(true);
       if (!status.ok) return status;
       if (!status.newer) return { ok: false, code: 'update_unavailable', message: 'SillyNexus is already up to date.' };
       if (!status.canInstall || !cache?.tarball) return { ok: false, code: 'update_unavailable', message: status.installNote ?? 'This update cannot be installed from the app.' };
-      work = await mkdtemp(join(tmpdir(), 'sillynexus-update-'));
-      const archive = join(work, 'release.tar.gz');
-      const staging = join(work, 'app');
+      const archive = join(work, 'release.tar.gz'), staging = join(work, 'new');
+      await rm(work, { recursive: true, force: true });
       await mkdir(staging, { recursive: true });
       await download(cache.tarball, archive);
       await (opts.extract ?? tarExtract)(archive, staging);
@@ -202,26 +256,29 @@ export function createUpdater(opts: UpdateOptions) {
       if (pkg.name !== 'sillynexus' || typeof pkg.version !== 'string' || compareVersions(pkg.version, status.latest ?? '') !== 0) {
         throw new Error('The downloaded files are not the expected SillyNexus release.');
       }
-      await cp(staging, opts.appDir, {
-        recursive: true,
-        force: true,
-        filter: (src) => {
-          const rel = relative(staging, src);
-          return !rel || !PROTECTED.has(rel.split(sep)[0]!);
-        },
-      });
-      await writeFile(join(opts.appDir, UPDATE_MARKER), `${status.latest}\n`);
-      const version = status.latest ?? '';
-      // Let the response reach the browser before the process exits.
-      setTimeout(() => (opts.onInstalled ?? (() => process.exit(RESTART_EXIT_CODE)))(), 400);
-      return { ok: true, version, restarting: true };
+      // Before the first file, so the launcher also repairs an update that was cut off halfway.
+      await writeFile(marker, `${status.latest}\n`);
+      const failed = await replaceFiles(staging, join(work, 'old'));
+      if (failed && !failed.restored) {
+        keepOld = true;
+        console.error(`Update stopped halfway: ${String(failed.error)}. The files that were replaced are in ${join(work, 'old')}.`);
+        return { ok: false, code: 'update_failed', message: 'The update stopped halfway and some files could not be put back. Close SillyNexus, download the latest release from GitHub and unzip it over the SillyNexus folder. Your stories are safe.' };
+      }
+      if (failed) {
+        await rm(marker, { force: true });
+        throw failed.error;
+      }
+      installed = true;
+      return { ok: true, version: status.latest ?? '', restarting: true };
     } catch (e) {
-      return { ok: false, code: 'update_failed', message: `The update could not be installed: ${(e as Error).message} Nothing was changed if the download failed; otherwise download the release manually.` };
+      console.error(`Update failed: ${String(e)}`);
+      return { ok: false, code: 'update_failed', message: `The update was not installed, and nothing was changed. ${fileProblem(e)?.message ?? (e as Error).message}` };
     } finally {
-      installing = false;
-      if (work) await rm(work, { recursive: true, force: true }).catch(() => undefined);
+      if (!keepOld) await rm(work, { recursive: true, force: true }).catch(() => undefined);
+      installing = installed;
+      // Let the response reach the browser before the process exits.
+      if (installed) setTimeout(() => (opts.onInstalled ?? (() => process.exit(RESTART_EXIT_CODE)))(), 400);
     }
   }
-
   return { check, install, gitCheckout };
 }

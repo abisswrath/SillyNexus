@@ -2,7 +2,7 @@ import { expect } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { deflateSync } from 'node:zlib';
 import type { RemoteMeta } from '../../src/api.ts';
-import type { ChatBody } from '../../src/core/types.ts';
+import type { ChatBody, Story } from '../../src/core/types.ts';
 import { DEFAULT_SETTINGS } from '../../src/core/defaults.ts';
 import { changeConnection } from '../../src/core/modelChoice.ts';
 import { saveSettings, SETTINGS_KEY } from '../../src/core/storage.ts';
@@ -146,7 +146,7 @@ export async function connect(page: Page, endpoint = `${PROVIDER}/v1`) {
 
 /** The reader returns to the full library. An unlocked story has a Return action on its card. */
 export async function openLibrary(page: Page) {
-  if (await page.locator('.reader').count()) await page.getByRole('button', { name: 'Open stories', exact: true }).click();
+  if (await page.locator('.reader').count()) await page.getByRole('button', { name: 'Back to Library', exact: true }).click();
   await expect(page.getByTestId('story-list')).toBeAttached();
 }
 
@@ -179,6 +179,35 @@ export async function createStory(page: Page, s: NewStory): Promise<string | nul
   // Creating derives the story key (CPU-bound); allow for concurrent suites on the same machine.
   await expect(page.locator('.reader-title')).toHaveText(s.title, { timeout: 20_000 });
   return key;
+}
+
+/** Creates a story without a password, as a new player does. The result opens it again from the Library. */
+export async function createPlainStory(page: Page, title: string, opening?: string) {
+  const form = await openNewStory(page);
+  await form.getByLabel('Title', { exact: true }).fill(title);
+  await form.getByLabel(/^Premise/).fill(PREMISE);
+  if (opening) await form.getByLabel(/^Opening text/).fill(opening);
+  await form.getByRole('button', { name: 'Create story', exact: true }).click();
+  await expect(page.locator('.reader-title')).toHaveText(title, { timeout: 20_000 });
+  return async () => {
+    await storyCard(page, title).getByRole('button', { name: 'Open', exact: true }).click();
+    await expect(page.locator('.reader-title')).toHaveText(title);
+  };
+}
+
+/** Creates a lab story, which the server can always read. The result returns it as it was last saved. */
+export async function createLabStory(page: Page, title: string, opening: string) {
+  await page.getByTestId('lab-title').fill(title);
+  await page.getByTestId('lab-premise').fill(PREMISE);
+  await page.getByTestId('lab-opening').fill(opening);
+  await page.getByTestId('lab-create').click();
+  await expect(page.locator('.reader-title')).toHaveText(title, { timeout: 20_000 });
+  const { stories } = await (await page.request.get('/api/lab')).json() as { stories: { title: string; id: string }[] };
+  const url = `/api/lab/${stories.find((s) => s.title === title)!.id}`;
+  return async (): Promise<Story> => {
+    await expectSaved(page);
+    return (await (await page.request.get(url)).json() as { story: Story }).story;
+  };
 }
 
 export async function acceptRecoveryKey(page: Page): Promise<string> {

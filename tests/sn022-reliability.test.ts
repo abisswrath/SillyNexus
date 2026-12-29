@@ -62,7 +62,7 @@ it('sends only the current storyteller and profile after edits, including old sa
   expect(current.turns[0]!.snapshot!.cast[1]).toMatchObject(original);
 });
 
-describe('SN-022 D3: pinned codex changes stay out of the cached system message (there is no index since SN-030)', () => {
+describe('SN-022 D3: pinned codex text is sent once (there is no index since SN-030)', () => {
   it('renders only pinned entries in full, never an index, and sends no changes before an edit', async () => {
     const start = createSampleStory();
     start.codex.find((e) => e.slug === 'tide-lantern')!.pinned = true;
@@ -74,17 +74,28 @@ describe('SN-022 D3: pinned codex changes stay out of the cached system message 
     expect(codexChanges(s.story)).toBe('');
   });
 
-  it('sends the current text of an edited pinned entry in the state, and notes removed or unpinned entries', async () => {
+  it('sends the current text of a pin in the system message, or in the state while the narrator may rewrite it, and notes what left', async () => {
     const start = createSampleStory();
     start.codex.find((e) => e.slug === 'tide-lantern')!.pinned = true;
     const r = await runTurn(start, settings, 'go', scripted([reply('Fine.')]));
     if (!r.ok) throw new Error('turn failed');
     const t = r.story;
-    const sys = buildSystem(t);
     const lantern = t.codex.find((e) => e.slug === 'tide-lantern')!;
     lantern.content = lantern.content.replace('older than the town charter', 'OUT SINCE THE STORM');
-    expect(buildSystem(t)).toBe(sys);
+    // Pinned halfway through the story: it does not ride at full price in every message until the next chapter.
+    const quay = t.codex.find((e) => e.slug === 'vesper-quay')!;
+    Object.assign(quay, { pinned: true, content: 'A QUAY PINNED LATER.' });
+    expect(buildSystem(t)).toContain('### The Tide Lantern\nAn iron-caged lantern OUT SINCE THE STORM');
+    expect(buildSystem(t)).not.toContain('older than the town charter');
+    expect(buildSystem(t)).toContain('A QUAY PINNED LATER.');
+    expect(buildStateBlock(t)).toBe('');
+
+    Object.assign(lantern, { writable: true });
+    Object.assign(quay, { writable: false });
+    t.packs = { ...t.packs, narratorTools: true };
+    expect(buildSystem(t)).not.toContain('An iron-caged lantern');
     expect(buildStateBlock(t)).toContain('Pinned codex entries, current text:\n### The Tide Lantern\nAn iron-caged lantern OUT SINCE THE STORM');
+    expect(buildStateBlock(t)).not.toContain('A QUAY PINNED LATER.');
     lantern.pinned = false;
     expect(buildSystem(t)).not.toContain('An iron-caged lantern');
     expect(codexChanges(t)).toContain('No longer pinned: The Tide Lantern');

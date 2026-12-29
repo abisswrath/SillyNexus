@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { request } from 'node:http';
 import type { IncomingMessage, Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../server/app.ts';
@@ -117,6 +117,51 @@ describe('MCP commands through a local proxy', () => {
       const origin = { origin: `http://127.0.0.1:${port}` };
       expect((await raw(port, '/api/mcp/servers', origin)).status).toBe(200);
       expect((await raw(port, '/api/mcp/servers', { ...origin, ...TAILSCALE })).status).toBe(403);
+    });
+  });
+
+  /** Every way to start or call one server. Answers the status of each, 502 when it was allowed and only the program itself failed. */
+  async function useServer(port: number, h: Record<string, string>, id: string) {
+    const post = async (path: string, body: object) => raw(port, path, h, 'POST', JSON.stringify(body));
+    const batch = JSON.parse((await post('/api/mcp/call', { calls: [{ serverId: id, tool: 'x' }] })).text) as { results: { error: string }[] };
+    return {
+      connect: (await post(`/api/mcp/servers/${id}/connect`, {})).status,
+      call: (await post('/api/mcp/call', { serverId: id, tool: 'x' })).status,
+      resource: (await post('/api/mcp/read-resource', { serverId: id, uri: 'x' })).status,
+      batchRefused: batch.results[0]!.error.includes('set an access passphrase'),
+    };
+  }
+  const REFUSED = { connect: 403, call: 403, resource: 403, batchRefused: true }, ALLOWED = { connect: 502, call: 502, resource: 502, batchRefused: false };
+
+  it('on a passwordless network, only this computer can start or call its own programs', async () => {
+    await run({ noAuth: true }, async (port) => {
+      const here = { origin: `http://127.0.0.1:${port}`, 'content-type': 'application/json' };
+      const { server } = JSON.parse((await raw(port, '/api/mcp/servers', here, 'POST', STDIO)).text) as { server: { id: string } };
+      expect(await useServer(port, { ...here, ...TAILSCALE }, server.id)).toEqual(REFUSED);
+      expect(await useServer(port, here, server.id)).toEqual(ALLOWED);
+      // Nor can another device put something else in its place.
+      expect((await raw(port, '/api/mcp/servers', { ...here, ...TAILSCALE }, 'POST', JSON.stringify({ ...JSON.parse(HTTP) as object, id: server.id }))).status).toBe(403);
+    });
+    for (const opts of [{ noAuth: true, allowRemoteMcpStdio: true }, { passphrase: PASS }]) {
+      await run(opts, async (port) => {
+        const h = opts.passphrase ? await signIn(port) : { origin: `http://127.0.0.1:${port}`, 'content-type': 'application/json' };
+        const { servers } = JSON.parse((await raw(port, '/api/mcp/servers', h)).text) as { servers: { id: string }[] };
+        expect(await useServer(port, { ...h, ...TAILSCALE }, servers[0]!.id)).toEqual(ALLOWED);
+      });
+    }
+  });
+
+  it('forgets the saved token and headers of a server when its address changes', async () => {
+    await run({ noAuth: true }, async (port) => {
+      const h = { origin: `http://127.0.0.1:${port}`, 'content-type': 'application/json' };
+      const save = async (extra: object) => (JSON.parse((await raw(port, '/api/mcp/servers', h, 'POST', JSON.stringify({ ...JSON.parse(HTTP) as object, ...extra }))).text) as
+        { server: { id: string; hasBearerToken?: boolean; headerKeys?: string[] } }).server;
+      const { id } = await save({ bearerToken: 'mcp-secret-token', headers: { 'X-Key': 'other-secret' } });
+      expect(await save({ id, enabled: false })).toMatchObject({ hasBearerToken: true, headerKeys: ['X-Key'] });
+      const moved = await save({ id, url: 'https://elsewhere.example.com/mcp' });
+      expect(moved.hasBearerToken).toBeUndefined();
+      expect(moved.headerKeys).toBeUndefined();
+      expect(await readFile(join(dir, 'mcp-servers.json'), 'utf8')).not.toContain('secret');
     });
   });
 });

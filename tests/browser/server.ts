@@ -46,8 +46,11 @@ const wait = (ms: number) => (ms > 0 ? new Promise<void>((resolve) => { setTimeo
 const next = () => new Promise<void>((resolve) => { setImmediate(resolve); });
 const calls: ChatBody[] = [];
 const toolReplies: Array<{ content: string; tool_calls: ToolCall[]; reasoning?: string }> = [];
-let gated = false;
-let releaseGate: (() => void) | null = null;
+/** Holds each reply after its first piece, or after every piece. */
+let gated: 'first' | 'each' | undefined;
+/** The replies being held. One that is stopped lets go of its own place only. */
+const held = new Set<() => void>();
+const letGo = () => { for (const go of held) go(); };
 let holdToolFragment = false;
 let releaseToolFragment: (() => void) | undefined;
 let malformedNext = false;
@@ -135,11 +138,14 @@ const provider = createServer(async (req, res) => {
     toolReplies.length = 0;
     longPicker = false;
     holdToolFragment = false; releaseToolFragment?.(); releaseToolFragment = undefined;
-    calls.length = 0; malformedNext = false; says = []; limitedReasoning = false; omitCurrency = false; mediaReply = DEFAULT_MEDIA_REPLY; summaryMode = 'ok'; summaryDelay = 0; summaryFailAt = 0; summarySeen = 0; summaryCount = 0; summaryGated = false; releaseSummaries(); gated = false; releaseGate?.(); releaseGate = null; balanceUsd = DEFAULT_BALANCE_USD; balanceCalls = 0;
+    calls.length = 0; malformedNext = false; says = []; limitedReasoning = false; omitCurrency = false; mediaReply = DEFAULT_MEDIA_REPLY; summaryMode = 'ok'; summaryDelay = 0; summaryFailAt = 0; summarySeen = 0; summaryCount = 0; summaryGated = false; releaseSummaries(); gated = undefined; letGo(); balanceUsd = DEFAULT_BALANCE_USD; balanceCalls = 0;
     res.end('{}'); return;
   }
-  if (req.url === '/__test/gate' && req.method === 'POST') { gated = true; res.end('{}'); return; }
-  if (req.url === '/__test/release' && req.method === 'POST') { gated = false; releaseGate?.(); releaseGate = null; res.end('{}'); return; }
+  if (req.url === '/__test/gate' && req.method === 'POST') { gated = 'first'; res.end('{}'); return; }
+  // Holds after every piece of a reply; each step lets one more through.
+  if (req.url === '/__test/gate-each' && req.method === 'POST') { gated = 'each'; res.end('{}'); return; }
+  if (req.url === '/__test/step' && req.method === 'POST') { letGo(); res.end('{}'); return; }
+  if (req.url === '/__test/release' && req.method === 'POST') { gated = undefined; letGo(); res.end('{}'); return; }
   if (req.url === '/__test/gate-tool' && req.method === 'POST') { holdToolFragment = true; res.end('{}'); return; }
   if (req.url === '/__test/release-tool' && req.method === 'POST') { holdToolFragment = false; releaseToolFragment?.(); res.end('{}'); return; }
   if (req.url === '/__test/fail-next' && req.method === 'POST') { malformedNext = true; res.end('{}'); return; }
@@ -264,9 +270,12 @@ const provider = createServer(async (req, res) => {
           res.end('data: {"error":{"message":"synthetic failure"}}\n\n');
           return;
         }
-        if (i === 0 && gated) {
-          await new Promise<void>((resolve) => { releaseGate = resolve; res.once('close', resolve); });
-          releaseGate = null;
+        if (gated === 'each' || (i === 0 && gated)) {
+          await new Promise<void>((resolve) => {
+            const go = () => { held.delete(go); resolve(); };
+            held.add(go);
+            res.once('close', go);
+          });
           if (res.destroyed) return;
         }
         await next();

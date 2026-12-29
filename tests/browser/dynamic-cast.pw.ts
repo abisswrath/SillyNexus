@@ -105,12 +105,9 @@ test.describe('phone authoring', () => {
 
   test('a new storyline preserves the roster, independent sheet delivery, local rule and preparation limit', async ({ page }) => {
     await signIn(page);
-    await page.getByRole('button', { name: 'Create Storyline', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Mobile workspace navigation' }).getByRole('button', { name: 'Create Storyline' }).click();
     await page.getByLabel('Storyline Title *').fill('West of Ember Gate');
-    const language = page.getByRole('combobox', { name: 'Language', exact: true });
-    await language.selectOption({ label: 'Spanish' });
-    await expect(page.getByLabel(/^Story language/)).toHaveValue('Spanish');
-    await language.selectOption({ label: 'English' });
+    await page.getByLabel(/^Story language/).fill('English');
     await page.getByPlaceholder(/Describe where/).fill('On the water.');
     await page.getByPlaceholder(/Write the opening scene/).fill('A skiff is waiting.');
     await page.getByRole('tab', { name: /^Casts/ }).click();

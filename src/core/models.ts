@@ -386,6 +386,15 @@ export function formatTokens(v: number | null): string {
   return String(v);
 }
 
+/** Warns before a request no longer fits. The size is an estimate and the reply can count too, so the warning comes a little early. */
+export function contextWarning(tokens: number, reply: number, takes: number | null): string | null {
+  if (!takes || tokens + reply < takes * 0.85) return null;
+  const model = `This model takes ${takes.toLocaleString('en-US')} tokens at a time`;
+  return tokens < takes * 0.85
+    ? `${model}, and Output token limit counts too. Lower it in Chat settings, or the provider may refuse the request.`
+    : `${model}, and the next request almost fills that. The provider refuses a longer one.`;
+}
+
 type StampKind = 'ymd' | 'mmdd' | 'none';
 
 interface ParsedModelVersion {

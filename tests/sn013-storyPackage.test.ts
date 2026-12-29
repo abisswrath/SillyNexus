@@ -216,6 +216,25 @@ describe('importing many files', () => {
     for (const [parts, name] of [[PNG, 'photo.png'], ['notes', 'notes.txt']] as const) expect((await check(file(parts, name))).state).toBe('skipped');
   });
 
+  it('names a file that holds no story and says what to do with it', async () => {
+    const chat = '{"user_name":"You","character_name":"Sera","chat_metadata":{}}\n{"name":"Sera","is_user":false,"mes":"Hi"}';
+    const files: Array<[BlobPart, string, RegExp]> = [
+      ['{"entries":{"0":{"uid":0,"key":["gate"],"keysecondary":[],"content":"Iron."}}}', 'World.json', /lorebook \(World Info\).*export that character as PNG/],
+      [chat, 'Sera.jsonl', /SillyTavern chat.*Import the character card/],
+      [zip([{ name: 'card.json', data: enc.encode('{}') }]), 'Sera.charx', /\.charx.*PNG or JSON/],
+      [zip([{ name: 'character.json', data: enc.encode('{}') }]), 'Sera.zip', /Import it in Characters/],
+      ['{"format":"sillynexus.character","version":1,"character":{}}', 'Sera.json', /Import it in Characters/],
+    ];
+    for (const [parts, name, says] of files) expect(await check(file(parts, name))).toMatchObject({ state: 'problem', problems: [expect.stringMatching(says)] });
+  });
+
+  it('reads its own exports up to 256 MB, and other JSON up to 64 MB', async () => {
+    const data = 'A'.repeat(65 * 1024 * 1024);
+    const save = serializeSave([parsed(text('Big'))], [{ id: 'a'.repeat(32), type: 'image/png', data }]);
+    expect(await check(file(save, 'big.sillynexus.json'))).toMatchObject({ state: 'ready', titles: ['Big'], images: 1 });
+    expect((await check(file(text(data), 'big.json'))).problems).toEqual(['File is larger than 64 MB.']);
+  });
+
   it('saves story by story, survives a failure and never repeats what was saved', async () => {
     const save = await check(file(serializeSave(['One', 'Two', 'Three'].map((title) => parsed(text(title)))), 'backup.json'));
     expect(save.titles).toEqual(['One', 'Two', 'Three']);

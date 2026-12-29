@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { compareVersions, createUpdater, UPDATE_MARKER } from '../server/update.ts';
+import { compareVersions, createUpdater, installPending, UPDATE_MARKER } from '../server/update.ts';
 import { createApp } from '../server/app.ts';
 
 const dirs: string[] = [];
@@ -90,6 +90,63 @@ describe('self-update', () => {
     expect(existsSync(join(dir, UPDATE_MARKER))).toBe(true);
     await new Promise((r) => setTimeout(r, 1200));
     expect(restarted).toBe(true);
+  });
+
+  it('puts every file back when one of them cannot be replaced', async () => {
+    const dir = await appDir();
+    await writeFile(join(dir, 'app.txt'), 'version 0.1.0');
+    const u = createUpdater({
+      appDir: dir, currentVersion: '0.1.0', repo: 'x/y', launcher: true, fetchImpl: fakeGitHub(RELEASE).fetchImpl,
+      extract: async (_archive, into) => {
+        await writeFile(join(into, 'package.json'), JSON.stringify({ name: 'sillynexus', version: '0.2.0' }));
+        await writeFile(join(into, 'app.txt'), 'version 0.2.0');
+        await writeFile(join(into, 'new.txt'), 'new');
+        // A folder cannot take the place of the file the user has here.
+        await mkdir(join(into, 'old.txt'));
+        await writeFile(join(into, 'old.txt', 'inside.txt'), 'x');
+      },
+      onInstalled: () => { throw new Error('must not restart'); },
+    });
+    expect(await u.install()).toMatchObject({ ok: false, code: 'update_failed', message: expect.stringContaining('nothing was changed') });
+    expect((await readdir(dir)).sort()).toEqual(['.env.local', 'app.txt', 'data', 'old.txt', 'package.json']);
+    expect(await readFile(join(dir, 'app.txt'), 'utf8')).toBe('version 0.1.0');
+    expect(await readFile(join(dir, 'old.txt'), 'utf8')).toBe('old');
+  });
+
+  it('has a version installed that was unzipped over the folder or started too early, once', async () => {
+    const dir = await appDir(), marker = join(dir, UPDATE_MARKER);
+    await mkdir(join(dir, 'node_modules'));
+    const launcher = { SILLYNEXUS_LAUNCHER: '1' }, justBuilt = { ...launcher, SN_BUILD: '1' };
+    /** What the launcher does with the marker: install, build and start again. */
+    const install = async () => { expect(existsSync(marker)).toBe(true); await rm(marker); };
+
+    // The first start of a new folder: the launcher has just built it.
+    expect(installPending(dir, '0.2.0', justBuilt)).toBe(false);
+    expect(installPending(dir, '0.2.0', launcher)).toBe(false);
+    expect(existsSync(marker)).toBe(false);
+    // A newer version unzipped over it by hand.
+    expect(installPending(dir, '0.3.0', {})).toBe(false);
+    expect(installPending(dir, '0.3.0', launcher)).toBe(true);
+    await install();
+    expect(installPending(dir, '0.3.0', justBuilt)).toBe(false);
+    // An update from the app, started by the launcher it replaced without installing it.
+    await writeFile(marker, '0.4.0\n');
+    expect(installPending(dir, '0.4.0', justBuilt)).toBe(true);
+    await install();
+    expect(installPending(dir, '0.4.0', justBuilt)).toBe(false);
+    // The marker cannot be deleted: the app starts anyway.
+    await writeFile(marker, '0.4.0\n');
+    expect(installPending(dir, '0.4.0', launcher)).toBe(false);
+  });
+
+  it('can be replaced while it runs, also by the launchers of earlier versions', async () => {
+    const bat = await readFile(join(import.meta.dirname, '..', 'Start SillyNexus.bat'), 'latin1');
+    expect(bat.replace(/\r\n/g, '')).not.toMatch(/[\r\n]/);
+    const start = '\r\n(\r\n  node server/index.ts\r\n';
+    expect(bat.split(start)).toHaveLength(2);
+    // The launchers of 0.12.0 to 0.21.1 read on at this byte of the file that replaced them.
+    expect(bat.indexOf(start) + start.length).toBe(3445);
+    expect(bat.slice(3445)).toMatch(/^ {2}if errorlevel 75 if not errorlevel 76 \([^)]*goto run\r\n {2}\)\r\n\)\r\n/);
   });
 
   it('refuses a download that is not the expected release', async () => {

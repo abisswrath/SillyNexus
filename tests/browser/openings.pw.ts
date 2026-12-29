@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { ChatBody, Story } from '../../src/core/types.ts';
-import { closeSettings, connect, expectSaved, openSettings, PROVIDER, requests, start } from './support.ts';
+import { connect, expectSaved, openSettings, PROVIDER, requests, start } from './support.ts';
 
 const premise = 'A bell rings in an empty clock workshop.';
 const openings = [
@@ -43,7 +43,7 @@ async function undo(page: Page) {
   await openSettings(page);
   await page.getByRole('tab', { name: 'History', exact: true }).click();
   await button(page, 'Undo last turn').click();
-  await closeSettings(page);
+  await expect(page.getByRole('dialog', { name: 'Story settings', exact: true })).toHaveCount(0);
 }
 
 test.use({ reducedMotion: 'reduce' });

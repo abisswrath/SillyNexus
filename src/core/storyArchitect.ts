@@ -26,6 +26,7 @@ import { MAX_CAST } from './factory.ts';
 import { parseCharacterOptions, parseStoryContext } from './storage.ts';
 import { CODEX_CATEGORIES, CUSTOM_ACTION_KINDS, CUSTOM_ACTION_WHEN, CUSTOM_COLUMN_TYPES, EXPANSION_PACK_IDS } from './types.ts';
 import type { ClientResult, ClientMcpServer, ScaffoldMcpRequest, WebBrowserPage } from '../api.ts';
+import { hitOutputLimit, MAX_DRAFT_OPENINGS } from './storyStudio.ts';
 import type { StudioCharacterDraft, StudioDraft, StudioMechanicsPack } from './storyStudio.ts';
 import type { LibraryCharacter } from './characterLibrary.ts';
 import { defaultMechanics } from './mechanics/index.ts';
@@ -94,6 +95,8 @@ export interface ArchitectTurnStats {
   completionTokens: number;
   reasoningTokens?: number;
   costUsd: number;
+  /** Something was really changed: the draft, its images or the settings. */
+  changed: boolean;
 }
 
 export interface ArchitectChatItem {
@@ -203,6 +206,8 @@ export const ARCHITECT_SYSTEM_PROMPT = `You are the SillyNexus Story Architect �
 
 const SHEET_UPDATES = ['every', 'interval', 'manual', 'narrator', 'direct'] as const;
 const MAX_ROUNDS_DEFAULT = 8;
+/** Every round is paid for. A model that cannot write a valid call in this many rounds will not manage in the next. */
+const MAX_BROKEN_ROUNDS = 3;
 const MAX_CALLS_PER_ROUND = 16;
 
 function isObj(v: unknown): v is Record<string, unknown> {
@@ -739,6 +744,7 @@ export function applyDraftBatchEdits(
     || typeof args.mechanicsPack === 'string' || isObj(args.playStyle) || isObj(args.packs) || isObj(args.dynamicCast)
     || typeof args.narratorGuide === 'boolean' || Array.isArray(args.localRules)) ? args : null;
   if (isObj(args.core) || topCore) {
+    const before = opsCount;
     const c: Record<string, unknown> = { ...(topCore ?? {}), ...(isObj(args.core) ? args.core : {}) };
     if (typeof c.title === 'string' && c.title.trim()) { next.title = str(c.title, 200); opsCount++; }
     if (typeof c.premise === 'string') { next.premise = str(c.premise, 20000); opsCount++; }
@@ -792,7 +798,7 @@ export function applyDraftBatchEdits(
       opsCount++;
     }
     next.playStyle = nextStyle;
-    summary.push(`core updated ("${next.title || 'Untitled'}")`);
+    if (opsCount > before) summary.push(`core updated ("${next.title || 'Untitled'}")`);
   }
 
   if (Array.isArray(args.removeCast) && args.removeCast.length) {
@@ -859,7 +865,8 @@ export function applyDraftBatchEdits(
       opsCount++;
     }
     if (!next.cast.some((c) => c.isPlayer) && next.cast.length) next.cast[0]!.isPlayer = true;
-    summary.push(`cast: +${added} added, ${updated} updated`);
+    const skipped = args.cast.length - added - updated;
+    summary.push(`cast: +${added} added, ${updated} updated${skipped ? `, ${skipped} skipped (no name)` : ''}`);
   }
 
   if (Array.isArray(args.removeCodex) && args.removeCodex.length) {
@@ -897,12 +904,13 @@ export function applyDraftBatchEdits(
       else { next.codex.push(entry); added++; }
       opsCount++;
     }
-    summary.push(`codex: +${added} added, ${updated} updated`);
+    const skipped = args.codex.length - added - updated;
+    summary.push(`codex: +${added} added, ${updated} updated${skipped ? `, ${skipped} skipped (no title or content, or more than 40 in one call)` : ''}`);
   }
 
   if (Array.isArray(args.openings) && args.openings.length) {
     let touched = 0;
-    for (const raw of args.openings.slice(0, 5)) {
+    for (const raw of args.openings) {
       if (!isObj(raw)) continue;
       const narration = str(raw.narration, 100000);
       const title = str(raw.title, 80) || `Opening ${next.openings.length + 1}`;
@@ -913,13 +921,14 @@ export function applyDraftBatchEdits(
         next.openings[byTitle] = { title, narration };
       } else if (next.openings.length === 1 && !next.openings[0]!.narration.trim()) {
         next.openings[0] = { title, narration };
-      } else if (next.openings.length < 5) {
+      } else if (next.openings.length < MAX_DRAFT_OPENINGS) {
         next.openings.push({ title, narration });
-      }
+      } else continue;
       touched++;
       opsCount++;
     }
-    summary.push(`openings: ${touched} updated`);
+    const skipped = args.openings.length - touched;
+    summary.push(`openings: ${touched} updated${skipped ? `, ${skipped} skipped (no narration, or more than ${MAX_DRAFT_OPENINGS} in all)` : ''}`);
   }
 
   if (isObj(args.artPrompts)) {
@@ -1086,7 +1095,7 @@ export async function runArchitectTurn(
       message: deps.settings.model.trim() ? noModelReason(deps.settings) : 'Select a model in Settings or the Architect header first.',
       history: priorHistory,
       traces: [],
-      stats: { rounds: 0, toolCalls: 0, batchedOps: 0, promptTokens: 0, cacheReadTokens: 0, cacheHitPct: null, completionTokens: 0, costUsd: 0 },
+      stats: { rounds: 0, toolCalls: 0, batchedOps: 0, promptTokens: 0, cacheReadTokens: 0, cacheHitPct: null, completionTokens: 0, costUsd: 0, changed: false },
     };
   }
 
@@ -1108,10 +1117,10 @@ export async function runArchitectTurn(
   const routing = providerParameter(effectiveProvider, model, deps.endpoint, tools);
   const reasoning = reasoningParameters(effectiveReasoning ? { ...effectiveReasoning, efforts: effectiveReasoning.efforts ? [...effectiveReasoning.efforts] : null } : undefined, model, deps.endpoint);
   if (!routing.ok) {
-    return { ok: false, message: routing.reason, history: priorHistory, traces: [], stats: { rounds: 0, toolCalls: 0, batchedOps: 0, promptTokens: 0, cacheReadTokens: 0, cacheHitPct: null, completionTokens: 0, costUsd: 0 } };
+    return { ok: false, message: routing.reason, history: priorHistory, traces: [], stats: { rounds: 0, toolCalls: 0, batchedOps: 0, promptTokens: 0, cacheReadTokens: 0, cacheHitPct: null, completionTokens: 0, costUsd: 0, changed: false } };
   }
   if (!reasoning.ok) {
-    return { ok: false, message: reasoning.reason, history: priorHistory, traces: [], stats: { rounds: 0, toolCalls: 0, batchedOps: 0, promptTokens: 0, cacheReadTokens: 0, cacheHitPct: null, completionTokens: 0, costUsd: 0 } };
+    return { ok: false, message: reasoning.reason, history: priorHistory, traces: [], stats: { rounds: 0, toolCalls: 0, batchedOps: 0, promptTokens: 0, cacheReadTokens: 0, cacheHitPct: null, completionTokens: 0, costUsd: 0, changed: false } };
   }
 
   const stateNote = buildLiveStateNote(
@@ -1154,12 +1163,18 @@ export async function runArchitectTurn(
     cacheHitPct: null,
     completionTokens: 0,
     costUsd: 0,
+    changed: false,
   };
   const maxRounds = Math.max(1, Math.min(deps.maxRounds ?? MAX_ROUNDS_DEFAULT, 15));
   const reasoningParts: string[] = [];
   const joinedReasoning = () => reasoningParts.join('\n\n');
 
-  const executeOneTool = async (call: ToolCall, round: number): Promise<{ content: string; trace: ArchitectToolTrace }> => {
+  /** What this turn really changed, for an answer without words of its own. */
+  const applied: string[] = [];
+  const noteChange = (what: string) => { applied.push(what); stats.changed = true; };
+
+  /** `broken`: the call itself was at fault, so nothing was tried. `cut`: the answer that held it ended at the output limit. */
+  const executeOneTool = async (call: ToolCall, round: number, cut: boolean): Promise<{ content: string; trace: ArchitectToolTrace; broken?: boolean }> => {
     const t0 = Date.now();
     const name = call.function.name;
     let args: Record<string, unknown> = {};
@@ -1168,29 +1183,38 @@ export async function runArchitectTurn(
       if (!isObj(parsed)) throw new Error('Tool arguments must be a JSON object.');
       args = parsed;
     } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Malformed JSON arguments.';
+      const msg = cut
+        ? 'Your answer reached its output limit in the middle of this call, so nothing was applied. Send it again in smaller calls, for example three characters or entries at a time.'
+        : `${e instanceof Error ? e.message : 'Malformed JSON arguments.'} Nothing was applied.`;
       return {
+        broken: true,
         content: JSON.stringify({ ok: false, error: msg }),
-        trace: { id: `${round}-${call.id}`, round, tool: name, summary: `Invalid JSON: ${msg}`, ok: false, batchedCount: 1, ms: Date.now() - t0 },
+        trace: { id: `${round}-${call.id}`, round, tool: name, summary: cut ? 'Cut off at the output limit' : 'The model wrote this call incorrectly', ok: false, batchedCount: 1, ms: Date.now() - t0 },
       };
     }
 
     try {
       if (name === 'apply_story_edits') {
         const { next, summary, opsCount } = applyDraftBatchEdits(deps.getDraft(), args);
-        deps.setDraft(next);
-        let extraOps = 0;
-        if (Array.isArray(args.importLibraryCharacters) && args.importLibraryCharacters.length) {
-          const refs = args.importLibraryCharacters.filter((x): x is string => typeof x === 'string' && !!x.trim()).slice(0, 12);
-          if (refs.length) {
-            const imp = await deps.importLibraryCharacters(refs);
-            if (imp.imported.length) summary.push(`imported from library: ${imp.imported.join(', ')}`);
-            if (imp.missing.length) summary.push(`not in library: ${imp.missing.join(', ')}`);
-            extraOps += refs.length;
-          }
+        if (opsCount) deps.setDraft(next);
+        const refs = Array.isArray(args.importLibraryCharacters) ? args.importLibraryCharacters.filter((x): x is string => typeof x === 'string' && !!x.trim()).slice(0, 12) : [];
+        let imported = 0;
+        if (refs.length) {
+          const imp = await deps.importLibraryCharacters(refs);
+          if (imp.imported.length) summary.push(`imported from library: ${imp.imported.join(', ')}`);
+          if (imp.missing.length) summary.push(`not in library: ${imp.missing.join(', ')}`);
+          imported = imp.imported.length;
         }
-        const totalOps = Math.max(1, opsCount + extraOps);
-        const text = summary.join('; ') || 'No fields changed';
+        const totalOps = opsCount + imported;
+        const text = summary.join('; ') || 'nothing in this call could be used';
+        if (!totalOps) {
+          return {
+            broken: !refs.length,
+            content: JSON.stringify({ ok: false, error: `The draft was not changed: ${text}. Use core, cast, codex, openings, artPrompts, removeCast, removeCodex or importLibraryCharacters, as described in the tool.` }),
+            trace: { id: `${round}-${call.id}`, round, tool: name, summary: `Draft not changed: ${text}`, ok: false, batchedCount: 1, ms: Date.now() - t0 },
+          };
+        }
+        noteChange(text);
         return {
           content: JSON.stringify({ ok: true, applied: summary, draftTitle: deps.getDraft().title, castCount: deps.getDraft().cast.length, codexCount: deps.getDraft().codex.length, openingsCount: deps.getDraft().openings.length }),
           trace: { id: `${round}-${call.id}`, round, tool: name, summary: text, ok: true, batchedCount: totalOps, ms: Date.now() - t0 },
@@ -1262,6 +1286,7 @@ export async function runArchitectTurn(
           };
         }
         const r = await deps.updateAppSettings(args as ArchitectSettingsPatch);
+        if (r.ok) noteChange(`settings: ${r.applied.join(', ')}`);
         return {
           content: JSON.stringify(r),
           trace: { id: `${round}-${call.id}`, round, tool: name, summary: r.ok ? `Updated settings: ${r.applied.join(', ')}` : r.reason, ok: r.ok, batchedCount: r.ok ? Math.max(1, r.applied.length) : 1, ms: Date.now() - t0 },
@@ -1390,6 +1415,7 @@ export async function runArchitectTurn(
           report.push({ label: r.label, slot: r.slot, ok: r.ok, ...(r.error ? { error: r.error } : {}) });
         }
         const addedLabels = staged.length ? await deps.addMedia(staged) : [];
+        if (addedLabels.length) noteChange(`${addedLabels.length} ${addedLabels.length === 1 ? 'image' : 'images'} added`);
         return {
           content: JSON.stringify({ ok: staged.length > 0, added: addedLabels, results: report }),
           trace: { id: `${round}-${call.id}`, round, tool: name, summary: `Acquired ${staged.length}/${items.length} images`, ok: staged.length > 0, batchedCount: items.length, ms: Date.now() - t0 },
@@ -1512,6 +1538,7 @@ export async function runArchitectTurn(
       }
 
       return {
+        broken: true,
         content: JSON.stringify({ ok: false, error: `Unknown tool "${name}".` }),
         trace: { id: `${round}-${call.id}`, round, tool: name, summary: `Unknown tool ${name}`, ok: false, batchedCount: 1, ms: Date.now() - t0 },
       };
@@ -1554,6 +1581,8 @@ export async function runArchitectTurn(
     return out;
   };
 
+  const draftNow = () => (applied.length ? `What was changed before that stays in your draft: ${applied.join('; ')}.` : 'Your draft was not changed.');
+  let brokenRounds = 0;
   for (let round = 1; round <= maxRounds; round++) {
     if (signal.aborted) {
       return { ok: false, aborted: true, message: 'Stopped by user.', history: committedHistory(), traces, stats };
@@ -1580,24 +1609,37 @@ export async function runArchitectTurn(
       return { ok: false, aborted: true, message: 'Stopped by user.', history: committedHistory(), traces, stats };
     }
     if (!res.ok) {
-      return { ok: false, message: res.error.message, history: committedHistory(), traces, stats };
+      return { ok: false, message: [res.error.message, res.error.detail].filter(Boolean).join(' — '), history: committedHistory(), traces, stats };
     }
+    const cut = hitOutputLimit(res.finishReason);
 
     accumulateUsage(res);
     if (res.reasoning?.trim()) reasoningParts.push(res.reasoning.trim());
 
     const calls = !isFinalRound && res.toolCalls?.length ? res.toolCalls.slice(0, MAX_CALLS_PER_ROUND) : [];
     if (!calls.length) {
-      const reply = res.content.trim() || 'Done — I updated the story draft.';
+      const said = res.content.trim();
+      if (!said && !applied.length) {
+        return {
+          ok: false, history: committedHistory(), traces, stats,
+          message: `${cut ? 'The model used up its output limit without an answer (thinking counts too).' : 'The model sent an empty answer.'} Your draft was not changed. Try again, or choose another model for the Architect.`,
+        };
+      }
+      const failedEdit = !applied.length && traces.some((t) => t.tool === 'apply_story_edits');
+      const reply = [
+        said || `Your draft was changed: ${applied.join('; ')}.`,
+        cut && '*The answer was cut off at the output limit.*',
+        failedEdit && '*Your draft was not changed: none of the edits could be used.*',
+      ].filter(Boolean).join('\n\n');
       const allReasoning = joinedReasoning();
-      messages.push({ role: 'assistant', content: reply });
+      messages.push({ role: 'assistant', content: said || reply });
       return { ok: true, reply, ...(allReasoning ? { reasoning: allReasoning } : {}), history: stripHistoryReasoning(messages), traces, stats };
     }
 
     messages.push(toolContinuation(res, calls, deps.endpoint));
 
     // Execute independent read/web/MCP/media calls concurrently, while serializing draft edits cleanly
-    const results = new Array<{ content: string; trace: ArchitectToolTrace }>(calls.length);
+    const results = new Array<Awaited<ReturnType<typeof executeOneTool>>>(calls.length);
     const parallelIndices: number[] = [];
     const serialIndices: number[] = [];
     calls.forEach((c, idx) => {
@@ -1606,12 +1648,12 @@ export async function runArchitectTurn(
     });
 
     await Promise.all(parallelIndices.map(async (idx) => {
-      const r = await executeOneTool(calls[idx]!, round);
+      const r = await executeOneTool(calls[idx]!, round, cut);
       results[idx] = r;
       deps.onTrace?.(r.trace);
     }));
     for (const idx of serialIndices) {
-      const r = await executeOneTool(calls[idx]!, round);
+      const r = await executeOneTool(calls[idx]!, round, cut);
       results[idx] = r;
       deps.onTrace?.(r.trace);
     }
@@ -1620,22 +1662,14 @@ export async function runArchitectTurn(
       const r = results[i]!;
       traces.push(r.trace);
       stats.toolCalls += 1;
-      stats.batchedOps += r.trace.batchedCount;
+      if (r.trace.ok) stats.batchedOps += r.trace.batchedCount;
       messages.push({ role: 'tool', tool_call_id: calls[i]!.id, content: r.content });
     }
-  }
-
-  const allReasoning = joinedReasoning();
-  const finalHistory = stripHistoryReasoning(messages);
-  if (finalHistory.at(-1)?.role === 'tool') {
-    finalHistory.push({ role: 'assistant', content: 'Finished applying changes to your draft.' });
+    brokenRounds = results.every((r) => r.broken) ? brokenRounds + 1 : 0;
+    if (brokenRounds >= MAX_BROKEN_ROUNDS) break;
   }
   return {
-    ok: true,
-    reply: 'Finished applying changes to your draft.',
-    ...(allReasoning ? { reasoning: allReasoning } : {}),
-    history: finalHistory,
-    traces,
-    stats,
+    ok: false, history: committedHistory(), traces, stats,
+    message: `The model kept sending calls that could not be used, so the Architect stopped after ${brokenRounds} tries to save you the cost. ${draftNow()} Ask for less at a time, or choose another model for the Architect.`,
   };
 }

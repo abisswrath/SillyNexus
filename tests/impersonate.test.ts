@@ -89,6 +89,20 @@ describe('Impersonate compact request building (last 3 turns only)', () => {
     },
   );
 
+  it('names the scene only once somebody chose one', () => {
+    const s = createSampleStory();
+    const context = () => {
+      const imp = buildImpersonateRequest(s, settings);
+      if (!imp.ok) throw new Error(imp.reason);
+      return imp.body.messages[0]!.content;
+    };
+    expect(context()).not.toContain('Current scene');
+    s.scene = { time: 'dusk', scenery: 'harbor', background: 'Old library' };
+    expect(context()).toContain('Current scene: Old library\n');
+    s.scene = { time: 'night', scenery: 'woods' };
+    expect(context()).toContain('Current scene: woods · night\n');
+  });
+
   it('tailors the style cue to protagonist control, player name, and language', () => {
     const s = createSampleStory();
     s.cast = [newCharacter({ name: 'Rowan', role: 'Navigator', isPlayer: true })];
@@ -227,6 +241,14 @@ describe('runImpersonate', () => {
     expect(seen[2]?.options).toHaveLength(3);
     expect(s).toEqual(before);
     expect(bodies).toHaveLength(1);
+
+    // A draft inside <think> is not a suggestion, also while it streams.
+    const drafts = '<think><option label="Draft">I run.</option></think>\n';
+    const thinker = await runImpersonate(s, settings, async (_body, _signal, onDelta) => {
+      onDelta?.({ content: drafts });
+      return okReply(drafts + full);
+    }, { onProgress: (p) => expect(p).toEqual({ phase: 'thinking', options: [] }) });
+    expect(thinker.ok && thinker.options).toEqual(res.options);
   });
 
   it('handles aborts (with and without partial accounting), provider failures, and empty outputs cleanly', async () => {

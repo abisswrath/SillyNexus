@@ -28,26 +28,128 @@ export async function fetchServerKey(): Promise<boolean> {
   }
 }
 
+const REPLY_ID_HEADER = 'x-sillynexus-reply';
+/** The server sends a blank line after 15 seconds of silence. A connection without one for this long is gone, even if nobody said so. */
+const SILENT_MS = 40_000;
+/** The same, right after the phone woke up or got a network again. Asking again too soon costs nothing. */
+const WAKE_MS = 1500;
+/** The server answers at once when it is asked for the rest of a reply. */
+const ANSWER_MS = 10_000;
+/** How long a page on the screen tries to get back to the server before it says that the reply was cut. */
+const RETRY_MS = 30_000;
+
+const onScreen = () => typeof document === 'undefined' || document.visibilityState !== 'hidden';
+
+/**
+ * Sends a generation and hands over its answer. `body` outlives the connection: the server goes on receiving for some minutes, so
+ * after a lost connection the rest is asked for, from the first byte that is missing here. The provider is never asked twice.
+ * `end` has to be called when the answer is over; without the whole answer it also stops the provider.
+ */
+async function openReply(payload: string, signal: AbortSignal): Promise<{ res: Response; body: ReadableStream<Uint8Array> | null; end: (whole: boolean) => void }> {
+  // Random, so that no other page can ask for this reply.
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+  let link = new AbortController(), wake = () => {}, kept = false, received = 0;
+  let silence: ReturnType<typeof setTimeout> | undefined;
+  const expectWithin = (ms: number) => {
+    clearTimeout(silence);
+    silence = setTimeout(() => link.abort(), ms);
+  };
+  const post = (path: string, headers: Record<string, string>, body?: string) => {
+    link = new AbortController();
+    if (signal.aborted) link.abort();
+    return fetch(path, { method: 'POST', headers, body, signal: link.signal, credentials: 'same-origin', referrerPolicy: 'no-referrer' });
+  };
+  const cancel = async () => {
+    try {
+      await fetch(`/api/generate/${id}`, { method: 'DELETE', keepalive: true, credentials: 'same-origin', referrerPolicy: 'no-referrer' });
+    } catch { /* the server gives up by itself after some minutes */ }
+  };
+  const stop = () => {
+    link.abort();
+    wake();
+  };
+  const back = () => {
+    if (!kept || !onScreen()) return;
+    expectWithin(WAKE_MS);
+    wake();
+  };
+  const events: [EventTarget, string, () => void][] = [[signal, 'abort', stop]];
+  // The last one: the page is reloaded or closed, so nobody will come back for the reply.
+  if (typeof document !== 'undefined') events.push([document, 'visibilitychange', back], [window, 'online', back], [window, 'pagehide', cancel]);
+  for (const [target, name, f] of events) target.addEventListener(name, f);
+  const end = (whole: boolean) => {
+    clearTimeout(silence);
+    for (const [target, name, f] of events) target.removeEventListener(name, f);
+    if (!whole) void cancel();
+  };
+
+  /** Asks for the rest until the server answers. Null when it has none, or cannot be reached. */
+  const goOn = async () => {
+    for (let tried = 0, delay = 500; tried < RETRY_MS && !signal.aborted; delay = Math.min(delay * 2, 8000)) {
+      const began = Date.now(), seen = onScreen();
+      try {
+        expectWithin(ANSWER_MS);
+        const res = await post(`/api/generate/${id}?from=${received}`, {});
+        if (res.status === 401) onUnauthorized?.();
+        if (res.ok && res.body) return res.body.getReader();
+        // Other than that, a proxy answers for a server that is not back yet.
+        if (res.status < 500) return null;
+      } catch { /* not back yet */ }
+      // Coming back to the screen or to a network ends the wait.
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+        setTimeout(resolve, seen ? delay : 60_000);
+      });
+      // A sleeping phone also stops the clock of this page, and that time does not count.
+      if (seen) tried += Math.min(Date.now() - began, ANSWER_MS + delay);
+    }
+    return null;
+  };
+
+  try {
+    const res = await post('/api/generate', { 'content-type': 'application/json', [REPLY_ID_HEADER]: id }, payload);
+    kept = res.headers.has(REPLY_ID_HEADER);
+    if (!kept || !res.body) return { res, body: res.body, end };
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = res.body.getReader();
+    const body = new ReadableStream<Uint8Array>({
+      async pull(out) {
+        while (reader) {
+          expectWithin(SILENT_MS);
+          const { value } = await reader.read().catch(() => ({ value: undefined }));
+          if (value) {
+            received += value.byteLength;
+            out.enqueue(value);
+            return;
+          }
+          reader = signal.aborted ? null : await goOn();
+        }
+        out.error(new Error('The connection to the server was lost.'));
+      },
+      cancel: () => reader?.cancel(),
+    }, { highWaterMark: 0 });
+    return { res, body, end };
+  } catch (e) {
+    // The server may have received the request, although its answer never came.
+    end(false);
+    throw e;
+  }
+}
+
 export async function requestGenerate(baseUrl: string, apiKey: string, body: ChatBody, signal: AbortSignal, onDelta?: (delta: GenerationDelta) => void, lab?: LabTag): Promise<ClientResult> {
   let streaming = false;
   let requestId: string | null = null;
   let accounting: GenerationAccounting | undefined;
   const tools = !!body.tools?.length;
+  let whole = false, end = (_whole: boolean) => {};
   try {
-    const res = await fetch('/api/generate', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(lab ? { baseUrl, apiKey, body, lab } : { baseUrl, apiKey, body }),
-      signal,
-      credentials: 'same-origin',
-      referrerPolicy: 'no-referrer',
-    });
+    const reply = await openReply(JSON.stringify(lab ? { baseUrl, apiKey, body, lab } : { baseUrl, apiKey, body }), signal), { res } = reply;
+    end = reply.end;
     if (res.status === 401) onUnauthorized?.();
-    if (res.headers.get('content-type')?.includes('application/x-ndjson') && res.body) {
+    if (res.headers.get('content-type')?.includes('application/x-ndjson') && reply.body) {
       streaming = true;
       // Bound each frame in memory, not the lifetime number of bytes on an active connection.
       // The final frame also echoes the (JSON-escaped) request, including exact tool replay.
-      for await (const line of streamLines(res.body, Infinity, 96 * 1024 * 1024)) {
+      for await (const line of streamLines(reply.body, Infinity, 96 * 1024 * 1024)) {
         if (!line.trim()) continue;
         const frame = JSON.parse(line) as GenerateFrame;
         if (!frame || typeof frame !== 'object') throw new Error('Invalid stream frame.');
@@ -67,6 +169,7 @@ export async function requestGenerate(baseUrl: string, apiKey: string, body: Cha
           accounting = a;
         } else if (frame.type === 'result') {
           if (!frame.response || typeof frame.response.ok !== 'boolean') throw new Error('Invalid stream result.');
+          whole = true;
           if (frame.response.ok && (typeof frame.response.content !== 'string' || (tools && !validToolResult(frame.response)))) throw new Error('Invalid stream result.');
           if (!frame.response.ok && !frame.response.accounting && accounting) return { ...frame.response, accounting };
           return frame.response;
@@ -75,6 +178,7 @@ export async function requestGenerate(baseUrl: string, apiKey: string, body: Cha
       throw new Error('The stream ended without a final result.');
     }
     const json = (await res.json()) as GenerateResponse;
+    whole = true;
     if (typeof json !== 'object' || json === null || typeof json.ok !== 'boolean') throw new Error('shape');
     if (json.ok && typeof json.content !== 'string') throw new Error('shape');
     if (json.ok && tools && !validToolResult(json)) return { ok: false, error: { code: 'protocol_error', message: 'The server returned an invalid function response. Nothing was saved.' } };
@@ -88,6 +192,8 @@ export async function requestGenerate(baseUrl: string, apiKey: string, body: Cha
       ...(requestId ? { requestId } : {}),
     }, ...billed };
     return { ok: false, error: { code: 'local_server_unreachable', message: 'Could not reach the local SillyNexus server. Is it still running?' } };
+  } finally {
+    end(whole);
   }
 }
 
@@ -136,7 +242,14 @@ export function setUnauthorizedHandler(f: (() => void) | null): void {
 }
 
 const DEFAULT_CALL_TIMEOUT_MS = 30_000;
+/** Whole stories and images, which a phone may send or fetch over a slow connection. */
 const MEDIA_CALL_TIMEOUT_MS = 120_000;
+/** The server starts programs for these and gives up by itself, with a reason. */
+const PROGRAM_CALL_TIMEOUT_MS = 60_000;
+/** A little more than the server waits for the image provider, so its explanation arrives. */
+const IMAGE_CALL_TIMEOUT_MS = 330_000;
+/** Checking, downloading, unpacking and copying a release, each with its own limit on the server. */
+const UPDATE_CALL_TIMEOUT_MS = 600_000;
 
 /** Which stored story format this page understands. A page left open across an update must not rewrite newer stories. */
 export const CLIENT_HEADER = 'x-sillynexus-client', CLIENT_FORMAT = '2';
@@ -362,7 +475,7 @@ export async function listLibrary(): Promise<LibraryList> {
 
 export async function getStory(id: string): Promise<{ ok: true; text: string } | { ok: false; status: number; message: string }> {
   try {
-    const res = await call(`/api/library/${encodeURIComponent(id)}`);
+    const res = await call(`/api/library/${encodeURIComponent(id)}`, {}, MEDIA_CALL_TIMEOUT_MS);
     return res.ok ? { ok: true, text: await res.text() } : { ok: false, status: res.status, message: await errorOf(res, 'Could not download a story.') };
   } catch {
     return { ok: false, status: 0, message: 'Could not reach the SillyNexus server.' };
@@ -393,7 +506,7 @@ const baseQuery = (base: number | undefined) => (base === undefined ? '' : `?bas
 export async function putStory(id: string, text: string, base: number | undefined, opts?: { migrate?: boolean }): Promise<PutResponse> {
   try {
     const query = opts?.migrate ? `${baseQuery(base)}${base === undefined ? '?' : '&'}migrate=1` : baseQuery(base);
-    const res = await call(`/api/library/${encodeURIComponent(id)}${query}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: text });
+    const res = await call(`/api/library/${encodeURIComponent(id)}${query}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: text }, MEDIA_CALL_TIMEOUT_MS);
     if (!res.ok) return { ok: false, status: res.status, ...(await errorDetail(res, 'Could not upload a story.')) };
     const j = (await res.json()) as { updatedAt?: unknown; conflict?: { kept?: unknown; copy?: unknown } };
     const c = j.conflict;
@@ -464,7 +577,7 @@ export type LabGet = { ok: true; story: unknown; updatedAt: number; createdAt: n
 
 export async function getLabStory(id: string): Promise<LabGet> {
   try {
-    const res = await call(labUrl(id));
+    const res = await call(labUrl(id), {}, MEDIA_CALL_TIMEOUT_MS);
     if (!res.ok) return { ok: false, status: res.status, message: await errorOf(res, 'Could not open the lab story.') };
     const j = (await res.json()) as { story?: unknown; updatedAt?: unknown; createdAt?: unknown; media?: unknown };
     return {
@@ -481,7 +594,7 @@ export async function getLabStory(id: string): Promise<LabGet> {
 
 export async function putLabStory(id: string, story: unknown, base: number | null): Promise<{ ok: true; updatedAt: number } | { ok: false; status: number; message: string; code?: string }> {
   try {
-    const res = await call(labUrl(id), { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ base, story }) });
+    const res = await call(labUrl(id), { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ base, story }) }, MEDIA_CALL_TIMEOUT_MS);
     if (!res.ok) return { ok: false, status: res.status, ...(await errorDetail(res, 'Could not save the lab story.')) };
     const j = (await res.json()) as { updatedAt?: unknown };
     return { ok: true, updatedAt: typeof j.updatedAt === 'number' ? j.updatedAt : 0 };
@@ -501,7 +614,7 @@ export async function deleteLabStory(id: string): Promise<StdResult> {
 
 export async function putLabMedia(id: string, mediaId: string, bytes: Uint8Array): Promise<StdResult> {
   try {
-    const res = await call(`${labUrl(id)}/media/${encodeURIComponent(mediaId)}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array(bytes) });
+    const res = await call(`${labUrl(id)}/media/${encodeURIComponent(mediaId)}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array(bytes) }, MEDIA_CALL_TIMEOUT_MS);
     return res.ok ? { ok: true } : { ok: false, status: res.status, message: await errorOf(res, 'Could not upload an image.') };
   } catch {
     return unreachable;
@@ -729,7 +842,7 @@ export async function deleteMcpServer(id: string): Promise<{ ok: true; servers: 
 
 export async function connectMcpServer(id: string): Promise<{ ok: true; server: ClientMcpServer; servers: ClientMcpServer[] } | { ok: false; message: string }> {
   try {
-    const res = await call(`/api/mcp/servers/${encodeURIComponent(id)}/connect`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    const res = await call(`/api/mcp/servers/${encodeURIComponent(id)}/connect`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }, PROGRAM_CALL_TIMEOUT_MS);
     const j = (await res.json()) as { ok?: boolean; server?: ClientMcpServer; servers?: ClientMcpServer[]; error?: { message?: string } };
     if (res.ok && j.ok && j.server && Array.isArray(j.servers)) return { ok: true, server: j.server, servers: j.servers };
     return { ok: false, message: j.error?.message ?? 'Could not connect to MCP server.' };
@@ -800,7 +913,7 @@ export async function scaffoldMcpServer(
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(input),
-    });
+    }, PROGRAM_CALL_TIMEOUT_MS);
     const j = (await res.json()) as { ok?: boolean; server?: ClientMcpServer; servers?: ClientMcpServer[]; scriptPath?: string; error?: { message?: string } };
     if (res.ok && j.ok && j.server && Array.isArray(j.servers)) {
       return { ok: true, server: j.server, servers: j.servers, scriptPath: j.scriptPath ?? '' };
@@ -835,7 +948,7 @@ const conflictUrl = (name: string) => `/api/library/conflicts/${encodeURICompone
 
 export async function readLibraryConflict(name: string): Promise<{ ok: true; text: string; revision: string } | { ok: false; status: number; message: string }> {
   try {
-    const res = await call(conflictUrl(name));
+    const res = await call(conflictUrl(name), {}, MEDIA_CALL_TIMEOUT_MS);
     if (!res.ok) return { ok: false, status: res.status, message: await errorOf(res, 'Could not read the conflict copy.') };
     const revision = (res.headers.get('etag') ?? '').replace(/^"|"$/g, '');
     return { ok: true, text: await res.text(), revision };
@@ -846,7 +959,7 @@ export async function readLibraryConflict(name: string): Promise<{ ok: true; tex
 
 export async function encryptLibraryConflict(name: string, text: string, revision: string): Promise<StdResult> {
   try {
-    const res = await call(conflictUrl(name), { method: 'PUT', headers: { 'content-type': 'application/json', 'if-match': `"${revision}"` }, body: text });
+    const res = await call(conflictUrl(name), { method: 'PUT', headers: { 'content-type': 'application/json', 'if-match': `"${revision}"` }, body: text }, MEDIA_CALL_TIMEOUT_MS);
     return res.ok ? { ok: true } : { ok: false, status: res.status, message: await errorOf(res, 'Could not store the encrypted conflict copy.') };
   } catch {
     return unreachable;
@@ -897,7 +1010,7 @@ export async function fetchUpdateStatus(force = false): Promise<({ ok: true } & 
 /** Downloads and installs the latest release; the server then restarts itself. */
 export async function installUpdate(): Promise<{ ok: true; version: string } | { ok: false; message: string }> {
   try {
-    const res = await call('/api/update', { method: 'POST' });
+    const res = await call('/api/update', { method: 'POST' }, UPDATE_CALL_TIMEOUT_MS);
     if (!res.ok) return { ok: false, message: await errorOf(res, 'Could not install the update.') };
     const j = (await res.json()) as { version?: unknown };
     return { ok: true, version: typeof j.version === 'string' ? j.version : '' };
@@ -933,7 +1046,7 @@ export async function fetchRemoteStatus(): Promise<({ ok: true } & RemoteStatus)
 
 export async function applyRemote(body: { lan?: boolean; tailscale?: boolean; lanPort?: number; passphrase?: string; noAuth?: boolean; clearPassphrase?: boolean }): Promise<{ ok: true; restarting: boolean; tailscaleUrl: string | null } | { ok: false; message: string; enableUrl?: string }> {
   try {
-    const res = await call('/api/remote', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const res = await call('/api/remote', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }, PROGRAM_CALL_TIMEOUT_MS);
     if (!res.ok) {
       const j = (await res.clone().json().catch(() => ({}))) as { error?: { enableUrl?: unknown } };
       const enableUrl = typeof j.error?.enableUrl === 'string' ? j.error.enableUrl : undefined;
@@ -976,7 +1089,7 @@ export async function listPlainStories(): Promise<{ ok: true; stories: RemotePla
 
 export async function getPlainStory(id: string): Promise<{ ok: true; story: unknown } | { ok: false; status: number; message: string }> {
   try {
-    const res = await call(`/api/plain-stories/${encodeURIComponent(id)}`);
+    const res = await call(`/api/plain-stories/${encodeURIComponent(id)}`, {}, MEDIA_CALL_TIMEOUT_MS);
     if (!res.ok) return { ok: false, status: res.status, message: await errorOf(res, 'Could not load story from server.') };
     const j = (await res.json()) as { story?: unknown };
     return { ok: true, story: j.story };
@@ -1005,9 +1118,10 @@ export async function putPlainStory(
   }
 }
 
-export async function deletePlainStory(id: string): Promise<{ ok: true } | { ok: false; status: number; message: string }> {
+/** `at` is when it was deleted here, if that was earlier: a version saved elsewhere after that is kept (409). */
+export async function deletePlainStory(id: string, at?: number): Promise<{ ok: true } | { ok: false; status: number; message: string }> {
   try {
-    const res = await call(`/api/plain-stories/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const res = await call(`/api/plain-stories/${encodeURIComponent(id)}${at === undefined ? '' : `?at=${Math.trunc(at)}`}`, { method: 'DELETE' });
     return res.ok ? { ok: true } : { ok: false, status: res.status, message: await errorOf(res, 'Could not delete story from server.') };
   } catch {
     return { ok: false, status: 0, message: 'Could not reach the SillyNexus server.' };
@@ -1035,7 +1149,7 @@ export async function putPlainMedia(storyId: string, mediaId: string, type: stri
       method: 'PUT',
       headers: { 'content-type': type || 'application/octet-stream' },
       body: bytes as BodyInit,
-    });
+    }, MEDIA_CALL_TIMEOUT_MS);
     return res.ok;
   } catch {
     return false;
@@ -1044,7 +1158,7 @@ export async function putPlainMedia(storyId: string, mediaId: string, type: stri
 
 export async function getPlainMedia(storyId: string, mediaId: string): Promise<{ type: string; bytes: Uint8Array } | null> {
   try {
-    const res = await call(`/api/plain-stories/${encodeURIComponent(storyId)}/media/${encodeURIComponent(mediaId)}`);
+    const res = await call(`/api/plain-stories/${encodeURIComponent(storyId)}/media/${encodeURIComponent(mediaId)}`, {}, MEDIA_CALL_TIMEOUT_MS);
     if (!res.ok) return null;
     const type = res.headers.get('content-type') || 'image/png';
     return { type, bytes: new Uint8Array(await res.arrayBuffer()) };
@@ -1055,27 +1169,35 @@ export async function getPlainMedia(storyId: string, mediaId: string): Promise<{
 
 // ---------- Passwordless synced Character Library (/api/plain-characters/*) ----------
 
-export async function getPlainCharacters(): Promise<{ ok: true; data: { characters: unknown[]; mediaIndex: Array<{ id: string; type: string }>; updatedAt: number } | null } | { ok: false }> {
+export interface PlainCharacters { characters: unknown[]; mediaIndex: Array<{ id: string; type: string }>; updatedAt: number }
+
+export async function getPlainCharacters(): Promise<{ ok: true; data: PlainCharacters | null } | { ok: false }> {
   try {
-    const res = await call('/api/plain-characters');
+    const res = await call('/api/plain-characters', {}, MEDIA_CALL_TIMEOUT_MS);
     if (!res.ok) return { ok: false };
-    const j = (await res.json()) as { data?: { characters: unknown[]; mediaIndex: Array<{ id: string; type: string }>; updatedAt: number } | null };
+    const j = (await res.json()) as { data?: PlainCharacters | null };
     return { ok: true, data: j.data ?? null };
   } catch {
     return { ok: false };
   }
 }
 
-export async function putPlainCharacters(data: { characters: unknown[]; mediaIndex: Array<{ id: string; type: string }>; updatedAt: number }): Promise<boolean> {
+/**
+ * `base` is the date of the server's copy that this one continues, null for none. When the server holds another one it keeps
+ * it and answers with it in `theirs` (null: it holds none).
+ */
+export async function putPlainCharacters(data: PlainCharacters & { base: number | null }): Promise<{ ok: true } | { ok: false; theirs?: PlainCharacters | null }> {
   try {
     const res = await call('/api/plain-characters', {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(data),
-    });
-    return res.ok;
+    }, MEDIA_CALL_TIMEOUT_MS);
+    if (res.ok) return { ok: true };
+    if (res.status !== 412) return { ok: false };
+    return { ok: false, theirs: ((await res.json()) as { data?: PlainCharacters | null }).data ?? null };
   } catch {
-    return false;
+    return { ok: false };
   }
 }
 
@@ -1100,7 +1222,7 @@ export async function putPlainCharMedia(mediaId: string, type: string, bytes: Ui
       method: 'PUT',
       headers: { 'content-type': type || 'application/octet-stream' },
       body: bytes as BodyInit,
-    });
+    }, MEDIA_CALL_TIMEOUT_MS);
     return res.ok;
   } catch {
     return false;
@@ -1109,7 +1231,7 @@ export async function putPlainCharMedia(mediaId: string, type: string, bytes: Ui
 
 export async function getPlainCharMedia(mediaId: string): Promise<{ type: string; bytes: Uint8Array } | null> {
   try {
-    const res = await call(`/api/plain-characters/media/${encodeURIComponent(mediaId)}`);
+    const res = await call(`/api/plain-characters/media/${encodeURIComponent(mediaId)}`, {}, MEDIA_CALL_TIMEOUT_MS);
     if (!res.ok) return null;
     return { type: res.headers.get('content-type') || 'image/png', bytes: new Uint8Array(await res.arrayBuffer()) };
   } catch {
@@ -1132,13 +1254,13 @@ export async function requestGenerateImage(
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ baseUrl, apiKey, model, prompt, size }),
       signal,
-    });
+    }, IMAGE_CALL_TIMEOUT_MS);
     if (!res.ok) return { ok: false, message: await errorOf(res, 'Could not generate the image.') };
     const j = (await res.json()) as { type?: unknown; data?: unknown };
     if (typeof j.type !== 'string' || typeof j.data !== 'string') return { ok: false, message: 'Unexpected image response.' };
     return { ok: true, type: j.type, data: j.data };
-  } catch (e) {
+  } catch {
     if (signal?.aborted) return { ok: false, message: 'Image generation stopped.' };
-    return { ok: false, message: e instanceof Error ? e.message : 'Could not reach the SillyNexus server.' };
+    return { ok: false, message: 'The connection to the SillyNexus server was lost before the image arrived. Try again.' };
   }
 }

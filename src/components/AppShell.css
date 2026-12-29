@@ -3,20 +3,20 @@
   --page-gutter: clamp(26px, 3.4vw, 64px);
   --page-title: 600 clamp(2rem, 2.6vw, 2.65rem)/1.13 var(--serif);
   position: relative;
-  padding-left: var(--rail);
+  padding-left: calc(var(--rail) + var(--safe-left));
   background: linear-gradient(160deg, #101e40, var(--ink) 48%);
 }
 
 .bar.home-bar {
   position: absolute;
   inset: 0 auto 0 0;
-  width: var(--rail);
+  width: calc(var(--rail) + var(--safe-left));
   z-index: 30;
   flex-direction: column;
   align-items: stretch;
   flex-wrap: nowrap;
   gap: 32px;
-  padding: 20px 14px;
+  padding: 20px 14px 20px calc(14px + var(--safe-left));
   border: 0;
   border-right: 1px solid var(--line);
   background: #0b1631;
@@ -128,7 +128,7 @@
 
 @media (min-width: 821px) and (max-width: 1110px) {
   .app.app-shell-home { --rail: 86px; }
-  .bar.home-bar { padding-inline: 8px; }
+  .bar.home-bar { padding-inline: calc(8px + var(--safe-left)) 8px; }
   .home-bar .brand-btn, .primary-nav button { justify-content: center; }
   .home-bar .brand-btn h1, .primary-nav button span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .home-bar .bar-balance .m-cell { padding-inline: 3px; }

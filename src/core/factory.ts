@@ -75,7 +75,7 @@ export function takeSnapshot(s: Story): Snapshot {
     cast: s.cast.map((c) => c.context?.fields ? { ...c, context: { ...c.context, fields: undefined } } : c),
     ...(activeLegacyMech ? { codex: s.codex } : {}),
     scene: s.scene,
-    ...(s.sheets ? { sheets: snapshotSheets(s.sheets.list) } : {}),
+    ...(s.sheets ? { sheets: snapshotSheets(s.sheets.list), readToTurn: s.sheets.readToTurn, ...(s.sheets.readPart ? { readPart: s.sheets.readPart } : {}) } : {}),
     ...(activeLegacyMech ? { mechanics: s.mechanics } : {}),
   });
 }

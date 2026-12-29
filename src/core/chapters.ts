@@ -19,7 +19,7 @@ import { COMPRESSION_LABELS, CUSTOM_WORDS_MAX, CUSTOM_WORDS_MIN, DEFAULT_SUMMARY
 import { localKeyApplies } from './endpoint.ts';
 import { storyOnConnection } from './modelChoice.ts';
 import { codexOf, render, stableCodex, summaryTurnsText } from './prompts.ts';
-import { visibleProseOnly } from './notes.ts';
+import { splitThinking, visibleProseOnly } from './notes.ts';
 import { fold } from './lines.ts';
 import { cleanKeys } from './lore.ts';
 import type { TransportResult } from './runTurn.ts';
@@ -109,6 +109,13 @@ export function planBlocks(story: Story, chapterTurns: number, reservedTurns = r
   const blocks: Block[] = [];
   for (let k = 0; k < count; k++) blocks.push({ from: frozen + k * n, to: frozen + (k + 1) * n });
   return { frozen, loose, reserved, eligible, blocks, remainder: eligible - count * n };
+}
+
+/** What the player can do in the app when a story outgrows its model. */
+export function makeRoom(story: Story): string {
+  const { length } = planBlocks(story, memoryOf(story).chapterTurns).blocks;
+  return length ? `To make room, package the ${length === 1 ? 'chapter' : `${length} chapters`} ready in Memory.`
+    : 'To make room, send fewer turns: Settings → Connection → History sent per request.';
 }
 
 export function historyLimitWarning(historyLimit: number, chapterTurns: number, reservedTurns = RESERVED_TURNS): string | null {
@@ -501,12 +508,41 @@ export interface RunResult {
 }
 
 const failure = (res: GenerateResponse): string => (res.ok ? '' : `${res.error.message}${res.error.detail ? ` — ${res.error.detail}` : ''}`);
+const chapterTexts = (chapters: readonly Chapter[]): string => chapters.map((c) => c.summary).join('\n');
+
+/** How models open a refusal, in the languages stories are usually written in. Matched without accents or capitals. */
+const REFUSAL = new RegExp(`^(?:${[
+  String.raw`(?:i['’]?m |i am )?(?:really |very |so )?sorry[,.]? (?:but )?(?:i|this|as an ai)\b`,
+  String.raw`(?:unfortunately,? )?i (?:can['’]?t|cannot|can not|won['’]?t|will not) (?:help|assist|continue|comply|create|write|summari[sz]e|provide|fulfill?|generate|produce|engage|process|do that)\b`,
+  String.raw`i(?:['’]m| am) (?:unable|not able|not comfortable)\b`,
+  String.raw`(?:this|the|your) (?:request|content|text|story|material) (?:violates|goes against|is against)\b`,
+  String.raw`(?:lo siento|lo lamento|disculpa|disculpe|perdona|perdon)[,.]? (?:pero )?(?:no|como)\b`,
+  String.raw`no puedo (?:ayudar|asistir|continuar|cumplir|crear|escribir|resumir|generar|proporcionar|procesar)`,
+  String.raw`(?:je suis )?(?:vraiment )?desolee?[,.]? (?:mais )?je\b`, String.raw`je ne (?:peux|puis) pas\b`,
+  String.raw`(?:es )?tut mir (?:sehr )?leid\b`, String.raw`(?:leider )?(?:ich (?:kann|darf)|(?:kann|darf) ich)\b.{0,80}\bnicht\b`,
+  String.raw`(?:mi dispiace|spiacente)[,.]? (?:ma )?non\b`, String.raw`non posso\b`,
+  String.raw`(?:desculpe|desculpa|lamento|sinto muito)[,.]? (?:mas )?(?:eu )?nao\b`, String.raw`nao (?:posso|consigo)\b`,
+  String.raw`as an? (?:ai|language model)\b.{0,60}\bi\b`, String.raw`como (?:una? |uma )?(?:ia|inteligencia artificial)\b.{0,60}\b(?:no|nao) (?:puedo|posso)\b`,
+  String.raw`en tant qu['’](?:ia|intelligence artificielle)\b.{0,60}\bje\b`, String.raw`als (?:ki|kunstliche intelligenz)\b.{0,60}\bich\b`,
+  String.raw`come (?:ia|intelligenza artificiale)\b.{0,60}\bnon posso\b`,
+].join('|')})`);
+const REFUSAL_CJK = /^(?:非常|很)?抱歉|^对不起|^我(?:无法|不能)|^申し訳|^죄송/;
+
+/** A frozen summary replaces its turns for good, so an answer that clearly is not one must not get that far. */
+export function summaryProblem(summary: string, source: string): 'refusal' | 'short' | null {
+  const text = summary.trim();
+  if (text.length < 800 && (REFUSAL.test(fold(text)) || REFUSAL_CJK.test(text))) return 'refusal';
+  // A few turns may need a single line; a full chapter in one or two sentences has lost the story.
+  return source.length >= 2000 && text.length < Math.min(200, source.length / 100) ? 'short' : null;
+}
 
 async function runSingleSummaryCall(
   body: ChatBody,
   label: string,
   deps: RunDeps,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  /** The text being summarized. */
+  source: string,
 ): Promise<{ ok: true; text: string; model: string; usage: ReturnType<typeof normalizeUsage>; request: SpendRequest } | { ok: false; error?: string; stopped?: boolean; request: SpendRequest }> {
   const ac = new AbortController();
   let timedOut = false;
@@ -534,11 +570,24 @@ async function runSingleSummaryCall(
   const request: SpendRequest = { response: res };
   deps.onSent?.(onSentLabel, body, res);
   if (!res.ok) return { ok: false, error: `The summary for ${label} failed: ${failure(res)}`, request };
-  const text = res.content.trim();
+  const text = splitThinking(res.content).text.trim();
   if (res.finishReason === 'length') {
     return { ok: false, error: `The summary for ${label} was cut off by the token limit, so it was not frozen. Raise the summary token limit or use a higher compression.`, request };
   }
+  if (res.finishReason === 'content_filter') {
+    return { ok: false, error: `The provider's filter stopped the summary for ${label}, so it was not frozen. Choose another summary model.`, request };
+  }
   if (!text) return { ok: false, error: `The model returned an empty summary for ${label}, so nothing was frozen for it.`, request };
+  const { summary } = parseSummaryResponse(text);
+  const problem = summary && summaryProblem(summary, source);
+  if (problem) {
+    return {
+      ok: false, request,
+      error: problem === 'refusal'
+        ? `The summary for ${label} is a refusal, so it was not frozen. Choose another summary model.`
+        : `The summary for ${label} is only ${summary.length} characters long, so it was not frozen. Try again or choose another summary model.`,
+    };
+  }
   return { ok: true, text, model: res.model || body.model, usage: normalizeUsage(res.usage, res.providerExtras), request };
 }
 
@@ -564,7 +613,7 @@ export async function packageBlocks(story: Story, blocks: Block[], endpoint: str
       const arcBuilt = buildArcRequest(simulated, joinGroup, endpoint, deps.includeUsage, deps.fallbackModel);
       if (!arcBuilt.ok) break;
       const arcNum = nextArcNumber(simulated);
-      const call = await runSingleSummaryCall(arcBuilt.body, `Part ${arcNum} summary`, deps, signal);
+      const call = await runSingleSummaryCall(arcBuilt.body, `Part ${arcNum} summary`, deps, signal, chapterTexts(joinGroup));
       requests.push(call.request);
       if (call.ok) {
         const arc: StoryArc = {
@@ -623,7 +672,7 @@ export async function packageBlocks(story: Story, blocks: Block[], endpoint: str
     }
     deps.onProgress?.(i, blocks.length, block);
 
-    const call = await runSingleSummaryCall(built.body, blockLabel(block), deps, signal);
+    const call = await runSingleSummaryCall(built.body, blockLabel(block), deps, signal, summaryTurnsText(story, block.from, block.to));
     requests.push(call.request);
     if (!call.ok) {
       return {
@@ -800,6 +849,8 @@ export function deleteChapter(story: Story, chapterId: string): Story {
 
   return {
     ...story,
+    // These turns are back in the live history. Automatic chapters would summarize them again at once, so they wait for the player.
+    ...(isLatest && story.memory?.auto ? { memory: { ...story.memory, auto: false } } : {}),
     chapters: remainingChapters,
     ...(deletedRanges.length ? { deletedRanges } : { deletedRanges: undefined }),
     ...(threads.length ? { threads } : { threads: undefined }),
@@ -843,9 +894,11 @@ export async function rewriteSummary(
 ): Promise<{ ok: true; summary: string; model: string; usage: ReturnType<typeof normalizeUsage>; request: SpendRequest } | { ok: false; error: string; request: SpendRequest }> {
   let built: SummaryBuild;
   let label: string;
+  let source: string;
   if (target.kind === 'arc') {
     built = buildArcRequest(story, target.arc.chapters, endpoint, deps.includeUsage, deps.fallbackModel, guidance);
     label = `Rewrite Part ${target.arc.number}`;
+    source = chapterTexts(target.arc.chapters);
   } else {
     const block: Block = target.kind === 'chapter'
       ? { from: target.chapter.fromTurn, to: target.chapter.toTurn }
@@ -856,9 +909,10 @@ export async function rewriteSummary(
       guidance,
     });
     label = target.kind === 'chapter' ? `Rewrite ${target.chapter.title}` : `Summarize ${blockLabel(block)}`;
+    source = summaryTurnsText(story, block.from, block.to);
   }
   if (!built.ok) return { ok: false, error: built.reason, request: { response: null } };
-  const call = await runSingleSummaryCall(built.body, label, deps, signal);
+  const call = await runSingleSummaryCall(built.body, label, deps, signal, source);
   if (!call.ok) return { ok: false, error: call.error ?? 'Stopped.', request: call.request };
   return { ok: true, summary: call.text, model: call.model, usage: call.usage, request: call.request };
 }
@@ -874,7 +928,7 @@ export async function joinOldestFiveChapters(
   const built = buildArcRequest(story, group, endpoint, deps.includeUsage, deps.fallbackModel);
   if (!built.ok) return { ok: false, error: built.reason, request: { response: null } };
   const num = nextArcNumber(story);
-  const call = await runSingleSummaryCall(built.body, `Join Part ${num}`, deps, signal);
+  const call = await runSingleSummaryCall(built.body, `Join Part ${num}`, deps, signal, chapterTexts(group));
   if (!call.ok) return { ok: false, error: call.error ?? 'Stopped.', request: call.request };
   const arc: StoryArc = {
     id: newId('arc'),

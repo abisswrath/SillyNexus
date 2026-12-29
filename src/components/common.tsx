@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { mediaSinkEpoch, mediaUrl, subscribeMediaSink } from '../core/media.ts';
 import { putUploadedImage } from '../core/imageOptimize.ts';
 import { Icon } from './icons.tsx';
+import { useBack } from './useBack.ts';
 
 /** A message whose OpenCode links can be pressed: they are where a limit, a payment or a permission is settled. */
 export const WithLinks = ({ text }: { text: string }) => <>{text.split(/(https:\/\/opencode\.ai\/[^\s]*[^\s.,;:)])/).map((part, i) =>
@@ -89,7 +90,7 @@ export function handleTablistKeyDown<T extends string>(
 
 /**
  * Shared modal focus containment: moves focus into `ref`, traps Tab/Shift+Tab inside
- * visible focusable controls, closes on Escape, and restores focus to the trigger on unmount.
+ * visible focusable controls, closes on Escape or Back, and restores focus to the trigger on unmount.
  */
 export function useFocusTrap(
   ref: RefObject<HTMLElement | null>,
@@ -98,6 +99,7 @@ export function useFocusTrap(
 ): void {
   const close = useRef(onClose);
   close.current = onClose;
+  useBack(active, onClose);
   useEffect(() => {
     if (!active) return;
     const prev = document.activeElement as HTMLElement | null;

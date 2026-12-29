@@ -5,7 +5,8 @@ import { decodedImages, finishReply, openGallery, reloadAndUnlock, setup, turnTe
 test('iPhone: a protected story is played, illustrated and still there after a reload', async ({ page }) => {
   test.slow();
   const errors: string[] = [];
-  page.on('pageerror', (e) => errors.push(e.message));
+  // WebKit reports a request that the reload cancelled as an error of the page.
+  page.on('pageerror', (e) => { if (!e.message.endsWith('due to access control checks.')) errors.push(e.message); });
   const { title } = await setup(page, 'on an iPhone');
   await page.getByRole('button', { name: 'Begin the story', exact: true }).click();
   await finishReply(page);

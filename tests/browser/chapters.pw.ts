@@ -22,8 +22,10 @@ async function closePanel(page: Page) {
   await page.keyboard.press('Escape');
   await expect(page.getByLabel('Turns per chapter')).toHaveCount(0);
 }
+/** A new story writes its chapters by itself. These scenarios package them by hand. */
 async function configure(page: Page, opts: { high?: boolean }) {
   await openMemory(page);
+  await page.getByRole('switch', { name: /^Chapter summaries/ }).uncheck();
   await page.getByLabel('Turns per chapter').fill('5');
   await page.getByLabel('Turns per chapter').blur();
   await expect(page.getByLabel('Turns per chapter')).toHaveValue('5');
@@ -86,9 +88,10 @@ for (const [name, viewport] of [
       await fixture(page, 'reset');
     });
 
-    test(`defaults, no automatic summary traffic, manual compression (${name})`, async ({ page }, testInfo) => {
+    test(`defaults, no summary traffic once manual, manual compression (${name})`, async ({ page }, testInfo) => {
       await setup(page, `chapters-pause-${name}`);
       await openMemory(page);
+      await expect(page.getByRole('switch', { name: 'Chapter summaries: Automatic', exact: true })).toBeChecked();
       await expect(page.getByLabel('Turns per chapter')).toHaveValue('20');
       await expect(page.getByRole('radio', { name: /Balanced/ })).toBeChecked();
       await expect(page.getByRole('checkbox', { name: /automatically/i })).toHaveCount(0);

@@ -5,7 +5,7 @@ import { latestNotes, notesOn, ongoingNotes, planOn, retryNotes, visibleProseOnl
 import { sceneCastAt, sceneCastNames, sceneTracking } from './sceneCast.ts';
 import { narrationMenus } from './menus.ts';
 import { reasoningParameters } from './reasoning.ts';
-import { providerParameter } from './providers.ts';
+import { callableTools, canForbidTools, providerParameter } from './providers.ts';
 import { NARRATOR_SHEET_FORMAT, selectSceneSheets, type SceneSheetsSelection } from './sheets.ts';
 import { buildMemoryText, hasMemoryContent, memoryEndTurn } from './chapters.ts';
 import {
@@ -24,6 +24,7 @@ import { formatFateCue } from './fate.ts';
 import { isOpenCode, isOpenRouter } from './endpoint.ts';
 import { narrationModel, noModelReason, settingsOnConnection, storyOnConnection } from './modelChoice.ts';
 import { renderLore, resolveCodexUser, triggeredLoreEntries } from './lore.ts';
+import { expandMacros, namesIn } from './macros.ts';
 import { isPackEnabled, resolveStoryPacks } from './packs.ts';
 import { auxiliaryCast, blocked, DEFAULT_DYNAMIC_CAST, matchesTrigger } from './contextSettings.ts';
 import { describeProfiles, planCast, type CastPlan, type CastReport } from './castContext.ts';
@@ -62,28 +63,29 @@ export function stableCodex(story: Story): CodexEntry[] {
   return story.turns.slice(liveFrom(story)).find((t) => t.snapshot)?.snapshot?.codex ?? story.codex;
 }
 
-/** The codex rendered in the cached system message: the stored base, or (before the first generated turn) the stable codex. */
+/** The pinned entries as they were at the first generated turn or the last packaged chapter. Later requests only report what left. */
 export function codexBaseOf(story: Story): CodexBaseEntry[] {
   return story.codexBase ?? codexOf(stableCodex(story), protagonistNameOf(story));
 }
 
-/** Pinned-entry differences from the base, for the current state. */
+/** Text the narrator can rewrite while playing. It travels with the current state, never in the cached system message. */
+const narratorEdits = (story: Story, e: CodexEntry): boolean => !!story.packs?.narratorTools && e.writable;
+
+const pinnedText = (story: Story, editable: boolean): string => {
+  const protag = protagonistNameOf(story);
+  return story.codex.filter((e) => e.pinned && narratorEdits(story, e) === editable).map((e) => pinnedBlock(e, protag)).join('\n\n');
+};
+
+/** The pinned entries the narrator may edit, and the ones that left since the base. */
 export function codexChanges(story: Story): string {
   const base = codexBaseOf(story);
-  const byId = new Map(base.map((b) => [b.id, b]));
-  const protag = protagonistNameOf(story);
-  const pinned: string[] = [];
-  for (const e of story.codex) {
-    const b = byId.get(e.id);
-    const pin = e.pinned ? pinnedBlock(e, protag) : null;
-    if (pin !== null && ((story.packs?.narratorTools && e.writable) || pin !== (b?.pinned ?? null))) pinned.push(pin);
-  }
+  const pinned = pinnedText(story, true);
   const current = new Map(story.codex.map((e) => [e.id, e]));
   const removed = base.filter((b) => !current.has(b.id) && b.pinned !== null).map((b) => `${b.title} (${b.slug})`);
   const unpinned = base.filter((b) => b.pinned !== null && current.get(b.id)?.pinned === false).map((b) => b.title);
   return [
     removed.length ? `Removed from the codex: ${removed.join(', ')}` : '',
-    pinned.length ? `Pinned codex entries, current text:\n${pinned.join('\n\n')}` : '',
+    pinned ? `Pinned codex entries, current text:\n${pinned}` : '',
     unpinned.length ? `No longer pinned: ${unpinned.join(', ')}` : '',
   ].filter(Boolean).join('\n');
 }
@@ -272,7 +274,7 @@ export function buildSystem(story: Story, cast?: CastPlan): string {
   parts.push(
     render(story.prompts.context, {
       title: story.title,
-      premise: story.premise,
+      premise: expandMacros(story.premise, namesIn(story)),
       cast: CAST_POINTER,
     }).trim(),
   );
@@ -280,12 +282,11 @@ export function buildSystem(story: Story, cast?: CastPlan): string {
     const profiles = cast?.profiles ?? describeCast(story);
     if (profiles) parts.push(render(story.prompts.characters, { profiles }).trim());
   }
-  // An entry that is unpinned or deleted leaves the request at once; its stored base text is not resent.
+  // Like the profiles, a pin the player changes updates this prefix: its old text beside the new one, or its text again at full price
+  // in every message, costs more than one cache miss.
   if (isPackEnabled(story, 'codex')) {
-    // Editable pins travel once with the current state, not as a stale second copy in the cached prefix.
-    const stillPinned = new Set(story.codex.filter((e) => e.pinned && !(story.packs?.narratorTools && e.writable)).map((e) => e.id));
-    const pinnedBase = codexBaseOf(story).flatMap((b) => (b.pinned !== null && stillPinned.has(b.id) ? [b.pinned] : [])).join('\n\n');
-    if (pinnedBase) parts.push(tidy(render(story.prompts.codex, { pinned: pinnedBase })));
+    const pinned = pinnedText(story, false);
+    if (pinned) parts.push(tidy(render(story.prompts.codex, { pinned })));
   }
   parts.push(sheetsSection(story));
   if (isPackEnabled(story, 'memory') && hasMemoryContent(story)) {
@@ -319,10 +320,15 @@ export function liveFrom(story: Story): number {
   return memoryEndTurn(story);
 }
 
-/** Turns still sent verbatim: those after the last frozen chapter/arc, then the history limit. */
+/**
+ * Turns still sent verbatim: those after the last frozen chapter/arc, then at most `limit`. The start moves a quarter of the limit at
+ * a time: moving it every turn would change the history from its first message, and the provider would charge all of it again.
+ */
 export function historyTurns(story: Story, limit: number): Turn[] {
   const live = story.turns.slice(liveFrom(story));
-  return limit > 0 ? live.slice(-limit) : live;
+  if (limit <= 0 || live.length <= limit) return live;
+  const step = Math.max(1, Math.floor(limit / 4));
+  return live.slice(Math.ceil((live.length - limit) / step) * step);
 }
 
 /** lore: keyword-lore blocks attached to the newest message; sceneSheets: inspector diagnostics for sheets sent. */
@@ -465,12 +471,13 @@ export function buildHistoryPrefix(story: Story, settings: Settings, pending = '
   return { messages, history, appendUser, cast };
 }
 
-/** Validates model/policy/routing settings and wraps `messages` into a ready-to-send ChatBody. */
+/** Validates model/policy/routing settings and wraps `messages` into a ready-to-send ChatBody. `callable: false` sends the functions but forbids calling them. */
 export function finalizeChatBody(
   story: Story,
   settings: Settings,
   messages: ChatMessage[],
   tools?: ChatBody['tools'],
+  callable = true,
 ): { ok: true; body: ChatBody } | { ok: false; reason: string } {
   const play = storyOnConnection(story, settings.baseUrl).play;
   const defaults = settingsOnConnection(settings);
@@ -493,13 +500,13 @@ export function finalizeChatBody(
   Object.assign(body, reasoning.params);
   const ownProvider = play?.provider;
   const providerChoice = ownProvider === null ? undefined : ownProvider ?? (inherits ? defaults.provider : undefined);
-  const fixed = providerParameter(providerChoice, model, settings.baseUrl, tools);
+  const fixed = providerParameter(providerChoice, model, settings.baseUrl, callable || canForbidTools(model, settings.baseUrl) ? tools : undefined);
   if (!fixed.ok) {
     return ownProvider || !providerChoice
       ? fixed
       : { ok: false, reason: 'The default provider in Settings belongs to another model or connection. Choose it again in Settings or switch it to Auto.' };
   }
-  Object.assign(body, fixed.params);
+  Object.assign(body, fixed.params, !callable && fixed.params.tools ? { tool_choice: 'none' } : {});
   if (story.play?.streaming !== false) {
     body.stream = true;
     if (settings.includeUsage) body.stream_options = { include_usage: true };
@@ -567,13 +574,14 @@ export function buildRequest(
     ? triggeredLoreEntries(story.codex, history, scan, protagonistNameOf(story))
     : { blocks: [], ids: [] };
   const lore = triggered.blocks;
-  // Extend is already inside the passage. It and direct OOC requests cannot change the world.
+  // Extend is already inside the passage. It and direct OOC requests cannot change the world, so they only carry the functions along.
   const ooc = /^\s*\[OOC:/i.test(pendingText);
-  const tools = options.continue || ooc ? [] : narratorCatalogue(story);
+  const catalogue = narratorCatalogue(story);
+  const tools = options.continue || ooc ? [] : catalogue;
   appendUser([renderLore(lore), newest, options.panelNote ?? '', options.fate ? formatFateCue(options.fate) : '', castBlock(cast?.insert), castBlock(cast?.temporary),
     localRules(story, `${pending}\n${visibleProseOnly(history.at(-1)?.narration ?? '')}`),
     tools.length ? codexDirectory(story, scan) : '', tools.length ? lateCalls(story) : '', ...closingParts(story, sceneSheets, ooc, autonomous), callsFirst(tools, notesOn(story))].filter(Boolean).join('\n\n'));
-  const done = finalizeChatBody(story, settings, messages, tools);
+  const done = finalizeChatBody(story, settings, messages, catalogue, !!tools.length);
   if (!done.ok) return done;
   return {
     ok: true,
@@ -598,11 +606,12 @@ export function guidedRetry(story: Story, body: ChatBody, old: Pick<Turn, 'narra
     const last = body.messages.at(-1) as ChatMessage;
     return { ...body, messages: [...body.messages.slice(0, -1), { ...last, content: `${last.content ?? ''}\n\n[${guidance}]` }] };
   }
-  const functions = body.tools?.length ? undoneCalls(old.receipts) : '';
+  const tools = callableTools(body);
+  const functions = tools.length ? undoneCalls(old.receipts) : '';
   const template = story.prompts.retry;
   const inline = template.includes('{{functions}}');
   const request = [render(template, { guidance, functions }).replace(/\n{2,}/g, '\n').trim(),
-    functions && !inline ? `[${functions}]` : '', callsFirst(body.tools ?? [], notesOn(story))].filter(Boolean).join('\n\n');
+    functions && !inline ? `[${functions}]` : '', callsFirst(tools, notesOn(story))].filter(Boolean).join('\n\n');
   return { ...body, messages: [...body.messages,
     { role: 'assistant', content: reply }, { role: 'user', content: request }] };
 }

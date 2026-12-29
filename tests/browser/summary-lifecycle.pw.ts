@@ -15,6 +15,7 @@ async function openMemory(page: Page) {
 }
 async function configure(page: Page) {
   await openMemory(page);
+  await page.getByRole('switch', { name: /^Chapter summaries/ }).uncheck();
   await page.getByLabel('Turns per chapter').fill('5');
   await page.getByLabel('Turns per chapter').blur();
   await expect(page.getByLabel('Turns per chapter')).toHaveValue('5');

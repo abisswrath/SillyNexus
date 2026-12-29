@@ -290,7 +290,7 @@ export function MasterVaultBanner({
               <p className="warn">
                 This deletes the encrypted Master Vault keyring. Your encrypted stories are NOT deleted, but any story created with an automatic Master Vault key will become impossible to open unless you changed its individual password first.
               </p>
-              <p className="hint">Tip: open any story and use Stories → More → Change password to set an individual password before disabling.</p>
+              <p className="hint">Tip: open any story and use Library → More → Change password to set an individual password before disabling.</p>
             </div>
           }
           onClose={() => setDialog(null)}

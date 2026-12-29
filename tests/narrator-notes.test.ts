@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { continueLast, deleteMessage, editTurn, retryLast } from '../src/core/actions.ts';
 import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, V090_RETRY, defaultPlay } from '../src/core/defaults.ts';
-import { latestNotes, narratorNotes, visibleNarration } from '../src/core/notes.ts';
+import { latestNotes, narratorNotes, splitThinking, visibleNarration } from '../src/core/notes.ts';
 import { buildRequest, buildSystem, summaryTurnsText } from '../src/core/prompts.ts';
 import { runTurn, type RunResult, type Transport } from '../src/core/runTurn.ts';
+import { formatPassageTurn } from '../src/core/sheetAi.ts';
 import { hydrateStory } from '../src/core/storage.ts';
+import { cutReason, replyCut } from '../src/core/stream.ts';
 import type { ChatBody, GenerateOk, Story } from '../src/core/types.ts';
 import { createSampleStory } from './fixtures.ts';
 
@@ -53,6 +55,54 @@ describe('hidden notes in a reply', () => {
       shown = now;
     }
     expect(shown).toBe('She smiles.\n\n"Come in," she says.');
+  });
+});
+
+describe('reasoning written into the reply', () => {
+  it('is split off wherever it sits, without ever losing a passage', () => {
+    for (const [reply, passage, thinking] of [
+      ['<think>\nShe lies.\n</think>\n\nShe smiles.', 'She smiles.', 'She lies.'],
+      ['She smiles.\n\n<thinking>Later.</thinking>\n\nHe nods.', 'She smiles.\n\nHe nods.', 'Later.'],
+      ['She lies.\n</think>\n\nShe smiles.', 'She smiles.', 'She lies.'], // The provider had already opened the tag.
+      ['She smiles.\n</think>', 'She smiles.\n', ''],
+      ['<THINK>Still going', '', 'Still going'],
+      ['<t>Small</t> I think so.', '<t>Small</t> I think so.', ''],
+    ] as const) expect(splitThinking(reply), reply).toEqual({ text: passage, thinking });
+  });
+
+  it('streams as reasoning and stays out of the turn, the next request, the chapters and the sheets', async () => {
+    const full = '<think>\nShe lies.\n</think>\n\nShe smiles.';
+    const live: Transport = async (_body, _signal, onDelta) => { for (const content of full) onDelta?.({ content }); return ok(full); };
+    let reasoning = '';
+    const r = done(await runTurn(story(), settings, 'One', live, { onProgress: (p) => {
+      expect(p.content).not.toMatch(/<|lies/);
+      reasoning = p.reasoning;
+    } }));
+    expect([reasoning, r.turn.reasoning, r.turn.narration]).toEqual(['She lies.', 'She lies.', 'She smiles.']);
+    // A reply saved by an earlier version still has it inside.
+    const old = editTurn(r.story, r.story.turns.length - 1, { narration: full })!;
+    const last = old.turns.at(-1)!;
+    for (const sent of [JSON.stringify(request(old)), summaryTurnsText(old), formatPassageTurn(last, 1), visibleNarration(last.narration)]) {
+      expect(sent).toContain('She smiles.');
+      expect(sent).not.toContain('She lies.');
+    }
+    expect(await runTurn(story(), settings, 'One', script('<think>She lies.').transport)).toMatchObject({ ok: false, message: expect.stringContaining('only its reasoning') });
+  });
+});
+
+describe('a reply that ended before it was finished', () => {
+  it('is saved and marked until Extend brings its end', async () => {
+    const replies = [{ ...ok('She turns to the'), finishReason: 'length' }, { ...ok('window and'), finishReason: 'content_filter' }, ok('waits.')];
+    const transport: Transport = async () => replies.shift()!;
+    const first = done(await runTurn(story(false), settings, 'One', transport));
+    expect(first.turn.narration).toBe('She turns to the');
+    expect(cutReason(first.turn)).toContain('output token limit');
+    // The picture picker answers after the passage and says nothing about it.
+    expect(replyCut({ rounds: [...first.turn.rounds, { ...first.turn.rounds[0]!, purpose: 'media', finishReason: 'stop' }] })).toBe(true);
+    const second = done(await continueLast(first.story, settings, transport));
+    expect(cutReason(second.turn)).toContain('filter');
+    const third = done(await continueLast(second.story, settings, transport));
+    expect([third.turn.narration, replyCut(third.turn)]).toEqual(['She turns to the window and waits.', false]);
   });
 });
 

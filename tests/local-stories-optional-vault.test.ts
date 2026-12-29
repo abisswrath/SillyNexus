@@ -61,6 +61,17 @@ describe('optional passwordless local stories', () => {
     expect(ctl.getSnapshot().open).toBeNull();
     expect(ctl.getSnapshot().stories).toHaveLength(1);
   });
+
+  it('refuses to export a file it could not import again', async () => {
+    const backend = createMemoryLocalStoryBackend();
+    const ctl = createLocalStoryController({ backend, saveDelayMs: 10 });
+    await ctl.start();
+    const story = createSampleStory();
+    await ctl.create(story, [], false);
+    // Only the size is looked at, so an image this big does not have to exist.
+    backend.listMedia = async () => [{ id: 'a'.repeat(32), type: 'image/png', bytes: { length: 193 * 1024 * 1024 } as Uint8Array }];
+    expect(await ctl.exportReadable(story.id)).toMatchObject({ ok: false, code: 'too-large', message: expect.stringMatching(/256 MB.*Duplicate it/) });
+  });
 });
 
 describe('Character Library optional local mode + migration into Master Vault', () => {

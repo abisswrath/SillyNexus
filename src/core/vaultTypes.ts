@@ -18,6 +18,8 @@ import type * as api from '../api.ts';
 
 export const PASSWORD_MIN = 12;
 export const PASSWORD_MAX = 1024;
+/** Shown when the browser's storage does not work. It says nothing about what is stored, so no list may be emptied for it. */
+export const UNREADABLE = 'This browser cannot read the stories stored on this device right now, so some may be missing here. Reload the page, or restart the browser if that does not help.';
 
 export type VaultFailure =
   | 'insecure-context'
@@ -139,6 +141,10 @@ export interface VaultSnapshot {
   /** The first local listing finished. */
   ready: boolean;
   remote: 'off' | 'on' | 'unauthorized' | 'offline';
+  /** The server has said which stories it has, so none is missing from `library`. */
+  listed: boolean;
+  /** Why `library` may lack some that are stored on this device. */
+  problem?: string;
   library: VaultEntry[];
   legacy: LegacyEntry[];
   conflicts: ConflictCopy[];

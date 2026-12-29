@@ -6,6 +6,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { validateEndpoint } from '../src/core/endpoint.ts';
 import { MAX_MEDIA_BYTES, sniffImage } from '../src/core/media.ts';
+import { redactSecrets } from './fsStore.ts';
+import { PRIVATE_ENDPOINT } from './netGuard.ts';
 
 export interface ImageGenKit {
   send(res: ServerResponse, status: number, body: unknown): void;
@@ -16,6 +18,8 @@ export interface ImageGenKit {
   credential(url: string, typedKey: string): Promise<{ key: string; headers?: Record<string, string> }>;
   isPassphrase(k: string): boolean;
   remoteBlocked(req: IncomingMessage, url: string): boolean | Promise<boolean>;
+  /** Everything a provider's answer must not show. */
+  secrets(): readonly (string | undefined)[];
   timeoutMs?: number;
 }
 
@@ -48,6 +52,17 @@ async function readCappedText(res: Response, maxBytes: number): Promise<string |
   return Buffer.concat(chunks).toString('utf8');
 }
 
+/** The reason a provider gave, in any of the shapes these APIs use. Empty when it gave none, for example with a web page. */
+function reasonOf(text: string, secrets: readonly (string | undefined)[]): string {
+  let said: unknown = /^\s*</.test(text) ? '' : text;
+  try {
+    const j: unknown = JSON.parse(text);
+    const e = isObj(j) ? j.error ?? j.message ?? j.detail : j;
+    said = isObj(e) ? e.message : e;
+  } catch { /* plain text */ }
+  return typeof said === 'string' ? redactSecrets(said.trim(), secrets).slice(0, 400) : '';
+}
+
 export async function imageGenRoute(req: IncomingMessage, res: ServerResponse, kit: ImageGenKit): Promise<void> {
   if (req.method !== 'POST') return kit.fail(res, 405, 'bad_request', 'Use POST.');
   if (!kit.originAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
@@ -62,7 +77,7 @@ export async function imageGenRoute(req: IncomingMessage, res: ServerResponse, k
   const ep = typeof parsed.baseUrl === 'string' ? validateEndpoint(parsed.baseUrl) : { ok: false as const, reason: 'baseUrl is required.' };
   if (!ep.ok) return kit.fail(res, 400, 'invalid_endpoint', ep.reason);
   if (await kit.remoteBlocked(req, ep.url)) {
-    return kit.fail(res, 403, 'forbidden', 'Private or local network endpoints cannot be called from another device unless saved on this computer.');
+    return kit.fail(res, 403, 'forbidden', PRIVATE_ENDPOINT);
   }
   const typed = typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
   if (typed && !/^[\x21-\x7e]{1,4096}$/.test(typed)) return kit.fail(res, 400, 'bad_request', 'The API key contains invalid characters.');
@@ -75,10 +90,11 @@ export async function imageGenRoute(req: IncomingMessage, res: ServerResponse, k
   if (!prompt || !model) return kit.fail(res, 400, 'bad_request', 'Both prompt and image model ID are required.');
 
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), kit.timeoutMs ?? 90_000);
+  // Large models need minutes for one image.
+  const timer = setTimeout(() => ac.abort(), kit.timeoutMs ?? 300_000);
   res.on('close', () => { if (!res.writableEnded) ac.abort(); });
 
-  try {
+  const ask = async (extra: object): Promise<{ status: number; text: string | null }> => {
     const up = await fetch(`${ep.url}/images/generations`, {
       method: 'POST',
       redirect: 'manual',
@@ -89,18 +105,24 @@ export async function imageGenRoute(req: IncomingMessage, res: ServerResponse, k
         ...headers,
         ...(key ? { authorization: `Bearer ${key}` } : {}),
       },
-      body: JSON.stringify({ model, prompt, n: 1, size, response_format: 'b64_json' }),
+      body: JSON.stringify({ model, prompt, n: 1, size, ...extra }),
     });
-    if (up.status >= 300 && up.status < 400) {
-      await up.body?.cancel().catch(() => undefined);
+    return { status: up.status, text: await readCappedText(up, MAX_IMAGE_RESPONSE_BYTES) };
+  };
+
+  try {
+    let { status, text } = await ask({ response_format: 'b64_json' });
+    // Some models always answer with the image itself, and refuse to be asked for it.
+    if (status === 400 && text?.includes('response_format')) ({ status, text } = await ask({}));
+    if (status >= 300 && status < 400) {
       return kit.fail(res, 502, 'redirect_blocked', 'The image provider redirected the request; redirects are blocked.');
     }
-    const text = await readCappedText(up, MAX_IMAGE_RESPONSE_BYTES);
     if (text === null) {
       return kit.fail(res, 502, 'too_large', 'Image provider response exceeded the 14 MB safety limit.');
     }
-    if (!up.ok) {
-      return kit.fail(res, 502, 'upstream_error', `Image provider returned HTTP ${up.status}.`);
+    if (status < 200 || status >= 300) {
+      const reason = reasonOf(text, [key, ...kit.secrets()]);
+      return kit.fail(res, 502, 'upstream_error', reason ? `The image provider refused (HTTP ${status}): ${reason}` : `The image provider returned HTTP ${status} without a reason. Try again later, or choose another image model.`);
     }
     let json: unknown;
     try { json = JSON.parse(text); } catch { return kit.fail(res, 502, 'bad_upstream_response', 'Image provider returned non-JSON.'); }
@@ -116,8 +138,9 @@ export async function imageGenRoute(req: IncomingMessage, res: ServerResponse, k
     if (!kind.ok) return kit.fail(res, 502, 'bad_upstream_response', kind.reason);
     return kit.send(res, 200, { ok: true, type: kind.type, data: Buffer.from(bytes).toString('base64') });
   } catch (e) {
-    if (ac.signal.aborted) return kit.fail(res, 504, 'upstream_timeout', 'Image generation timed out or was cancelled.');
-    return kit.fail(res, 502, 'upstream_unreachable', e instanceof Error ? e.message.slice(0, 200) : 'Could not reach the image provider.');
+    if (ac.signal.aborted) return kit.fail(res, 504, 'upstream_timeout', 'The image provider did not finish within 5 minutes. Try again, or choose a faster image model.');
+    const why = e instanceof Error && e.cause instanceof Error ? (e.cause as NodeJS.ErrnoException).code : undefined;
+    return kit.fail(res, 502, 'upstream_unreachable', `Could not reach the image provider${why ? ` (${why})` : ''}. Check its address and that it is running, then try again.`);
   } finally {
     clearTimeout(timer);
   }

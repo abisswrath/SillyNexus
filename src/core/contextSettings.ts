@@ -1,4 +1,5 @@
 import { firstMention } from './lore.ts';
+import { namedCast } from './macros.ts';
 import type { Character, ContextFieldRule, ContextTriggers, DynamicCastSettings, ProfileKey, Story } from './types.ts';
 
 export const DEFAULT_DYNAMIC_CAST: Required<DynamicCastSettings> = {
@@ -31,8 +32,9 @@ export function includeField(rule: ContextFieldRule, active: boolean, scan: stri
 
 /** Only public or ordinary profile data can be shared with secondary models. */
 export function auxiliaryCast(story: Story, scan = ''): Character[] {
-  if (!story.packs?.dynamicCast && !story.cast.some((c) => c.context)) return story.cast;
-  return story.cast.filter((c) => profileMode(c) !== 'dormant').map((c) => {
+  const cast = namedCast(story);
+  if (!story.packs?.dynamicCast && !cast.some((c) => c.context)) return cast;
+  return cast.filter((c) => profileMode(c) !== 'dormant').map((c) => {
     const copy = { ...c };
     const mode = profileMode(c);
     const active = mode === 'permanent' || (mode === 'manual' ? !!c.context?.manualActive : !blocked(c.context, scan));

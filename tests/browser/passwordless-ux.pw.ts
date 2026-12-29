@@ -55,10 +55,10 @@ test('passwordless by default (server-synced), encrypted -> passwordless migrati
     await expect(page.locator('.turn .prose').first()).toContainText('brass compass');
 
     // 4. Create an encrypted story, then migrate it to passwordless via More -> Remove password…
-    await page.getByRole('button', { name: 'Open stories', exact: true }).click();
+    await page.getByRole('button', { name: 'Back to Library', exact: true }).click();
     const encTitle = `Iron Vault ${uniqueMarker('Mig')}`;
     await createStory(page, { title: encTitle, opening: 'Behind three bronze locks sits an old ledger.' });
-    await page.getByRole('button', { name: 'Open stories', exact: true }).click();
+    await page.getByRole('button', { name: 'Back to Library', exact: true }).click();
     const encCard = storyCard(page, encTitle).filter({ hasNotText: 'No password' });
     await encCard.locator('details.library-more summary').click();
     await encCard.getByRole('button', { name: 'Remove password…', exact: true }).click();
@@ -74,7 +74,7 @@ test('passwordless by default (server-synced), encrypted -> passwordless migrati
     await expect(page.locator('.turn .prose').first()).toContainText('three bronze locks');
 
     // 5. Verify Settings -> Sync & Devices shows passwordless server login option cleanly
-    await page.getByRole('button', { name: 'Open stories', exact: true }).click();
+    await page.getByRole('button', { name: 'Back to Library', exact: true }).click();
     await page.keyboard.press('Escape').catch(() => undefined);
     expect(errors).toEqual([]);
   } finally {

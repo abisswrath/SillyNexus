@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { once } from 'node:events';
-import { mkdtemp, rm, utimes, writeFile, mkdir } from 'node:fs/promises';
+import { chmod, mkdtemp, open, readdir, readFile, rm, stat, utimes, writeFile, mkdir } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../server/app.ts';
+import { atomicWriteFile } from '../server/fsStore.ts';
 import { createRemoteControl, type RemoteDeps } from '../server/remote.ts';
 import { createLocalStoryController, createMemoryLocalStoryBackend, type PlainStoryRemote } from '../src/core/localStories.ts';
 import { createMasterVault } from '../src/core/masterVault.ts';
@@ -154,6 +155,72 @@ describe('Phase 0 audit hardening', () => {
     expect(put.status).toBe(200);
     expect((await fetch(`${base}/api/plain-stories/s-gc/media/${oldId}`)).status).toBe(404);
     expect((await fetch(`${base}/api/plain-stories/s-gc/media/${freshId}`)).status).toBe(200);
+  });
+
+  it('logs a failed write and says what to do about it', async () => {
+    const key = 'sk-nano-never-logged-123456';
+    const full = Object.assign(new Error(`ENOSPC: no space left on device, write ${key}`), { code: 'ENOSPC', syscall: 'write' });
+    const { base, dir } = await startApp({ serverApiKey: key, persistServerKey: async () => { throw full; } });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const put = async (path: string, body: object) => {
+        const r = await fetch(base + path, { method: 'PUT', headers: { origin: base, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+        return { status: r.status, message: (await r.json() as { error: { message: string } }).error.message };
+      };
+      expect(await put('/api/server-key', { apiKey: key })).toEqual({ status: 507, message: expect.stringContaining('Free some space') });
+      // A real failure: something else stands where the folder should be.
+      await writeFile(join(dir, 'plain'), '');
+      expect(await put('/api/plain-stories/s-lost', { story: { ...createSampleStory(false), id: 's-lost' } })).toEqual({ status: 500, message: expect.stringContaining('is not read-only') });
+      const lines = log.mock.calls.map((c) => String(c[0]));
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toContain('PUT /api/server-key failed: ENOSPC');
+      expect(lines[0]).not.toContain(key);
+      expect(lines[1]).toContain('PUT /api/plain-stories/s-lost failed: E');
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('has a file on the disk before it replaces the old one, except on drives that cannot do that', async () => {
+    const { dir } = await startApp();
+    const file = join(dir, 'story.json'), handle = await open(join(dir, 'any'), 'w');
+    const flush = vi.spyOn(Object.getPrototypeOf(handle) as typeof handle, 'sync');
+    await handle.close();
+    try {
+      await atomicWriteFile(file, 'one');
+      expect(flush).toHaveBeenCalledTimes(1);
+      flush.mockRejectedValueOnce(Object.assign(new Error('not supported'), { code: 'EINVAL' }));
+      await atomicWriteFile(file, 'two');
+      expect(await readFile(file, 'utf8')).toBe('two');
+      flush.mockRejectedValueOnce(Object.assign(new Error('disk full'), { code: 'ENOSPC' }));
+      await expect(atomicWriteFile(file, 'three')).rejects.toThrow('disk full');
+      expect(await readFile(file, 'utf8')).toBe('two');
+      expect((await readdir(dir)).filter((n) => n.endsWith('.tmp'))).toEqual([]);
+    } finally {
+      flush.mockRestore();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('creates files and folders that only the current user can read, and leaves existing folders alone', async () => {
+    const { base, dir } = await startApp({ noAuth: true });
+    await chmod(dir, 0o755);
+    const send = async (method: string, path: string, body: object | Buffer) => {
+      const r = await fetch(base + path, { method, headers: { origin: base, 'content-type': Buffer.isBuffer(body) ? 'image/png' : 'application/json' }, body: Buffer.isBuffer(body) ? new Uint8Array(body) : JSON.stringify(body) });
+      expect(r.status, path).toBe(200);
+    };
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    await send('PUT', '/api/plain-stories/s-private', { story: { ...createSampleStory(false), id: 's-private' } });
+    await send('PUT', `/api/plain-stories/s-private/media/${'a'.repeat(32)}`, png);
+    await send('POST', '/api/telemetry/s-private', { turn: 1 });
+    await send('PUT', '/api/lab/s-lab', { base: null, story: { ...createSampleStory(false), id: 's-lab' } });
+    await send('POST', '/api/lab/s-lab/log', { source: 'ui', events: [{ type: 'note' }] });
+    const made = await readdir(dir, { recursive: true, withFileTypes: true });
+    expect(made.filter((e) => e.isFile())).toHaveLength(5);
+    for (const e of made) {
+      const { mode } = await stat(join(e.parentPath, e.name));
+      expect((mode & 0o777).toString(8), e.name).toBe(e.isDirectory() ? '700' : '600');
+    }
+    expect(((await stat(dir)).mode & 0o777).toString(8)).toBe('755');
   });
 
   it('accumulates Story Architect reasoning across multiple tool rounds', async () => {

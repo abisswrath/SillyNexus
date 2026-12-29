@@ -10,7 +10,7 @@ async function showCard(p: Page) {
   if (await card(p).getAttribute('open') === null) await card(p).locator('summary').click();
 }
 async function inspectPlayer(p: Page, name: string | null, appearance = '') {
-  const closeLibrary = button(p, 'Close Stories');
+  const closeLibrary = button(p, 'Close Library');
   if (await closeLibrary.isVisible()) await closeLibrary.click();
   await openSettings(p);
   await p.getByRole('tab', { name: 'Overview', exact: true }).click();

@@ -273,7 +273,7 @@ export class OpenCodeAccount {
       const { saved, ended } = this;
       clearTimeout(this.saveAgain);
       try {
-        if (saved || ended !== null) await atomicWriteFile(this.file, `${JSON.stringify(saved ?? { ended: true, workspace: ended }, null, 2)}\n`, { mode: 0o600, fsync: true });
+        if (saved || ended !== null) await atomicWriteFile(this.file, `${JSON.stringify(saved ?? { ended: true, workspace: ended }, null, 2)}\n`);
         else await rm(this.file, { force: true });
         this.unsaved = false;
       } catch {

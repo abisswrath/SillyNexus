@@ -1,5 +1,8 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { unlink } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
+import { atomicWriteFile } from './fsStore.ts';
 
 export const SESSION_COOKIE = 'sn_session';
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -126,50 +129,87 @@ export function checkPassphrase(given: string, expected: string): boolean {
   return timingSafeEqual(digest(given), digest(expected));
 }
 
+/**
+ * Who is signed in. With `saved` it outlasts a restart. The file holds a hash of each token, keyed with the passphrase:
+ * nobody can sign in with what is in it, and a new passphrase ends every session.
+ */
 export class SessionStore {
   private readonly sessions = new Map<string, number>();
+  private readonly passphrase: string;
   private readonly ttl: number;
   private readonly max: number;
+  private file: string | null;
+  private writing: Promise<void> = Promise.resolve();
 
-  constructor(ttl = SESSION_TTL_MS, max = 1000) {
+  constructor(saved: { file: string; passphrase: string } | null = null, now = Date.now(), ttl = SESSION_TTL_MS, max = 1000) {
+    this.file = saved?.file ?? null;
+    this.passphrase = saved?.passphrase ?? '';
     this.ttl = ttl;
     this.max = max;
+    if (!this.file) return;
+    try {
+      for (const [hash, exp] of Object.entries(JSON.parse(readFileSync(this.file, 'utf8')) as Record<string, unknown>)) {
+        if (typeof exp === 'number' && exp > now) this.sessions.set(hash, Math.min(exp, now + ttl));
+      }
+    } catch { /* none yet, or damaged: everybody signs in again */ }
   }
 
-  create(now = Date.now()): string {
+  private hash(token: string): string {
+    return createHmac('sha256', this.passphrase).update(token).digest('base64url');
+  }
+
+  private save(): Promise<void> {
+    this.writing = this.writing
+      .then(() => (this.file ? atomicWriteFile(this.file, JSON.stringify(Object.fromEntries(this.sessions))) : undefined))
+      .catch((e: unknown) => console.error(`Could not save who is signed in, so every device has to sign in again after a restart: ${String(e)}`));
+    return this.writing;
+  }
+
+  async create(now = Date.now()): Promise<string> {
     this.prune(now);
     if (this.sessions.size >= this.max) {
       const oldest = this.sessions.keys().next().value;
       if (oldest !== undefined) this.sessions.delete(oldest);
     }
     const token = randomBytes(32).toString('base64url');
-    this.sessions.set(token, now + this.ttl);
+    this.sessions.set(this.hash(token), now + this.ttl);
+    await this.save();
     return token;
   }
 
-  /** Sliding expiry: a valid session is extended on each use. */
+  /** Sliding expiry: using a session extends it, which is noted once a day. */
   verify(token: string | undefined, now = Date.now()): boolean {
     if (!token) return false;
-    const exp = this.sessions.get(token);
+    const hash = this.hash(token), exp = this.sessions.get(hash);
     if (exp === undefined) return false;
     if (exp <= now) {
-      this.sessions.delete(token);
+      this.sessions.delete(hash);
       return false;
     }
-    this.sessions.delete(token);
-    this.sessions.set(token, now + this.ttl);
+    if (now + this.ttl - exp >= this.ttl / 30) {
+      this.sessions.delete(hash);
+      this.sessions.set(hash, now + this.ttl);
+      void this.save();
+    }
     return true;
   }
 
-  delete(token: string | undefined): void {
-    if (token) this.sessions.delete(token);
+  async delete(token: string | undefined): Promise<void> {
+    if (token && this.sessions.delete(this.hash(token))) await this.save();
+  }
+
+  /** A new passphrase was saved. It counts from the next start on: until then this server goes on, and then everybody signs in again. */
+  async forgetSaved(): Promise<void> {
+    const file = this.file;
+    this.file = null;
+    await this.writing;
+    if (file) await unlink(file).catch(() => undefined);
   }
 
   private prune(now: number): void {
     for (const [t, exp] of this.sessions) if (exp <= now) this.sessions.delete(t);
   }
 }
-
 /** Counts failed logins per client address in a fixed window. */
 export class RateLimiter {
   private readonly hits = new Map<string, { count: number; start: number }>();

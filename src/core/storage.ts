@@ -3,7 +3,7 @@ import type {
   Progression, RoundInfo, RpgSchema, Swipe, Scene, SceneTime, Scenery, Settings, Sheet, SheetChange, SheetChangeLog, SheetStat, SheetUpdateRecord, Skill, SkillChange, Snapshot, StatChange, StatDef,
   StatValue, Story, StoryArc, StorySheets, SpendBucket, SpendLedger, LegacyMessage, LegacyData, TextSheet, TextSheetsSettings, ToolEvent, ToolView, Turn, Usage, PlaySettings, PresentationSettings, MediaOutcome, ReasoningPreference, ProviderChoice, ProfileBase, CodexBaseEntry,
   AuthoredOpening, ChapterSource, Mechanics, RoundMechanics, VerbatimRange, CharacterContext, ContextFieldRule,
-  CastReference, DynamicCastSettings, SheetContext, SheetOptions, LocalRule, CodexEdit, PassageContext,
+  CastReference, DynamicCastSettings, SheetContext, SheetOptions, SheetReadPart, LocalRule, CodexEdit, PassageContext,
 } from './types.ts';
 import { CODEX_CATEGORIES, COMPRESSION_LEVELS, MAX_CHAPTER_EVIDENCE, MAX_OPENINGS, MAX_POLICIES, OPENING_TITLE_MAX } from './types.ts';
 import type { DiceRollView, MemorySettings } from './types.ts';
@@ -35,6 +35,11 @@ export const SETTINGS_KEY = 'sillynexus.settings.v1';
 export const SAVE_FORMAT = 'sillynexus.save';
 export const SAVE_VERSION = 3;
 export const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
+/** Files SillyNexus writes itself carry their images. What it exports must fit what it can import again, on a phone too. */
+export const MAX_SAVE_BYTES = 256 * 1024 * 1024;
+export const EXPORT_TOO_LARGE = 'With its images, this story is larger than 256 MB, the most an export can hold. Duplicate it, remove some images from the copy and export that. To keep everything, back up the data folder of your server.';
+/** Whether a file starts like one of those. The start is enough, so a large file need not be read first. */
+export const isSaveText = (head: string): boolean => /"format"\s*:\s*"sillynexus\.save"/.test(head.slice(0, 4096));
 const MAX_STORIES = 100;
 /** Undo snapshots are kept only on the most recent turns to bound localStorage use. */
 export const SNAPSHOT_KEEP = 20;
@@ -382,8 +387,8 @@ function parseForegrounds(v: unknown, cast: Character[]): Foreground[] {
   for (const x of arr(v, MAX_FOREGROUNDS)) {
     const r = rec(x);
     const m = media(r?.media);
-    if (!r || typeof r.label !== 'string' || !m) continue;
-    const label = uniqueLabel(r.label, taken);
+    if (!r || !m) continue;
+    const label = uniqueLabel(nameOr(r.label, 'Foreground'), taken);
     if (!label) continue;
     const owner = typeof r.character === 'string' ? cast.find((c) => c.name && labelKey(c.name) === labelKey(r.character as string)) : undefined;
     out.push({ label, media: m, ...(owner ? { character: owner.name } : {}) });
@@ -457,14 +462,19 @@ function parseUsage(v: unknown): Usage | null {
   };
 }
 
+/** A name can be cleared while what it names stays. What a loader skips is lost with the next save. */
+const nameOr = (name: unknown, fallback: string): string => (typeof name === 'string' && name.trim() ? name : fallback);
+const anyText = (...texts: unknown[]): boolean => texts.some((t) => typeof t === 'string' && !!t.trim());
+
 function parseCodex(v: unknown): CodexEntry[] {
   const out: CodexEntry[] = [];
   const slugs = new Set<string>();
   for (const x of arr(v, 500)) {
     const r = rec(x);
-    if (!r || typeof r.title !== 'string' || !r.title.trim()) continue;
-    let slug = slugify(str(r.slug, 60) || r.title);
-    for (let i = 2; slugs.has(slug); i++) slug = `${slugify(r.title).slice(0, 55)}-${i}`;
+    if (!r || !anyText(r.title, r.content, r.description)) continue;
+    const title = nameOr(r.title, 'Untitled');
+    let slug = slugify(str(r.slug, 60) || title);
+    for (let i = 2; slugs.has(slug); i++) slug = `${slugify(title).slice(0, 55)}-${i}`;
     slugs.add(slug);
     const keywords = cleanKeys(r.keywords ?? r.keys);
     const negativeKeywords = cleanKeys(r.negativeKeywords);
@@ -472,7 +482,7 @@ function parseCodex(v: unknown): CodexEntry[] {
     out.push({
       id: idOf(r, 'x'),
       slug,
-      title: r.title.slice(0, 200),
+      title: title.slice(0, 200),
       description: str(r.description, 300),
       content: txt(r.content),
       category: CODEX_CATEGORIES.includes(r.category as CodexCategory) ? (r.category as CodexCategory) : 'lore',
@@ -701,7 +711,7 @@ function parseCodexSuggestions(v: unknown): CodexSuggestion[] | undefined {
   const out: CodexSuggestion[] = [];
   for (const raw of v.slice(0, 100)) {
     const r = rec(raw);
-    if (!r || typeof r.title !== 'string' || !r.title.trim() || typeof r.content !== 'string' || !r.content.trim()) continue;
+    if (!r || typeof r.content !== 'string' || !r.content.trim()) continue;
     const cat = CODEX_CATEGORIES.includes(r.category as CodexCategory) && r.category !== 'character'
       ? (r.category as Exclude<CodexCategory, 'character'>) : 'lore';
     const chapterId = typeof r.chapterId === 'string' ? (refOf(r.chapterId, 'ch') ?? '') : '';
@@ -710,7 +720,7 @@ function parseCodexSuggestions(v: unknown): CodexSuggestion[] | undefined {
       chapterId,
       chapterLabel: str(r.chapterLabel, 80),
       category: cat,
-      title: r.title.trim().slice(0, 160),
+      title: nameOr(r.title, 'Untitled').trim().slice(0, 160),
       keywords: cleanKeys(r.keywords),
       content: r.content.trim().slice(0, 4000),
       createdAt: nnum(r.createdAt) ?? Date.now(),
@@ -1044,6 +1054,7 @@ function parseStorySheets(v: unknown, turnCount: number): StorySheets | undefine
     list: parseTextSheetsList(r.list).map(sheet => ({ ...sheet, ...sheetContent(sheet.text) })),
     excluded: strs(r.excluded, 100, 120),
     readToTurn: Math.min(turnCount, Math.max(0, Math.floor(nnum(r.readToTurn) ?? 0))),
+    ...sheetReadPart(r.readPart),
     history: parseSheetChangeLogs(r.history),
     pendingActions: parsePanelActionsList(r.pendingActions),
     manualFixes: strs(r.manualFixes, 50, 300),
@@ -1051,16 +1062,23 @@ function parseStorySheets(v: unknown, turnCount: number): StorySheets | undefine
   };
 }
 
+function sheetReadPart(v: unknown): { readPart?: SheetReadPart } {
+  const r = rec(v), chars = nnum(r?.chars);
+  return chars && typeof r?.hash === 'string' && /^[a-f0-9]{8}$/.test(r.hash) ? { readPart: { chars: Math.floor(chars), hash: r.hash } } : {};
+}
+
 function parseSnapshot(v: unknown): Snapshot | null {
   const r = rec(v);
   if (!r) return null;
   const mechanics = storedMechanics(r.mechanics, r.cast);
   const sheets = Array.isArray(r.sheets) ? parseTextSheetsList(r.sheets) : undefined;
+  const readToTurn = nnum(r.readToTurn);
   return {
     cast: parseCast(r.cast),
     ...(Array.isArray(r.codex) ? { codex: parseCodex(r.codex) } : {}),
     scene: parseScene(r.scene),
     ...(sheets ? { sheets } : {}),
+    ...(sheets && readToTurn !== null ? { readToTurn: Math.max(0, Math.floor(readToTurn)), ...sheetReadPart(r.readPart) } : {}),
     ...(mechanics || r.mechanics === null ? { mechanics: mechanics ?? null } : {}),
   };
 }
@@ -1259,8 +1277,8 @@ function parseBackgrounds(v: unknown): Background[] {
   for (const x of arr(v, MAX_BACKGROUNDS)) {
     const r = rec(x);
     const m = media(r?.media);
-    if (!r || typeof r.label !== 'string' || m === undefined) continue;
-    const label = uniqueLabel(r.label, taken);
+    if (!r || m === undefined) continue;
+    const label = uniqueLabel(nameOr(r.label, 'Background'), taken);
     if (label) out.push({ label, media: m });
   }
   return out;
@@ -1620,7 +1638,7 @@ export type ImportResult = { ok: true; stories: Story[]; media: MediaExport[] } 
 
 /** Validates a save file (version 1 or 2). Story ids are regenerated so an import never overwrites existing stories. */
 export function parseSave(text: string): ImportResult {
-  if (text.length > MAX_IMPORT_BYTES) return { ok: false, reason: 'File is larger than 64 MB.' };
+  if (text.length > MAX_SAVE_BYTES) return { ok: false, reason: 'File is larger than 256 MB.' };
   let data: unknown;
   try {
     data = JSON.parse(text);

@@ -1,3 +1,4 @@
+import { expandMacros } from './macros.ts';
 import type { CodexEdit, CodexEntry, Turn } from './types.ts';
 
 /** Keyword lore: unpinned codex entries with trigger words ride along with the message that mentions them. */
@@ -38,16 +39,25 @@ function keyPattern(key: string): RegExp {
   return new RegExp(`${start}${escape(key)}${end}`, 'iu');
 }
 
+/** A word matches in any case. A pattern is a name that is an ordinary word too. */
+export type MentionKey = string | RegExp;
+
+/** "Will" or "Rose" as a name: with its capital inside a sentence, when someone is called by it, or before a possession. */
+export function properKey(word: string): RegExp {
+  const name = `${escape(foldLatin(word.charAt(0).toUpperCase() + word.slice(1)))}(?![\\p{L}\\p{N}_])`;
+  return new RegExp(`(?<=[\\p{L}\\p{N},;]['’"”»)*_]*[^\\S\\n]+[*_(]*)${name}|(?<![\\p{L}\\p{N}_])${name}(?=['’]s\\b|[,!?])`, 'u');
+}
+
 /** Reuse a passage's normalized text across the roster, never across requests. */
 export function mentionFinder(text: string) {
   let folded: string | undefined;
-  return (keywords?: readonly string[]): number => {
+  return (keywords?: readonly MentionKey[]): number => {
     let best = -1;
     for (const rawKey of keywords ?? []) {
-      const key = foldLatin(rawKey);
+      const key = typeof rawKey === 'string' ? foldLatin(rawKey) : rawKey;
       if (!key) continue;
       folded ??= foldLatin(text);
-      const at = folded.search(keyPattern(key));
+      const at = folded.search(typeof key === 'string' ? keyPattern(key) : key);
       if (at === 0) return at;
       if (at > 0 && (best < 0 || at < best)) best = at;
     }
@@ -60,11 +70,9 @@ export function firstMention(entry: Pick<CodexEntry, 'keywords'>, text: string):
   return mentionFinder(text)(entry.keywords);
 }
 
-/** Replaces `{{user}}` with the protagonist's name when rendering codex entries for the AI. */
+/** Fills in `{{user}}` when a codex entry is shown or sent. */
 export function resolveCodexUser(text: string, protagonistName?: string): string {
-  const name = protagonistName?.trim();
-  if (!name || !text.includes('{{user}}')) return text;
-  return text.replace(/\{\{user\}\}/g, name);
+  return expandMacros(text, { user: protagonistName?.trim() });
 }
 
 /** True when any negative keyword matches the scan text (suppresses false-positive triggers). */

@@ -7,6 +7,8 @@ import { lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 const TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+/** What network and virtual drives answer that have no way to flush a file. */
+const CANNOT_FLUSH = new Set(['EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR']);
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -25,19 +27,19 @@ export async function renameWithRetry(from: string, to: string, maxAttempts = 6)
   }
 }
 
-export async function atomicWriteFile(
-  path: string,
-  data: string | Uint8Array,
-  opts: { mode?: number; fsync?: boolean } = {},
-): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
+/** Stories, keys and logs are for the user who runs SillyNexus. Windows ignores these modes; a folder that exists already keeps its own. */
+export const PRIVATE_FILE = 0o600, PRIVATE_DIR = 0o700;
+
+/** Replaces a file in one step, and only once the new content is on the disk, so a power cut leaves the old version or the new one. */
+export async function atomicWriteFile(path: string, data: string | Uint8Array): Promise<void> {
+  await mkdir(dirname(path), { recursive: true, mode: PRIVATE_DIR });
   const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
   let fh: Awaited<ReturnType<typeof open>> | null = null;
   try {
-    fh = await open(tmp, 'wx', opts.mode ?? 0o666);
+    fh = await open(tmp, 'wx', PRIVATE_FILE);
     if (typeof data === 'string') await fh.writeFile(data, 'utf8');
     else await fh.writeFile(data);
-    if (opts.fsync) await fh.sync();
+    await fh.sync().catch((e: NodeJS.ErrnoException) => { if (!CANNOT_FLUSH.has(e.code ?? '')) throw e; });
     await fh.close();
     fh = null;
     await renameWithRetry(tmp, path);
@@ -46,6 +48,16 @@ export async function atomicWriteFile(
     await unlink(tmp).catch(() => undefined);
     throw e;
   }
+}
+
+/** What the user can do about a file that could not be read or written. Null when the error is about something else. */
+export function fileProblem(e: unknown): { status: number; code: string; message: string } | null {
+  const err = e as NodeJS.ErrnoException | null | undefined;
+  if (err?.code === 'ENOSPC' || err?.code === 'EDQUOT') {
+    return { status: 507, code: 'disk_full', message: 'The disk of the computer that runs SillyNexus is full, so nothing can be saved there. Free some space on it, then try again.' };
+  }
+  if (typeof err?.path !== 'string' || typeof err.syscall !== 'string' || err.syscall.startsWith('spawn')) return null;
+  return { status: 500, code: 'storage_error', message: 'SillyNexus could not use its folder on the computer that runs it. Check that the folder still exists and is not read-only, and that no antivirus or cloud-sync program is blocking it. Then try again.' };
 }
 
 export async function safeReadBuffer(path: string, maxBytes: number): Promise<Buffer | null> {

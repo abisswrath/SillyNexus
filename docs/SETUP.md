@@ -154,7 +154,7 @@ Always open the app at the same address. `http://127.0.0.1:5173` and `http://loc
 
 SillyNexus checks this project's GitHub releases and shows **SillyNexus x.y.z is available** in the library when there is a new version. **Settings → Updates & Privacy** shows your version and has **Check now**.
 
-**From the app (Windows launcher):** click **Install x.y.z and restart**. The app downloads the release from GitHub, replaces its own files (your `data` folder, `.env.local` and stories are kept), and restarts: the black window installs components and rebuilds, which can take a few minutes, then the page reloads by itself. If it does not come back, look at the black window for an error. Installing from another device needs a passphrase (see [remote access](REMOTE_ACCESS.md)).
+**From the app (Windows launcher):** click **Install x.y.z and restart**. The app downloads the release from GitHub, replaces its own files (your `data` folder, `.env.local` and stories are kept), and restarts: the black window installs components and rebuilds, which can take a few minutes, then the page reloads by itself. If a file cannot be replaced, for example because another program is using it, all files are put back and nothing changes. If the page does not come back, look at the black window for an error. Installing from another device needs a passphrase (see [remote access](REMOTE_ACCESS.md)).
 
 **From Docker:** pull the latest image and recreate the container (in-app source installation is disabled inside Docker; your `/data` volume, stories, and `/data/.env.local` are kept):
 
@@ -166,7 +166,7 @@ docker compose pull && docker compose up -d
 
 1. Close the SillyNexus window.
 2. Download the new release ZIP and unzip it **over your existing folder**, replacing files. Do not delete `data`, `.env.local` or `.env.opencode.json`.
-3. Start the app again: the Windows launcher rebuilds it automatically; elsewhere run `npm install` and `npm run serve`.
+3. Start the app again: the Windows launcher notices the new version and rebuilds the app; elsewhere run `npm install` and `npm run serve`.
 
 If you cloned the repository: `git pull`, then `npm install`, then start as usual. The app tells you about new releases but never overwrites a Git checkout.
 
@@ -183,13 +183,14 @@ To stop the app from contacting GitHub at all, add `SILLYNEXUS_UPDATES=off` to `
 | Problem | Fix |
 | --- | --- |
 | *Node.js 24 or newer is required* | Install the current LTS from [nodejs.org](https://nodejs.org), then run the launcher again. |
-| *Install failed* or *Build failed* | Check your internet connection and run the launcher again. If it keeps failing, delete the `node_modules` folder and retry. |
+| *The components could not be installed* or *The app could not be prepared* | Check your internet connection and run the launcher again. If it keeps failing, delete the `node_modules` folder and retry. |
 | The browser says the page cannot be reached | The black window must stay open. Check it for an error message. |
 | Port 5173 is already in use | Add `PORT=5180` (or another free port) to `.env.local`, then open that port instead. |
 | *401* / *invalid API key* | Check the key in **Settings**, or save it again. Keys typed in Settings are cleared on reload. |
 | *Model not found* or an empty reply | The model ID may be wrong or retired. Pick a model from the **Models** browser. |
-| A model on this PC does not answer | Start Ollama, LM Studio or your model server first, check the address and port in **Settings**, and load a model in it. |
-| An update does not install | The black window shows what failed. You can always update by hand (see **Updating**). |
+| A model on this PC does not answer | Start Ollama, LM Studio or your model server first, check the address and port in **Settings**, and load a model in it. From another device, use it once on the PC first (see [remote access](REMOTE_ACCESS.md)). |
+| An update does not install | Nothing was changed, and the message says why. You can always update by hand (see **Updating**). |
+| *The disk … is full* or *SillyNexus could not use its folder* | What you play stays on this device until the PC can save it. Free some space, or check that the app folder is not read-only and that no antivirus or cloud-sync program is blocking it. |
 | A reply is very slow | Some models "reason" before writing. Turn reasoning off or lower its effort in **Settings → Narration defaults** or in the story's connection settings. |
 | I forgot a story password | It cannot be recovered. Only a recovery key created with the story can open it. |
 

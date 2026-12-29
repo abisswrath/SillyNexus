@@ -4,8 +4,10 @@
  * against background Sheet AI updates are deterministic and lossless.
  */
 import { fold } from './lines.ts';
-import { applySheetOps, labelOf, parseSheet, printSheet, qtyOf, replaceQty, sectionKey, type SheetSection } from './sheets.ts';
+import { applySheetOps, labelOf, parseSheet, printSheet, qtyOf, replaceQty, sectionKey, sheetContent, type SheetSection } from './sheets.ts';
+import { snapshotSheets } from './factory.ts';
 import { render } from './prompts.ts';
+import type { RunOptions, RunResult } from './runTurn.ts';
 import type { PanelAction, Story } from './types.ts';
 
 export const UNSPENT_POINTS_RE = /^(unspent points|puntos sin gastar|puntos libres|free points|stat points)$/;
@@ -352,6 +354,28 @@ export function getProtagonistSheet(story: Story): { sheet: NonNullable<Story['s
     if (byCast >= 0) return { sheet: list[byCast]!, index: byCast };
   }
   return null;
+}
+
+/**
+ * Runs a turn on the sheet as the player left it in the panel, and tells the narrator what changed. The clicks are only used up
+ * if the turn is saved. Undo then goes back to before them, not only to before the reply.
+ */
+export async function withPanelChanges(base: Story, run: (base: Story, options: RunOptions) => Promise<RunResult>): Promise<RunResult> {
+  const st = base.sheets;
+  const hero = st?.settings.enabled && st.pendingActions.length ? getProtagonistSheet(base)?.sheet : undefined;
+  if (!st || !hero) return run(base, {});
+  const { text } = replayPanelActions(hero.text, st.pendingActions);
+  const diff = computeNetPanelDiff(hero.text, text);
+  const note = hasNetPanelDiff(diff) ? buildPanelPromptNote(base, hero.name, diff) : null;
+  if (!note) return run(base, {});
+  const before = structuredClone(snapshotSheets(st.list));
+  const list = st.list.map((sh) => (sh.id === hero.id ? { ...sh, ...sheetContent(text), updatedAt: Date.now() } : sh));
+  const res = await run({ ...base, sheets: { ...st, list, pendingActions: [] } }, {
+    panelNote: note.note, panelPills: note.pills || undefined, panelSummary: note.summary || undefined, preReplySheets: list,
+  });
+  if (!res.ok) return res;
+  const turns = res.story.turns.map((t, i, all) => (i === all.length - 1 && t.snapshot ? { ...t, snapshot: { ...t.snapshot, sheets: before } } : t));
+  return { ...res, story: { ...res.story, turns } };
 }
 
 export function panelSectionOrder(baseText: string): string[] {

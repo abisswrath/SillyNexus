@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import { once } from 'node:events';
 import { consumeCompletionStream } from '../server/stream.ts';
 import { createApp } from '../server/app.ts';
+import { REPLY_ID_HEADER } from '../server/replies.ts';
+import type { ReplyLimits } from '../server/replies.ts';
 import { streamLines, sseData } from '../src/core/stream.ts';
 import { requestGenerate } from '../src/api.ts';
 import type { ChatBody, GenerateFrame, GenerationDelta } from '../src/core/types.ts';
@@ -227,5 +229,137 @@ describe('browser streaming client', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(bytes('{"type":"start","requestId":"r"}\n{"type":"delta","delta":{"content":"partial"}}\n'), { headers: { 'content-type': 'application/x-ndjson' } }));
     const result = await requestGenerate('https://api.nano-gpt.com/api/v1', '', body, new AbortController().signal);
     expect(result).toMatchObject({ ok: false, error: { code: 'stream_interrupted', requestId: 'r' } });
+  });
+});
+
+describe('a reply that outlives its connection', () => {
+  /** Enough for a busy test machine. */
+  const soon = { timeout: 4000 };
+  /** The real server and the real page code. The test decides what the provider says and when the connection is cut. */
+  async function rig(limits: ReplyLimits, test: (t: {
+    /** The provider's side of the next request it gets. */
+    provider: () => Promise<ServerResponse>;
+    /** How often the provider was asked, and how many of those requests were given up. */
+    asked: () => number; givenUp: () => number;
+    generate: (signal?: AbortSignal) => { heard: () => string; result: ReturnType<typeof requestGenerate> };
+    /** A request of the page's own, with a reply id. */
+    raw: (path: string, method?: string, headers?: Record<string, string>, signal?: AbortSignal) => Promise<Response>;
+    cut: () => void;
+  }) => Promise<void>) {
+    const requests: ServerResponse[] = [], sockets = new Set<Socket>();
+    let taken = 0, givenUp = 0;
+    const upstream = createServer((req, res) => {
+      req.resume().once('end', () => requests.push(res));
+      res.once('close', () => { if (!res.writableEnded) givenUp++; });
+    });
+    const up = await listen(upstream), proxy = createApp({ replyLimits: limits, noAuth: true, localModels: [`${up}/v1`] });
+    proxy.on('connection', (s) => { sockets.add(s); s.once('close', () => sockets.delete(s)); });
+    const local = await listen(proxy), real = globalThis.fetch;
+    const page = (path: string, init: RequestInit = {}) => {
+      const headers = new Headers(init.headers);
+      if (!headers.has('origin')) headers.set('origin', local);
+      return real(local + path, { ...init, headers });
+    };
+    vi.stubGlobal('fetch', page);
+    try {
+      await test({
+        provider: async () => { await expect.poll(() => requests.length, soon).toBeGreaterThan(taken); return requests[taken++]!; },
+        asked: () => requests.length, givenUp: () => givenUp,
+        generate: (signal = new AbortController().signal) => {
+          let heard = '';
+          return { heard: () => heard, result: requestGenerate(`${up}/v1`, '', body, signal, (d) => { heard += d.content ?? ''; }) };
+        },
+        raw: (path, method = 'POST', headers = {}, signal) => page(path, { method, signal, headers: { 'content-type': 'application/json', ...headers },
+          ...(path === '/api/generate' ? { body: JSON.stringify({ baseUrl: `${up}/v1`, apiKey: '', body }) } : {}) }),
+        cut: () => { for (const s of sockets) s.destroy(); },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      await stop(proxy);
+      await stop(upstream);
+    }
+  }
+  const start = (res: ServerResponse) => res.writeHead(200, { 'content-type': 'text/event-stream' });
+
+  it('arrives whole after its connection was cut twice, and the provider is asked once', async () => {
+    await rig({}, async (t) => {
+      const { heard, result } = t.generate(), provider = await t.provider();
+      start(provider).write(event({ content: 'Rain 🌙 ' }));
+      await expect.poll(heard, soon).toBe('Rain 🌙 ');
+      t.cut();
+      // Said while nobody was listening.
+      provider.write(event({ content: 'over the ' }));
+      await expect.poll(heard, soon).toBe('Rain 🌙 over the ');
+      t.cut();
+      provider.end(event({ content: 'harbor.' }, 'stop') + tail);
+      expect(await result).toMatchObject({ ok: true, content: 'Rain 🌙 over the harbor.', usage: { prompt_tokens: 32 } });
+      expect([heard(), t.asked(), t.givenUp()]).toEqual(['Rain 🌙 over the harbor.', 1, 0]);
+    });
+  });
+
+  it('stops the provider at once when the player presses Stop, connected or not', async () => {
+    for (const connected of [true, false]) {
+      await rig({}, async (t) => {
+        const stopButton = new AbortController(), { heard, result } = t.generate(stopButton.signal);
+        start(await t.provider()).write(event({ content: 'Rain' }));
+        await expect.poll(heard, soon).toBe('Rain');
+        if (!connected) t.cut();
+        stopButton.abort();
+        expect(await result).toEqual({ aborted: true });
+        await expect.poll(t.givenUp, soon).toBe(1);
+      });
+    }
+  });
+
+  it('stops the provider after a while when the page never comes back, and then knows nothing about the reply', async () => {
+    // A page on this computer has its own, shorter limit: only a phone loses its connection and comes back.
+    const devices: [ReplyLimits, Record<string, string>][] = [
+      [{ keepMs: 60_000, keepLocalMs: 400 }, {}],
+      [{ keepMs: 400, keepLocalMs: 60_000 }, { 'x-forwarded-for': '100.101.102.103', 'x-forwarded-proto': 'https' }],
+    ];
+    for (const [limits, headers] of devices) {
+      await rig(limits, async (t) => {
+        const id = 'a'.repeat(32), page = new AbortController(), res = await t.raw('/api/generate', 'POST', { ...headers, [REPLY_ID_HEADER]: id }, page.signal);
+        start(await t.provider()).write(event({ content: 'Rain' }));
+        await res.body!.getReader().read();
+        const left = Date.now();
+        page.abort();
+        await expect.poll(t.givenUp, soon).toBe(1);
+        expect(Date.now() - left).toBeGreaterThan(380);
+        expect((await t.raw(`/api/generate/${id}?from=0`, 'POST', headers)).status).toBe(404);
+      });
+    }
+  });
+
+  it('hands over a reply only to the page that has its id, from this site', async () => {
+    await rig({}, async (t) => {
+      const id = 'b'.repeat(32), res = await t.raw('/api/generate', 'POST', { [REPLY_ID_HEADER]: id });
+      start(await t.provider()).write(event({ content: 'Rain' }));
+      await res.body!.getReader().read();
+      for (const method of ['POST', 'DELETE']) expect((await t.raw(`/api/generate/${id}?from=0`, method, { origin: 'https://evil.example' })).status).toBe(403);
+      expect((await t.raw(`/api/generate/${'c'.repeat(32)}?from=0`)).status).toBe(404);
+      for (const from of ['', '-1', '99999', 'x']) expect((await t.raw(`/api/generate/${id}?from=${from}`)).status, from).toBe(404);
+      // An id cannot be taken over or chosen badly.
+      for (const bad of [id, 'short', '../x']) expect((await t.raw('/api/generate', 'POST', { [REPLY_ID_HEADER]: bad })).status, bad).toBe(400);
+      expect([t.asked(), t.givenUp()]).toEqual([1, 0]);
+    });
+  });
+
+  it('keeps a silent connection open before the first word, and reports a refusal as without an id', async () => {
+    await rig({ pingMs: 30 }, async (t) => {
+      const waiting = await t.raw('/api/generate', 'POST', { [REPLY_ID_HEADER]: 'd'.repeat(32) }), reader = waiting.body!.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value).trim()).toBe('');
+      await t.provider();
+      await reader.cancel();
+
+      const refuse = (res: ServerResponse) => res.writeHead(402, { 'content-type': 'application/json' }).end('{"error":{"message":"No credit left."}}');
+      const { result } = t.generate();
+      refuse(await t.provider());
+      const plain = t.raw('/api/generate');
+      refuse(await t.provider());
+      const refused = await result;
+      expect(refused).toMatchObject({ ok: false, error: { code: 'upstream_error', upstreamStatus: 402 } });
+      expect(refused).toEqual(await (await plain).json());
+    });
   });
 });

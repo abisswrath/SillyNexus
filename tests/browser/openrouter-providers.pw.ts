@@ -146,6 +146,7 @@ for (const [name, viewport] of [
 
     // Manual summary: its own tag, never the narrator route.
     await openMemory(page);
+    await page.getByRole('switch', { name: /^Chapter summaries/ }).uncheck();
     await page.locator('.memory-panel .model-card').click();
     await selectModel(page, 'acme/alpha-one');
     await page.getByLabel('Turns per chapter').fill('5');

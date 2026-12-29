@@ -51,12 +51,12 @@ export function storyStats(story: Story): StoryStats {
 }
 
 /**
- * When a story was last played, or null when it was not. A locked story has no numbers until it is opened once on this device:
- * until then, a change after it was created is taken as play.
+ * When a story was last played, or null when it was not. A locked story has no numbers until it is opened once on this device,
+ * nor has one that is still only on the server: until then, a change after it was created is taken as play.
  */
 export function playedAt(s: LibraryStory): number | null {
   if (s.tokens !== undefined) return s.playedAt ?? null;
-  return s.updatedAt - s.createdAt > 60_000 ? s.updatedAt : null;
+  return s.turns !== 0 && s.updatedAt - s.createdAt > 60_000 ? s.updatedAt : null;
 }
 
 export const LIBRARY_SORTS = {
@@ -87,6 +87,16 @@ export function sortLibrary<T extends LibraryStory>(list: readonly T[], { by, di
 /** The stories someone has played, latest first. */
 export const recentlyPlayed = <T extends LibraryStory>(list: readonly T[]): T[] =>
   sortLibrary(list.filter((s) => playedAt(s) !== null), { by: 'played', dir: 'desc' });
+
+/**
+ * Whether the library shows everything the server has, in its two lists: stories without a password and protected ones.
+ * Until then an empty library proves nothing, and nobody should be invited to start a first story.
+ */
+export function serverStories(server: 'checking' | 'down' | 'up', ...lists: { on: boolean; listed: boolean; failed: boolean }[]): 'known' | 'waiting' | 'unreachable' {
+  const unknown = lists.filter((l) => l.on && !l.listed);
+  if (server === 'down' || unknown.some((l) => l.failed)) return 'unreachable';
+  return server === 'checking' || unknown.length ? 'waiting' : 'known';
+}
 
 const SORT_KEY = 'sillynexus.library.sort';
 export const DEFAULT_LIBRARY_SORT: LibrarySort = { by: 'name', dir: 'asc' };

@@ -24,6 +24,7 @@ async function fakeProvider(): Promise<{ base: string; auth: (string | undefined
   const port = await listen(createServer((req, res) => {
     auth.push(req.headers.authorization);
     res.setHeader('content-type', 'application/json');
+    if (req.url?.endsWith('/chat/completions')) return res.end(JSON.stringify({ choices: [{ message: { content: 'Rain over the harbor.' }, finish_reason: 'stop' }] }));
     res.end(JSON.stringify({ object: 'list', data: [{ id: 'llama3.1:8b', object: 'model', owned_by: 'library' }, { id: 'qwen2.5:14b', object: 'model' }] }));
   }));
   return { base: `http://127.0.0.1:${port}/v1`, auth };
@@ -72,5 +73,31 @@ describe('custom OpenAI-compatible providers', () => {
     expect(del.status).toBe(200);
     expect(saved.at(-1)).toEqual([undefined, undefined]);
     expect(opts.customApiKey).toBeUndefined();
+  });
+
+  it('lets other devices use a keyless model of this computer once it has worked there, and nothing else on it', async () => {
+    const ollama = await fakeProvider(), other = await fakeProvider(), saved: string[][] = [];
+    const opts: AppOptions = { distDir: 'dist', noAuth: true, customApiKey: KEY, customBaseUrl: 'https://api.example.com/v1', persistLocalModels: async (urls) => void saved.push([...urls]) };
+    const ask = async (options: AppOptions, device: 'pc' | 'phone', path: string, body: object) => {
+      const origin = `http://127.0.0.1:${await listen(createApp(options))}`;
+      const forwarded: Record<string, string> = device === 'phone' ? { 'x-forwarded-for': '100.101.102.103', 'x-forwarded-proto': 'https' } : {};
+      const r = await fetch(origin + path, { method: 'POST', headers: { origin, 'content-type': 'application/json', ...forwarded }, body: JSON.stringify(body) });
+      return { status: r.status, text: await r.text() };
+    };
+    const play = { baseUrl: ollama.base, apiKey: '', body: { model: 'llama3.1:8b', messages: [{ role: 'user', content: 'Look around' }] } };
+
+    const early = await ask(opts, 'phone', '/api/generate', play);
+    expect(early.status).toBe(403);
+    expect(early.text).toContain('Use it there once');
+    expect((await ask(opts, 'pc', '/api/generate', play)).status).toBe(200);
+    expect(saved).toEqual([[ollama.base]]);
+    // People write the same computer in more than one way. Whether "localhost" reaches this one depends on the system, so only the permission counts.
+    expect((await ask(opts, 'phone', '/api/models', { baseUrl: ollama.base.replace('127.0.0.1', 'localhost') })).status).not.toBe(403);
+    expect((await ask(opts, 'phone', '/api/models', { baseUrl: other.base })).status).toBe(403);
+    // The saved key of a hosted service is still there, and never went to the local model.
+    expect(opts).toMatchObject({ customApiKey: KEY, customBaseUrl: 'https://api.example.com/v1' });
+    expect(ollama.auth.filter(Boolean)).toEqual([]);
+    // After a restart it is still allowed.
+    expect((await ask({ distDir: 'dist', noAuth: true, localModels: saved[0] }, 'phone', '/api/generate', play)).status).toBe(200);
   });
 });

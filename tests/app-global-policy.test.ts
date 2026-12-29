@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { continueLast, retryLast } from '../src/core/actions.ts';
 import { attachPolicy, currentPolicy, detachPolicy, forgetPolicy, hidePolicy, POLICY_MAX_CHARS, policyPreset, policyReady, policyVersion, resolvePolicy, storytellerTail, withoutPolicy } from '../src/core/appPolicy.ts';
 import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, LEGACY_STORYTELLERS, V070_SYSTEM } from '../src/core/defaults.ts';
-import { createLocalStoryController } from '../src/core/localStories.ts';
+import { createLocalStoryController, createMemoryLocalStoryBackend } from '../src/core/localStories.ts';
 import { masterVault } from '../src/core/masterVault.ts';
 import { buildMediaRequest } from '../src/core/mediaPicker.ts';
 import { buildRequest, buildSummaryRequest, buildSystem } from '../src/core/prompts.ts';
@@ -97,17 +97,17 @@ describe('storage', () => {
     expect(r.ok && r.stories[0]!.app_global_policy).toBeUndefined();
   });
   it('is kept in a duplicate and left out of a readable export', async () => {
-    const kept = new Map<string, Story>([['s_1', { ...attachPolicy(rich(), policy), id: 's_1' }]]);
-    const backend = { list: async () => [], getStory: async (id: string) => structuredClone(kept.get(id) ?? null), putStory: async (s: Story) => { kept.set(s.id, structuredClone(s)); },
-      getMedia: async () => null, listMedia: async () => [], putMedia: async () => undefined, deleteMedia: async () => undefined, deleteStory: async () => undefined, clear: async () => undefined };
-    const c = createLocalStoryController({ backend: backend as never });
+    const backend = createMemoryLocalStoryBackend();
+    await backend.putStory({ ...attachPolicy(rich(), policy), id: 's_1' });
+    const c = createLocalStoryController({ backend });
     const file = await c.exportReadable('s_1');
     if (!file.ok) throw Error(file.message);
     const text = await file.value.blob.text();
     expect(text).not.toContain('===== END'); expect(text).not.toContain('app_global_policy');
     const copy = await c.duplicate('s_1');
-    expect(copy.ok).toBe(true);
-    expect([...kept.values()].filter((s) => s.id !== 's_1').map((s) => s.app_global_policy)).toEqual([policy]);
+    if (!copy.ok) throw Error(copy.message);
+    expect(copy.value).not.toBe('s_1');
+    expect((await backend.getStory(copy.value))?.app_global_policy).toEqual(policy);
   });
 });
 
