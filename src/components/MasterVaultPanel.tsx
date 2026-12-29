@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { characterLibrary, type CharacterLibraryController } from '../core/characterLibrary.ts';
 import { masterVault, type MasterVaultController } from '../core/masterVault.ts';
 import { ChangePasswordDialog, ConfirmDialog, SetPasswordDialog, UnlockDialog } from './VaultFlows.tsx';
 import './MasterVault.css';
@@ -7,7 +8,9 @@ type Dialog = 'setup' | 'unlock' | 'change' | 'remove' | 'decrypt-all' | 'recove
 
 export function MasterVaultBanner({
   vault = masterVault,
+  library = characterLibrary,
   secure,
+  remoteOn,
   busy,
   onLockAll,
   showRecoveryKey,
@@ -17,7 +20,9 @@ export function MasterVaultBanner({
   onDecryptAllVault,
 }: {
   vault?: MasterVaultController;
+  library?: CharacterLibraryController;
   secure: boolean;
+  remoteOn: boolean;
   busy: boolean;
   onLockAll: () => Promise<void>;
   showRecoveryKey: (key: string, label: string) => void;
@@ -291,12 +296,14 @@ export function MasterVaultBanner({
                 This deletes the encrypted Master Vault keyring. Your encrypted stories are NOT deleted, but any story created with an automatic Master Vault key will become impossible to open unless you changed its individual password first.
               </p>
               <p className="hint">Tip: open any story and use Library → More → Change password to set an individual password before disabling.</p>
+              <p>Your Character Library is kept, and no longer needs a password.</p>
             </div>
           }
           onClose={() => setDialog(null)}
           onConfirm={async () => {
             try {
-              await vault.removeVault();
+              await library.leaveVault(remoteOn);
+              vault.removeVault();
               if (mountedRef.current) {
                 setDialog(null);
                 setNotice('Master Vault disabled.');

@@ -48,6 +48,9 @@ export const CHAR_LIBRARY_META_KEY = 'sillynexus.charLibraryMeta.v1';
 export const CHAR_PACKAGE_FORMAT = 'sillynexus.character';
 /** Their images are all open at once, so a library cannot grow forever on a phone. Checked when one is added, never when they are read. */
 export const MAX_LIBRARY_CHARACTERS = 1000;
+/** The page offers a way on from this one. */
+export const LIBRARY_OF_ANOTHER_VAULT = 'Your encrypted Character Library was saved with another Master Vault, and this one does not have its key. If another device still has that vault, open SillyNexus there first so it can sync.';
+const NO_SERVER = 'Your server did not answer, so your Character Library cannot be taken out of the Master Vault yet. Nothing was changed. Try again when you are connected.';
 const LIBRARY_FULL = 'Your Character Library is full: it holds 1,000 characters. Delete some you no longer use and try again.';
 const CHAR_DB_NAME = 'sillynexus-characters';
 
@@ -136,6 +139,8 @@ function meetPlainLibrary(mine: PlainCopy, theirs: Pick<PlainCopy, 'characters' 
 export interface CharLocalStore {
   getEnvelope(): Promise<{ envelope: string; updatedAt: number } | null>;
   putEnvelope(envelope: string, updatedAt: number): Promise<void>;
+  /** Removes the encrypted library with its images, not the one without a password. */
+  clearEnvelope(): Promise<void>;
   getBlob(id: string): Promise<Uint8Array | null>;
   putBlob(id: string, bytes: Uint8Array): Promise<void>;
   deleteBlob(id: string): Promise<void>;
@@ -152,6 +157,10 @@ export function createMemoryCharStore(): CharLocalStore {
   return {
     async getEnvelope() { return env; },
     async putEnvelope(envelope, updatedAt) { env = { envelope, updatedAt }; },
+    async clearEnvelope() {
+      env = null;
+      for (const k of [...blobs.keys()]) if (!k.startsWith('plain/')) blobs.delete(k);
+    },
     async getBlob(id) { return blobs.get(id) ?? null; },
     async putBlob(id, bytes) { blobs.set(id, new Uint8Array(bytes)); },
     async deleteBlob(id) { blobs.delete(id); },
@@ -190,6 +199,22 @@ function createIdbCharStore(): CharLocalStore {
     tx.onerror = () => reject(tx.error ?? new Error('IndexedDB tx failed'));
     tx.onabort = () => reject(tx.error ?? new Error('IndexedDB tx aborted'));
   });
+  const drop = (record: string, owns: (image: string) => boolean) => withDb(async (db) => {
+    const tx = db.transaction(['meta', 'blobs'], 'readwrite');
+    tx.objectStore('meta').delete(record);
+    const cur = tx.objectStore('blobs').openCursor();
+    await new Promise<void>((resolve, reject) => {
+      cur.onsuccess = () => {
+        const c = cur.result;
+        if (c) {
+          if (typeof c.key === 'string' && owns(c.key)) c.delete();
+          c.continue();
+        } else resolve();
+      };
+      cur.onerror = () => reject(cur.error ?? new Error('Cursor failed'));
+    });
+    await txDone(tx);
+  }).catch(() => undefined);
   return {
     getEnvelope: () => withDb(async (db) => {
       const r = await reqP(db.transaction('meta', 'readonly').objectStore('meta').get('current')) as { envelope?: string; updatedAt?: number } | undefined;
@@ -200,6 +225,7 @@ function createIdbCharStore(): CharLocalStore {
       tx.objectStore('meta').put({ id: 'current', envelope, updatedAt });
       await txDone(tx);
     }),
+    clearEnvelope: () => drop('current', (id) => !id.startsWith('plain/')),
     getBlob: (id) => withDb(async (db) => {
       const r = await reqP(db.transaction('blobs', 'readonly').objectStore('blobs').get(id)) as { bytes?: Uint8Array } | undefined;
       return r?.bytes instanceof Uint8Array ? r.bytes : null;
@@ -223,22 +249,7 @@ function createIdbCharStore(): CharLocalStore {
       tx.objectStore('meta').put({ id: 'plain-local', record });
       await txDone(tx);
     }),
-    clearPlain: () => withDb(async (db) => {
-      const tx = db.transaction(['meta', 'blobs'], 'readwrite');
-      tx.objectStore('meta').delete('plain-local');
-      const cur = tx.objectStore('blobs').openCursor();
-      await new Promise<void>((resolve, reject) => {
-        cur.onsuccess = () => {
-          const c = cur.result;
-          if (c) {
-            if (typeof c.key === 'string' && c.key.startsWith('plain/')) c.delete();
-            c.continue();
-          } else resolve();
-        };
-        cur.onerror = () => reject(cur.error ?? new Error('Cursor failed'));
-      });
-      await txDone(tx);
-    }).catch(() => undefined),
+    clearPlain: () => drop('plain-local', (id) => id.startsWith('plain/')),
     clear: () => withDb(async (db) => {
       const tx = db.transaction(['meta', 'blobs'], 'readwrite');
       tx.objectStore('meta').clear();
@@ -251,6 +262,7 @@ function createIdbCharStore(): CharLocalStore {
 export interface CharLibraryRemote {
   getEnvelope(): Promise<{ status: number; json: Record<string, unknown> }>;
   putEnvelope(envelope: string, base: number | null): Promise<{ status: number; json: Record<string, unknown> }>;
+  deleteEnvelope(base: number): Promise<{ status: number }>;
   missingMedia(ids: string[]): Promise<{ ok: boolean; missing: string[] }>;
   putMedia(mediaId: string, bytes: Uint8Array): Promise<boolean>;
   getMedia(mediaId: string): Promise<Uint8Array | null>;
@@ -265,6 +277,7 @@ function defaultRemote(): CharLibraryRemote {
   return {
     getEnvelope: () => req('/api/character-library'),
     putEnvelope: (envelope, base) => req('/api/character-library', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ envelope, base }) }),
+    deleteEnvelope: (base) => req('/api/character-library', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ base }) }),
     missingMedia: async (ids) => {
       const r = await req('/api/character-library/media/missing', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids }) });
       return { ok: r.status === 200 && Array.isArray(r.json.missing), missing: Array.isArray(r.json.missing) ? r.json.missing.filter((x): x is string => typeof x === 'string') : [] };
@@ -453,6 +466,13 @@ export interface CharacterLibraryController {
   ensureUnlocked(remoteOn?: boolean): Promise<boolean>;
   /** Opt-in passwordless local mode (this browser only, unencrypted) when Master Vault is not used. */
   enableLocalMode(): Promise<boolean>;
+  /**
+   * Saves the characters without a password, before the Master Vault is removed: their key is only in it. Throws when that cannot be done
+   * now. The library then stays as it was, and so should the vault.
+   */
+  leaveVault(remoteOn?: boolean): Promise<void>;
+  /** Gives up an encrypted library whose key is not in this Master Vault. The new one starts with the characters saved without a password. */
+  startOver(remoteOn?: boolean): Promise<boolean>;
   lock(): void;
   upsert(char: LibraryCharacter): Promise<void>;
   remove(id: string): Promise<void>;
@@ -505,6 +525,8 @@ export function createCharacterLibrary(opts: {
   let busy = false;
   let error: string | null = null;
   let remoteEnabled = false;
+  /** Between taking the characters out of the vault and its removal. Nothing may put them back in. */
+  let leaving = false;
   let unlockGen = 0;
   let plainPushing: Promise<void> | null = null;
   let plainPushAgain = false;
@@ -560,19 +582,19 @@ export function createCharacterLibrary(opts: {
   async function hydrateBlobs(key: CryptoKey, index: MediaIndex) {
     for (const [mid, meta] of index) {
       if (plainMedia.has(mid)) continue;
-      let blob = await localStore.getBlob(mid);
-      if (!blob && remoteEnabled) {
-        blob = await remote.getMedia(mid);
-        if (blob) await localStore.putBlob(mid, blob);
+      const open = async (blob: Uint8Array | null) => (blob ? openMediaBlob(key, CHAR_LIBRARY_ID, mid, meta, blob).catch(() => null) : null);
+      let plain = await open(await localStore.getBlob(mid));
+      if (!plain && remoteEnabled) {
+        // There is none here, or it is damaged, or an earlier Master Vault left it behind.
+        const blob = await remote.getMedia(mid);
+        plain = await open(blob);
+        if (blob && plain) await localStore.putBlob(mid, blob);
       }
-      if (!blob) continue;
-      try {
-        const plain = await openMediaBlob(key, CHAR_LIBRARY_ID, mid, meta, blob);
-        plainMedia.set(mid, { type: meta.type, bytes: plain });
-        if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-          objectUrls.set(mid, URL.createObjectURL(new Blob([plain as BlobPart], { type: meta.type })));
-        }
-      } catch { /* skip damaged blob */ }
+      if (!plain) continue;
+      plainMedia.set(mid, { type: meta.type, bytes: plain });
+      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        objectUrls.set(mid, URL.createObjectURL(new Blob([plain as BlobPart], { type: meta.type })));
+      }
     }
   }
 
@@ -861,6 +883,19 @@ export function createCharacterLibrary(opts: {
     return { characters: parseCharacters(text), index, ids };
   }
 
+  /** Reads the library without a password: this device's copy, brought in line with the server's. */
+  async function readPlain(): Promise<void> {
+    const got = remoteEnabled ? await api.getPlainCharacters() : null;
+    const saved = await localStore.getPlain?.();
+    revokeAllUrls();
+    characters = saved ? parseCharacters(JSON.stringify({ characters: saved.characters })) : [];
+    // Dated 0 until something is in it: an empty library on a new device must never pass for newer than the server's.
+    plainUpdatedAt = saved?.updatedAt ?? 0;
+    plainSynced = saved?.synced;
+    if (got?.ok) await takeIn(got.data);
+    else await loadPlainImages();
+  }
+
   async function enableLocalInner(): Promise<boolean> {
     if (mv.getSnapshot().unlocked) return ensureUnlockedInner(remoteEnabled);
     if (localPlainMode && !remoteEnabled) return true;
@@ -868,15 +903,7 @@ export function createCharacterLibrary(opts: {
     error = null;
     emit();
     try {
-      const got = remoteEnabled ? await api.getPlainCharacters() : null;
-      const saved = await localStore.getPlain?.();
-      revokeAllUrls();
-      characters = saved ? parseCharacters(JSON.stringify({ characters: saved.characters })) : [];
-      // Dated 0 until something is in it: an empty library on a new device must never pass for newer than the server's.
-      plainUpdatedAt = saved?.updatedAt ?? 0;
-      plainSynced = saved?.synced;
-      if (got?.ok) await takeIn(got.data);
-      else await loadPlainImages();
+      await readPlain();
       localPlainMode = true;
       busy = false;
       if (remoteEnabled) void pushPlain();
@@ -924,6 +951,7 @@ export function createCharacterLibrary(opts: {
   async function ensureUnlockedInner(remoteOn: boolean): Promise<boolean> {
     const wasRemote = remoteEnabled;
     remoteEnabled = remoteOn;
+    if (leaving) return isOpen();
     const mvSnap = mv.getSnapshot();
     if (!mvSnap.unlocked) {
       // When no Master Vault is configured, open passwordless Character Library automatically (with server sync when connected).
@@ -948,7 +976,7 @@ export function createCharacterLibrary(opts: {
       let localRec = await localStore.getEnvelope();
       // Changes the server never confirmed are merged with its copy once this one is open, never replaced by it.
       const unsent = localRec !== null && localRec.updatedAt !== readBase();
-      if (remoteOn && !unsent) {
+      if (remoteOn && (!unsent || !secret)) {
         try {
           const got = await remote.getEnvelope();
           if (got.status === 200 && typeof got.json.envelope === 'string' && typeof got.json.updatedAt === 'number') {
@@ -960,6 +988,9 @@ export function createCharacterLibrary(opts: {
                 writeBase(p.envelope.story.updatedAt);
               }
             }
+          } else if (got.status === 200 && got.json.envelope === null && !secret && !mv.hasConflictBackup()) {
+            // Another device disabled the vault this copy belonged to, after saving its characters without a password.
+            localRec = null;
           }
         } catch { /* offline */ }
       }
@@ -967,7 +998,7 @@ export function createCharacterLibrary(opts: {
       if (localRec) {
         if (!secret) {
           busy = false;
-          error = 'An encrypted Character Library already exists, but its key is missing from this Master Vault. Sync your Master Vault first to avoid overwriting existing characters.';
+          error = LIBRARY_OF_ANOTHER_VAULT;
           emit();
           return false;
         }
@@ -996,6 +1027,8 @@ export function createCharacterLibrary(opts: {
       }
 
       const myGen = unlockGen;
+      // The first encrypted library starts with everything saved without a password, also what only the server has.
+      await readPlain();
       secret = secret ?? generateStorySecret();
       const ts = now();
       const created = await createVault(
@@ -1005,7 +1038,7 @@ export function createCharacterLibrary(opts: {
         secret,
         false,
       );
-      if (unlockGen !== myGen || !mv.getSnapshot().unlocked) { busy = false; emit(); return false; }
+      if (unlockGen !== myGen || !mv.getSnapshot().unlocked) { lockInner(); return false; }
       await mv.putPresetSecret('characterLibrary', secret);
       const serialized = serializeEnvelope(created.envelope);
       await localStore.putEnvelope(serialized, ts);
@@ -1014,6 +1047,8 @@ export function createCharacterLibrary(opts: {
       sessionEnv = created.envelope;
       sessionIndex = new Map();
       characters = [];
+      plainUpdatedAt = null;
+      plainSynced = undefined;
       // Migrate any existing plain characters FIRST, then upload only the final populated envelope (avoiding an empty envelope race).
       const beforeEnv = sessionEnv;
       await migratePlainIntoEncrypted();
@@ -1047,6 +1082,7 @@ export function createCharacterLibrary(opts: {
   mv.subscribe(() => {
     if (!mv.getSnapshot().unlocked) {
       unlockGen++;
+      leaving = false;
       if (sessionKey !== null) lockInner();
     }
   });
@@ -1106,6 +1142,59 @@ export function createCharacterLibrary(opts: {
 
     enableLocalMode() {
       return serialize(() => enableLocalInner());
+    },
+
+    async leaveVault(remoteOn = remoteEnabled) {
+      if (!mv.getPresetSecret('characterLibrary')) return;
+      if (!await serialize(() => ensureUnlockedInner(remoteOn))) throw new Error(`Your Character Library could not be opened, so it cannot be kept. ${error ?? ''}`.trim());
+      // Another device may have added characters since this one last asked.
+      if (remoteOn) await scheduleEncryptedPush();
+      const base = readBase();
+      if (remoteOn && (base === null || sessionEnv?.story.updatedAt !== base)) throw new Error(NO_SERVER);
+      await serialize(async () => {
+        if (!sessionKey || !sessionEnv) throw new Error('The Master Vault was locked. Unlock it and try again.');
+        for (const id of collectCharMediaIds(characters)) {
+          const image = plainMedia.get(id);
+          if (image) await localStore.putBlob(`plain/${id}`, image.bytes);
+        }
+        const updatedAt = Math.max(now(), sessionEnv.story.updatedAt);
+        await localStore.putPlain?.({ ...plainRecord(), updatedAt, synced: undefined });
+        leaving = true;
+        sessionKey = null;
+        sessionEnv = null;
+        sessionIndex = new Map();
+        localPlainMode = true;
+        plainUpdatedAt = updatedAt;
+        plainSynced = undefined;
+        emit();
+      });
+      if (remoteOn && base !== null) {
+        await pushPlain();
+        const removed = plainPending() ? { status: 0 } : await remote.deleteEnvelope(base).catch(() => ({ status: 0 }));
+        if (removed.status !== 200) {
+          // Both copies are still here. The encrypted one takes in what the other has.
+          leaving = false;
+          await serialize(async () => { lockInner(); await ensureUnlockedInner(remoteOn); });
+          throw new Error(removed.status === 412 ? 'Your characters changed on another device meanwhile. Try again.' : NO_SERVER);
+        }
+      }
+      await localStore.clearEnvelope();
+      writeBase(null);
+    },
+
+    startOver(remoteOn = remoteEnabled) {
+      return serialize(async () => {
+        if (!mv.getSnapshot().unlocked || mv.getPresetSecret('characterLibrary')) return isOpen();
+        if (remoteOn) {
+          const there = await remote.getEnvelope().catch(() => ({ status: 0, json: {} as Record<string, unknown> }));
+          const at = there.json.updatedAt;
+          const removed = there.status === 200 && typeof at === 'number' ? await remote.deleteEnvelope(at).catch(() => ({ status: 0 })) : there;
+          if (removed.status !== 200) throw new Error('Your server did not answer, so nothing was changed. Try again when you are connected.');
+        }
+        await localStore.clearEnvelope();
+        writeBase(null);
+        return ensureUnlockedInner(remoteOn);
+      });
     },
 
     lock() {

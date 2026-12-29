@@ -112,6 +112,11 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
         tags: ['Vault', 'Export'],
       },
       {
+        category: 'fix', title: 'Disabling the Master Vault keeps your characters',
+        detail: 'Their key was only in it, so the whole Character Library was lost without a warning, and a new vault could not use it. They now stay, without a password. If it already happened to you, Characters offers to start a new library.',
+        tags: ['Character Library', 'Vault'],
+      },
+      {
         category: 'fix', title: 'Deleting a story without a connection',
         detail: 'It no longer erases what you played later on another device. That story stays and comes back. The dialog now says that deleting also removes the story from your server and your other devices.',
         tags: ['Sync'],

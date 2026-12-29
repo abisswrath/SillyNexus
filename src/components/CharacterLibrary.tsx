@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   characterLibrary,
+  LIBRARY_OF_ANOTHER_VAULT,
   newLibraryCharacter,
   type CharacterLibraryController,
   type CharacterMediaSlot,
@@ -9,6 +10,7 @@ import {
 import { masterVault } from '../core/masterVault.ts';
 import { authoringLanguageOptions } from '../core/playStyle.ts';
 import { MasterVaultBanner } from './MasterVaultPanel.tsx';
+import { ConfirmDialog } from './VaultFlows.tsx';
 import { Field, handleTablistKeyDown } from './common.tsx';
 import { Icon } from './icons.tsx';
 import { CharacterContextControls, StartingSheetControls, setOpt } from './ContextControls.tsx';
@@ -452,6 +454,7 @@ export function CharacterLibraryPage({
   const [editing, setEditing] = useState<LibraryCharacter | null>(null);
   const [notice, setNotice] = useState<{ text: string; warn?: boolean } | null>(null);
   const [importing, setImporting] = useState(false);
+  const [startingOver, setStartingOver] = useState(false);
   const importRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
 
@@ -549,9 +552,9 @@ export function CharacterLibraryPage({
       </header>
 
       {!master.unlocked && (
-        <MasterVaultBanner secure={secure} busy={busy} onLockAll={onLockVault} showRecoveryKey={showRecoveryKey} />
+        <MasterVaultBanner secure={secure} remoteOn={remoteOn} busy={busy} onLockAll={onLockVault} showRecoveryKey={showRecoveryKey} />
       )}
-      {!snap.unlocked && (
+      {!snap.unlocked && !snap.error && (
         <div className="iz-card stack">
           <p className="note">
             {master.configured
@@ -571,6 +574,23 @@ export function CharacterLibraryPage({
         <p className="warn" role="status">Your latest changes are only on this device so far. They are sent again with your next change, or when you open Characters again.</p>
       )}
       {snap.error && <p className="warn" role="alert">{snap.error}</p>}
+      {snap.error === LIBRARY_OF_ANOTHER_VAULT && (
+        <div className="ch-actions"><button type="button" className="ghost" disabled={busy} onClick={() => setStartingOver(true)}>Start a new library…</button></div>
+      )}
+      {startingOver && (
+        <ConfirmDialog
+          title="Start a new Character Library?"
+          danger
+          confirmLabel="Start a new library"
+          body={<p>Nobody can open the encrypted one without its Master Vault. Starting again deletes it from this device and from your server. The new one begins with the characters you saved without a password.</p>}
+          onClose={() => setStartingOver(false)}
+          onConfirm={async () => {
+            await lib.startOver(remoteOn);
+            if (mountedRef.current) setStartingOver(false);
+            return null;
+          }}
+        />
+      )}
       {notice && <p className={notice.warn ? 'warn' : 'note'} role={notice.warn ? 'alert' : 'status'}>{notice.text}</p>}
 
       {snap.unlocked && (

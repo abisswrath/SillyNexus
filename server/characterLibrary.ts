@@ -103,7 +103,7 @@ async function charMediaUsage(mdir: string): Promise<{ ids: Map<string, number>;
   return { ids, totalBytes, bad: false };
 }
 
-async function sweepUnusedCharMedia(mdir: string, keep: Set<string>): Promise<void> {
+async function sweepUnusedCharMedia(mdir: string, keep: Set<string>, recentToo = false): Promise<void> {
   const nowMs = Date.now();
   try {
     const dirSt = await lstat(mdir);
@@ -114,7 +114,7 @@ async function sweepUnusedCharMedia(mdir: string, keep: Set<string>): Promise<vo
       const fp = join(mdir, f);
       const st = await lstat(fp).catch(() => null);
       // Keep recently uploaded blobs for 10 min so another device mid-upload does not lose staged images.
-      if (st && st.isFile() && !st.isSymbolicLink() && nowMs - st.mtimeMs >= CHAR_MEDIA_GRACE_MS) {
+      if (st && st.isFile() && !st.isSymbolicLink() && (recentToo || nowMs - st.mtimeMs >= CHAR_MEDIA_GRACE_MS)) {
         await unlink(fp).catch(() => undefined);
       }
     }
@@ -140,7 +140,7 @@ export async function characterLibraryRoute(req: IncomingMessage, res: ServerRes
         return kit.send(res, 200, { ok: true, envelope: cur.envelope, updatedAt: cur.parsed.story.updatedAt });
       });
     }
-    if (method !== 'PUT') return kit.fail(res, 405, 'bad_request', 'Use GET or PUT.');
+    if (method !== 'PUT' && method !== 'DELETE') return kit.fail(res, 405, 'bad_request', 'Use GET, PUT or DELETE.');
     if (!kit.originAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
     if (ctOf(req) !== 'application/json') return kit.fail(res, 415, 'unsupported_media_type', 'Content-Type must be application/json.');
     const raw = await kit.readBody(req, MAX_ENVELOPE_V2_BYTES + 4096);
@@ -152,6 +152,18 @@ export async function characterLibraryRoute(req: IncomingMessage, res: ServerRes
       body = v as typeof body;
     } catch {
       return kit.fail(res, 400, 'bad_request', 'Invalid JSON.');
+    }
+    if (method === 'DELETE') {
+      return void await serial(async () => {
+        const resCur = await readCurrent(dir);
+        if (!resCur.ok) return kit.fail(res, 500, 'corrupt', resCur.message);
+        const have = resCur.data?.parsed.story.updatedAt ?? null;
+        if (have !== null && have !== body.base) return kit.fail(res, 412, 'conflict', 'The character library changed on another device.');
+        if (have !== null) await unlink(join(dir, ENVELOPE_FILE));
+        // An image never changes once it is stored, so one that stays would keep out the same one sealed with another key.
+        await sweepUnusedCharMedia(mdir, new Set(), true);
+        return kit.send(res, 200, { ok: true });
+      });
     }
     if (typeof body.envelope !== 'string') return kit.fail(res, 400, 'bad_request', 'Missing encrypted envelope.');
     const parsed = validEnvelope(body.envelope);

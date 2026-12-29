@@ -10,6 +10,7 @@ import {
 import {
   createCharacterLibrary,
   createMemoryCharStore,
+  LIBRARY_OF_ANOTHER_VAULT,
   MAX_LIBRARY_CHARACTERS,
   newLibraryCharacter,
   type CharacterLibraryController,
@@ -65,6 +66,10 @@ function memCharRemote(): { remote: CharLibraryRemote; getRawEnv: () => string |
         envelope = env;
         updatedAt = p.envelope.story.updatedAt;
         return { status: 200, json: { ok: true, updatedAt } };
+      },
+      async deleteEnvelope() {
+        envelope = null;
+        return { status: 200 };
       },
       async missingMedia(ids) {
         return { ok: true, missing: ids.filter((id) => !blobs.has(id)) };
@@ -258,6 +263,9 @@ describe('Master Vault hardened KDF & Encrypted Character Library', () => {
           });
           return { status: r.status, json: (await r.json()) as Record<string, unknown> };
         },
+        async deleteEnvelope(b) {
+          return fetch(`${base}/api/character-library`, { method: 'DELETE', headers: { 'content-type': 'application/json', origin: base }, body: JSON.stringify({ base: b }) });
+        },
         async missingMedia(ids) {
           const r = await fetch(`${base}/api/character-library/media/missing`, {
             method: 'POST',
@@ -340,6 +348,19 @@ describe('one Character Library on several devices', () => {
     await lib.upsert(newLibraryCharacter(char));
     await lib.sync();
   };
+  const PW = 'bruma-cobre-lince-vapor-norte';
+  /** A browser that can have a Master Vault. */
+  const sealed = (localStore = createMemoryCharStore(), storage = memStorage()) => {
+    const vault = createMasterVault({ storage });
+    return { vault, localStore, storage, lib: createCharacterLibrary({ vault, localStore, storage }) };
+  };
+  const face = (n: number) => new Uint8Array([...TINY_PNG, n]);
+  const withImage = async (lib: CharacterLibraryController, name: string, n: number) => {
+    const img = await lib.putRawImage(face(n));
+    if (!img.ok) throw new Error(img.reason);
+    await save(lib, { name, cover: img.id });
+  };
+  const covers = (lib: CharacterLibraryController) => Object.fromEntries(lib.getSnapshot().characters.map((c) => [c.name, lib.getImageBytes(c.cover ?? '')?.bytes.at(-1)]));
 
   it('keeps what every device added and edited, and what one deleted stays deleted', async () => {
     await sharedServer();
@@ -432,19 +453,6 @@ describe('one Character Library on several devices', () => {
 
   it('merges an encrypted library that was started before the server was asked, with its images', async () => {
     await sharedServer();
-    const PW = 'bruma-cobre-lince-vapor-norte';
-    const sealed = (localStore = createMemoryCharStore(), storage = memStorage()) => {
-      const vault = createMasterVault({ storage });
-      return { vault, localStore, storage, lib: createCharacterLibrary({ vault, localStore, storage }) };
-    };
-    const face = (n: number) => new Uint8Array([...TINY_PNG, n]);
-    const withImage = async (lib: CharacterLibraryController, name: string, n: number) => {
-      const img = await lib.putRawImage(face(n));
-      if (!img.ok) throw new Error(img.reason);
-      await save(lib, { name, cover: img.id });
-    };
-    const covers = (lib: CharacterLibraryController) => Object.fromEntries(lib.getSnapshot().characters.map((c) => [c.name, lib.getImageBytes(c.cover ?? '')?.bytes.at(-1)]));
-
     const pc = sealed();
     await pc.vault.setup(PW, false);
     await visit(pc.lib);
@@ -469,6 +477,82 @@ describe('one Character Library on several devices', () => {
       await visit(again.lib);
       expect(covers(again.lib)).toEqual({ ...all, 'Made on the PC': 3 });
     }
+  }, 60_000);
+
+  it('keeps the characters when the Master Vault is disabled, and a new vault takes them in', async () => {
+    const net = await sharedServer();
+    const stored = async () => (await (await fetch('/api/character-library')).json() as { envelope: string | null; updatedAt: number | null });
+    const pc = sealed(), phone = sealed(), tablet = sealed();
+    await pc.vault.setup(PW, false);
+    await visit(pc.lib);
+    await withImage(pc.lib, 'Kira', 1);
+    for (const { lib, vault } of [phone, tablet]) {
+      await pc.vault.sync();
+      await vault.sync();
+      await vault.unlock(PW, 'password');
+      await visit(lib);
+    }
+    // The PC has its page open and hears nothing of this one.
+    await withImage(phone.lib, 'Made on the phone', 2);
+
+    net.down = '/api/';
+    await expect(pc.lib.leaveVault(true)).rejects.toThrow('Your server did not answer');
+    net.down = null;
+    // The server takes the characters, but the encrypted copy cannot be removed.
+    const { fetch: line } = globalThis;
+    vi.stubGlobal('fetch', async (path: string, init: RequestInit = {}) => (init.method === 'DELETE' ? new Response('{}', { status: 412 }) : line(path, init)));
+    await expect(pc.lib.leaveVault(true)).rejects.toThrow('changed on another device');
+    vi.stubGlobal('fetch', line);
+    const all = { Kira: 1, 'Made on the phone': 2 };
+    expect(pc.lib.getSnapshot().mode).toBe('encrypted');
+    expect(covers(pc.lib)).toEqual(all);
+    expect((await stored()).envelope).not.toBeNull();
+
+    await pc.lib.leaveVault(true);
+    // The page asks for the library again before the vault is gone.
+    await pc.lib.ensureUnlocked(true);
+    pc.vault.removeVault();
+    await pc.vault.sync();
+    expect((await stored()).envelope).toBeNull();
+    await phone.vault.sync();
+    for (const { lib } of [pc, phone]) {
+      await visit(lib);
+      expect(lib.getSnapshot().mode).toBe('local');
+      expect(covers(lib)).toEqual(all);
+    }
+
+    // The phone and the tablet still hold the copy of the vault that is gone.
+    await pc.vault.setup(PW, false);
+    for (const { lib, vault } of [phone, pc, tablet]) {
+      await pc.vault.sync();
+      await vault.sync();
+      await vault.unlock(PW, 'password');
+      await visit(lib);
+      expect(lib.getSnapshot().mode).toBe('encrypted');
+      expect(covers(lib)).toEqual(all);
+    }
+  }, 60_000);
+
+  it('starts again when the encrypted library belongs to a vault that is gone', async () => {
+    await sharedServer();
+    const old = sealed();
+    await old.vault.setup(PW, false);
+    await visit(old.lib);
+    await save(old.lib, { name: 'Lost with the old vault' });
+    // Before 0.22.0 the vault was removed without looking at the characters.
+    old.vault.removeVault();
+    await old.vault.sync();
+    await visit(old.lib);
+    await save(old.lib, { name: 'Kira' });
+
+    const { lib, vault } = sealed();
+    await vault.setup(PW, false);
+    expect(await lib.ensureUnlocked(true)).toBe(false);
+    expect(lib.getSnapshot().error).toBe(LIBRARY_OF_ANOTHER_VAULT);
+    expect(await lib.startOver(true)).toBe(true);
+    await lib.sync();
+    expect(names(lib)).toEqual(['Kira']);
+    expect(lib.getSnapshot()).toMatchObject({ mode: 'encrypted', error: null, unsynced: false });
   }, 60_000);
 });
 

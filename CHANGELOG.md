@@ -35,6 +35,7 @@ The whole app was reviewed, from importing a card to reply number 600, and this 
 
 - **The Character Library is merged.** Characters you add or edit on one device no longer replace those from another.
 - **Exporting a Master Vault story shows its password.** That password was only in the vault, so once you deleted the story its backup could not be opened.
+- **Disabling the Master Vault keeps your characters.** Their key was only in it, so the whole Character Library was lost without a warning, and a new vault could not use it. They now stay, without a password. If it already happened to you, **Characters** offers to start a new library.
 - **Deleting a story without a connection no longer erases what you played later on another device.** That story stays and comes back. The dialog now says that deleting also removes the story from your server and your other devices.
 - **The library says whether your server has the latest version of each story.** An image that cannot be sent no longer holds back your turns.
 - **Reload** names what the newer version replaced. If the browser cannot read its storage, the library says so instead of looking empty.

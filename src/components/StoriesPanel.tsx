@@ -707,6 +707,7 @@ export function StoriesPanel(p: StoriesProps) {
       {formReady && (
         <MasterVaultBanner
           secure={snap.secure}
+          remoteOn={remoteOn}
           busy={p.busy}
           linkedStoryCount={linkedVaultCount}
           localStoryCount={localStories.length}

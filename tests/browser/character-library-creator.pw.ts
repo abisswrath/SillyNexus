@@ -105,6 +105,15 @@ test('desktop & mobile: Characters Library + 5-tab Create Storyline linking + Mo
     await disableDlg.getByRole('button', { name: 'Disable Master Vault' }).click();
     await expect(page.getByRole('button', { name: 'Set up Master Vault…' })).toBeVisible();
 
+    // The characters outlive the vault that held their key, here and after a reload.
+    for (const again of [false, true]) {
+      if (again) await page.reload();
+      await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'Characters' }).click();
+      await expect(page.getByTestId('character-library-grid')).toContainText('Lyra Vance');
+      await expect(page.getByTestId('character-library-grid')).toContainText('1 sprite');
+      await expect(page.getByTestId('character-library-grid').getByRole('img', { name: 'Lyra Vance' })).toBeVisible();
+    }
+
     expect(errors).toEqual([]);
   } finally {
     await context.close();
@@ -112,18 +121,22 @@ test('desktop & mobile: Characters Library + 5-tab Create Storyline linking + Mo
 });
 
 test('phone: a story offers the characters that only the server has so far, and a new one joins them', async ({ browser }) => {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, baseURL: APP });
+  const context = await browser.newContext({ viewport: { width: 360, height: 780 }, isMobile: true, hasTouch: true, baseURL: APP });
   const page = await context.newPage();
   const headers = { origin: APP };
   const onServer = async () => (await (await page.request.get(`${APP}/api/plain-characters`, { headers })).json() as
     { data: { characters: { name: string }[]; mediaIndex: unknown[]; updatedAt: number } | null }).data;
   try {
     await signIn(page);
-    const tag = uniqueMarker('CAST'), kira = `Kira ${tag}`, before = await onServer(), updatedAt = Math.max(Date.now(), (before?.updatedAt ?? 0) + 1);
-    expect((await page.request.put(`${APP}/api/plain-characters`, { headers, data: {
-      characters: [...before?.characters ?? [], { id: `ch_${tag}`, name: kira, createdAt: updatedAt, updatedAt }],
-      mediaIndex: before?.mediaIndex ?? [], updatedAt, base: before?.updatedAt ?? null,
-    } })).ok()).toBe(true);
+    const tag = uniqueMarker('CAST'), kira = `Kira${tag}OfTheNorthernObservatory`;
+    // Another test may change the library at the same time.
+    await expect.poll(async () => {
+      const before = await onServer(), updatedAt = Math.max(Date.now(), (before?.updatedAt ?? 0) + 1);
+      return (await page.request.put(`${APP}/api/plain-characters`, { headers, data: {
+        characters: [...before?.characters ?? [], { id: `ch_${tag}`, name: kira, createdAt: updatedAt, updatedAt }],
+        mediaIndex: before?.mediaIndex ?? [], updatedAt, base: before?.updatedAt ?? null,
+      } })).ok();
+    }).toBe(true);
     const base = createSampleStory(true), title = `Harbour ${tag}`, [hero] = base.cast;
     const story = { ...base, title, cast: [{ ...hero!, name: `Oren ${tag}`, isPlayer: false }], updatedAt: Date.now() };
     expect((await page.request.put(`${APP}/api/plain-stories/${story.id}`, { headers, data: { story } })).ok()).toBe(true);
@@ -135,6 +148,9 @@ test('phone: a story offers the characters that only the server has so far, and 
     const cast = page.getByRole('complementary', { name: 'Cast' });
     await cast.locator('summary').filter({ hasText: 'Link from Character Library' }).click();
     await expect(cast.getByText(kira, { exact: true })).toBeVisible();
+    // A long name without spaces leaves room for what follows it.
+    const sprites = (await cast.locator('.row').filter({ hasText: kira }).getByText('(0 sprites)').boundingBox())!;
+    expect(sprites.x + sprites.width).toBeLessThanOrEqual(360);
 
     await cast.locator('summary').filter({ hasText: `Oren ${tag}` }).click();
     await cast.getByRole('button', { name: 'Save to Character Library', exact: true }).click();

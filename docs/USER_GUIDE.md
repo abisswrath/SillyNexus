@@ -66,6 +66,8 @@ With two or more stories, the library has two lists:
 
 For password-protected stories, the password stays only in the open tab; reloading, signing out or clicking **Lock** locks the story again.
 
+**Before you disable the Master Vault:** it holds the only key of the stories you put in it. Press **Convert vault stories to passwordless…** first, or give each one its own password. Your Character Library needs nothing: it is kept without a password.
+
 **Already branched a protected story?** Earlier versions could save the branch without a password. Check its own card in **Library**. If it says **Ready · No password**, use **More → Encrypt with password…** or, with your vault unlocked, **Encrypt into Master Vault**. Protecting the original does not change an existing branch.
 
 ## The reader

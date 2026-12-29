@@ -197,10 +197,10 @@ export function CastWing({ story, update, remoteOn, onRemove, onSheet }: { story
           <div className="stack" style={{ paddingTop: 6 }}>
             {libSnap.characters.map((lc) => (
               <div key={lc.id} className="row tight" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.86rem' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.86rem', overflowWrap: 'anywhere' }}>
                   <span className="swatch" style={{ background: `hsl(${lc.hue} 75% 60%)` }} aria-hidden="true" />
                   <strong>{lc.name}</strong>
-                  <span className="hint">({lc.foregrounds.length} sprites)</span>
+                  <span className="hint" style={{ flex: 'none' }}>({lc.foregrounds.length} sprites)</span>
                 </span>
                 <button type="button" className="ghost small-btn" disabled={libBusy || story.cast.length >= MAX_CAST} onClick={() => void linkFromLibrary(lc)}>
                   + Link
