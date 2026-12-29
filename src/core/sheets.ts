@@ -4,10 +4,11 @@
  */
 import { fold, NUM_RE_SRC, parseCells, parseLine, squash, toNumber, UNIT_RE_SRC } from './lines.ts';
 import { isKnownBracketHeader } from './menus.ts';
-import { firstMention, mentionFinder } from './lore.ts';
+import { mentionFinder, type MentionKey } from './lore.ts';
 import { visibleProseOnly, visibleTurnText } from './notes.ts';
 import { blocked, includeField, matchesTrigger, profileMode } from './contextSettings.ts';
 import { characterDirectory, presentSheetIds } from './sceneCast.ts';
+import { shortName } from './shortNames.ts';
 import { newId } from './ids.ts';
 import { initialPickerModel } from './defaults.ts';
 import { uniqueSlug } from './factory.ts';
@@ -1230,21 +1231,21 @@ export function mergeManualEdits(
   return merged;
 }
 
-/** Match keys for a sheet/character: full name, aliases, and unambiguous first name (FIC-16). */
-export function sheetMentionKeys(sheet: Pick<TextSheet, 'name' | 'aliases'>, allNames: readonly string[]): string[] {
-  const keys = [sheet.name.trim(), ...(sheet.aliases ?? []).map((a) => a.trim())].filter(Boolean);
-  const first = sheet.name.trim().split(/\s+/)[0];
-  if (first && first.length >= 2) {
-    const shared = allNames.filter((n) => fold(n.trim().split(/\s+/)[0] ?? '') === fold(first)).length > 1;
-    if (!shared && !keys.some((k) => fold(k) === fold(first))) keys.push(first);
-  }
-  return keys;
+/** Match keys for a sheet/character: full name, aliases, and the short name when nobody else shares it (FIC-16). */
+export function sheetMentionKeys(sheet: Pick<TextSheet, 'name' | 'aliases'>, allNames: readonly string[]): MentionKey[] {
+  const names = [sheet.name.trim(), ...(sheet.aliases ?? []).map((a) => a.trim())].filter(Boolean);
+  const short = shortName(sheet.name);
+  const word = fold(short?.word ?? '');
+  if (!short || names.some((n) => fold(n) === word)) return names;
+  const shared = allNames.filter((n) => {
+    const parts = fold(n).split(' ');
+    return parts[0] === word || (parts.includes(word) && fold(shortName(n)?.word ?? '') === word);
+  }).length > 1;
+  return shared ? names : [...names, short.key];
 }
 
 export function isSheetMentioned(sheet: Pick<TextSheet, 'name' | 'aliases'>, allNames: readonly string[], text: string): boolean {
-  if (!text.trim()) return false;
-  const keywords = sheetMentionKeys(sheet, allNames);
-  return firstMention({ keywords }, text) >= 0;
+  return !!text.trim() && mentionFinder(text)(sheetMentionKeys(sheet, allNames)) >= 0;
 }
 
 /** Shared visible cues for narration, Sheet AI and the protagonist coach. Never look at private plans here. */
@@ -1254,7 +1255,7 @@ export function castTriggers(story: Story) {
   return story.cast.map((character) => {
     const ctx = dynamic ? character.context : undefined;
     const keys = dynamic && story.dynamicCast?.matchNames === false
-      ? [] : [...(directory.byCast.get(character.id)?.names ?? [])];
+      ? [] : [...(directory.byCast.get(character.id)?.keys ?? [])];
     if (ctx?.keywords) keys.push(...ctx.keywords);
     return { character, keys, negative: ctx?.negativeKeywords };
   });

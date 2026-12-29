@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { Story } from '../../src/core/types.ts';
-import { APP, closeSettings, connect, expectSaved, finishReply, openSettings, PROVIDER, requests, signIn, uniqueMarker } from './support.ts';
+import { APP, closeSettings, connect, expectSaved, finishReply, openSettings, PROVIDER, requests, uniqueMarker, start } from './support.ts';
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const turn = (page: Page, index: number) => page.getByRole('article', { name: `Turn ${index}`, exact: true });
@@ -9,8 +9,7 @@ const fixture = async (page: Page, action: 'reset' | 'gate' | 'release' | 'fail-
 
 async function trial(page: Page, opening = '') {
   const title = uniqueMarker('NEXTTURN');
-  await signIn(page);
-  await connect(page);
+  await start(page);
   await fixture(page, 'reset');
   await page.getByTestId('lab-title').fill(title);
   await page.getByTestId('lab-premise').fill('You keep watch at a tidal observatory.');
@@ -138,14 +137,35 @@ test('Continue starts a fresh turn, preserves a draft, and supports Retry, Exten
       .filter((e) => e.type === 'turn-start' && e.turnId === next.id).map((e) => e.kind);
   }).toEqual(['continue', 'retry', 'extend']);
 
-  await openSettings(page);
-  await page.getByRole('tab', { name: 'History', exact: true }).click();
-  await button(page, 'Undo last turn').click();
-  await closeSettings(page);
+  const undo = async () => {
+    await openSettings(page);
+    await page.getByRole('tab', { name: 'History', exact: true }).click();
+    await button(page, 'Undo last turn').click();
+    // The panel closes by itself, so the change is in sight.
+    await expect(page.getByRole('dialog', { name: 'Story settings', exact: true })).toHaveCount(0);
+    await expect(second).toHaveCount(0);
+  };
+  await undo();
+  await button(page, 'Put it back').click();
+  await expect(second).toBeVisible();
+  await expectSaved(page);
+  expect((await read()).story.turns).toEqual(extended);
+  await undo();
   await expect(page.locator('#draft')).toHaveValue(draft);
-  await expect(second).toHaveCount(0);
   await expectSaved(page);
   expect((await read()).story.turns).toEqual([original]);
+
+  // Once the story goes on, the old turn cannot replace what came after it.
+  await fixture(page, 'gate');
+  try {
+    await advance.click();
+    await expect(second.locator('.prose')).toContainText('You push');
+    await button(page, 'Put it back').click();
+    await expect(page.locator('.toast').filter({ hasText: 'The story has changed since then' })).toBeVisible();
+  } finally { await fixture(page, 'release'); }
+  await finishReply(page);
+  await expectSaved(page);
+  expect((await read()).story.turns.map((t) => t.narration)).toEqual([original.narration, next.narration]);
 });
 
 test('Continue waits for the opening, then works even when Extend is frozen', async ({ page }) => {

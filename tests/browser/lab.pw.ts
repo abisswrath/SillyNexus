@@ -62,7 +62,7 @@ for (const [name, viewport] of [
 
       // Import the example package into the lab.
       const baseCount = ((await (await page.request.get('/api/lab')).json()).stories as unknown[]).length;
-      await page.getByRole('button', { name: 'Open stories', exact: true }).click();
+      await page.getByRole('button', { name: 'Back to Library', exact: true }).click();
       await page.getByTestId('lab-file').setInputFiles({ name: 'example-package.zip', mimeType: 'application/zip', buffer: pkg });
       const dialog = page.getByRole('dialog', { name: 'Import story package', exact: true });
       await expect(dialog).toBeVisible();

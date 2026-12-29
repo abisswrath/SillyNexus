@@ -18,13 +18,44 @@ const LOOK_BACK = 10;
 const MAX_SENT = 2000;
 const PREPARE = /^[ \t]*(?:[-*][ \t]*)?Prepare:[ \t]*([^\r\n]*)$/gim;
 const SCENE_CAST = /^[ \t]*(?:[-*•][ \t]+)?[*_]{0,2}Scene cast[*_]{0,2}[ \t]*:[*_]{0,2}[ \t]*([^\r\n]*)$/im;
+const THINKING = /\s*<think(?:ing)?>([\s\S]*?)(?:<\/think(?:ing)?>\s*|$)/gi;
+const THINKING_START = /<think(?:ing)?>/i;
+const THINKING_END = /<\/think(?:ing)?>\s*/i;
+
+/**
+ * Some models write their reasoning into the reply, between <think> and </think>. Returns the reply without it, and the reasoning.
+ * A closing tag alone ends reasoning that the provider had already opened, unless nothing follows it. An unclosed one is reasoning
+ * to the end. `partial`: the text is still arriving, so half a tag at its end stays out too.
+ */
+export function splitThinking(text: string, partial = false): { text: string; thinking: string } {
+  if (!/<\/?t/i.test(text) && !(partial && /<\/?$/.test(text))) return { text, thinking: '' };
+  const thoughts: string[] = [];
+  let out = text;
+  const end = THINKING_END.exec(out), start = THINKING_START.exec(out);
+  const answer = end && !(start && start.index < end.index) ? out.slice(end.index + end[0].length) : '';
+  if (end && answer) {
+    thoughts.push(out.slice(0, end.index));
+    out = answer;
+  }
+  out = out.replace(THINKING, (m, body: string, at: number) => {
+    thoughts.push(body);
+    return at === 0 || at + m.length === out.length ? '' : '\n\n';
+  }).replace(THINKING_END, '');
+  if (partial) {
+    const tail = GROWING.exec(out);
+    if (tail && 'thinking'.startsWith(tail[1]!.toLowerCase())) out = out.slice(0, tail.index);
+  }
+  return { text: out, thinking: thoughts.map((t) => t.trim()).filter(Boolean).join('\n\n') };
+}
 
 /**
  * The reply as the reader shows it. Without hidden tags the text comes back untouched. `partial`: the text is still arriving,
  * so a tag that is only half there stays out of sight too.
  */
-export function visibleNarration(text: string, partial = false): string {
-  if (!partial && !text.includes('<')) return text;
+export function visibleNarration(reply: string, partial = false): string {
+  if (!partial && !reply.includes('<')) return reply;
+  // Replies saved before 0.22.0 may still hold the model's reasoning.
+  const { text } = splitThinking(reply, partial);
   let out = text.replace(HIDDEN_BLOCK, (m, _tag, _body, at: number) => (at === 0 || at + m.length === text.length ? '' : '\n\n')).replace(HIDDEN_OPENED, '');
   if (partial) {
     const tail = GROWING.exec(out);
@@ -36,11 +67,12 @@ export function visibleNarration(text: string, partial = false): string {
   return out.trim() || !text.trim() ? out : text.replace(HIDDEN_TAG, '').trim();
 }
 
-/** True when a reply contains private `<notes>`/`<hidden>`/`<plan>` blocks and zero visible narration prose outside them (F21). */
-export function isNotesOnlyReply(text: string): boolean {
-  if (!text.trim() || !text.includes('<')) return false;
+/** True when a reply contains private `<notes>`/`<hidden>`/`<plan>` blocks or reasoning, and zero visible narration prose outside them (F21). */
+export function isNotesOnlyReply(reply: string): boolean {
+  if (!reply.trim() || !reply.includes('<')) return false;
+  const { text, thinking } = splitThinking(reply);
   const stripped = text.replace(HIDDEN_BLOCK, '').replace(HIDDEN_OPENED, '').replace(HIDDEN_TAG, '').trim();
-  return stripped.length === 0 && (narratorNotes(text).length > 0 || narratorPlan(text).length > 0);
+  return stripped.length === 0 && (thinking.length > 0 || narratorNotes(text).length > 0 || narratorPlan(text).length > 0);
 }
 
 /**

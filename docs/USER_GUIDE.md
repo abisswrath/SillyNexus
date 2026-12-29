@@ -29,7 +29,7 @@ People roleplay in different ways, so each story has a **play style**. Pick one 
 - **Prose clarity & vocabulary slider (`0`–`3`):** **Easy & plain** (simple everyday words and clear sentences), **Direct & grounded**, **Natural · Model default** or **Literary & vivid**, each previewed with a real public-domain prose excerpt.
 - **Narrative flavor:** **Story-led** (default), **Expressive / Light Novel**, **Cinematic & punchy** or **Gritty & restrained**, also previewed with real public-domain excerpts.
 - **World friction (`0`–`3`) & Tonal stability:** dial how guarded and consequential the world is (**Forgiving**, **Balanced**, **High friction**, **Harsh**), prevent cozy/playful stories from drifting into melodrama (**Lighthearted · Anti-melodrama**), or keep **Steady tension**.
-- **Craft & reasoning switches:** **Earned romance & conditional intimacy**, **Profiles as a starting floor**, **Concise reasoning** (prevents reasoning models from drafting prose in `<think>`), **Minimal turn reminder**, and **Compact system core** (~290 tokens, saving ~790 cached tokens on untouched defaults).
+- **Craft & reasoning switches:** **Earned romance & conditional intimacy**, **Profiles as a starting floor**, **Concise reasoning** (prevents reasoning models from drafting prose in `<think>`), **Minimal turn reminder**, and **Compact system core** (about 300 tokens instead of about 1,700; only while the System prompt is the untouched default).
 - **Live editable prompt boxes:** every slider, selector and switch in **Play style → Fine-tune** opens a live editable **Prompt sent** disclosure showing the exact default instruction and token count for the selected step, so you can read or customize any option per story (or globally) and click **Reset to default** anytime.
 - **Story language:** the language the narrator writes in, whatever language you type in. Pick one or type any other; non-English languages automatically ask for native idioms and dialogue punctuation instead of literal English translations.
 
@@ -47,7 +47,7 @@ With two or more stories, the library has two lists:
 **Story size** estimates everything a story holds: its world and what has been written in the open [playthrough](#playthroughs). **Tokens used** is what was sent to and received from the AI in all of them, as your provider reported it. For stories saved before 0.20.0 it is recovered from the replies they still have. A protected story gets its numbers when you first open it on this device, and they stay on this device.
 
 - **New story** creates a story from a title, a premise, a play style and an optional opening.
-- **Story Studio** opens **Create Storyline**. On a wide screen, write the premise and the opening side by side. Use **Media** and **Casts** to add art and characters, **Advanced** to choose packs, and **Save** to review the story and its protection.
+- **Create Storyline** builds a story in steps. On a wide screen, write the premise and the opening side by side. Use **Media** and **Casts** to add art and characters, **Advanced** to choose packs, and **Save** to review the story and its protection. If you open a story or reload the page before saving, your text is there when you come back; **Start over** deletes it. Images are not kept. When your stories are encrypted, the text is kept only until you close or reload the page.
 - **Import stories…** (or drag `.zip`, `.json` or character card `.png` files, or a folder that holds them, onto the button) adds story packages and SillyTavern character cards. Choose one file or [many at once](#import-many-stories-at-once).
 - Click a cover, or **Unlock**, to open a story. **More** holds **Export**, **Duplicate**, password options and **Delete…**.
 - **Writing resources** hold optional tools: **App global policy**, **Saved protagonist** and **Write a story with another AI**.
@@ -66,11 +66,13 @@ With two or more stories, the library has two lists:
 
 For password-protected stories, the password stays only in the open tab; reloading, signing out or clicking **Lock** locks the story again.
 
+**Before you disable the Master Vault:** it holds the only key of the stories you put in it. Press **Convert vault stories to passwordless…** first, or give each one its own password. Your Character Library needs nothing: it is kept without a password.
+
 **Already branched a protected story?** Earlier versions could save the branch without a password. Check its own card in **Library**. If it says **Ready · No password**, use **More → Encrypt with password…** or, with your vault unlocked, **Encrypt into Master Vault**. Protecting the original does not change an existing branch.
 
 ## The reader
 
-In **Reader**, the narration, shortcuts and input share one column. On a wide screen the illustration sits next to the text. With no art on stage, the text and input recenter together. On a phone, read over the scene and use **View scene** to hide the text until you tap the image or choose **Show story**.
+In **Reader**, the narration, shortcuts and input share one column. On a wide screen the illustration sits next to the text. With no art on stage, the text and input recenter together. On a phone, read over the scene and use **View scene** to hide the text until you tap the image or choose **Show story**. The phone's Back button closes whatever is open on top, then returns to the Library.
 
 With a protagonist sheet, **Character** opens a full-height panel on the left in Reader at 1200 pixels and wider. The panel scrolls independently. Its filters reflect the sections in your sheet. Collapse it to make more room, or open **All sheets** to see the roster. On narrower screens and in **Theater**, the same control opens a drawer; press Escape or tap outside to close it.
 
@@ -92,7 +94,9 @@ OpenRouter and NanoGPT expose selectable providers. On OpenRouter, authenticated
 
 ### Writing a turn
 
-Type in the box at the bottom (its hint changes with your play style) and press Enter (Shift+Enter adds a new line; you can turn Enter-to-send off in **UI / UX**).
+Type in the box at the bottom (its hint changes with your play style) and press **Send**. On a computer you can also use **Ctrl + Enter**; Enter alone adds a new line. To send with Enter instead (Shift + Enter then adds a line), turn on **Send on Enter** in **UI / UX**.
+
+What you type waits for you if you visit the Library or reload the page. Each story has its own text. In a story with a password it is only kept in memory: reloading the page or locking the story forgets it.
 
 - Write actions and intentions: *I search the captain's cabin.*
 - Write dialogue with quotes: *"Who saw her last?"* Use the quotation mark or asterisk inside the input to wrap selected text in quotes or *emphasis*.
@@ -114,20 +118,22 @@ What the narrator does with your text depends on **Who writes your character** i
 | **/** | Quick commands: **Scene direction…** (next reply or until cleared), **Gallery**, **Chapters and memory**, **Inspect request**, **Send OOC direction**. Tab moves through the commands; Escape returns to the button. |
 | **⤢** | Expands the input box for long text. |
 | **Hold to view scene** (picture, bottom right) | Hold with the mouse, touch, Space or Enter to see the artwork across the entire window. Release to return to your draft. |
-| **■** | Stops a reply in progress. A stopped request may still be billed. |
+| **■** | Stops a reply in progress. A stopped request may still be billed. If part of the reply had already arrived, choose **Keep what arrived** or **Discard**. The same choice appears when the connection is lost and does not come back. What you keep is marked **Reply cut**, and **Extend** goes on from there. |
 
 ### Message actions
 
 Your message and the narrator's reply are two messages. Click or tap either one (or focus it and press Enter) to open its own actions:
 
-- **Extend** adds more prose to the latest reply.
+- **Extend** adds more prose to the latest reply. If the provider cut a reply, at the output token limit or with its own filter, the text you got is saved and marked **Reply cut**: Extend continues it from there.
 - **Retry** and **Retry from here** write a new reply. **Retry with guidance…** rewrites the same scene with the changes you ask for. Earlier alternatives are kept; switch with **Next alternative** or by swiping on a phone.
-- **Branch story from here** opens a separate copy through the selected turn with its saved state and artwork. Spending starts over; no model is called. A password-protected story asks for a new password for the branch. A story linked to your unlocked **Master Vault** keeps the branch in that vault. Cancelling leaves the original open and creates nothing.
+- **New playthrough from here** copies the story up to that point so you can try something different. See [Playthroughs](#playthroughs).
 - **Edit** changes the text of that message only. To get a new reply for an edited input, edit it and then use **Retry**.
 - **Delete message** removes that message only: the reply, or your input. **Delete from here** removes it and everything after it.
 - **Usage details** (inside the expandable metrics row under a turn) opens a structured breakdown modal with per-request tabs (*Narration*, *Media Picker*, *Sheet AI*) showing prompt, output, reasoning, cached tokens (%) and reported USD cost.
 
-**Story settings → History** also has **Undo last turn** and **Edit last input**.
+**Story settings → History** also has **Undo last turn** and **Edit last input**. After an undo, a notice offers **Put it back** for a few seconds.
+
+Undo, Retry and Delete take back what the reply did to the scene, the sheets and **LIVE** entries. Characters and sheets that you added or deleted since that reply stay as you left them.
 
 ## Story settings
 
@@ -137,11 +143,11 @@ Open **Settings** inside a story. Choose a section in the side menu on desktop, 
 
 ### Overview
 
-- **Narrator:** select the model (**Browse models, prices & capabilities**) and provider route. **Next context** estimates the size of the next request. Select **Inspect request** to see usage and configure [telemetry](#request-inspector).
+- **Narrator:** select the model (**Browse models, prices & capabilities**) and provider route. **Next context** estimates the size of the next request. When the provider says how much the model takes at a time, it shows that too, and warns you when the story almost fills it. Select **Inspect request** to see usage and configure [telemetry](#request-inspector).
 - **Memory:** chapters and summaries for long stories. See [Long stories](#long-stories).
 - **Protagonist & cast:** characters with name, role, appearance, personality and notes. Mark your character as **Protagonist (you)**. Open **Context for the narrator** to choose [which details travel](#dynamic-cast). Sending a profile does not place a character in the scene.
 - **Codex & lore:** world facts, quests, achievements, living records and secrets with a built-in **"What can the Codex be used for?"** guide, category tabs, discovery counter, per-entry token counts and **Author edit / Player view** toggle.
-  - **Pinned** always includes the entry. **LIVE** is a separate edit permission for [Narrator Tools](#narrator-tools). Unpinned entries can use automatic **trigger words**, **negative keywords** to block false positives, a **Call when** cue, or both automatic and on-demand lookup.
+  - **Pinned** always includes the entry, with its current text. Pins sit near the start of the request, where the provider can cache them, so pinning, editing or unpinning one means the next reply reads the whole story at full price, once. **LIVE** is a separate edit permission for [Narrator Tools](#narrator-tools). Unpinned entries can use automatic **trigger words**, **negative keywords** to block false positives, a **Call when** cue, or both automatic and on-demand lookup.
   - Supports **Read once** (one-shot events), **Unlockable (`???`)** discoveries, **Hidden (AI only)** GM notes, **Spoiler** tap-to-reveal shields, **locked-row teaser hints** (never sent to the AI), and `{{user}}` protagonist resolution.
 
 ### Writing
@@ -166,7 +172,7 @@ Use **Story settings → Packs** or **Systems → Toggle packs** to choose **Mem
 
 ### Narrator Tools
 
-Turn on **Packs → Narrator Tools** for a story using a model and provider that support native tools. All four presets leave it off. It is independent of Local Rules and the **Fate** button. An ordinary turn can still finish in one request. Each round of calls adds a narrator request. There is no quota on corrections, only a backstop against an endless loop. No arbitrary scripts or Story Architect integrations run during play.
+Turn on **Packs → Narrator Tools** for a story using a model and provider that support native tools. All four presets leave it off. It is independent of Local Rules and the **Fate** button. An ordinary turn can still finish in one request. Each round of calls adds a narrator request, up to 12 in one turn. There is no quota on corrections, only that backstop against an endless loop. No arbitrary scripts or Story Architect integrations run during play.
 
 - **Dice:** the narrator can ask the app to roll before resolving an uncertain action, e.g. `2d6+1` against a target of 9. The app supplies the faces, total and result. An identical request in the same passage does not roll again.
 - **Look up lore:** enable **Codex** too. Under **Overview → Codex & lore → Author edit**, leave an entry unpinned and put “The prisoner offers to name a witness” in **Call when**. The narrator sees its title, slug and cue, not its body, until it requests the entry or a keyword brings it in. This is a judgement by the model, not guaranteed string detection. Use trigger words for deterministic matches. The trigger note and player teaser are not lookup cues.
@@ -174,7 +180,7 @@ Turn on **Packs → Narrator Tools** for a story using a model and provider that
 
 All calls for a new passage happen **before** narration. The app supplies each call's result and returns the provider's available reasoning to the same turn, so the scene is not planned twice. A refused edit tells the narrator why, and it can correct it. If a reply fails or is stopped before final narration, no staged changes are committed.
 
-**Slow models:** a thinking model can take minutes in a complex scene. Lowering the reasoning effort only helps if the provider honours it. If your API key has a spending limit, set **Chat settings → Output token limit** (for example 32000): without it, the provider reserves the price of the longest possible answer. Requests already sent may still cost money. **Extend**, direct OOC questions and the coach do not invoke narrator tools. Retry, undo and selecting another alternative restore that version's outcomes.
+**Slow models:** a thinking model can take minutes in a complex scene. Lowering the reasoning effort only helps if the provider honours it. If your API key has a spending limit, set **Chat settings → Output token limit** (for example 32000): without it, the provider reserves the price of the longest possible answer. Requests already sent may still cost money. **Extend** and direct OOC questions never run narrator tools. They still send the list of functions, marked as not to be called, because leaving it out would make the provider charge the whole story again. The coach sends none. Retry, undo and selecting another alternative restore that version's outcomes.
 
 **Caching:** tool definitions and the system prefix stay stable across rounds. Tool results are appended, not inserted into earlier messages. The compact Codex directory, mutable pinned text and current sheet values travel near the end. Tool exchanges and their reasoning do not become part of the next turn's prompt. Switching packs or models may cause a cache miss. See **Mechanical outcomes**, **Usage details** and the Inspector for the actual calls.
 
@@ -187,12 +193,14 @@ New stories, the four presets and v3 packages start with Dynamic Cast on unless 
 | Setting | What the narrator receives |
 |---|---|
 | **Always sent** | Ordinary details stay in the fixed roster. This is the protagonist's default. |
-| **Automatic** | A short identity, plus details when the opening marks someone present or their name, unambiguous first name, alias or keyword appears. This is the default for other characters. |
+| **Automatic** | A short identity, plus details when the opening marks someone present or their name, first name, alias or keyword appears. This is the default for other characters. |
 | **Chapter** | Details remain relevant while a mention is in the live history sent for the current chapter. |
 | **Manual** | The short identity remains; **Active now** controls the details. |
 | **Dormant** | No profile or linked sheet. Earlier prose, summaries and independently written lore are not erased. |
 
 Under **Advanced**, add a **Compact identity**, aliases and trigger or blocking keywords, one per line. Under **Fields**, set each part of the profile to **Always**, **When active**, **When a keyword appears**, **Manual** or **Never**. Use **Add custom field** for dialogue samples, mannerisms or backstory. Keep a secret in **Never** or an unchecked manual field, not in the public role or identity.
+
+A first name works on its own unless two characters share it. Articles, titles and words like *Old* are skipped: for *Captain Rourke* it is *Rourke*. A first name that is also an ordinary word, such as *Will* or *Rose*, counts only when it is clearly a name: *I ask Will*, not *I will ask*. The full name and any alias always count.
 
 For example, give Ada the role *Ferrymaster*, the alias *the skipper* and a voice sample set to **When active**. “I ask the skipper” brings in her voice; an unrelated conversation does not have to carry it from the start. A field with its own keyword, such as *fare*, can appear without the name.
 
@@ -323,23 +331,31 @@ In the **Character** panel, changes to attributes and gear are queued for your n
 
 Expand the sheet changes below a reply to review the full list. **Undo** (one change) or **Undo all** (several) reverses the changes it can still undo from that reply without calling the model. To undo just one line, use **All sheets → Changes**. If an update fails, **Try again** requests a new sheet update, not a new narration.
 
+Each reply is read once. After **Extend**, the next update reads only what was added. If Undo, Retry or Delete takes back an update that had also covered earlier replies, the next one reads those replies again.
+
 ## Long stories
 
 Every reply sends the story so far, so long stories cost more per turn. Two tools help:
 
-- **History sent per request** (library **Settings → Connection**): send only the last N turns.
-- **Memory:** compress finished chapters automatically or manually. Each summary is one extra request, visible in the Inspector, with its own model.
+- **Memory:** turns older parts of the story into short chapter summaries. A new story does this by itself: at turn 40 the first 20 turns become a chapter, and so on, while the latest 20 always travel word for word. Stories started with **New story** before version 0.22.0 stay on **Manual** until you switch on **Chapter summaries** in **Memory**. Each summary is one extra request, visible in the Inspector, with its own model. An answer that is refused, filtered, cut or far too short is not used: the turns stay as they were and **Memory** says what happened. Deleting the newest chapter switches automatic chapters to **Manual**, so its turns are not summarized again until you say so.
+- **History sent per request** (library **Settings → Connection**): send only the last N turns. Older ones are left out without a summary, so prefer Memory unless you want the narrator to forget. The app never sends more than N, and at times up to a quarter fewer: it drops old turns in groups, because dropping one every turn would make the provider charge the whole history again each time.
+
+A model takes only so many tokens at a time, and a provider refuses a longer request. The message then says how many it takes. Package the chapters that are ready in **Memory**, send fewer turns, or choose a model with a larger context. A high **Output token limit** counts too.
 
 Use pinned Codex entries or **Always** fields for facts the narrator must never forget.
 
 ## Importing and exporting
 
-- **Export** (**More** on the cover) saves an encrypted copy of the story. Only someone with the password can open it. Keep exports as backups.
+- **Export** (**More** on the cover) saves the story in one file, with its images and every playthrough, ready to import again. Keep exports as backups.
+  - A story with **No password** becomes a readable file: anyone who has it can read it.
+  - A protected story becomes an encrypted file that opens with the story's password or recovery key. The password of a story in your **Master Vault** is only in that vault, and deleting the story deletes it there too. That is why **Export** shows it to you: keep it with your backup.
+  - A file holds up to 256 MB. The app tells you when a story with many images does not fit.
 - **Import stories…** accepts:
   - **Story packages** (`.zip` with `story.json` and images, or a bare `.json`) written for SillyNexus. A package can offer several openings to choose from; choosing one costs nothing.
-  - **Encrypted exports** from SillyNexus. You need their password.
-  - **SillyTavern character cards** (`.png` or `.json`, V1 to V3). Alternative greetings become openings, and the character book becomes Codex entries. Long descriptions and dialogue examples stay with the character instead of becoming a second pinned biography. The main character starts as **Always sent**; change it to **Automatic** if you reuse it in a larger cast.
-- An imported package defaults to **No password (synced)** — or choose **Master Vault** / **Story password** if you want it encrypted. You can also apply your **Saved protagonist** (below) and copy its cast + sprites into your **Character Library**. An encrypted export opens with its original password.
+  - **Exports** from SillyNexus, readable or encrypted.
+  - **SillyTavern character cards** (`.png` or `.json`, V1 to V3). Alternative greetings become openings. The character book becomes Codex entries: constant ones are pinned, and the rest wait for their trigger words, which match whole words. The system prompt, the post-history instructions and the Character's Note become one pinned entry, **Card instructions**. `{{char}}` becomes the character's name, and `{{user}}` the name of your protagonist, or “you” without one. Long descriptions and dialogue examples stay with the character instead of becoming a second pinned biography. The main character starts as **Always sent**; change it to **Automatic** if you reuse it in a larger cast. Before you save, the app lists what the card has that it does not use, such as disabled entries or regular expressions as trigger words.
+  - Not a lorebook on its own (World Info), a chat (`.jsonl`) or a `.charx` card. The app recognises them and says what to import instead.
+- An imported package defaults to **No password (synced)** — or choose **Master Vault** / **Story password** if you want it encrypted. You can also apply your **Saved protagonist** (below) and copy its cast + sprites into your **Character Library**, which holds up to 1,000 characters. A character you already have there is not added twice; a different one with the same name gets a number, such as *Alice (2)*. An encrypted export opens with its original password.
 
 ### Playthroughs
 
@@ -414,6 +430,8 @@ SillyNexus can be installed like an app. In Chrome or Edge on the computer, use 
 ## Playing on other devices
 
 Run SillyNexus on one computer and play from your phone, tablet or laptop. In **Settings → Sync & Devices → Play on your phone or other devices**, turn on **At home, on the same Wi‑Fi**, **Anywhere, with Tailscale**, or both, and choose **No password (instant open)** for private networks or an optional access passphrase. The card then shows the address and a QR code to scan with the phone. Both passwordless and encrypted stories sync automatically through your server. Step-by-step help and troubleshooting: [remote access](REMOTE_ACCESS.md).
+
+While a reply is being written, the app keeps the screen on, if the browser allows it. If the connection is lost, the phone sleeps or you switch to another app, SillyNexus goes on receiving the reply for up to five minutes, and you get the rest when you come back. Closing the page ends the reply.
 
 ## Tips
 

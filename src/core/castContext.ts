@@ -1,6 +1,7 @@
 import { DEFAULT_DYNAMIC_CAST, includeField, profileMode, PROFILE_KEYS } from './contextSettings.ts';
 import { fnv1a } from './ids.ts';
 import { mentionFinder } from './lore.ts';
+import { namedCast } from './macros.ts';
 import { isNotesOnlyReply, notesOn, preparationNames, visibleProseOnly, visibleTurnText } from './notes.ts';
 import { sceneCastAt, sceneTracking, storyDirectory } from './sceneCast.ts';
 import { castTriggers } from './sheets.ts';
@@ -105,8 +106,9 @@ function preparation(story: Story, history: readonly Turn[]): Set<string> {
 }
 
 /** Plan once against exactly the turns being sent. Historical refs never store or resurrect obsolete text. */
-export function planCast(story: Story, history: readonly Turn[], pending: string): CastPlan | undefined {
-  if (!story.packs?.dynamicCast) return undefined;
+export function planCast(given: Story, history: readonly Turn[], pending: string): CastPlan | undefined {
+  if (!given.packs?.dynamicCast) return undefined;
+  const story: Story = { ...given, cast: namedCast(given) };
   const cfg = { ...DEFAULT_DYNAMIC_CAST, ...story.dynamicCast };
   const prepared = preparation(story, history);
   // Someone in the scene needs their voice even when the prose calls them "the girl" or they stay silent.

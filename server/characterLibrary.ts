@@ -103,7 +103,7 @@ async function charMediaUsage(mdir: string): Promise<{ ids: Map<string, number>;
   return { ids, totalBytes, bad: false };
 }
 
-async function sweepUnusedCharMedia(mdir: string, keep: Set<string>): Promise<void> {
+async function sweepUnusedCharMedia(mdir: string, keep: Set<string>, recentToo = false): Promise<void> {
   const nowMs = Date.now();
   try {
     const dirSt = await lstat(mdir);
@@ -114,7 +114,7 @@ async function sweepUnusedCharMedia(mdir: string, keep: Set<string>): Promise<vo
       const fp = join(mdir, f);
       const st = await lstat(fp).catch(() => null);
       // Keep recently uploaded blobs for 10 min so another device mid-upload does not lose staged images.
-      if (st && st.isFile() && !st.isSymbolicLink() && nowMs - st.mtimeMs >= CHAR_MEDIA_GRACE_MS) {
+      if (st && st.isFile() && !st.isSymbolicLink() && (recentToo || nowMs - st.mtimeMs >= CHAR_MEDIA_GRACE_MS)) {
         await unlink(fp).catch(() => undefined);
       }
     }
@@ -140,7 +140,7 @@ export async function characterLibraryRoute(req: IncomingMessage, res: ServerRes
         return kit.send(res, 200, { ok: true, envelope: cur.envelope, updatedAt: cur.parsed.story.updatedAt });
       });
     }
-    if (method !== 'PUT') return kit.fail(res, 405, 'bad_request', 'Use GET or PUT.');
+    if (method !== 'PUT' && method !== 'DELETE') return kit.fail(res, 405, 'bad_request', 'Use GET, PUT or DELETE.');
     if (!kit.originAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
     if (ctOf(req) !== 'application/json') return kit.fail(res, 415, 'unsupported_media_type', 'Content-Type must be application/json.');
     const raw = await kit.readBody(req, MAX_ENVELOPE_V2_BYTES + 4096);
@@ -152,6 +152,18 @@ export async function characterLibraryRoute(req: IncomingMessage, res: ServerRes
       body = v as typeof body;
     } catch {
       return kit.fail(res, 400, 'bad_request', 'Invalid JSON.');
+    }
+    if (method === 'DELETE') {
+      return void await serial(async () => {
+        const resCur = await readCurrent(dir);
+        if (!resCur.ok) return kit.fail(res, 500, 'corrupt', resCur.message);
+        const have = resCur.data?.parsed.story.updatedAt ?? null;
+        if (have !== null && have !== body.base) return kit.fail(res, 412, 'conflict', 'The character library changed on another device.');
+        if (have !== null) await unlink(join(dir, ENVELOPE_FILE));
+        // An image never changes once it is stored, so one that stays would keep out the same one sealed with another key.
+        await sweepUnusedCharMedia(mdir, new Set(), true);
+        return kit.send(res, 200, { ok: true });
+      });
     }
     if (typeof body.envelope !== 'string') return kit.fail(res, 400, 'bad_request', 'Missing encrypted envelope.');
     const parsed = validEnvelope(body.envelope);
@@ -255,6 +267,21 @@ const PLAIN_CHAR_DIR = 'plain-characters';
 const PLAIN_CHAR_FILE = 'current.json';
 const MAX_PLAIN_CHARS_BYTES = 16 * 1024 * 1024;
 
+/** The stored library, or null when there is none or its file is damaged. Throws when it cannot be read right now. */
+async function readPlainLibrary(dir: string): Promise<{ characters: unknown[]; mediaIndex: unknown; updatedAt: number } | null> {
+  let text: string;
+  try {
+    text = await readFile(join(dir, PLAIN_CHAR_FILE), 'utf8');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw e;
+  }
+  try {
+    const { characters, mediaIndex, updatedAt } = JSON.parse(text) as { characters?: unknown; mediaIndex?: unknown; updatedAt?: unknown };
+    return Array.isArray(characters) && typeof updatedAt === 'number' ? { characters, mediaIndex, updatedAt } : null;
+  } catch { return null; }
+}
+
 export async function plainCharacterLibraryRoute(req: IncomingMessage, res: ServerResponse, path: string, kit: CharLibraryKit): Promise<void> {
   const dir = join(kit.dataDir, PLAIN_CHAR_DIR);
   const mdir = join(dir, 'media');
@@ -283,7 +310,7 @@ export async function plainCharacterLibraryRoute(req: IncomingMessage, res: Serv
     if (ctOf(req) !== 'application/json') return kit.fail(res, 415, 'unsupported_media_type', 'Content-Type must be application/json.');
     const raw = await kit.readBody(req, MAX_PLAIN_CHARS_BYTES);
     if (raw === null) return kit.fail(res, 413, 'payload_too_large', 'Character library exceeds server limit.');
-    let body: { characters?: unknown; mediaIndex?: unknown; updatedAt?: unknown; force?: unknown };
+    let body: { characters?: unknown; mediaIndex?: unknown; updatedAt?: unknown; base?: unknown };
     try {
       const v: unknown = JSON.parse(raw);
       if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error();
@@ -306,28 +333,26 @@ export async function plainCharacterLibraryRoute(req: IncomingMessage, res: Serv
       }
       mediaIndex.push({ id, type });
     }
+    const characters = body.characters, updatedAt = body.updatedAt;
+    // A page from before versions were compared sends no base, so it cannot replace a library it may not know.
+    const base = body.base === null || body.base === undefined ? null : typeof body.base === 'number' && Number.isFinite(body.base) ? body.base : undefined;
+    if (base === undefined) return kit.fail(res, 400, 'bad_request', 'Invalid base.');
     return void await serial(async () => {
-      // Reject stale writes from an older device revision unless forced.
-      if (body.force !== true) {
-        const curBuf = await safeReadBuffer(join(dir, PLAIN_CHAR_FILE), MAX_PLAIN_CHARS_BYTES);
-        if (curBuf) {
-          try {
-            const cur = JSON.parse(curBuf.toString('utf8')) as { updatedAt?: unknown };
-            if (typeof cur.updatedAt === 'number' && cur.updatedAt > (body.updatedAt as number)) {
-              return kit.send(res, 409, { ok: false, error: { code: 'stale', message: 'A newer character library exists on the server.' }, updatedAt: cur.updatedAt });
-            }
-          } catch { /* overwrite unreadable */ }
-        }
+      const cur = await readPlainLibrary(dir);
+      if ((cur?.updatedAt ?? null) !== base) {
+        return kit.send(res, 412, { ok: false, error: { code: 'conflict', message: 'The character library changed on another device.' }, data: cur });
       }
+      if (cur && updatedAt <= cur.updatedAt) return kit.fail(res, 409, 'stale', 'Newer updatedAt timestamp is required when changing the character library.');
       // Verify every referenced image already exists on disk before committing metadata.
       const usage = await charMediaUsage(mdir);
       if (usage.bad) return kit.fail(res, 500, 'io', 'Character media directory is unusable.');
       const missing = mediaIndex.map((m) => m.id).filter((id) => !usage.ids.has(id));
       if (missing.length) return kit.fail(res, 409, 'media_missing', 'Upload character images before saving.', { missing });
-      const payload = JSON.stringify({ characters: body.characters, mediaIndex, updatedAt: body.updatedAt });
+      const payload = JSON.stringify({ characters, mediaIndex, updatedAt });
       await atomicWrite(dir, PLAIN_CHAR_FILE, payload);
-      await sweepUnusedCharMedia(mdir, new Set(mediaIndex.map((m) => m.id)));
-      return kit.send(res, 200, { ok: true, updatedAt: body.updatedAt });
+      // Kept if a character names it, listed or not: a device leaves out of its list the images it could not download.
+      await sweepUnusedCharMedia(mdir, new Set([...payload.matchAll(/"([0-9a-f]{32})"/g)].map((m) => m[1] ?? '')));
+      return kit.send(res, 200, { ok: true, updatedAt });
     });
   }
 

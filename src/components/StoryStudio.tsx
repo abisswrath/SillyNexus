@@ -6,8 +6,8 @@ import { DEFAULT_PLAY_STYLE } from '../core/playStyle.ts';
 import {
   STUDIO_BLUEPRINTS,
   buildStoryFromStudio,
-  buildStudioRequest,
-  parseStudioDraft,
+  draftHasText,
+  requestStudioDraft,
   type StudioConcept,
   type StudioDraft,
   type StudioMediaBundle,
@@ -17,9 +17,10 @@ import { validateEndpoint } from '../core/endpoint.ts';
 import { fromBase64, sniffImage } from '../core/media.ts';
 import { optimizeImage, optimizeUploadsEnabled } from '../core/imageOptimize.ts';
 import { fmtUsd } from '../core/spend.ts';
-import { normalizeUsage } from '../core/usage.ts';
 import type { VaultMediaItem } from '../core/vaultEnvelope.ts';
 import { Field, handleTablistKeyDown } from './common.tsx';
+import { KeysField } from './KeysField.tsx';
+import { ModelAnswer } from './ModelAnswer.tsx';
 import { StartingSheetField } from './SheetEditor.tsx';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
 import { emptySecret } from './VaultDialog.tsx';
@@ -87,15 +88,19 @@ export function StoryStudio({
     idea: '',
     genre: 'Isekai Fantasy',
     tone: 'Expressive anime / light-novel feel',
-    language: defaultPlayStyle?.language || 'English',
+    language: defaultPlayStyle?.language ?? '',
     openingCount: 2,
     playStyle: defaultPlayStyle ?? DEFAULT_PLAY_STYLE,
     mechanicsPack: 'none',
   });
   const [draft, setDraft] = useState<StudioDraft | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const templateRef = useRef<StudioDraft | null>(null);
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
   const [genCost, setGenCost] = useState<string | null>(null);
+  const [modelText, setModelText] = useState('');
   const abortRef = useRef<AbortController | null>(null);
   const genBusyRef = useRef(false);
   const creatingRef = useRef(false);
@@ -143,8 +148,14 @@ export function StoryStudio({
     };
   }, []);
 
+  /** A template nobody has changed can be loaded again, so it may go without asking. */
+  const mayReplaceText = () => !draftRef.current || draftRef.current === templateRef.current || !draftHasText(draftRef.current)
+    || window.confirm('This replaces the title, premise, characters, lorebook and openings you have now. Your images stay. Continue?');
+
   const loadBlueprint = (bp: (typeof STUDIO_BLUEPRINTS)[number]) => {
-    setDraft(structuredClone(bp.draft));
+    if (!mayReplaceText()) return;
+    templateRef.current = structuredClone(bp.draft);
+    setDraft(templateRef.current);
     setGenError(null);
     setGenCost(null);
     setStep('edit');
@@ -163,8 +174,8 @@ export function StoryStudio({
     const ep = validateEndpoint(settings.baseUrl);
     if (!ep.ok) { setGenError(ep.reason); return; }
     if (!hasKey) { setGenError('Connect your AI provider in Settings → Connection first.'); return; }
-    const built = buildStudioRequest(concept, settings);
-    if (!built.ok) { setGenError(built.reason); return; }
+    if (!mayReplaceText()) return;
+    const before = draftRef.current;
     abortRef.current?.abort();
     const ac = new AbortController();
     abortRef.current = ac;
@@ -173,15 +184,22 @@ export function StoryStudio({
     setGenError(null);
     setGenCost(null);
     try {
-      const res = await requestGenerate(ep.url, apiKey, built.body, ac.signal);
+      const answer = await requestStudioDraft(concept, settings, (body) => requestGenerate(ep.url, apiKey, body, ac.signal));
       if (!mountedRef.current || ac.signal.aborted) return;
-      if ('aborted' in res) return;
-      if (!res.ok) { setGenError(res.error.message); return; }
-      const usage = normalizeUsage(res.usage, res.providerExtras);
-      if (usage?.costUsd !== null && usage?.costUsd !== undefined) setGenCost(fmtUsd(usage.costUsd));
-      const parsed = parseStudioDraft(res.content, concept);
-      if (!parsed.ok) { setGenError(parsed.message); return; }
-      setDraft(parsed.draft);
+      if (typeof answer.costUsd === 'number') setGenCost(fmtUsd(answer.costUsd));
+      if (!answer.ok) {
+        setGenError(answer.message);
+        if (answer.text) setModelText(answer.text);
+        return;
+      }
+      // Written after the first question, while the model was working.
+      if (draftRef.current !== before && !window.confirm('You changed the storyline while the AI was writing. Replace your text with the new draft?')) {
+        setGenError('Your text was kept. The draft from the AI is below.');
+        setModelText(JSON.stringify(answer.draft, null, 2));
+        return;
+      }
+      setDraft(answer.draft);
+      setModelText('');
       setStep('edit');
       setTab('core');
     } catch (err) {
@@ -300,10 +318,11 @@ export function StoryStudio({
     return (
       <div className="studio">
         <div className="studio-hero">
-          <h3>Story Studio</h3>
+          <h3>Create Storyline</h3>
           <p>
             Build a complete visual-novel or roleplay world in one flow: start from a 0-token starter blueprint or let your connected AI draft the premise, cast, keyword lorebook, multiple openings and art prompts for you to refine.
           </p>
+          {draft && <button type="button" className="ghost" onClick={() => setStep('edit')}>Back to your draft ›</button>}
         </div>
 
         <section className="stack tight">
@@ -334,32 +353,17 @@ export function StoryStudio({
             <Field label="Genre">
               <input value={concept.genre} onChange={(e) => setConcept((c) => ({ ...c, genre: e.target.value }))} />
             </Field>
-            <Field label="Story language">
-              <input
-                value={concept.language}
-                placeholder="English, Spanish…"
-                onChange={(e) => {
-                  const language = e.target.value;
-                  setConcept((c) => {
-                    const { language: _prev, ...restStyle } = c.playStyle;
-                    return { ...c, language, playStyle: language.trim() ? { ...restStyle, language } : restStyle };
-                  });
-                }}
-              />
-            </Field>
-          </div>
-          <div className="studio-grid-2">
             <Field label="Tone & atmosphere">
               <input value={concept.tone} onChange={(e) => setConcept((c) => ({ ...c, tone: e.target.value }))} />
             </Field>
-            <Field label="Selectable openings">
-              <select value={concept.openingCount} onChange={(e) => setConcept((c) => ({ ...c, openingCount: Number(e.target.value) as 1 | 2 | 3 }))}>
-                <option value={1}>1 opening scene</option>
-                <option value={2}>2 opening choices</option>
-                <option value={3}>3 opening choices</option>
-              </select>
-            </Field>
           </div>
+          <Field label="Selectable openings">
+            <select value={concept.openingCount} onChange={(e) => setConcept((c) => ({ ...c, openingCount: Number(e.target.value) as 1 | 2 | 3 }))}>
+              <option value={1}>1 opening scene</option>
+              <option value={2}>2 opening choices</option>
+              <option value={3}>3 opening choices</option>
+            </select>
+          </Field>
           <PlayStyleEditor
             label="Play style"
             value={concept.playStyle}
@@ -374,6 +378,7 @@ export function StoryStudio({
             <input type="checkbox" role="switch" checked={concept.menusEnabled !== false} onChange={(e) => setConcept((c) => ({ ...c, menusEnabled: e.target.checked }))} />
           </label>
           {genError && <p className="warn" role="alert">{genError}</p>}
+          {modelText && <ModelAnswer text={modelText} />}
           <div className="row tight wrap">
             {generating ? (
               <button type="button" className="danger" onClick={() => abortRef.current?.abort()}>Stop generation</button>
@@ -383,6 +388,7 @@ export function StoryStudio({
               </button>
             )}
             <button type="button" className="ghost" onClick={handleClose}>Cancel</button>
+            {genCost && <span className="hint">Draft cost: {genCost}</span>}
           </div>
         </section>
       </div>
@@ -494,9 +500,12 @@ export function StoryStudio({
                   </select>
                 </Field>
               </div>
-              <Field label="Keywords (comma-separated)">
-                <input value={entry.keywords.join(', ')} placeholder="e.g. lantern, guild, archivist" onChange={(e) => setDraft({ ...draft, codex: draft.codex.map((x, idx) => (idx === i ? { ...x, keywords: e.target.value.split(',').map((k) => k.trim()).filter(Boolean) } : x)) })} />
-              </Field>
+              <KeysField
+                label="Keywords (comma-separated)"
+                placeholder="e.g. lantern, guild, archivist"
+                keys={entry.keywords}
+                onChange={(keywords) => setDraft({ ...draft, codex: draft.codex.map((x, idx) => (idx === i ? { ...x, keywords } : x)) })}
+              />
               <Field label="Call when"><input maxLength={240} value={entry.callWhen ?? ''} onChange={e => setDraft({ ...draft, codex: draft.codex.map((x, idx) => idx === i ? { ...x, callWhen: e.target.value } : x) })} /></Field>
               <Field label="Content"><textarea rows={3} value={entry.content} onChange={(e) => setDraft({ ...draft, codex: draft.codex.map((x, idx) => (idx === i ? { ...x, content: e.target.value } : x)) })} /></Field>
               <div className="row tight wrap">

@@ -12,6 +12,8 @@
   gap: 10px;
   flex-wrap: wrap;
 }
+.sc-kept { display: flex; align-items: center; gap: 14px; }
+.sc-kept button { flex: none; min-height: 44px; }
 .sc-readiness-pill {
   display: inline-flex;
   align-items: center;

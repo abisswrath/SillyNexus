@@ -1,6 +1,21 @@
-import type { GenerationDelta, ToolCall } from './types.ts';
+import type { GenerationDelta, ToolCall, Turn } from './types.ts';
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** Finish reasons of a reply that ended before it was finished. `interrupted` is the app's own: the player kept what had arrived. */
+const CUT = new Map([
+  ['length', 'It reached the output token limit.'], ['max_tokens', 'It reached the output token limit.'],
+  ['content_filter', 'The provider\'s filter stopped it.'], ['safety', 'The provider\'s filter stopped it.'],
+  ['interrupted', 'It was stopped before its end.'],
+]);
+
+/** Why the reply on screen was cut, or null. Extend adds a round of its own, so an ending that did arrive clears this. */
+export function cutReason(turn: Pick<Turn, 'rounds'>): string | null {
+  const last = turn.rounds.findLast((r) => r.purpose !== 'media' && r.purpose !== 'sheets');
+  return CUT.get(last?.finishReason?.toLowerCase() ?? '') ?? null;
+}
+
+export const replyCut = (turn: Pick<Turn, 'rounds'>): boolean => cutReason(turn) !== null;
 
 export class CompletionProtocolError extends Error {}
 

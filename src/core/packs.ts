@@ -105,7 +105,7 @@ export const EXPANSION_PACKS: readonly ExpansionPackDef[] = [
     shortName: 'Tools',
     category: 'rpg',
     summary: 'Roll dice and, with Codex on, look up “Call when” entries and edit LIVE records before narration. Requires a tool-capable model.',
-    callsNote: 'Up to 4 extra narrator calls',
+    callsNote: '+1 narrator call per round of functions, up to 12',
     hasExtraCalls: true,
   },
   {

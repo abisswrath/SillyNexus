@@ -113,6 +113,11 @@ export function subscribeMediaSink(fn: () => void): () => void {
  */
 export function setMediaSink(next: MediaSink | null): void {
   sink = next;
+  mediaArrived();
+}
+
+/** Something the active sink could not show before is here now: views that found nothing look again. */
+export function mediaArrived(): void {
   sinkEpoch++;
   sinkListeners.forEach((fn) => fn());
 }

@@ -9,8 +9,8 @@ export const WEBP_QUALITY = 0.9;
 export interface ImageCodec {
   /** Pixel size of the image, or null when it cannot be decoded. */
   size(blob: Blob): Promise<{ width: number; height: number } | null>;
-  /** Re-encodes to WebP at the given size, keeping any transparency; null on failure. */
-  encodeWebp(blob: Blob, width: number, height: number, quality: number): Promise<Uint8Array | null>;
+  /** Re-encodes at the given size, keeping any transparency: to WebP, or to what this browser can write. Null on failure. */
+  encode(blob: Blob, width: number, height: number, quality: number): Promise<Blob | null>;
 }
 
 export interface OptimizeOptions {
@@ -29,6 +29,13 @@ export interface OptimizedImage {
   optimized: boolean;
 }
 
+/** Resizing can leave an edge a shade below fully opaque. */
+function opaque(ctx: OffscreenCanvasRenderingContext2D, width: number, height: number): boolean {
+  const { data } = ctx.getImageData(0, 0, width, height);
+  for (let i = 3; i < data.length; i += 4) if (data[i]! < 250) return false;
+  return true;
+}
+
 /** Browser codec: decodes with createImageBitmap and encodes with OffscreenCanvas; null where those are missing. */
 export const browserCodec: ImageCodec = {
   async size(blob) {
@@ -42,7 +49,7 @@ export const browserCodec: ImageCodec = {
       return null;
     }
   },
-  async encodeWebp(blob, width, height, quality) {
+  async encode(blob, width, height, quality) {
     if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined') return null;
     let bmp: ImageBitmap | null = null;
     try {
@@ -53,8 +60,8 @@ export const browserCodec: ImageCodec = {
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(bmp, 0, 0, width, height);
       const out = await canvas.convertToBlob({ type: 'image/webp', quality });
-      if (out.type !== 'image/webp') return null;
-      return new Uint8Array(await out.arrayBuffer());
+      // Safari cannot write WebP and answers with a PNG. A picture without transparency is much smaller as a JPEG.
+      return out.type !== 'image/webp' && opaque(ctx, width, height) ? await canvas.convertToBlob({ type: 'image/jpeg', quality }) : out;
     } catch {
       return null;
     } finally {
@@ -63,8 +70,8 @@ export const browserCodec: ImageCodec = {
   },
 };
 
-/** Shrinks an upload before it is stored: long side at most `maxSide` (never upscaled), re-encoded to WebP only
- * when that saves at least `minSaving`. GIFs, small images and every failure return the original bytes untouched.
+/** Shrinks an upload before it is stored: long side at most `maxSide` (never upscaled), re-encoded only when that
+ * saves at least `minSaving`. GIFs, small images and every failure return the original bytes untouched.
  * Sniffs only the format header before downscaling so valid >8 MB PNGs can be optimized below the 8 MB storage cap.
  */
 export async function optimizeImage(blob: Blob, opts: OptimizeOptions = {}): Promise<OptimizedImage> {
@@ -82,9 +89,9 @@ export async function optimizeImage(blob: Blob, opts: OptimizeOptions = {}): Pro
   if (scale === 1 && original.length <= SMALL_IMAGE_BYTES) return keep(dims.width, dims.height);
   const width = Math.max(1, Math.round(dims.width * scale));
   const height = Math.max(1, Math.round(dims.height * scale));
-  const encoded = await codec.encodeWebp(blob, width, height, quality);
-  if (!encoded || encoded.length === 0 || encoded.length > original.length * (1 - minSaving)) return keep(dims.width, dims.height);
-  return { bytes: encoded, type: 'image/webp', width, height, optimized: true };
+  const encoded = await codec.encode(blob, width, height, quality);
+  if (!encoded?.size || encoded.size > original.length * (1 - minSaving)) return keep(dims.width, dims.height);
+  return { bytes: new Uint8Array(await encoded.arrayBuffer()), type: encoded.type, width, height, optimized: true };
 }
 
 let optimizeUploads = true;

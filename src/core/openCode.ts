@@ -70,8 +70,8 @@ export function goBill(rounds: readonly Pick<RoundInfo, 'usage'>[]): GoBill | nu
 
 /** The 5-hour limit is a fifth of the month, and the one a session of play runs into. */
 export function ofFiveHours(month: number): string {
-  const pct = month * 5 * 100;
-  return pct > 0 && pct < 0.1 ? '<0.1%' : `${pct < 10 ? Math.round(pct * 10) / 10 : Math.round(pct)}%`;
+  const pct = month * 5 * 100, digits = pct < 1 ? 100 : pct < 10 ? 10 : 1;
+  return pct > 0 && pct < 0.01 ? '<0.01%' : `${Math.round(pct * digits) / digits}%`;
 }
 
 /** Hours when a model costs `factor` times as much, in UTC. */

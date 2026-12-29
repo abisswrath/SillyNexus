@@ -70,7 +70,7 @@ for (const [name, viewport] of [
         const h = await page.locator(`.reader .reader-bar ${sel}`).evaluate((e) => e.getBoundingClientRect().height);
         expect(h, sel).toBeGreaterThanOrEqual(44);
       }
-      for (const n of ['Settings', 'Open stories']) await expect(page.getByRole('button', { name: new RegExp(n) }).first()).toBeVisible();
+      for (const n of ['Settings', 'Back to Library']) await expect(page.getByRole('button', { name: new RegExp(n) }).first()).toBeVisible();
     } else {
       await expect(cell(page, 'm-last')).toContainText('$');
       await expect(cell(page, 'm-session')).toContainText('$');

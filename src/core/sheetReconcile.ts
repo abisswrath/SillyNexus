@@ -1,8 +1,8 @@
-import type { SheetChangeLog, Story, TextSheet } from './types.ts';
+import type { SheetChangeLog, Story, TextSheet, Turn } from './types.ts';
 import type { RunRequest } from './runTurn.ts';
 import { newId } from './ids.ts';
 import { executeSheetUpdate, formatPassageTurn, MAX_BATCH_CHARS, sheetRequest, type SheetRunDeps } from './sheetAi.ts';
-import { labelIn, MAX_HISTORY_ENTRIES, mergeManualEdits, parseSheet } from './sheets.ts';
+import { defaultStorySheets, labelIn, MAX_HISTORY_ENTRIES, mergeManualEdits, parseSheet } from './sheets.ts';
 import { snapshotSheets } from './factory.ts';
 import { getProtagonistSheet, replayPanelActions } from './panelActions.ts';
 
@@ -133,6 +133,21 @@ export async function reconcileSheets(story: Story, endpoint: string, deps: Shee
   return { ok: true, preview: { sheets, changes, skipped, ...(incomplete ? { incomplete } : {}) } };
 }
 
+/** Undo and Retry go back to the state before the last turn. Carry the new sheets there, except in rows that turn itself changed. */
+function carriedBack(story: Story, started: TextSheet[], { sheets, changes, incomplete }: Omit<SheetReconciliation, 'skipped'>): Turn[] {
+  const last = story.turns.at(-1);
+  const before = (list?: TextSheet[]) => list && snapshotSheets(mergeManualEdits(started, list, sheets).filter(s => list.some(old => old.id === s.id) || changes.some(c => c.sheetId === s.id)));
+  const read = incomplete ? {} : { readToTurn: story.turns.length - 1, readPart: undefined };
+  return story.turns.map(t => t === last ? {
+    ...t,
+    ...(t.snapshot?.sheets ? { snapshot: { ...t.snapshot, sheets: before(t.snapshot.sheets), ...read } } : {}),
+    ...(t.preReplySheets ? { preReplySheets: before(t.preReplySheets) } : {}),
+    swipes: t.swipes?.map((sw, i) => i === (t.swipeIndex ?? 0) ? {
+      ...sw, sheetUpdate: { ...(sw.sheetUpdate ?? { changes: [], rejected: [] }), status: 'updated' as const, sheets },
+    } : sw),
+  } : t);
+}
+
 export function applyReconciliation(story: Story, preview: SheetReconciliation): Story {
   const st = story.sheets;
   if (!st?.settings.enabled) throw new Error('Character sheets are no longer enabled.');
@@ -141,23 +156,18 @@ export function applyReconciliation(story: Story, preview: SheetReconciliation):
   if (hero && st.pendingActions.length && replayPanelActions(hero.sheet.text, st.pendingActions).droppedNotices.length) {
     throw new Error('These corrections conflict with pending panel actions. Undo or send those actions, then reconcile again.');
   }
-  const last = story.turns.at(-1);
-  // Undo and Retry go back to the state before the last turn. Carry the corrections there, except in rows that turn itself changed.
-  const before = (list?: TextSheet[]) => list && snapshotSheets(mergeManualEdits(st.list, list, preview.sheets).filter(s => list.some(old => old.id === s.id) || preview.changes.some(c => c.sheetId === s.id)));
-  const turns = last ? story.turns.map(t => t === last ? {
-    ...t,
-    ...(t.snapshot?.sheets ? { snapshot: { ...t.snapshot, sheets: before(t.snapshot.sheets) } } : {}),
-    ...(t.preReplySheets ? { preReplySheets: before(t.preReplySheets) } : {}),
-    swipes: t.swipes?.map((sw, i) => i === (t.swipeIndex ?? 0) ? {
-      ...sw, sheetUpdate: { ...(sw.sheetUpdate ?? { changes: [], rejected: [] }), status: 'updated' as const, sheets: preview.sheets },
-    } : sw),
-  } : t) : story.turns;
   return {
-    ...current, turns,
+    ...current, turns: carriedBack(story, st.list, preview),
     sheets: {
-      ...current.sheets, ...(preview.incomplete ? {} : { readToTurn: turns.length, manualFixes: [] }),
+      ...current.sheets, ...(preview.incomplete ? {} : { readToTurn: story.turns.length, manualFixes: [] }),
       history: [...st.history, ...preview.changes].slice(-MAX_HISTORY_ENTRIES),
     },
     updatedAt: Date.now(),
   };
+}
+
+/** Sheets built from the story so far. */
+export function applyBuiltSheets(story: Story, built: Pick<SheetReconciliation, 'sheets' | 'changes'>): Story {
+  const st = story.sheets ?? defaultStorySheets(true);
+  return { ...story, turns: carriedBack(story, st.list, built), sheets: { ...st, list: built.sheets, readToTurn: story.turns.length } };
 }

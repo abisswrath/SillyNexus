@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { hydrateStory, LIBRARY_KEY } from '../src/core/storage.ts';
 import { SYNC_META_KEY } from '../src/core/vaultLegacy.ts';
 import { MARKER, PASSWORD, PNG, richStory as richRaw } from './sn008-vault-fixtures.ts';
@@ -40,8 +40,12 @@ describe('vault controller sync', () => {
     const story = richStory();
     must(await a.ctl.create({ story: clone(story), media: [{ id: 'aaaaaaaaaaaaaaaa', type: 'image/png', bytes: PNG.slice() }], password: PASSWORD, recovery: false, open: true }));
     await edit(a, `private ${MARKER}`);
+    // Every saved change syncs, and listing reads every stored story whole.
+    const { list } = a.store;
+    let reads = 0;
+    a.store.list = () => { reads++; return list(); };
     expect((await a.ctl.sync()).ok).toBe(true);
-    expect(entry(a, story.id)?.sync).toBe('synced');
+    expect([entry(a, story.id)?.sync, reads]).toEqual(['synced', 1]);
     expect(Object.keys(server.files()).some((n) => n.startsWith(story.id))).toBe(true);
     expect(Object.values(server.files()).join('\n')).not.toContain(MARKER);
     expect(JSON.stringify([...a.storage.map.entries()])).not.toContain(MARKER);
@@ -52,6 +56,47 @@ describe('vault controller sync', () => {
     expect(b.ctl.getSnapshot().open!.story.premise).toBe(`private ${MARKER}`);
     await b.ctl.lock();
     await a.ctl.lock();
+    server.cleanup();
+  }, T);
+
+  it('shows on a new device what the server has at once, and opens one story before the others have arrived', async () => {
+    const { server, a } = await setup();
+    for (const [i, title] of ['Old', 'Middle', 'New'].entries()) {
+      must(await a.ctl.create({ story: { ...richStory(), id: `s_${title.toLowerCase()}`, title, updatedAt: 1000 + i }, password: PASSWORD, recovery: false }));
+    }
+    must(await a.ctl.sync());
+    const { getStory } = server.remote, asked: string[] = [], latest = await getStory('s_new');
+    let free = () => {};
+    const slow = new Promise<void>((resolve) => { free = resolve; });
+    server.remote.getStory = async (id) => { asked.push(id); if (id !== 's_new') return getStory(id); await slow; return latest; };
+
+    const c = makeDevice(server, { autoSyncDelayMs: 5 });
+    await c.ctl.start();
+    expect(c.ctl.getSnapshot().listed).toBe(false);
+    c.ctl.setRemote(true);
+    const places = () => c.ctl.getSnapshot().library.map((e) => [e.title, e.stored]);
+    await vi.waitFor(() => expect(places()).toEqual([['New', 'server'], ['Middle', 'server'], ['Old', 'server']]));
+    expect(c.ctl.getSnapshot().listed).toBe(true);
+    const opening = c.ctl.unlock('s_old', PASSWORD);
+    free();
+    must(await opening);
+    expect(asked).toEqual(['s_new', 's_old']);
+    // The rest follows by itself.
+    await vi.waitFor(() => expect(places()).toEqual([['New', 'both'], ['Middle', 'both'], ['Old', 'both']]), { timeout: 5000 });
+    await c.ctl.lock();
+    server.cleanup();
+  }, T);
+
+  it('keeps the list and says so when this device cannot read its protected stories', async () => {
+    const { server, a } = await setup();
+    must(await a.ctl.create({ story: richStory(), password: PASSWORD, recovery: false }));
+    const { list } = a.store;
+    a.store.list = async () => { throw new Error('Connection to Indexed Database server lost.'); };
+    await a.ctl.refresh();
+    expect([a.ctl.getSnapshot().library.length, a.ctl.getSnapshot().problem?.includes('cannot read')]).toEqual([1, true]);
+    a.store.list = list;
+    await a.ctl.refresh();
+    expect(a.ctl.getSnapshot().problem).toBeUndefined();
     server.cleanup();
   }, T);
 

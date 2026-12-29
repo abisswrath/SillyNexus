@@ -263,6 +263,34 @@ describe('tool request allowlist', () => {
       expect(requests).toHaveLength(3);
     });
   });
+  it('says when a request is too long for the model, without asking again for less output', async () => {
+    const refusals: Array<[string, string | null]> = [
+      ["This endpoint's maximum context length is 131072 tokens. However, you requested about 140112 tokens (140112 of text input). Please reduce the length of either one.", '131,072'],
+      ["'max_tokens' or 'max_completion_tokens' is too large: 8000. This model's maximum context length is 32768 tokens and your request has 30000 input tokens (8000 > 32768 - 30000).", '32,768'],
+      ['The sum of input tokens and max_tokens must be at most 131072. Your input has 135000 tokens.', '131,072'],
+      ['input length and `max_tokens` exceed context limit: 190000 + 20000 > 200000, decrease input length or `max_tokens` and try again', '200,000'],
+      ['request (9000 tokens) exceeds the available context size (8192 tokens), try increasing it', '8,192'],
+      ['Prompt contains 140112 tokens and 0 draft tokens, too large for model with 131072 maximum context length', '131,072'],
+      ['The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).', '1,048,576'],
+      ['Your request exceeded model token limit: 131072', '131,072'],
+      ['Prompt exceeds max length', null],
+    ];
+    let said = '';
+    await withProxy((res) => { res.statusCode = 400; res.end(JSON.stringify({ error: { message: said, code: 1261 } })); }, async ({ send, requests }) => {
+      for (const [message, takes] of refusals) {
+        said = message;
+        const sent = requests.length;
+        const { error } = await (await send(legacy)).json() as { error: { code: string; message: string } };
+        expect(error.code).toBe('context_length');
+        expect(error.message).toBe(`This request is too long for the model${takes ? `, which takes ${takes} tokens at a time` : ''}. Choose a model with a larger context.`);
+        expect(requests).toHaveLength(sent + 1);
+      }
+      const capped = await (await send({ ...legacy, max_tokens: 8000 })).json() as { error: { message: string } };
+      expect(capped.error.message).toContain('or lower Output token limit in Chat settings');
+      said = 'Request too large for model on tokens per minute (TPM): Limit 6000, Requested 7000, input exceeds the limit.';
+      expect(await (await send(legacy)).json()).toMatchObject({ error: { code: 'upstream_error', message: 'The provider returned HTTP 400.' } });
+    });
+  });
   it('asks for less output when the key cannot reserve the longest answer, and explains the budget otherwise', async () => {
     const refuse = (remaining: number) => JSON.stringify({ error: { code: 'api_key_usd_limit', message: 'limit exceeded',
       budget: { limit: 0.5, spent: 0.5 - remaining, remaining, period: 'daily', resets_at: '2026-12-23T00:00:00.000Z', request_estimate: 0.32 } } });

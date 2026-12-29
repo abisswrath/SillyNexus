@@ -23,6 +23,7 @@
   position: fixed;
   inset: 0;
   height: var(--app-height, 100dvh);
+  padding: 0 var(--safe-right) 0 var(--safe-left);
   background: rgb(4 10 24 / .74);
   z-index: 48;
   display: flex;

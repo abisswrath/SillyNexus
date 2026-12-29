@@ -99,7 +99,8 @@ for (const [name, viewport] of [
         await expectSceneGeometry(page);
         await page.getByRole('button', { name: 'Collapse input', exact: true }).click();
         await page.setViewportSize({ width: 1024, height: 768 });
-        await expectSceneGeometry(page);
+        // The boxes are read one by one, and the app may still be fitting them to the new window.
+        await expect(() => expectSceneGeometry(page)).toPass({ timeout: 10_000 });
         await page.setViewportSize(viewport);
 
         // Clicking the stage opens the gallery on the shown foreground.

@@ -6,7 +6,7 @@
 import * as api from '../api.ts';
 import type { PutResponse } from '../api.ts';
 import { newId } from './ids.ts';
-import { collectMediaRefs, hydrateStory, LIBRARY_KEY, parseStory, parseSyncedStory, storyMedia, type MediaExport, type StorageLike } from './storage.ts';
+import { collectMediaRefs, EXPORT_TOO_LARGE, hydrateStory, LIBRARY_KEY, parseStory, parseSyncedStory, storyMedia, type MediaExport, type StorageLike } from './storage.ts';
 import type { Story } from './types.ts';
 import { carryPolicy } from './appPolicy.ts';
 import { fromBase64, sniffImage } from './media.ts';
@@ -15,7 +15,7 @@ import {
   changePassword as rewrapPassword, type MediaIndex, type UnlockResult,
 } from './vaultCrypto.ts';
 import {
-  BUNDLE_FORMAT, isMediaBlob, MAX_MEDIA_COUNT_V2, MAX_MEDIA_ITEM_BYTES, MAX_MEDIA_TOTAL_BYTES_V2, parseBundle, parseEnvelope, serializeBundleBlob,
+  BUNDLE_FORMAT, isMediaBlob, MAX_BUNDLE_BYTES, MAX_MEDIA_COUNT_V2, MAX_MEDIA_ITEM_BYTES, MAX_MEDIA_TOTAL_BYTES_V2, parseBundle, parseEnvelope, serializeBundleBlob,
   serializeEnvelope, VaultError, type VaultEnvelope, type VaultEnvelopeV2, type VaultMediaItem,
 } from './vaultEnvelope.ts';
 import { createVaultStore, type PutResult, type VaultJournal, type VaultRecord, type VaultStore } from './vaultStore.ts';
@@ -26,7 +26,7 @@ import {
   writeSyncMeta, type SyncMeta, type VerifiedSource,
 } from './vaultLegacy.ts';
 import {
-  PASSWORD_MAX, PASSWORD_MIN,
+  PASSWORD_MAX, PASSWORD_MIN, UNREADABLE,
   type ConflictCopy, type ConflictPreview, type CreatedVault, type ExportFile, type ImportedVaults, type ImportInput, type ImportOptions, type ImportOutcome, type ImportProgress, type ImportStepId, type LegacyEntry,
   type LegacyMedia, type MigrationOutcome, type MigrationResult, type NewVaultInput, type OpenStory, type ReadableCopy, type RemoteLibrary,
   type SaveStatus, type VaultBusy, type VaultController, type VaultControllerDeps, type VaultEntry, type VaultFailure, type VaultOp,
@@ -147,7 +147,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
   const secure = globalThis.isSecureContext !== false && !!globalThis.crypto?.subtle;
 
   const listeners = new Set<() => void>();
-  let snap: VaultSnapshot = { secure, ready: false, remote: 'off', library: [], legacy: [], conflicts: [], open: null, busy: null, sync: { state: 'idle' } };
+  let snap: VaultSnapshot = { secure, ready: false, remote: 'off', listed: false, library: [], legacy: [], conflicts: [], open: null, busy: null, sync: { state: 'idle' } };
   let open: Open | null = null;
   let epochCounter = 0;
   let busy: VaultBusy | null = null;
@@ -155,6 +155,8 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
   let recs = new Map<string, RecInfo>();
   let remoteOn = false;
   let remoteStatus: VaultSnapshot['remote'] = 'off';
+  let listed = false;
+  let problem: string | undefined;
   let remoteList: api.RemoteMeta[] = [];
   let remoteDeleted = new Set<string>();
   let conflictNames: string[] = [];
@@ -166,6 +168,8 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
   /** Session generation: bumped by discard, lock and clearDevice; async opens compare it before applying results. */
   let gen = 0;
   let running: Promise<unknown> | null = null;
+  /** The player is waiting for the running sync, which stops at its next step and goes on later. */
+  let pause = false;
   let failedIds = new Set<string>();
   let syncState: VaultSnapshot['sync'] = { state: 'idle' };
   /** A scheduled automatic sync after local changes, or null. */
@@ -289,8 +293,14 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
     }
     return out.sort((a, b) => b.updatedAt - a.updatedAt);
   }
+  let rebuilding: ReturnType<typeof setTimeout> | null = null;
+  /** For stories that arrive one after another: a phone would spend more time drawing the library than fetching them. */
+  function rebuildSoon() {
+    rebuilding ??= setTimeout(rebuild, Math.min(1000, 100 + 5 * snap.library.length));
+  }
   function rebuild() {
-    publish({ library: buildLibrary(), legacy: buildLegacy(), conflicts: conflictCopies(), open: openSnapshot(), busy, remote: remoteStatus, sync: syncState });
+    if (rebuilding) { clearTimeout(rebuilding); rebuilding = null; }
+    publish({ library: buildLibrary(), legacy: buildLegacy(), conflicts: conflictCopies(), open: openSnapshot(), busy, remote: remoteStatus, listed, problem, sync: syncState });
   }
 
   // ---------- loading ----------
@@ -308,7 +318,8 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
         next.set(it.id, { id: it.id, title: it.title, createdAt, updatedAt: it.updatedAt, ...(it.remnants.includes(UNVERIFIED) ? { unverified: true } : {}) });
       }
       recs = next;
-    } catch { /* keep the previous list; the next refresh retries */ }
+      problem = undefined;
+    } catch { /* keep the previous list; the next refresh retries */ problem = UNREADABLE; }
   }
   async function reloadLegacy() {
     const entries = readLegacyEntries(storage);
@@ -335,16 +346,18 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
     conflictNames = r.conflicts;
     readableNames = new Set(r.readableConflicts);
     const next = new Map<string, ServerLegacy>();
+    let complete = true;
     for (const m of r.stories) {
       if (m.encrypted) continue;
       const cached = serverLegacy.get(m.id);
       if (cached && cached.updatedAt === m.updatedAt) { next.set(m.id, cached); continue; }
       const g = await remote.getStory(m.id);
-      if (!g.ok) continue;
+      if (!g.ok) { complete = false; continue; }
       const p = parseSyncedStory(g.text, m.id);
       if (p.ok) next.set(m.id, { story: p.story, media: p.media, updatedAt: m.updatedAt });
     }
     serverLegacy = next;
+    if (complete && remoteOn) listed = true;
     return OK;
   }
   async function refreshAll() {
@@ -355,7 +368,24 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
   }
 
   // ---------- operation guard ----------
+  /** Waits for the running operation, but not for ever. A sync that needs more than `grace` stops at its next step for this. */
+  async function free(grace: number): Promise<boolean> {
+    if (!running) return true;
+    const makeRoom = () => { if (busy?.op === 'sync' && !busy.id) pause = true; };
+    if (!grace) makeRoom();
+    const hurry = setTimeout(makeRoom, grace);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = await new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), LOCK_WAIT_MS);
+      void (async () => { while (running) await running.catch(() => undefined); resolve(false); })();
+    });
+    clearTimeout(hurry);
+    clearTimeout(timer);
+    return !timedOut;
+  }
   async function guard<T>(op: VaultOp, id: string | undefined, fn: (progress: (done: number, total: number) => void) => Promise<VaultResult<T>>): Promise<VaultResult<T>> {
+    // Bringing a whole library to a new device takes a while, and nobody should have to wait for that to open a story.
+    if (busy?.op === 'sync' && !busy.id && (op !== 'sync' || id)) await free(0);
     if (busy) return fail('busy', 'Another protected-story operation is still running.');
     busy = { op, ...(id ? { id } : {}) };
     publish({ busy });
@@ -367,6 +397,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
       } finally {
         busy = null;
         running = null;
+        pause = false;
         rebuild();
       }
     })();
@@ -787,6 +818,8 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
 
   // ---------- server helpers ----------
   const UPLOAD_POOL = 3;
+  /** Images already moved stay where they are, so the next sync goes on from there. */
+  const PAUSED = { status: 503, message: 'The sync stopped for another action and goes on in a moment.' };
   async function pool<T>(items: T[], work: (item: T) => Promise<boolean>): Promise<boolean> {
     let next = 0;
     let all = true;
@@ -799,6 +832,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
     let err: { status: number; message: string } | null = null;
     let sent = 0;
     await pool(ids, async (mid) => {
+      if (pause) { err = PAUSED; return false; }
       let blob: Uint8Array | null = null;
       try { blob = await store.getBlob(id, mid); } catch { blob = null; }
       if (!blob) { err = { status: 424, message: 'An image of this story is missing on this device, so it cannot be synced yet.' }; return false; }
@@ -837,6 +871,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
     const fetched: string[] = [];
     let err: ({ storeReason: 'stale' | 'quota' | 'io'; message: string } | { status: number; message: string }) | null = null;
     await pool(need, async (mid) => {
+      if (pause) { err = PAUSED; return false; }
       const g = await remoteMedia.getMedia(id, mid);
       if (!g.ok) { if (g.status === 404) return true; err = { status: g.status, message: g.message }; return false; }
       if (!isMediaBlob(g.bytes)) { err = { status: 502, message: 'The server returned an image that is not valid.' }; return false; }
@@ -904,6 +939,8 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
       return listed;
     }
     await refreshLocal();
+    // The library names what the server has from now on. The stories themselves follow, the latest first.
+    rebuild();
     const meta: SyncMeta = readSyncMeta(storage);
     const remoteById = new Map(remoteList.filter((m) => m.encrypted).map((m) => [m.id, m]));
     const legacyOnServer = new Set(remoteList.filter((m) => !m.encrypted).map((m) => m.id));
@@ -914,13 +951,16 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
       failed.add(flushFailedId);
       reason = flushFailMessage;
     }
-    const ids = new Set<string>([...recs.keys(), ...remoteById.keys(), ...Object.keys(meta.tombstones)]);
+    const changedAt = (id: string) => Math.max(recs.get(id)?.updatedAt ?? 0, remoteById.get(id)?.updatedAt ?? 0);
+    const ids = [...new Set<string>([...recs.keys(), ...remoteById.keys(), ...Object.keys(meta.tombstones)])].sort((a, b) => changedAt(b) - changedAt(a));
     const apply = (id: string, updatedAt: number) => { meta.base[id] = updatedAt; };
     const markConflict = (o: Open) => { o.newer = true; setSave(o, { state: 'failed', message: CONFLICT_MSG }); };
 
+    let last: string | undefined;
     for (const id of ids) {
-      if (unauthorized || !remoteOn) break;
+      if (unauthorized || !remoteOn || pause) break;
       if (id === flushFailedId) continue;
+      last = id;
       const rem = remoteById.get(id);
       const local = recs.get(id);
       const curOpen = () => (open?.id === id && !open.closed ? open : null);
@@ -994,15 +1034,23 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
           const d = await downloadInto(id, local.updatedAt);
           if (d.ok) { apply(id, d.value.updatedAt); delete meta.conflicted[id]; } else failed.add(id);
         }
-      } catch { failed.add(id); }
+      } catch { failed.add(id); } finally {
+        if (recs.get(id) !== local) { writeSyncMeta(storage, meta); rebuildSoon(); }
+      }
     }
     if (!remoteOn) {
       writeSyncMeta(storage, meta);
       return fail('unauthorized', 'Signed out during sync.');
     }
     writeSyncMeta(storage, meta);
+    // The last one was only interrupted.
+    if (pause && last !== undefined) failed.delete(last);
     failedIds = failed;
-    await refreshLocal();
+    if (pause) {
+      syncState = { state: 'idle' };
+      scheduleAutoSync();
+      return fail('busy', PAUSED.message);
+    }
     await refreshRemote();
     if (unauthorized) remoteStatus = 'unauthorized';
     if (failed.size > 0 || unauthorized) {
@@ -1037,6 +1085,7 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
       if (!enabled) {
         cancelAutoSync();
         remoteStatus = 'off';
+        listed = false;
         remoteList = []; remoteDeleted = new Set(); conflictNames = []; readableNames = new Set(); serverLegacy = new Map(); failedIds = new Set();
         syncState = { state: 'idle' };
         rebuild();
@@ -1171,16 +1220,8 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
       return ok({ story, media });
     },
     async lock() {
-      // wait (bounded) for a running operation such as a sync instead of refusing; a stuck one yields `busy`
-      if (running) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const timedOut = await new Promise<boolean>((resolve) => {
-          timer = setTimeout(() => resolve(true), LOCK_WAIT_MS);
-          void (async () => { while (running) await running.catch(() => undefined); resolve(false); })();
-        });
-        clearTimeout(timer);
-        if (timedOut) return fail('busy', 'Another protected-story operation is still running. Try again, or close the story without saving.');
-      }
+      // What was just played is uploaded first, if that is quick.
+      if (!await free(2000)) return fail('busy', 'Another protected-story operation is still running. Try again, or close the story without saving.');
       return guard('lock', open?.id, () => lockInner());
     },
     discard() {
@@ -1345,9 +1386,13 @@ export function createVaultController(deps: VaultControllerDeps = {}): VaultCont
         }
         // a v2 story is exported with its sealed images; one that cannot be found fails the export instead of being dropped silently
         const blobs = new Map<string, Uint8Array>();
+        let size = rec.envelope.length;
         for (const mid of p.envelope.media) {
           const b = await readBlob(id, mid);
           if (!b) return fail('invalid-media', 'An image of this story is missing on this device, so it cannot be exported completely.');
+          // As the file will hold it: base64 and its name.
+          size += 4 * Math.ceil(b.length / 3) + 40;
+          if (size > MAX_BUNDLE_BYTES) return fail('too-large', EXPORT_TOO_LARGE);
           blobs.set(mid, b);
         }
         let blob: Blob;

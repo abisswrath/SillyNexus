@@ -27,10 +27,152 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.22.0',
+    headline: 'Smooth long stories, and what you play is kept',
+    summary: 'The whole app was reviewed, and this version fixes what was found: replies lost with the connection, slow long stories, changes lost with Undo or between devices, and cards that arrived without their lorebook.',
+    status: 'current',
+    highlights: [
+      'Get the rest of a reply after your phone sleeps or changes networks',
+      'Keep what arrived when a reply stops halfway, and extend it',
+      'Undo without losing the characters and sheets you added, and put the turn back',
+      'Open long stories at the end, and let new ones summarize their older chapters',
+      'Use the phone’s Back button to close what is open, not the app',
+      'See your library at once on a new device',
+      'Import SillyTavern cards with their lorebook',
+    ],
+    items: [
+      {
+        category: 'feature', title: 'A reply survives a lost connection',
+        detail: 'If your phone sleeps or changes networks, SillyNexus goes on receiving the reply for up to five minutes and you get the rest when you are back. It is paid for once. The screen stays on while a reply is being written, if your browser allows it.',
+        tags: ['Reader', 'Mobile'],
+      },
+      {
+        category: 'feature', title: 'Keep what arrived',
+        detail: 'If you stop a reply or it fails halfway, you can keep the part you got. It is marked Reply cut, and Extend goes on from there. Replies that the provider cuts get the same mark.',
+        tags: ['Reader'],
+      },
+      {
+        category: 'fix', title: 'Undo, Retry and Delete only take back the reply',
+        detail: 'They no longer remove characters and sheets you added since, or bring back the ones you deleted. Sheet changes are no longer lost or counted twice. After Undo, Put it back returns the turn.',
+        tags: ['Reader', 'Sheets'],
+      },
+      {
+        category: 'improvement', title: 'What you type waits for you',
+        detail: 'Each story keeps its unsent message when you visit the Library or reload, and Create Storyline keeps its text. In stories with a password, it is kept only until you lock them or reload.',
+        tags: ['Reader'],
+      },
+      {
+        category: 'fix', title: 'Touching the story no longer costs you the reply',
+        detail: 'A reply was lost if you changed the character panel while it was being written, or pressed Send while Impersonate was thinking.',
+        tags: ['Reader'],
+      },
+      {
+        category: 'improvement', title: 'Long stories stay smooth',
+        detail: 'They open at the end. Measured with 600 replies on a PC slowed to a phone’s speed, the story opens in 0.9 seconds instead of 2.4, and text arrives twice as smoothly.',
+        tags: ['Reader', 'Performance'],
+      },
+      {
+        category: 'improvement', title: 'New stories summarize their older chapters',
+        detail: 'They do it by themselves, so they keep fitting in the model. Your existing stories do not change: turn it on in Memory → Chapter summaries. You are also warned before a story outgrows its model, and refused or far too short summaries are not used.',
+        tags: ['Memory'],
+      },
+      {
+        category: 'improvement', title: 'Long games cost less',
+        detail: 'In a test story with a history limit of 20 turns, about 2,900 tokens per reply were charged at full price instead of 8,300. Extend and OOC with Narrator Tools, and Codex entries pinned in the middle of a story, are much cheaper too.',
+        tags: ['Costs'],
+      },
+      {
+        category: 'fix', title: 'The model’s thinking stays out of the story',
+        detail: 'It could end up in the text, the sheets and the chapters when it arrived mixed with the reply. Words like “the” or “captain” no longer bring in a character’s profile, and the coach no longer believes that every story takes place at a harbor at dusk.',
+        tags: ['Reader', 'Dynamic Cast'],
+      },
+      {
+        category: 'improvement', title: 'The phone’s Back button',
+        detail: 'It closes what is open and then returns to the Library. It used to leave the app.',
+        tags: ['Mobile'],
+      },
+      {
+        category: 'improvement', title: 'Your library at once on a new device',
+        detail: 'You can open any story while the rest arrives. With 6 stories and 48 images, a new phone said “Start your first story” for 14 seconds.',
+        tags: ['Library', 'Sync'],
+      },
+      {
+        category: 'improvement', title: 'Easier on a phone',
+        detail: 'It stays signed in when SillyNexus restarts and downloads less than a third to open. A model that runs on your PC works from it once you have used it on the PC. iPhones no longer zoom in when you tap a field.',
+        tags: ['Mobile'],
+      },
+      {
+        category: 'fix', title: 'One Character Library on all your devices',
+        detail: 'Characters you add or edit on one device no longer replace those from another. The library holds 1,000 characters instead of 200, no longer cuts long texts and keeps two characters with the same name apart.',
+        tags: ['Character Library', 'Sync'],
+      },
+      {
+        category: 'fix', title: 'Backups of Master Vault stories',
+        detail: 'Exporting one now shows its password. It was only in the vault, so once you deleted the story its backup could not be opened.',
+        tags: ['Vault', 'Export'],
+      },
+      {
+        category: 'fix', title: 'Disabling the Master Vault keeps your characters',
+        detail: 'Their key was only in it, so the whole Character Library was lost without a warning, and a new vault could not use it. They now stay, without a password. If it already happened to you, Characters offers to start a new library.',
+        tags: ['Character Library', 'Vault'],
+      },
+      {
+        category: 'fix', title: 'Deleting a story without a connection',
+        detail: 'It no longer erases what you played later on another device. That story stays and comes back. The dialog now says that deleting also removes the story from your server and your other devices.',
+        tags: ['Sync'],
+      },
+      {
+        category: 'improvement', title: 'What your server really has',
+        detail: 'The library says whether your server has the latest version of each story, and Reload names what was replaced. An image that cannot be sent no longer holds back your turns.',
+        tags: ['Library', 'Sync'],
+      },
+      {
+        category: 'fix', title: 'SillyTavern cards bring their lorebook',
+        detail: 'In cards exported by SillyTavern itself, every entry was left out. Before saving, the app lists what a card has that is not used. Lorebooks on their own, chats and .charx cards are recognized, with advice on what to import instead.',
+        tags: ['Import'],
+      },
+      {
+        category: 'fix', title: 'What you export can be imported again',
+        detail: 'Up to 256 MB. Large stories could be saved to a file that was then refused.',
+        tags: ['Import', 'Export'],
+      },
+      {
+        category: 'improvement', title: 'Create Storyline',
+        detail: 'Keywords accept commas and spaces, a template or an AI draft asks before it replaces your text, and a draft you paid for is kept even if it was cut. The Architect says what it really changed. {{user}} and {{char}} work the same everywhere.',
+        tags: ['Create Storyline', 'Story Architect'],
+      },
+      {
+        category: 'fix', title: 'Updates that fail put your version back',
+        detail: 'The message says why. Unzipping a new version over the old one works again: since 0.11.0 it went on showing the old interface.',
+        tags: ['Updates'],
+      },
+      {
+        category: 'fix', title: 'Slow images and a full disk',
+        detail: 'Images and updates are no longer cut off after 30 seconds, and you see why the provider refused an image. A full disk or a read-only folder is explained, and stories are safely on the disk before the old version is replaced.',
+        tags: ['Media', 'Server'],
+      },
+      {
+        category: 'security', title: 'MCP programs start only from your PC',
+        detail: 'Without a passphrase, other devices could start them. Saved tokens are now forgotten when a server’s address changes. On Linux and macOS only your user can read what SillyNexus saves.',
+        tags: ['MCP', 'Server'],
+      },
+      {
+        category: 'fix', title: 'Notices no longer cover the Send button',
+        detail: 'On a computer, notices in a story appeared over it for 4 to 12 seconds. They now sit beside the text, above the message box.',
+        tags: ['Reader'],
+      },
+      {
+        category: 'improvement', title: 'Small shares of an OpenCode limit',
+        detail: 'A reply shows 0.03% of the 5-hour limit instead of <0.1%. The connection no longer repeats your email when the workspace is named after it.',
+        tags: ['OpenCode', 'Costs'],
+      },
+    ],
+  },
+  {
     version: '0.21.0',
     headline: 'Your OpenCode subscription, connected',
     summary: 'Sign in with your OpenCode account to play with Go or Go Plus, without an API key. See what each reply uses of your limits. Top-P and Min-P work again with every provider.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Sign in with OpenCode and choose the workspace that has your subscription',
       'See the limit closest to running out at the top of the screen',

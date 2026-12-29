@@ -13,6 +13,7 @@ import { sniffImage } from '../src/core/media.ts';
 import { collectStoryMediaRefs } from '../src/core/mediaRefs.ts';
 import { atomicWriteFile, safeReadBuffer } from './fsStore.ts';
 import { DEFAULT_MAX_STORY_BYTES, MEDIA_GRACE_MS, STORY_ID } from './library.ts';
+import { deleteStoryLog } from './telemetry.ts';
 
 const metaCache = new Map<string, { mtimeMs: number; size: number; meta: PlainStoryMeta }>();
 const MAX_META_CACHE = 2000;
@@ -299,20 +300,27 @@ export async function plainLibraryRoute(req: IncomingMessage, res: ServerRespons
     }
     if (method === 'DELETE') {
       if (!kit.originAllowed(req)) return kit.fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+      // When it was deleted on a device that had no connection. What another device saved after that stays.
+      const since = new URL(req.url ?? '/', 'http://x').searchParams.get('at');
+      if (since !== null && !/^\d{1,16}$/.test(since)) return kit.fail(res, 400, 'bad_request', 'Invalid deletion date.');
       return void await serial(lockKey, async () => {
+        const raw = await safeReadFile(storyFile, DEFAULT_MAX_STORY_BYTES);
+        let saved = 0;
+        try { saved = (raw && extractMeta(JSON.parse(raw.toString('utf8')), id)?.updatedAt) || 0; } catch { /* a damaged file can go */ }
+        if (since !== null && saved > Number(since)) return kit.fail(res, 409, 'stale', 'This story was changed on another device after it was deleted.');
         // Unlink live story file first and surface real FS errors instead of reporting a phantom deletion.
         try {
           await unlink(storyFile);
         } catch (e) {
-          if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
-            return kit.fail(res, 500, 'io', 'Could not delete the story file on the server.');
-          }
+          if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
         }
         metaCache.delete(storyFile);
-        const at = Date.now();
+        // Not before the version it deletes, whose device may have a clock that runs ahead. Other devices would send theirs again.
+        const at = Math.max(Date.now(), saved);
         await atomicWrite(tombstoneFile, JSON.stringify({ id, at }));
         await rm(mdir, { recursive: true, force: true }).catch(() => undefined);
         for (const copy of await refusedCopies(dir, id)) await unlink(join(dir, copy)).catch(() => undefined);
+        await deleteStoryLog(kit.dataDir, id);
         return kit.send(res, 200, { ok: true, deletedAt: at });
       });
     }

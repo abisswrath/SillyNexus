@@ -11,6 +11,7 @@ import { isPackEnabled, resolveStoryPacks } from '../core/packs.ts';
 import { ProtagonistHud } from './ProtagonistHud.tsx';
 import { Icon } from './icons.tsx';
 import { WithLinks } from './common.tsx';
+import { useBack } from './useBack.ts';
 
 export interface ImpersonateMenuState {
   open: boolean;
@@ -26,7 +27,8 @@ export interface ComposerHandle {
   getDraft(): string;
   setDraft(text: string): void;
   clearIfMatches(submitted: string): void;
-  resetForStory(): void;
+  /** Another story, or a new version of this one, with the text that was being written in it. */
+  resetForStory(draft: string): void;
   focus(): void;
 }
 
@@ -35,9 +37,13 @@ interface ComposerProps {
   story: Story;
   presentation: PresentationSettings;
   busy: boolean;
+  /** What was being written in this story when its reader closed. */
+  savedDraft: string;
+  onDraft: (text: string) => void;
   blockedTurn: boolean;
   sceneMode: boolean;
   error: string | null;
+  onOpenConnection: () => void;
   retryableLast: boolean;
   /** True when the Protagonist Panel is currently open (hides redundant compact HUD strip). */
   characterPanelOpen: boolean;
@@ -74,9 +80,12 @@ export function Composer({
   story,
   presentation,
   busy,
+  savedDraft,
+  onDraft,
   blockedTurn,
   sceneMode,
   error,
+  onOpenConnection,
   retryableLast,
   characterPanelOpen,
   waitingForSheetUpdate,
@@ -101,7 +110,11 @@ export function Composer({
   onOpenInspector,
   onSetSceneDirection,
 }: ComposerProps) {
-  const [draft, setDraft] = useState('');
+  const [draft, showDraft] = useState(savedDraft);
+  const keepDraft = useRef(onDraft);
+  keepDraft.current = onDraft;
+  /** The text is also kept outside, because this component goes away when the Library opens. */
+  const setDraft = (text: string) => { showDraft(text); keepDraft.current(text); };
   const [expandedInput, setExpandedInput] = useState(false);
   const [commandsOpen, setCommandsOpen] = useState(false);
   const commandsButton = useRef<HTMLButtonElement>(null);
@@ -115,10 +128,10 @@ export function Composer({
 
   useImperativeHandle(ref, () => ({
     getDraft: () => draftValRef.current,
-    setDraft: (text: string) => setDraft(text),
-    clearIfMatches: (submitted: string) => setDraft((current) => (current.trim() === submitted.trim() ? '' : current)),
-    resetForStory: () => {
-      setDraft('');
+    setDraft,
+    clearIfMatches: (submitted: string) => { if (draftValRef.current.trim() === submitted.trim()) setDraft(''); },
+    resetForStory: (text: string) => {
+      showDraft(text);
       setCommandsOpen(false);
       setDirectionOpen(false);
       setDirText('');
@@ -171,6 +184,8 @@ export function Composer({
       document.removeEventListener('pointerdown', outside);
     };
   }, [impersonate.open, impersonate.loading, onCloseImpersonate]);
+  useBack(commandsOpen, () => setCommandsOpen(false));
+  useBack(impersonate.open, onCloseImpersonate);
 
   const pickImpersonateOption = (text: string) => {
     setDraft(text);
@@ -204,6 +219,7 @@ export function Composer({
 
   const guided = !!draft.trim();
   const canSend = (!!draft.trim() || canSendChangesOnly) && !blockedTurn;
+  const sendKeys = presentation.sendOnEnter ? 'Enter' : 'Ctrl + Enter';
   const send = () => {
     const text = draft.trim();
     if ((!text && !canSendChangesOnly) || busy) return;
@@ -228,7 +244,12 @@ export function Composer({
 
   return (
     <div className={`director${expandedInput ? ' expanded' : ''}`} inert={sceneMode}>
-      {error && <p className="warn" role="alert"><WithLinks text={error} /></p>}
+      {error && (
+        <p className="warn" role="alert">
+          <WithLinks text={error} />
+          {error.includes('Settings → Connection') && <button type="button" className="ghost" onClick={onOpenConnection}>Open connection settings</button>}
+        </p>
+      )}
       {blockedTurn && <p className="warn" role="alert">The turn template has no {'{{input}}'} placeholder. Fix it in Settings → Writing → Custom prompts.</p>}
       {waitingForSheetUpdate && (
         <div className="row tight" role="status" style={{ alignItems: 'center', justifyContent: 'space-between', padding: '4px 8px', borderRadius: 8, background: 'var(--ink3)', border: '1px solid var(--line)' }}>
@@ -246,7 +267,7 @@ export function Composer({
           </span>
           <span className="row tight" style={{ flex: 'none' }}>
             <button type="button" className="ghost small-btn" onClick={() => { setDirText(story.sceneDirection?.text ?? ''); setDirScope(story.sceneDirection?.scope ?? 'next_turn'); setDirectionOpen(true); }}>Edit</button>
-            <button type="button" className="ghost small-btn" onClick={() => onSetSceneDirection?.(null)}>Clear</button>
+            <button type="button" className="ghost small-btn" disabled={busy} onClick={() => onSetSceneDirection?.(null)}>Clear</button>
           </span>
         </div>
       )}
@@ -277,11 +298,11 @@ export function Composer({
               <label className="check" style={{ fontSize: '0.78rem' }}><input type="radio" name="dir-scope" checked={dirScope === 'scene'} onChange={() => setDirScope('scene')} /> Until cleared</label>
             </div>
             <div className="row tight">
-              {story.sceneDirection && <button type="button" className="ghost small-btn" onClick={() => { onSetSceneDirection?.(null); setDirText(''); setDirectionOpen(false); }}>Clear</button>}
+              {story.sceneDirection && <button type="button" className="ghost small-btn" disabled={busy} onClick={() => { onSetSceneDirection?.(null); setDirText(''); setDirectionOpen(false); }}>Clear</button>}
               <button
                 type="button"
                 className="small-btn"
-                disabled={!dirText.trim()}
+                disabled={busy || !dirText.trim()}
                 onClick={() => { onSetSceneDirection?.({ text: dirText.trim(), scope: dirScope }); setDirectionOpen(false); }}
               >
                 Apply direction
@@ -455,10 +476,10 @@ export function Composer({
                 {pendingCount} {pendingCount === 1 ? 'change' : 'changes'}
               </button>
             )}
+            {!busy && <span className="send-hint" aria-hidden="true">{sendKeys}</span>}
             {busy
               ? <button type="button" className="danger send-button" onClick={onStop} aria-label="Stop request">■</button>
-              : <button type="button" className="send-button" onClick={send} disabled={!canSend} aria-label="Send message" title="Send (Ctrl+Enter)"><Icon kind="send" size={22} /></button>}
-            <span className="send-hint">Ctrl + Enter</span>
+              : <button type="button" className="send-button" onClick={send} disabled={!canSend} aria-label="Send message" title={`Send (${sendKeys})`}><Icon kind="send" size={22} /></button>}
           </div>
         </div>
       </div>

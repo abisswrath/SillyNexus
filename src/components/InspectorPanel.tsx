@@ -278,7 +278,7 @@ function downloadText(name: string, content: string, mime: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function TelemetrySection({ story, update }: { story: Story; update?: (f: (s: Story) => Story) => void }) {
+function TelemetrySection({ story, update, busy }: { story: Story; update?: (f: (s: Story) => Story) => void; busy?: boolean }) {
   const cfg = telemetryOf(story);
   const meta = TELEMETRY_META[cfg.level];
   const entries = story.telemetryLog ?? [];
@@ -297,6 +297,7 @@ function TelemetrySection({ story, update }: { story: Story; update?: (f: (s: St
               min={0}
               max={2}
               step={1}
+              disabled={busy}
               aria-label="Story telemetry logging level"
               aria-valuetext={meta.title}
               value={levelToSlider(cfg.level)}
@@ -316,6 +317,7 @@ function TelemetrySection({ story, update }: { story: Story; update?: (f: (s: St
                   type="checkbox"
                   role="switch"
                   checked={cfg.persistToDisk}
+                  disabled={busy}
                   onChange={(e) => setCfg({ persistToDisk: e.target.checked })}
                 />
               </label>
@@ -346,6 +348,7 @@ function TelemetrySection({ story, update }: { story: Story; update?: (f: (s: St
               <button
                 type="button"
                 className="ghost small-btn danger-text"
+                disabled={busy}
                 onClick={() => {
                   update((s) => ({ ...s, telemetryLog: [] }));
                   if (cfg.persistToDisk) void deleteStoryTelemetry(story.id);
@@ -423,6 +426,7 @@ function ExchangeRounds({ exchange }: { exchange: LastSent }) {
 export function InspectorPanel({
   story,
   update,
+  busy,
   settings,
   hasKey,
   draft,
@@ -435,6 +439,8 @@ export function InspectorPanel({
 }: {
   story: Story;
   update?: (f: (s: Story) => Story) => void;
+  /** A reply is being written, so the story cannot change yet. */
+  busy?: boolean;
   settings: Settings;
   hasKey: boolean;
   draft: string;
@@ -477,7 +483,7 @@ export function InspectorPanel({
   const saved = story.turns.find((t) => t.id === picked) ?? latest;
   return (
     <div className="stack">
-      <TelemetrySection story={story} update={update} />
+      <TelemetrySection story={story} update={update} busy={busy} />
       <Spending story={story} session={session} />
       {latest && story.sheets?.settings.enabled && <SheetInspector story={story} turn={latest} />}
       <section className="stack">

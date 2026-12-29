@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { Story } from '../../src/core/types.ts';
-import { connect, expectSaved, finishReply, PROVIDER, requests, signIn, uniqueMarker } from './support.ts';
+import { expectSaved, finishReply, PROVIDER, requests, uniqueMarker, start } from './support.ts';
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const turn = (page: Page, index: number) => page.getByRole('article', { name: `Turn ${index}`, exact: true });
@@ -11,8 +11,7 @@ const queueReply = async (page: Page, text: string) =>
 
 async function trial(page: Page, opening = '') {
   const title = uniqueMarker('IMPERSONATE');
-  await signIn(page);
-  await connect(page);
+  await start(page);
   await fixture(page, 'reset');
   await page.getByTestId('lab-title').fill(title);
   await page.getByTestId('lab-premise').fill('You arrive at a lantern-lit tidal observatory where Rowan awaits.');

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Story } from '../src/core/types.ts';
 import { LEGACY_MEDIA_PROMPT, LEGACY_MEDIA_TURN, defaultPlay } from '../src/core/defaults.ts';
 import { applyMediaSelection, mediaOptions } from '../src/core/mediaPicker.ts';
@@ -174,9 +174,9 @@ describe('SN-012 image optimisation decisions', () => {
     return {
       calls,
       size: async () => dims,
-      encodeWebp: async (_b, w, h) => {
+      encode: async (_b, w, h) => {
         calls.push([w, h]);
-        return encoded === null ? null : new Uint8Array(encoded);
+        return encoded === null ? null : new Blob([new Uint8Array(encoded)], { type: 'image/webp' });
       },
     };
   };
@@ -205,6 +205,21 @@ describe('SN-012 image optimisation decisions', () => {
   it('re-encodes a mid-size image that fits when the saving is large enough', async () => {
     const out = await optimizeImage(png(400_000), { codec: codec({ width: 800, height: 1000 }, 120_000) });
     expect(out).toMatchObject({ optimized: true, width: 800, height: 1000 });
+  });
+
+  it('makes images smaller in Safari too, which gives a PNG when asked for WebP', async () => {
+    let alpha = 255;
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 3000, height: 4000, close() {} }));
+    vi.stubGlobal('OffscreenCanvas', class {
+      getContext() { return { drawImage() {}, getImageData: () => ({ data: Uint8ClampedArray.of(9, 9, 9, 255, 9, 9, 9, alpha) }) }; }
+      async convertToBlob({ type }: { type: string }) {
+        return type === 'image/jpeg' ? new Blob([new Uint8Array(90_000)], { type }) : new Blob([new Uint8Array(300_000)], { type: 'image/png' });
+      }
+    });
+    expect(await optimizeImage(png(900_000))).toMatchObject({ optimized: true, type: 'image/jpeg', width: 1200, height: 1600 });
+    alpha = 40;
+    expect(await optimizeImage(png(900_000))).toMatchObject({ optimized: true, type: 'image/png', width: 1200, height: 1600 });
+    vi.unstubAllGlobals();
   });
 
   it('never alters GIFs, disabled uploads, undecodable images or failed encodes', async () => {

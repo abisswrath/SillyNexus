@@ -766,11 +766,11 @@ export const PROMPT_LABELS: Record<keyof Prompts, { label: string; hint: string 
   },
   turn: { label: 'Turn template', hint: 'Wraps each action. Must contain {{input}}.' },
   opening: { label: 'Opening request', hint: 'Sent when you ask the model to open the story, and kept before the opening narration in the history of every later request.' },
-  codex: { label: 'Pinned reference', hint: 'Variable: {{pinned}} (the full text of entries you pinned), as of the first turn or the last packaged chapter. Entries pinned or changed later are listed in the current state, so this block stays cached.' },
+  codex: { label: 'Pinned reference', hint: 'Variable: {{pinned}} (the current text of the entries you pinned). LIVE entries that Narrator Tools may rewrite are listed in the current state instead, so this block stays cached.' },
   memory: { label: 'Chapter memory', hint: 'Frozen chapter summaries. Variable: {{chapters}}.' },
   state: {
     label: 'Current state block',
-    hint: 'Appended to the newest user message when pinned reference changes. Variable: {{codex}}; if omitted, the changes follow the block. The legacy {{cast}} slot is empty: current profiles appear once in Character profiles.',
+    hint: 'Appended to the newest user message for pinned LIVE entries the narrator may edit, and to say which pins you removed. Variable: {{codex}}; if omitted, the changes follow the block. The legacy {{cast}} slot is empty: current profiles appear once in Character profiles.',
   },
   summary: { label: 'Chapter summary — Balanced', hint: 'Sent when a chapter is packaged at the Balanced level. Variables: {{turns}} {{maxWords}} {{fromTurn}} {{toTurn}} {{previousChapter}}.' },
   summaryHigh: { label: 'Chapter summary — High compression', hint: 'Sent at the High compression level. Variables: {{turns}} {{maxWords}} {{fromTurn}} {{toTurn}} {{previousChapter}}.' },

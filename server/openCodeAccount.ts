@@ -135,7 +135,8 @@ export class OpenCodeAccount {
    */
   async credential(refused?: string): Promise<{ key: string; headers: Record<string, string> } | null> {
     let at = this.saved;
-    if (at && (at.access === refused || Date.now() >= at.renewAt)) {
+    // A renewed sign-in is in memory a moment before it is on disk, so a renewal under way is always waited for.
+    if (at && (this.renewing || at.access === refused || Date.now() >= at.renewAt)) {
       const usable = at.access !== refused && Date.now() < at.expires;
       this.renewing ??= this.renew().finally(() => { this.renewing = null; });
       try { at = await this.renewing; } catch (e) { if (!usable) throw e; }
@@ -272,7 +273,7 @@ export class OpenCodeAccount {
       const { saved, ended } = this;
       clearTimeout(this.saveAgain);
       try {
-        if (saved || ended !== null) await atomicWriteFile(this.file, `${JSON.stringify(saved ?? { ended: true, workspace: ended }, null, 2)}\n`, { mode: 0o600, fsync: true });
+        if (saved || ended !== null) await atomicWriteFile(this.file, `${JSON.stringify(saved ?? { ended: true, workspace: ended }, null, 2)}\n`);
         else await rm(this.file, { force: true });
         this.unsaved = false;
       } catch {

@@ -3,7 +3,7 @@ import validateStoryDocument from './storyValidator.generated.js';
 import { authoredOpening } from './factory.ts';
 import { initialPickerModel, defaultMemory, DEFAULT_PROMPTS } from './defaults.ts';
 import type { ArtworkRole } from './artwork.ts';
-import { MAX_IMPORT_BYTES, parseSave, parseStory } from './storage.ts';
+import { isSaveText, MAX_IMPORT_BYTES, parseSave, parseStory } from './storage.ts';
 import type { MediaExport } from './storage.ts';
 import { EXPANSION_PACK_IDS } from './types.ts';
 import type { PlayStyle, Story, StoryPacks } from './types.ts';
@@ -14,6 +14,7 @@ import { packageBaseOf } from './storyUpdate.ts';
 import { SCENERIES, TIMES } from './scene.ts';
 import { BUILTIN_MENU_MAP, MAX_TEMPLATE_USE_CHARS, parseMenuHeader, type BuiltinMenuId } from './menus.ts';
 import { CARD_AVATAR, cardToStoryDocument, parseCard } from './characterCard.ts';
+import { otherJson, otherText } from './otherFiles.ts';
 
 export const STORY_FORMAT = 'sillynexus.story';
 /** Current authoring version. Version 2 (and v1, upgraded to 2) stays importable with its previous behaviour. */
@@ -579,13 +580,16 @@ function normalizeReferences(story: Record<string, unknown>, raw: Record<string,
  * package importer; without it a story that references images is refused.
  */
 export function parseStoryImport(text: string, images?: ReadonlyMap<string, string>, endpoint?: string, style?: PlayStyle): StoryImportResult {
-  if (typeof text !== 'string' || text.length > MAX_IMPORT_BYTES) {
+  // One of our own exports has its own, larger limit.
+  if (typeof text !== 'string' || (text.length > MAX_IMPORT_BYTES && !isSaveText(text))) {
     return { ok: false, reason: 'File is larger than 64 MB.', errors: ['file: exceeds 64 MB'] };
   }
   let data: unknown;
   try {
     data = JSON.parse(text.replace(/^\uFEFF/, ''));
   } catch {
+    const other = otherText(text);
+    if (other) return { ok: false, reason: other, errors: [] };
     return { ok: false, reason: 'File is not valid JSON.', errors: ['file: not valid JSON (check for markdown fences, comments or trailing commas)'] };
   }
   if (!isRecord(data)) return { ok: false, reason: 'Not a SillyNexus story file.', errors: ['(root): must be a JSON object'] };
@@ -600,6 +604,8 @@ export function parseStoryImport(text: string, images?: ReadonlyMap<string, stri
   if (converted) data = converted.doc;
   if (!isRecord(data)) return { ok: false, reason: 'Not a SillyNexus story file.', errors: ['(root): must be a JSON object'] };
   if (data.format !== STORY_FORMAT) {
+    const other = otherJson(data);
+    if (other) return { ok: false, reason: other, errors: [] };
     return { ok: false, reason: 'Not a SillyNexus story file.', errors: ['format: must be "sillynexus.story"'] };
   }
   if (data.version !== 1 && data.version !== LEGACY_FORMAT_VERSION && data.version !== STORY_FORMAT_VERSION) {

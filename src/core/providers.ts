@@ -1,5 +1,5 @@
 import { isServiceTier, type ChatBody, type ProviderChoice, type ReasoningEffort, type ServiceTier, type Story, type ToolSchema } from './types.ts';
-import { isOpenRouter, isVenice, localKeyApplies, validateEndpoint } from './endpoint.ts';
+import { isOpenCode, isOpenRouter, isVenice, localKeyApplies, validateEndpoint } from './endpoint.ts';
 
 /** The only provider ids the proxy forwards: short, URL- and log-safe. */
 export const PROVIDER_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -60,6 +60,24 @@ export function providerIdValid(id: string, endpoint: string): boolean {
 const OPENROUTER_OMIT_TOOL_CHOICE = new Set(['moonshotai/kimi-k3']);
 type ProviderParams = Pick<ChatBody, 'provider' | 'tools' | 'tool_choice' | 'service_tier'>;
 
+const takesToolChoice = (model: string, endpoint: string): boolean =>
+  providerKind(endpoint) !== 'openrouter' || !OPENROUTER_OMIT_TOOL_CHOICE.has(model.split(':', 1)[0]!);
+
+/**
+ * Whether a request can carry the functions and say that none may be called. They are part of the text a provider caches, so a request
+ * without them is billed in full. Some OpenCode models only take "auto", which would let them answer with a call.
+ */
+export const canForbidTools = (model: string, endpoint: string): boolean => takesToolChoice(model, endpoint) && !isOpenCode(endpoint);
+
+/** The functions a model may call in this request, not the ones that only travel with it. */
+export const callableTools = (body: Pick<ChatBody, 'tools' | 'tool_choice'>): ToolSchema[] => (body.tool_choice === 'none' ? [] : body.tools ?? []);
+
+export function withoutTools({ tools: _tools, tool_choice: _choice, provider, ...body }: ChatBody): ChatBody {
+  if (typeof provider !== 'object') return { ...body, ...(provider ? { provider } : {}) };
+  const { require_parameters: _required, ...routing } = provider;
+  return { ...body, ...(Object.keys(routing).length ? { provider: routing } : {}) };
+}
+
 /** Build routing and tool parameters together so requiring tool support never discards a pin. */
 export function providerParameter(choice: ProviderChoice | undefined, model: string, endpoint: string, tools?: ToolSchema[]):
   { ok: true; params: ProviderParams } | { ok: false; reason: string } {
@@ -85,7 +103,7 @@ export function providerParameter(choice: ProviderChoice | undefined, model: str
     if (kind === 'openrouter') {
       params.provider = { ...(typeof params.provider === 'object' ? params.provider : {}), require_parameters: true };
     }
-    if (kind !== 'openrouter' || !OPENROUTER_OMIT_TOOL_CHOICE.has(model.split(':', 1)[0]!)) params.tool_choice = 'auto';
+    if (takesToolChoice(model, endpoint)) params.tool_choice = 'auto';
   }
   return { ok: true, params };
 }
@@ -115,13 +133,35 @@ export function backgroundStream(story: Story, includeUsage: boolean): Pick<Chat
   return { stream: true, ...(includeUsage ? { stream_options: { include_usage: true } } : {}) };
 }
 
+/** How the usual hosted and local servers say that a request is longer than the model can read. */
+const TOO_LONG = new RegExp([
+  'maximum context length|maximum (?:prompt|model) length|larger context length|model token limit|range of input length',
+  'context[ _](?:length|window|size|limit)[ _]?exceed|exceed\\w*[^.]{0,40}context[ _](?:length|window|size|limit)',
+  "(?:greater|longer) than the (?:model'?s )?(?:maximum )?(?:context|model length)",
+  '(?:prompt|input)\\b[^.]{0,40}\\b(?:too long|exceeds?)\\b',
+  'input tokens and max_tokens must|`inputs` tokens|tokens in the prompt cannot exceed',
+].join('|'), 'i');
+const PER_MINUTE = /per[ _-]?min|rate[ _-]?limit|\bTPM\b|quota/i;
+const WINDOW = [
+  />\s*([\d,]{4,9})/, /([\d,]{4,9}) maximum context/i, /(?:context (?:length|size|window)|(?:prompt|model) length)\D{0,20}([\d,]{4,9})/i,
+  /(?:allowed|limit|at most|cannot exceed|<=)\D{0,12}([\d,]{4,9})/i,
+];
+
+/** Explains a request refused for its length. `capped`: it set an output limit, which usually counts too. */
+export function tooLongMessage(text: string, capped = false): string | null {
+  const said = text.slice(0, 8000);
+  if (!TOO_LONG.test(said) || PER_MINUTE.test(said)) return null;
+  const takes = WINDOW.map((r) => Number(r.exec(said)?.[1]?.replace(/,/g, ''))).find((n) => n >= 1000);
+  return `This request is too long for the model${takes ? `, which takes ${takes.toLocaleString('en-US')} tokens at a time` : ''}. Choose a model with a larger context${capped ? ', or lower Output token limit in Chat settings' : ''}.`;
+}
+
 /** The largest output a provider says it accepts, when it refused a request for asking for more. */
 export function outputLimitOf(text: string): number | null {
   let error: unknown;
   try { error = (JSON.parse(text) as { error?: unknown }).error; } catch { return null; }
   const e = error && typeof error === 'object' ? error as Record<string, unknown> : {};
   const message = typeof e.message === 'string' ? e.message : '';
-  if (e.param !== 'max_tokens' && !/max_tokens|output tokens/i.test(message)) return null;
+  if (TOO_LONG.test(message) || (e.param !== 'max_tokens' && !/max_tokens|output tokens/i.test(message))) return null;
   const said = /(?:reduce max_tokens to|supports? (?:more than|at most|up to)|at most|less than or equal to|maximum (?:of|is)|<=)\s*([\d,]{3,9})/i.exec(message)?.[1];
   const limit = said ? Number(said.replace(/,/g, '')) : NaN;
   return Number.isInteger(limit) && limit >= 256 ? limit : null;

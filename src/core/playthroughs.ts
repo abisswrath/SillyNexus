@@ -22,6 +22,20 @@ const FIRST_ID = 'first';
 /** What belongs to the story and not to one run of it. The policy also stays out of packed data, as it does from exports. */
 const SHARED = ['id', 'title', 'cover', 'createdAt', 'app_global_policy', 'spend', 'playthroughs', 'playthrough'] as const;
 
+/** What a story holds besides its turns, by the names on screen. The first two are shared, so a run that is put away does not keep them. */
+const PARTS: readonly (readonly [name: string, ...keys: (keyof Story)[]])[] = [
+  ['the title', 'title'], ['the cover', 'cover'],
+  ['Protagonist & cast', 'cast'], ['Sheets', 'sheets'], ['Codex & lore', 'codex'], ['Memory', 'chapters', 'memory', 'arcs', 'threads', 'coreMemories'],
+  ['Custom prompts', 'premise', 'prompts'], ['Gallery', 'backgrounds', 'foregrounds'], ['Packs', 'packs', 'localRules', 'dynamicCast', 'narratorGuide'],
+  ['Story settings', 'play'],
+];
+export const SHARED_PARTS = 0b11, ALL_PARTS = 2 ** PARTS.length - 1;
+/** The parts in which two versions of a story differ, one bit each. */
+export const differingParts = (a: Story, b: Story): number => PARTS.reduce((bits, [, ...keys], i) =>
+  bits | (keys.some((k) => a[k] !== b[k] && JSON.stringify(a[k]) !== JSON.stringify(b[k])) ? 1 << i : 0), 0);
+export const partNames = (bits: number): string =>
+  PARTS.filter((_, i) => bits & (1 << i)).map(([name]) => name).join(', ').replace(/, ([^,]*)$/, ' and $1');
+
 export const activePlaythrough = (story: Story): Playthrough => story.playthrough ?? { id: FIRST_ID, name: 'Playthrough 1', createdAt: story.createdAt };
 
 export interface PlaythroughInfo extends Playthrough { turns: number; updatedAt: number; last: string; active: boolean }

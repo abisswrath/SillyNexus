@@ -439,6 +439,9 @@ describe('vault v2 controller: crash points, broken images, conflicts, export', 
     await d.store.deleteBlobs(s.id, [id]);
     const r = await d.ctl.exportEncrypted(s.id);
     expect(r.ok).toBe(false);
+    // Nor one it could not import again. Only the size is looked at.
+    d.store.getBlob = async () => ({ length: 193 * 1024 * 1024 }) as Uint8Array;
+    expect(await d.ctl.exportEncrypted(s.id)).toMatchObject({ ok: false, code: 'too-large' });
   }, T);
 });
 

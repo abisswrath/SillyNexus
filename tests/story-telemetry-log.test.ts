@@ -15,6 +15,8 @@ import {
   telemetryToMarkdown,
 } from '../src/core/telemetryLog.ts';
 import { parseStory } from '../src/core/storage.ts';
+import { createVault } from '../src/core/vaultCrypto.ts';
+import { serializeEnvelope } from '../src/core/vaultEnvelope.ts';
 import type { RunRequest } from '../src/core/runTurn.ts';
 import { createSampleStory } from './fixtures.ts';
 
@@ -168,6 +170,32 @@ describe('per-story telemetry & message logging', () => {
       expect(del.status).toBe(200);
       const after = await fetch(`${base}/api/telemetry/s_test1`, { headers: { origin: base } });
       expect(after.status).toBe(404);
+    } finally {
+      app.closeAllConnections();
+      await new Promise<void>((resolve) => app.close(() => resolve()));
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('deletes the log with its story, but not while the story is still there without a password', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sn-telemetry-'));
+    const app = createApp({ dataDir: dir });
+    app.listen(0, '127.0.0.1');
+    await once(app, 'listening');
+    const base = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
+    const send = async (method: string, path: string, body?: string) =>
+      (await fetch(base + path, { method, headers: { origin: base, 'content-type': 'application/json' }, body })).status;
+    try {
+      const story = { ...createSampleStory(false), id: 's_kept' };
+      expect(await send('PUT', '/api/plain-stories/s_kept', JSON.stringify({ story }))).toBe(200);
+      expect(await send('POST', '/api/telemetry/s_kept', '{"turn":1}')).toBe(200);
+      // Taking the password off a story stores it without one, and then deletes the encrypted copy.
+      const sealed = await createVault({ id: 's_kept', title: 'Kept', createdAt: 1, updatedAt: 2 }, JSON.stringify(story), [], 'bruma-cobre-lince-vapor', false);
+      expect(await send('PUT', '/api/library/s_kept', serializeEnvelope(sealed.envelope))).toBe(200);
+      expect(await send('DELETE', '/api/library/s_kept')).toBe(200);
+      expect(await send('GET', '/api/telemetry/s_kept')).toBe(200);
+      expect(await send('DELETE', '/api/plain-stories/s_kept')).toBe(200);
+      expect(await send('GET', '/api/telemetry/s_kept')).toBe(404);
     } finally {
       app.closeAllConnections();
       await new Promise<void>((resolve) => app.close(() => resolve()));

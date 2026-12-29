@@ -1,8 +1,12 @@
-import { errors, expect } from '@playwright/test';
+import { expect } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { deflateSync } from 'node:zlib';
 import type { RemoteMeta } from '../../src/api.ts';
-import type { ChatBody } from '../../src/core/types.ts';
+import type { ChatBody, Story } from '../../src/core/types.ts';
+import { DEFAULT_SETTINGS } from '../../src/core/defaults.ts';
+import { changeConnection } from '../../src/core/modelChoice.ts';
+import { saveSettings, SETTINGS_KEY } from '../../src/core/storage.ts';
+import { mine } from './ports.ts';
 
 function crc32(buf: Buffer): number {
   let c = ~0;
@@ -82,8 +86,8 @@ export const decodedImages = (scope: Locator) =>
 export const PASSWORD = 'synthetic vault password 2026';
 export const NEW_PASSWORD = 'another synthetic password 2026';
 export const PREMISE = 'You arrive at an observatory with star charts. Rowan is waiting for you. This is a synthetic browser test story.';
-export const APP = `http://127.0.0.1:${process.env.SN_TEST_PORT ?? '5193'}`;
-export const PROVIDER = `http://127.0.0.1:${process.env.SN_TEST_PROVIDER_PORT ?? '5194'}`;
+export const APP = `http://127.0.0.1:${mine.SN_TEST_PORT}`;
+export const PROVIDER = `http://127.0.0.1:${mine.SN_TEST_PROVIDER_PORT}`;
 
 /** The server's own listing, as the app sees it (titles are clear metadata by design; story text never is). */
 export async function library(page: Page, title: string) {
@@ -104,13 +108,28 @@ export async function expectStoryUploaded(page: Page, title: string) {
 
 export const uniqueMarker = (tag: string) => `SNMARK${tag}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`.toUpperCase();
 
+/** Opens the app signed in. The form itself is used in credential-confusion.pw.ts and vault-sync.pw.ts. */
 export async function signIn(page: Page) {
+  expect((await page.request.post(`${APP}/api/login`, { headers: { origin: APP }, data: { passphrase: 'synthetic-browser-passphrase' } })).ok()).toBe(true);
   await page.goto('/');
-  await page.getByLabel('Passphrase').fill('synthetic-browser-passphrase');
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Settings', exact: true }).first()).toBeVisible();
 }
 
+/** Opens the app signed in and connected to the synthetic provider, as `connect` leaves it but without the key, which that provider does not need. */
+export async function start(page: Page) {
+  let settings = '';
+  saveSettings({ getItem: () => null, setItem: (_key, value) => { settings = value; }, removeItem: () => {} }, changeConnection(DEFAULT_SETTINGS, 'custom', `${PROVIDER}/v1`));
+  await page.addInitScript(([key, value]) => {
+    // Once per tab: what a test changes or clears afterwards stays that way.
+    if (sessionStorage.getItem('synthetic-start')) return;
+    sessionStorage.setItem('synthetic-start', '1');
+    localStorage.setItem('sillynexus.setup.v1', 'pending');
+    localStorage.setItem(key!, value!);
+  }, [SETTINGS_KEY, settings]);
+  await signIn(page);
+}
+
+/** Connects by hand, with a key. */
 export async function connect(page: Page, endpoint = `${PROVIDER}/v1`) {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   // Wait for either the Home Settings page or the in-story Settings drawer tab.
@@ -127,7 +146,7 @@ export async function connect(page: Page, endpoint = `${PROVIDER}/v1`) {
 
 /** The reader returns to the full library. An unlocked story has a Return action on its card. */
 export async function openLibrary(page: Page) {
-  if (await page.locator('.reader').count()) await page.getByRole('button', { name: 'Open stories', exact: true }).click();
+  if (await page.locator('.reader').count()) await page.getByRole('button', { name: 'Back to Library', exact: true }).click();
   await expect(page.getByTestId('story-list')).toBeAttached();
 }
 
@@ -162,6 +181,35 @@ export async function createStory(page: Page, s: NewStory): Promise<string | nul
   return key;
 }
 
+/** Creates a story without a password, as a new player does. The result opens it again from the Library. */
+export async function createPlainStory(page: Page, title: string, opening?: string) {
+  const form = await openNewStory(page);
+  await form.getByLabel('Title', { exact: true }).fill(title);
+  await form.getByLabel(/^Premise/).fill(PREMISE);
+  if (opening) await form.getByLabel(/^Opening text/).fill(opening);
+  await form.getByRole('button', { name: 'Create story', exact: true }).click();
+  await expect(page.locator('.reader-title')).toHaveText(title, { timeout: 20_000 });
+  return async () => {
+    await storyCard(page, title).getByRole('button', { name: 'Open', exact: true }).click();
+    await expect(page.locator('.reader-title')).toHaveText(title);
+  };
+}
+
+/** Creates a lab story, which the server can always read. The result returns it as it was last saved. */
+export async function createLabStory(page: Page, title: string, opening: string) {
+  await page.getByTestId('lab-title').fill(title);
+  await page.getByTestId('lab-premise').fill(PREMISE);
+  await page.getByTestId('lab-opening').fill(opening);
+  await page.getByTestId('lab-create').click();
+  await expect(page.locator('.reader-title')).toHaveText(title, { timeout: 20_000 });
+  const { stories } = await (await page.request.get('/api/lab')).json() as { stories: { title: string; id: string }[] };
+  const url = `/api/lab/${stories.find((s) => s.title === title)!.id}`;
+  return async (): Promise<Story> => {
+    await expectSaved(page);
+    return (await (await page.request.get(url)).json() as { story: Story }).story;
+  };
+}
+
 export async function acceptRecoveryKey(page: Page): Promise<string> {
   const dialog = page.getByRole('dialog', { name: 'Save your recovery key', exact: true });
   const key = (await dialog.getByTestId('recovery-key').textContent())!.trim();
@@ -173,9 +221,9 @@ export async function acceptRecoveryKey(page: Page): Promise<string> {
   return key;
 }
 
-export async function setup(page: Page, name: string, opts: Omit<NewStory, 'title'> = {}) {
-  await signIn(page);
-  await connect(page);
+/** `withKey` types a key by hand, for tests that check where it does not end up. */
+export async function setup(page: Page, name: string, { withKey, ...opts }: Omit<NewStory, 'title'> & { withKey?: boolean } = {}) {
+  if (withKey) { await signIn(page); await connect(page); } else await start(page);
   const title = `Rain at the observatory ${name}`;
   const recoveryKey = await createStory(page, { title, ...opts });
   if (!opts.opening) await expect(page.getByRole('button', { name: 'Begin the story', exact: true })).toBeVisible();
@@ -191,7 +239,9 @@ export async function storyAction(card: Locator, name: string) {
   return more.getByRole('button', { name, exact: true });
 }
 
+/** A change is saved by itself a moment later. Leaving the page saves it at once, so nobody has to wait for that. */
 export async function expectSaved(page: Page) {
+  await page.evaluate(() => { window.dispatchEvent(new Event('pagehide')); });
   await expect(page.locator('.save-indicator')).toHaveClass(/\bsaved\b/, { timeout: 20_000 });
 }
 
@@ -246,18 +296,38 @@ export async function finishReveal(page: Page) {
   await page.getByRole('button', { name: 'Show full reply', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Show full reply', exact: true })).toHaveCount(0);
 }
-export async function finishReply(page: Page) {
-  await expect(page.getByRole('button', { name: 'Stop request', exact: true })).toHaveCount(0);
-  const skip = page.getByRole('button', { name: 'Show full reply', exact: true });
-  if (await skip.count()) {
-    try {
-      await skip.click({ timeout: 2_000 });
-    } catch (error) {
-      // The reveal can finish naturally between count and click.
-      if (!(error instanceof errors.TimeoutError) || await skip.count()) throw error;
+/** Waits for the whole reply and shows all of it. It runs inside the page because the tests do this hundreds of times. */
+export async function finishReply(page: Page, timeout = 30_000) {
+  await page.waitForFunction(() => {
+    if (document.querySelector('button[aria-label="Stop request"]')) return false;
+    const skip = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Show full reply');
+    skip?.click();
+    return !skip;
+  }, undefined, { timeout });
+}
+/** Plays many turns from inside the page, for tests that need a long story. The app does all it does for a turn; only the typing is skipped. */
+export async function playTurns(page: Page, inputs: string[]) {
+  await page.evaluate(async (texts) => {
+    const until = async (ready: () => unknown, what: string) => {
+      for (const end = Date.now() + 30_000; !ready();) {
+        if (Date.now() > end) throw new Error(`Waited 30 s to ${what}`);
+        await new Promise((resolve) => { setTimeout(resolve, 4); });
+      }
+    };
+    const button = (name: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`);
+    const skip = () => [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Show full reply');
+    const type = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    for (const text of texts) {
+      const draft = document.querySelector<HTMLTextAreaElement>('#draft')!;
+      type.call(draft, text);
+      draft.dispatchEvent(new Event('input', { bubbles: true }));
+      await until(() => button('Send message')?.disabled === false, `send "${text}"`);
+      button('Send message')!.click();
+      await until(() => !button('Stop request') && !document.querySelector('.pending-turn') && [...document.querySelectorAll('.turn')].at(-1)?.textContent?.includes(text), `get the reply to "${text}"`);
+      skip()?.click();
+      await until(() => !skip(), 'show the whole reply');
     }
-  }
-  await expect(skip).toHaveCount(0);
+  }, inputs);
 }
 export async function requests(page: Page): Promise<ChatBody[]> {
   return await (await page.request.get(`${PROVIDER}/__test/requests`)).json() as ChatBody[];

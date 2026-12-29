@@ -42,7 +42,7 @@ describe('SN-016 package read progress', () => {
     const png = new Uint8Array(PNG);
     const blob = zip([{ name: 'story.json', data: enc.encode(JSON.stringify(manifest)) }, ...['covers/ann.png', 'bg/quay.png', 'fg/ann.png'].map((name) => ({ name, data: png }))]);
     const events: PackageProgress[] = [];
-    const r = await readStoryPackage(blob, { codec: { size: async () => ({ width: 160, height: 200 }), encodeWebp: async () => null }, onProgress: (e) => events.push(e) });
+    const r = await readStoryPackage(blob, { codec: { size: async () => ({ width: 160, height: 200 }), encode: async () => null }, onProgress: (e) => events.push(e) });
     expect(r.ok).toBe(true);
     const phases = events.map((e) => e.phase).filter((p, i, a) => a[i - 1] !== p);
     expect(phases).toEqual(['opening', 'manifest', 'validate', 'images', 'link']);

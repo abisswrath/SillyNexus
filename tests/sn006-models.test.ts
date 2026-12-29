@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { filterModels, formatPerM, formatTokens, parseModel, parseModelList, sortModels } from '../src/core/models.ts';
+import { contextWarning, filterModels, formatPerM, formatTokens, parseModel, parseModelList, sortModels } from '../src/core/models.ts';
 import { loadModelCatalog } from '../server/models.ts';
 
 const DETAILED = {
@@ -123,6 +123,12 @@ describe('filter and sort', () => {
     expect(formatTokens(null)).toBe('unknown');
     expect(formatTokens(1_050_000)).toBe('1.05M');
     expect(formatTokens(32000)).toBe('32k');
+  });
+  it('warns before a request no longer fits the model, and only when the model says how much it takes', () => {
+    expect(contextWarning(60_000, 0, 100_000)).toBeNull();
+    expect(contextWarning(90_000, 0, null)).toBeNull();
+    expect(contextWarning(90_000, 0, 100_000)).toBe('This model takes 100,000 tokens at a time, and the next request almost fills that. The provider refuses a longer one.');
+    expect(contextWarning(60_000, 32_000, 100_000)).toContain('Output token limit counts too');
   });
 });
 

@@ -1,15 +1,14 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { parseSheet } from '../../src/core/sheets.ts';
 import type { Story } from '../../src/core/types.ts';
-import { closeSettings, connect, expectSaved, finishReply, openSettings, PROVIDER, requests, setup, signIn } from './support.ts';
+import { closeSettings, expectSaved, finishReply, openSettings, PROVIDER, requests, setup, start } from './support.ts';
 
 const labCard = (p: Page, title: string) =>
   p.getByTestId('lab-card').filter({ hasText: title }).getByRole('button', { name: 'Open', exact: true });
 
 async function openSeededSheetsStory(p: Page, info: TestInfo, tag: string) {
   const title = `Sheets v011 ${tag} ${info.retry}-${Date.now().toString(36)}`;
-  await signIn(p);
-  await connect(p);
+  await start(p);
   const heroSheet = [
     'Vitals:',
     'Level: 1',
@@ -412,6 +411,50 @@ test('phone: a failed sheet update offers retry and ten changes share one undo',
   expect(parseSheet(sheets!.list[0]!.text)).toEqual(parseSheet(original));
   expect(sheets!.history.filter((c) => c.undone)).toHaveLength(10);
   expect(await requests(page)).toHaveLength(2);
+});
+
+test('touching the character panel or pressing Stop costs neither the reply nor the message', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { read } = await openSeededSheetsStory(page, info, 'busy');
+  const fixture = async (action: string) => expect((await page.request.post(`${PROVIDER}/__test/${action}`)).ok()).toBe(true);
+  const point = page.locator('.cp-fixed').getByRole('button', { name: 'Add a point to Phy. Atk', exact: true });
+  const draft = page.locator('#draft'), stop = page.getByRole('button', { name: 'Stop request', exact: true });
+  await expect(point).toBeEnabled();
+  await page.getByRole('button', { name: 'Quick commands', exact: true }).click();
+  await page.getByRole('button', { name: 'Scene direction…', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Temporary scene direction', exact: true }).fill('Keep it quiet.');
+  await page.getByRole('button', { name: 'Apply direction', exact: true }).click();
+
+  // The reply is saved over the story it started from, so nothing else may change that story meanwhile.
+  await fixture('gate');
+  try {
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(page.locator('.pending-turn .prose')).toContainText('You push');
+    await expect(point).toBeDisabled();
+    await expect(page.locator('.direction-reminder').getByRole('button', { name: 'Clear', exact: true })).toBeDisabled();
+  } finally { await fixture('release'); }
+  await finishReply(page);
+  await expect(page.locator('.turn')).toHaveCount(2);
+  await expect(point).toBeEnabled();
+
+  // Send waits for a sheet update that is on its way. Stop ends that wait before anything is sent.
+  let answer!: () => void;
+  const answered = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route('**/api/generate', async (route) => { await answered; await route.continue(); }, { times: 1 });
+  await page.locator('.turn').last().getByRole('button', { name: 'Update now' }).click();
+  const sent = (await requests(page)).length;
+  await draft.fill('I close the vault.');
+  await draft.press('Control+Enter');
+  await expect(page.getByText('Finishing the sheet update…', { exact: true }).first()).toBeVisible();
+  await stop.click();
+  await expect(page.getByRole('status').filter({ hasText: 'Stopped. Nothing was sent.' })).toHaveCount(1);
+  await expect(stop).toHaveCount(0);
+  await expect(draft).toHaveValue('I close the vault.');
+  expect(await requests(page)).toHaveLength(sent);
+  answer();
+  await expect(page.locator('.turn').last().getByRole('button', { name: 'Update now' })).toHaveCount(0);
+  await expectSaved(page);
+  expect((await read()).turns).toHaveLength(2);
 });
 
 test('the sheet history still undoes individual lines and the reader can undo the remaining change', async ({ page }, info) => {

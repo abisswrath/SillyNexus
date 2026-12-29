@@ -63,6 +63,20 @@ describe('AUD-A2: free story text is reopened losslessly', () => {
     expect(saved.stories[0]!.turns.at(-1)!.narration.endsWith('CONTINUED-END')).toBe(true);
   });
 
+  it('keeps text and images whose name was cleared, and drops what is empty', () => {
+    const s = createSampleStory(false);
+    const entry = s.codex[0]!, img = (n: number) => String(n).repeat(32);
+    s.codex = [{ ...entry, title: ' ', slug: 'bell-law', content: 'Nobody rings the bell twice.' }, { ...entry, id: 'x_blank', title: '', slug: '', description: '', content: ' ' }];
+    s.codexSuggestions = [{ id: 'sug_1', chapterId: '', chapterLabel: '', category: 'lore', title: '', keywords: [], content: 'The lamp is out.', createdAt: 1 }];
+    s.backgrounds = [{ label: 'Background', media: img(1) }, { label: ' ', media: img(2) }];
+    s.foregrounds = [{ label: '', media: img(3) }];
+    const h = reopen(s);
+    expect(h.codex.map((e) => [e.title, e.slug, e.content])).toEqual([['Untitled', 'bell-law', 'Nobody rings the bell twice.']]);
+    expect(h.codexSuggestions?.map((x) => [x.title, x.content])).toEqual([['Untitled', 'The lamp is out.']]);
+    expect(h.backgrounds).toEqual([{ label: 'Background', media: img(1) }, { label: 'Background 2', media: img(2) }]);
+    expect(h.foregrounds).toEqual([{ label: 'Foreground', media: img(3) }]);
+  });
+
   it('still hydrates more than 2000 turns', () => {
     const s = createSampleStory();
     const base = { ...(s.turns[0] ?? {}), kind: 'action', input: 'i', narration: 'n', createdAt: 1, source: 'api', model: 'm1', usage: null, toolEvents: [], exchange: [], snapshot: null, rounds: [], prefixHash: null, firstDiff: null, stats: null } as never as Story['turns'][number];

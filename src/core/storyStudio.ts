@@ -5,6 +5,7 @@ import type {
   CodexCategory,
   CodexEntry,
   DynamicCastSettings,
+  GenerateErr,
   LocalRule,
   Mechanics,
   PlayStyle,
@@ -16,16 +17,20 @@ import type {
   StoryPacks,
   SheetFrequency,
 } from './types.ts';
+import type { ClientResult } from '../api.ts';
 import { CODEX_CATEGORIES, EXPANSION_PACK_IDS } from './types.ts';
 import { DEFAULT_PROMPTS, defaultMemory, defaultPlay } from './defaults.ts';
 import { defaultRpg, MAX_CAST, newCharacter, uniqueSlug } from './factory.ts';
 import { newId } from './ids.ts';
+import { splitThinking } from './notes.ts';
 import { DEFAULT_PLAY_STYLE } from './playStyle.ts';
 import { defaultStorySheets, migrateLegacyMechanics, sheetContent } from './sheets.ts';
 import { toggleStoryPack } from './packs.ts';
 import { providerParameter } from './providers.ts';
 import { noModelReason, settingsOnConnection } from './modelChoice.ts';
-import { parseCharacterOptions, parseStoryContext } from './storage.ts';
+import { parseCharacterOptions, parseStoryContext, type StorageLike } from './storage.ts';
+import { writeNames } from './storyUpdate.ts';
+import { normalizeUsage } from './usage.ts';
 
 export type StudioMechanicsPack = 'none' | 'sheets_only' | 'rpg_affinity' | 'investigation';
 
@@ -250,6 +255,12 @@ export const STUDIO_BLUEPRINTS: readonly StudioBlueprint[] = [
   },
 ];
 
+/** As many as the creator has room for. */
+export const MAX_DRAFT_OPENINGS = 6;
+/** Room for a whole story and for the thinking before it. */
+const DRAFT_OUTPUT_TOKENS = 16_000;
+export const hitOutputLimit = (finishReason: string | null): boolean => /^(?:length|max_tokens)$/i.test(finishReason ?? '');
+
 /** Builds one clean, structured ChatBody asking the user's configured model to draft a full playable story. */
 export function buildStudioRequest(concept: StudioConcept, settings: Settings): { ok: true; body: ChatBody } | { ok: false; reason: string } {
   const defaults = settingsOnConnection(settings);
@@ -290,7 +301,7 @@ export function buildStudioRequest(concept: StudioConcept, settings: Settings): 
   ].join('\n');
 
   const user = [
-    `Language: ${concept.language || 'English'}`,
+    `Language: ${concept.language.trim() || 'the language the user concept is written in'}`,
     `Genre: ${concept.genre || 'Any fitting the idea'}`,
     `Tone: ${concept.tone || 'Expressive anime / light-novel feel'}`,
     `Play style: perspective=${concept.playStyle.perspective}, tense=${concept.playStyle.tense}, protagonistControl=${concept.playStyle.protagonistControl}, length=${concept.playStyle.responseLength}`,
@@ -307,7 +318,7 @@ export function buildStudioRequest(concept: StudioConcept, settings: Settings): 
       { role: 'system', content: system },
       { role: 'user', content: user },
     ],
-    max_tokens: 4096,
+    max_tokens: DRAFT_OUTPUT_TOKENS,
     ...routing.params,
     ...(settings.includeUsage ? { include_usage: true } : {}),
   };
@@ -394,7 +405,7 @@ export function parseStudioDraft(raw: string, concept: StudioConcept): { ok: tru
 
   const openings: StudioOpeningDraft[] = [];
   if (Array.isArray(parsed.openings)) {
-    for (const rawO of parsed.openings.slice(0, 5)) {
+    for (const rawO of parsed.openings.slice(0, MAX_DRAFT_OPENINGS)) {
       if (!isObj(rawO)) continue;
       const narration = txt(rawO.narration, 100000);
       if (!narration) continue;
@@ -431,6 +442,84 @@ export function parseStudioDraft(raw: string, concept: StudioConcept): { ok: tru
   };
 }
 
+export type StudioAnswer =
+  | { ok: true; draft: StudioDraft; costUsd: number | null }
+  /** `text` is what the model wrote. It has been paid for, so the player gets it even when it is not a draft. */
+  | { ok: false; message: string; aborted?: boolean; text?: string; costUsd?: number | null };
+
+const DRAFT_CUT = 'The model reached its output limit before the draft was complete. Thinking counts too. Ask for a shorter story, or choose another model.';
+/** The provider said no to the size of the answer before writing any of it, so nothing was billed. */
+const refusedSize = (e: GenerateErr['error']): boolean =>
+  (e.upstreamStatus ?? 0) >= 400 && /max_(?:completion_)?tokens|output token|context length|spending limit/i.test(`${e.message} ${e.detail ?? ''}`);
+
+/** Asks for a whole draft in one request. */
+export async function requestStudioDraft(concept: StudioConcept, settings: Settings, generate: (body: ChatBody) => Promise<ClientResult>): Promise<StudioAnswer> {
+  const built = buildStudioRequest(concept, settings);
+  if (!built.ok) return { ok: false, message: built.reason };
+  let res = await generate(built.body);
+  if (!('aborted' in res) && !res.ok && refusedSize(res.error)) {
+    // Too much for this model, or for what the key has left. Without a number, the server asks for what fits.
+    const { max_tokens: _limit, ...body } = built.body;
+    res = await generate(body);
+  }
+  if ('aborted' in res) return { ok: false, aborted: true, message: 'Stopped.' };
+  if (!res.ok) return { ok: false, message: res.error.code === 'length' ? DRAFT_CUT : [res.error.message, res.error.detail].filter(Boolean).join(' — ') };
+  const costUsd = normalizeUsage(res.usage, res.providerExtras)?.costUsd ?? null;
+  const text = splitThinking(res.content).text.trim();
+  const parsed = parseStudioDraft(text, concept);
+  if (parsed.ok) return { ...parsed, costUsd };
+  return { ok: false, message: hitOutputLimit(res.finishReason) ? DRAFT_CUT : parsed.message, ...(text ? { text } : {}), costUsd };
+}
+
+/** Something was written that a template or a generated draft would replace. */
+export const draftHasText = (d: StudioDraft): boolean => !!d.cast.length || !!d.codex.length || !!d.localRules?.length
+  || [d.title, d.premise, d.narratorPrompt, ...d.openings.map((o) => o.narration)].some((t) => t.trim());
+
+/** What is being written in Create Storyline. That screen goes away when a story opens, so its text waits outside it. */
+export interface KeptStoryline {
+  draft: StudioDraft;
+  idea: string;
+  genre: string;
+  tone: string;
+  /** How many images were added. They are too large to keep. */
+  images: number;
+}
+
+const KEPT_KEY = 'sillynexus.storylineDraft.v1';
+let onlyHere: KeptStoryline | null = null;
+
+/** `inBrowser`: the text may stay in this browser, readable, and come back after a reload. False when it did not fit there. */
+export function keepStoryline(kept: KeptStoryline | null, inBrowser: boolean, storage?: StorageLike): boolean {
+  onlyHere = inBrowser ? null : kept;
+  try {
+    const store = storage ?? localStorage;
+    // An older text must not come back as the last one when this one does not fit.
+    store.removeItem(KEPT_KEY);
+    if (kept && inBrowser) store.setItem(KEPT_KEY, JSON.stringify(kept));
+    return true;
+  } catch {
+    onlyHere = kept;
+    return !kept || !inBrowser;
+  }
+}
+
+/** Null too when the stored copy is damaged: it must never stop the screen from opening. */
+export function keptStoryline(storage?: StorageLike): KeptStoryline | null {
+  if (onlyHere) return onlyHere;
+  const texts = (v: unknown, ...keys: string[]): v is Record<string, unknown> => isObj(v) && keys.every((k) => typeof v[k] === 'string');
+  const rows = (v: unknown, ...keys: string[]) => Array.isArray(v) && v.every((x) => texts(x, ...keys));
+  try {
+    const kept: unknown = JSON.parse((storage ?? localStorage).getItem(KEPT_KEY) ?? 'null');
+    if (!texts(kept, 'idea', 'genre', 'tone') || !texts(kept.draft, 'title', 'premise', 'narratorPrompt')) return null;
+    const d = kept.draft;
+    if (!isObj(d.playStyle) || !texts(d.artPrompts, 'cover') || !rows(d.cast, 'name', 'role', 'appearance', 'personality', 'notes')
+      || !rows(d.codex, 'title', 'description', 'content') || !rows(d.openings, 'title', 'narration')) return null;
+    const draft = d as unknown as StudioDraft;
+    buildStoryFromStudio(draft);
+    return { draft, idea: txt(kept.idea, 20000), genre: txt(kept.genre, 200), tone: txt(kept.tone, 200), images: typeof kept.images === 'number' ? kept.images : 0 };
+  } catch { return null; }
+}
+
 export interface StudioMediaBundle {
   cover?: { id: string; type: string; bytes: Uint8Array };
   backgrounds: Array<{ label: string; id: string; type: string; bytes: Uint8Array }>;
@@ -457,11 +546,12 @@ export function buildStoryFromStudio(
 
   const codex: CodexEntry[] = [];
   for (const e of draft.codex) {
-    if (!e.title.trim()) continue;
+    const title = e.title.trim() || (e.content.trim() || e.description.trim() ? 'Untitled' : '');
+    if (!title) continue;
     codex.push({
       id: newId('x'),
-      slug: uniqueSlug(codex, e.title),
-      title: e.title.trim().slice(0, 200),
+      slug: uniqueSlug(codex, title),
+      title: title.slice(0, 200),
       description: e.description.trim().slice(0, 240),
       content: e.content.trim(),
       category: e.category,
@@ -576,5 +666,6 @@ export function buildStoryFromStudio(
     }
   }
 
-  return baseStory;
+  // The story shows its premise and openings at once, with the protagonist this draft has.
+  return writeNames(baseStory);
 }

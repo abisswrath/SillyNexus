@@ -4,14 +4,17 @@ import { CharacterContextControls, StartingSheetControls, setOpt } from './Conte
 import { StartingSheetField } from './SheetEditor.tsx';
 import { CODEX_CATEGORIES } from '../core/types.ts';
 import { SCENERIES, TIMES } from '../core/scene.ts';
-import { authoringLanguageOptions, DEFAULT_PLAY_STYLE } from '../core/playStyle.ts';
+import { DEFAULT_PLAY_STYLE } from '../core/playStyle.ts';
 import { authoredOpening, MAX_CAST } from '../core/factory.ts';
 import { buildRequest, estimateTokens } from '../core/prompts.ts';
 import {
+  MAX_DRAFT_OPENINGS,
   STUDIO_BLUEPRINTS,
   buildStoryFromStudio,
-  buildStudioRequest,
-  parseStudioDraft,
+  draftHasText,
+  keepStoryline,
+  keptStoryline,
+  requestStudioDraft,
   type StudioConcept,
   type StudioDraft,
   type StudioMediaBundle,
@@ -23,9 +26,10 @@ import { validateEndpoint } from '../core/endpoint.ts';
 import { fromBase64, sniffImage } from '../core/media.ts';
 import { optimizeImage, optimizeUploadsEnabled } from '../core/imageOptimize.ts';
 import { fmtUsd } from '../core/spend.ts';
-import { normalizeUsage } from '../core/usage.ts';
 import type { VaultMediaItem } from '../core/vaultEnvelope.ts';
 import { Field, handleTablistKeyDown } from './common.tsx';
+import { KeysField } from './KeysField.tsx';
+import { ModelAnswer } from './ModelAnswer.tsx';
 import { PlayStyleEditor } from './PlayStyleEditor.tsx';
 import { emptySecret } from './VaultDialog.tsx';
 import { initialProtectionMode, ProtectionChoice, protectionReady, type ProtectionMode } from './ProtectionChoice.tsx';
@@ -147,7 +151,13 @@ function OpeningContext({ draft, settings, opening }: { draft: StudioDraft; sett
   );
 }
 
-export function StorylineCreator({
+/** Starting over opens a new form, so nothing of the old one stays behind. */
+export function StorylineCreator(props: StorylineCreatorProps) {
+  const [round, setRound] = useState(0);
+  return <CreatorForm key={round} {...props} onStartOver={() => setRound((n) => n + 1)} />;
+}
+
+function CreatorForm({
   settings,
   apiKey,
   hasKey,
@@ -161,12 +171,15 @@ export function StorylineCreator({
   onPatchSettings,
   onCreate,
   onCancel,
-}: StorylineCreatorProps) {
+  onStartOver,
+}: StorylineCreatorProps & { onStartOver: () => void }) {
+  const [kept] = useState(() => keptStoryline());
   const [tab, setTab] = useState<CreatorTab>('story');
   const [editingCast, setEditingCast] = useState<number | null>(null);
-  const [draft, setDraft] = useState<StudioDraft>(() => emptyDraft(defaultPlayStyle ?? DEFAULT_PLAY_STYLE));
-  const [language, setLanguage] = useState(() => defaultPlayStyle?.language || 'English');
-  const [advancedStoryMode, setAdvancedStoryMode] = useState(false);
+  const [draft, setDraft] = useState<StudioDraft>(() => kept?.draft ?? emptyDraft(defaultPlayStyle ?? DEFAULT_PLAY_STYLE));
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const [advancedStoryMode, setAdvancedStoryMode] = useState(!!kept?.draft.narratorPrompt);
   const [previewPremise, setPreviewPremise] = useState(false);
   const [openingIdx, setOpeningIdx] = useState(0);
   const [previewOpening, setPreviewOpening] = useState(false);
@@ -174,10 +187,10 @@ export function StorylineCreator({
   // AI Architect & Blueprints drawer inside Story tab
   const [aiOpen, setAiOpen] = useState(false);
   const [concept, setConcept] = useState<StudioConcept>({
-    idea: '',
-    genre: 'Isekai Fantasy',
-    tone: 'Expressive anime / light-novel feel',
-    language: 'English',
+    idea: kept?.idea ?? '',
+    genre: kept?.genre ?? 'Isekai Fantasy',
+    tone: kept?.tone ?? 'Expressive anime / light-novel feel',
+    language: '',
     openingCount: 2,
     playStyle: defaultPlayStyle ?? DEFAULT_PLAY_STYLE,
     mechanicsPack: 'none',
@@ -185,6 +198,8 @@ export function StorylineCreator({
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
   const [genCost, setGenCost] = useState<string | null>(null);
+  const [modelText, setModelText] = useState('');
+  const templateRef = useRef<StudioDraft | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   // Media state
@@ -202,7 +217,7 @@ export function StorylineCreator({
   // Linked Character Library IDs
   const master = useSyncExternalStore(masterVault.subscribe, masterVault.getSnapshot);
   const libSnap = useSyncExternalStore(characterLibrary.subscribe, characterLibrary.getSnapshot);
-  const [linkedCharIds, setLinkedCharIds] = useState<string[]>([]);
+  const [linkedCharIds, setLinkedCharIds] = useState<string[]>(() => kept?.draft.cast.flatMap((c) => c.sourceCharId ?? []) ?? []);
   const linkedIdsRef = useRef<string[]>([]);
   linkedIdsRef.current = linkedCharIds;
   const mountedRef = useRef(true);
@@ -242,9 +257,51 @@ export function StorylineCreator({
     };
   }, []);
 
+  // This screen goes away when a story opens, so its text is kept outside it: in this browser, or only in memory when
+  // the player's stories are encrypted.
+  const inBrowser = protectionMode === 'local' && !master.configured;
+  const ownImages = [cover, ...backgrounds, ...foregrounds].filter((a) => a && !a.sourceCharId).length;
+  const hasText = draftHasText(draft) || !!concept.idea.trim();
+  const [noRoom, setNoRoom] = useState(false);
+  const finishedRef = useRef(false);
+  const keepNowRef = useRef(() => {});
+  useEffect(() => {
+    let waiting = true;
+    const keep = () => {
+      if (!waiting || finishedRef.current) return;
+      waiting = false;
+      setNoRoom(!keepStoryline(hasText ? { draft, idea: concept.idea, genre: concept.genre, tone: concept.tone, images: ownImages } : null, inBrowser));
+    };
+    keepNowRef.current = keep;
+    const timer = setTimeout(keep, 400);
+    return () => clearTimeout(timer);
+  }, [draft, concept.idea, concept.genre, concept.tone, hasText, ownImages, inBrowser]);
+  useEffect(() => {
+    const keep = () => keepNowRef.current();
+    window.addEventListener('pagehide', keep);
+    return () => {
+      window.removeEventListener('pagehide', keep);
+      keep();
+    };
+  }, []);
+  const forgetText = () => {
+    finishedRef.current = true;
+    keepStoryline(null, inBrowser);
+  };
+  const startOver = () => {
+    if (!window.confirm('Start over? The text and images on this screen will be deleted.')) return;
+    forgetText();
+    onStartOver();
+  };
+
+  /** A template nobody has changed can be loaded again, so it may go without asking. */
+  const mayReplaceText = () => draftRef.current === templateRef.current || !draftHasText(draftRef.current)
+    || window.confirm('This replaces the title, premise, characters, lorebook and openings you have now. Your images stay. Continue?');
+
   const loadBlueprint = (bp: (typeof STUDIO_BLUEPRINTS)[number]) => {
-    setDraft(structuredClone(bp.draft));
-    setLanguage(bp.draft.playStyle.language || 'English');
+    if (!mayReplaceText()) return;
+    templateRef.current = structuredClone(bp.draft);
+    setDraft(templateRef.current);
     setOpeningIdx(0);
     setGenError(null);
     setAiOpen(false);
@@ -255,8 +312,8 @@ export function StorylineCreator({
     const ep = validateEndpoint(settings.baseUrl);
     if (!ep.ok) { setGenError(ep.reason); return; }
     if (!hasKey) { setGenError('Connect your AI provider in Settings → Connection first.'); return; }
-    const built = buildStudioRequest({ ...concept, language }, settings);
-    if (!built.ok) { setGenError(built.reason); return; }
+    if (!mayReplaceText()) return;
+    const before = draftRef.current;
     abortRef.current?.abort();
     const ac = new AbortController();
     abortRef.current = ac;
@@ -265,15 +322,28 @@ export function StorylineCreator({
     setGenError(null);
     setGenCost(null);
     try {
-      const res = await requestGenerate(ep.url, apiKey, built.body, ac.signal);
+      const answer = await requestStudioDraft(
+        { ...concept, playStyle: before.playStyle, language: before.playStyle.language ?? '' },
+        settings,
+        (body) => requestGenerate(ep.url, apiKey, body, ac.signal),
+      );
       if (!mountedRef.current || ac.signal.aborted) return;
-      if ('aborted' in res) return;
-      if (!res.ok) { setGenError(res.error.message); return; }
-      const usage = normalizeUsage(res.usage, res.providerExtras);
-      if (usage?.costUsd !== null && usage?.costUsd !== undefined) setGenCost(fmtUsd(usage.costUsd));
-      const parsed = parseStudioDraft(res.content, { ...concept, language });
-      if (!parsed.ok) { setGenError(parsed.message); return; }
-      setDraft({ ...parsed.draft, playStyle: { ...parsed.draft.playStyle, language } });
+      if (typeof answer.costUsd === 'number') setGenCost(fmtUsd(answer.costUsd));
+      if (!answer.ok) {
+        setGenError(answer.message);
+        if (answer.text) setModelText(answer.text);
+        setAiOpen(true);
+        return;
+      }
+      // Written after the first question, while the model was working.
+      if (draftRef.current !== before && !window.confirm('You changed the storyline while the AI was writing. Replace your text with the new draft?')) {
+        setGenError('Your text was kept. The draft from the AI is below.');
+        setModelText(JSON.stringify(answer.draft, null, 2));
+        setAiOpen(true);
+        return;
+      }
+      setDraft(answer.draft);
+      setModelText('');
       setOpeningIdx(0);
       setAiOpen(false);
     } catch (err) {
@@ -362,7 +432,11 @@ export function StorylineCreator({
       ],
     }));
 
-    // Automatically attach all foreground sprites & signature backgrounds from this Character Library card!
+    await attachArtwork(lc);
+  };
+
+  /** Brings the sprites and backgrounds of a linked character from the Character Library. */
+  const attachArtwork = async (lc: LibraryCharacter) => {
     const newFgs: StagedAsset[] = [];
     for (const fg of lc.foregrounds) {
       const raw = characterLibrary.getImageBytes(fg.media);
@@ -385,6 +459,14 @@ export function StorylineCreator({
     if (newFgs.length) setForegrounds((cur) => [...cur, ...newFgs]);
     if (newBgs.length) setBackgrounds((cur) => [...cur, ...newBgs]);
   };
+
+  // A kept text remembers which characters were linked. Their images come from the library again once it is open.
+  const artworkDueRef = useRef(linkedCharIds.length > 0);
+  useEffect(() => {
+    if (!artworkDueRef.current || !libSnap.unlocked || libSnap.busy) return;
+    artworkDueRef.current = false;
+    for (const lc of libSnap.characters) if (linkedIdsRef.current.includes(lc.id)) void attachArtwork(lc);
+  }, [libSnap]);
 
   const addArchitectMedia = async (items: ArchitectMediaAddItem[]): Promise<string[]> => {
     const added: string[] = [];
@@ -494,6 +576,7 @@ export function StorylineCreator({
         mode: protectionMode,
         ...(protectionMode === 'password' ? { password: secret.password, recovery: secret.recovery } : {}),
       });
+      if (!err) forgetText();
       if (!mountedRef.current) return;
       if (err) setCreateError(err);
       else { setSecret({ ...emptySecret }); setPolicy(noPolicy); }
@@ -563,6 +646,27 @@ export function StorylineCreator({
         </div>
       </div>
 
+      {kept && (draft === kept.draft || (kept.images > 0 && !ownImages)) && (
+        <p className="note" role="status">
+          Your unsaved storyline is back.
+          {kept.images > 0 && ` Images are not kept: add your ${kept.images === 1 ? 'image' : `${kept.images} images`} again in Media.`}
+        </p>
+      )}
+      {hasText && (
+        <div className="sc-kept">
+          {noRoom
+            ? <p className="warn" role="alert">This browser has no room left to keep your text. Save the storyline before you open a story or reload this page.</p>
+            : (
+              <p className="hint">
+                {inBrowser
+                  ? 'Your text is kept in this browser until you save it.'
+                  : 'Your text is kept until you reload or close this page. It is not written to this browser, because your stories are encrypted.'}
+              </p>
+            )}
+          <button type="button" className="ghost small-btn" disabled={creating} onClick={startOver}>Start over</button>
+        </div>
+      )}
+
       <div className="iz-tabs sc-tabs" role="tablist" aria-label="Create Storyline sections">
         {tabs.map((t) => (
           <button
@@ -591,10 +695,7 @@ export function StorylineCreator({
           apiKey={apiKey}
           hasKey={hasKey}
           draft={draft}
-          onDraftChange={(next) => {
-            setDraft(next);
-            if (next.playStyle.language && next.playStyle.language !== language) setLanguage(next.playStyle.language);
-          }}
+          onDraftChange={setDraft}
           coverThumb={cover ? { label: cover.label, url: cover.url } : null}
           backgroundThumbs={backgrounds.map((b) => ({ label: b.label, url: b.url }))}
           foregroundThumbs={foregrounds.map((f) => ({ label: f.label, url: f.url, character: f.character }))}
@@ -651,6 +752,7 @@ export function StorylineCreator({
                     <Field label="Tone"><input value={concept.tone} onChange={(e) => setConcept((c) => ({ ...c, tone: e.target.value }))} /></Field>
                   </div>
                   {genError && <p className="warn" role="alert">{genError}</p>}
+                  {modelText && <ModelAnswer text={modelText} />}
                   <div className="row tight wrap">
                     <button type="button" disabled={generating || !concept.idea.trim()} onClick={() => void runAiArchitect()}>
                       {generating ? 'Drafting storyline…' : '✦ Generate Storyline Draft'}
@@ -665,30 +767,13 @@ export function StorylineCreator({
 
           <div className="iz-card">
             <h3>Story world</h3>
-            <div className="studio-grid-2">
-              <Field label="Storyline Title *">
-                <input maxLength={200} placeholder="e.g. City of Fallen Lanterns" value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
-              </Field>
-              <Field label="Language">
-                <select
-                  value={language}
-                  onChange={(e) => {
-                    const lang = e.target.value;
-                    setLanguage(lang);
-                    setDraft((d) => ({ ...d, playStyle: { ...d.playStyle, language: lang } }));
-                  }}
-                >
-                  {authoringLanguageOptions(language).map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
-                </select>
-              </Field>
-            </div>
+            <Field label="Storyline Title *">
+              <input maxLength={200} placeholder="e.g. City of Fallen Lanterns" value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
+            </Field>
             <PlayStyleEditor
               label="Perspective & Roleplay Style"
               value={draft.playStyle}
-              onChange={(playStyle) => {
-                setDraft({ ...draft, playStyle });
-                if (playStyle.language) setLanguage(playStyle.language);
-              }}
+              onChange={(playStyle) => setDraft({ ...draft, playStyle })}
             />
             <div className="iz-row-head">
               <div>
@@ -750,7 +835,7 @@ export function StorylineCreator({
                     {i + 1}
                   </button>
                 ))}
-                {draft.openings.length < 6 && (
+                {draft.openings.length < MAX_DRAFT_OPENINGS && (
                   <button
                     type="button"
                     className="sc-opening-pill"
@@ -822,6 +907,7 @@ export function StorylineCreator({
       {tab === 'media' && (
         <div className="stack sc-tab-panel is-active">
           {artError && <p className="warn" role="alert">{artError}</p>}
+          <p className="hint">Images are not kept with your text. Save the storyline before you open a story or reload this page.</p>
 
           <div className="iz-card">
             <h3>Cover Preview</h3>
@@ -1141,16 +1227,12 @@ export function StorylineCreator({
                     </select>
                   </Field>
                 </div>
-                <Field label="Trigger keywords (comma-separated)">
-                  <input
-                    placeholder="e.g. academy, council, relic"
-                    value={(entry.keywords ?? []).join(', ')}
-                    onChange={(e) => {
-                      const keywords = e.target.value.split(',').map((s) => s.trim()).filter(Boolean);
-                      setDraft({ ...draft, codex: draft.codex.map((x, idx) => (idx === i ? { ...x, keywords } : x)) });
-                    }}
-                  />
-                </Field>
+                <KeysField
+                  label="Trigger keywords (comma-separated)"
+                  placeholder="e.g. academy, council, relic"
+                  keys={entry.keywords ?? []}
+                  onChange={(keywords) => setDraft({ ...draft, codex: draft.codex.map((x, idx) => (idx === i ? { ...x, keywords } : x)) })}
+                />
                 <Field label="Call when" hint="For on-demand lookup with Narrator Tools. Pinned entries are already in context.">
                   <input maxLength={240} value={entry.callWhen ?? ''} onChange={e => setDraft({ ...draft, codex: draft.codex.map((x, idx) => idx === i ? { ...x, callWhen: e.target.value } : x) })} />
                 </Field>

@@ -8,7 +8,7 @@ import { estimateStoryPackImpacts, toggleStoryPack } from '../src/core/packs.ts'
 import { buildRequest, prefixHash, summaryTurnsText } from '../src/core/prompts.ts';
 import { runTurn, undoLast, type Transport } from '../src/core/runTurn.ts';
 import { buildSheetUpdateRequest } from '../src/core/sheetAi.ts';
-import { defaultStorySheets, sceneRoster } from '../src/core/sheets.ts';
+import { defaultStorySheets, sceneRoster, wakeWaitingSheets } from '../src/core/sheets.ts';
 import { sceneCastAt } from '../src/core/sceneCast.ts';
 import { hydrateStory, parseStory } from '../src/core/storage.ts';
 import type { Story } from '../src/core/types.ts';
@@ -331,6 +331,39 @@ describe('Dynamic Cast', () => {
     second.cast[1]!.context!.mode = 'chapter';
     expect(request(second, 'Go').tail).toContain('CAPTAIN_STYLE');
     expect(request(editTurn(second, 0, { input: 'Wait' })!, 'Go').tail).not.toContain('CAPTAIN_STYLE');
+  });
+
+  it('never takes an article, a title or an ordinary word for a name, in profiles or in sheets', () => {
+    const meet = (name: string, aliases: string[] = []) => {
+      const s = create();
+      s.cast = [s.cast[0]!, newCharacter({ name, personality: 'THEIR_STYLE', context: { aliases } })];
+      s.sheets = { ...defaultStorySheets(true), list: [{
+        id: 'sh_x', name, castId: s.cast[1]!.id, aliases: [], send: 'auto', aiUpdates: true, origin: 'user', status: 'waiting', updatedAt: 1,
+        text: 'Vitals:\nHP: 22',
+      }] };
+      return s;
+    };
+    const found = (s: Story, input: string) => [request(s, input).tail.includes('THEIR_STYLE'),
+      wakeWaitingSheets(s.sheets!.list, s.cast.map((c) => c.name), input).woken.length === 1];
+    for (const [name, ordinary, called] of [
+      ['The Stranger', 'I look at the sea.', 'I follow the Stranger.'],
+      ['El Tuerto', 'Miro el mar.', 'Le hablo al Tuerto.'],
+      ['Capitán Ibáñez', 'El capitán del barco duerme.', 'Busco a Ibáñez.'],
+      ['Madame Roux', 'Une madame attend sur le quai.', 'Je salue Roux.'],
+      ['Der alte Wirt', 'Der Regen fällt auf das alte Dach.', 'Ich frage den Wirt.'],
+      ['Signora Bassi', 'Una signora aspetta.', 'Chiamo Bassi.'],
+      ['Senhor Rocha', 'O senhor da loja sorri.', 'Falo com Rocha.'],
+      ['Lady Ashe', 'I greet an old lady.', 'I bow to Ashe.'],
+      ['Will Turner', 'I will go. Will you?', 'I ask Will about the map.'],
+      ['Rose Marlow', 'She rose from the chair.', 'Rose, come here.'],
+    ] as const) {
+      const s = meet(name);
+      expect(found(s, ordinary), name).toEqual([false, false]);
+      expect(found(s, called), name).toEqual([true, true]);
+      expect(found(s, `then ${name.toLowerCase()} speaks`), name).toEqual([true, true]);
+    }
+    expect(found(meet('Mara Quill'), 'i wave at mara')).toEqual([true, true]);
+    expect(found(meet('The Stranger', ['the']), 'I look at the sea.')[0]).toBe(true);
   });
 
   it('keeps the live character context through opening choices without copying long fields into snapshots', () => {

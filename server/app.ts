@@ -1,8 +1,11 @@
 import { createServer as createHttp } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
-import { existsSync, createReadStream, statSync } from 'node:fs';
+import { createReadStream, statSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import type { LookupFunction } from 'node:net';
 import { extname, join, normalize, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import { isOpenCode, isOpenCodeGo, isOpenRouter, localKeyApplies, OPENCODE_GO_BASE_URL, openCodeRoot, validateEndpoint } from '../src/core/endpoint.ts';
 import {
   RateLimiter,
@@ -28,17 +31,19 @@ import { protectedPresetRoute } from './extraPrompt.ts';
 import { characterLibraryRoute, plainCharacterLibraryRoute } from './characterLibrary.ts';
 import { plainLibraryRoute } from './plainLibrary.ts';
 import { finishCapture, labRoute, labStoryExists, MAX_LAB_CAPTURE_RAW_BYTES, noteDelta, parseLabTag, startCapture } from './lab.ts';
-import { telemetryRoute } from './telemetry.ts';
+import { deleteStoryLog, telemetryRoute } from './telemetry.ts';
 import { imageGenRoute } from './imageGen.ts';
 import { McpManager, mcpRoute } from './mcp.ts';
 import { webBrowserRoute } from './webBrowser.ts';
-import { redactSecrets } from './fsStore.ts';
-import { createPinnedLookup, isPrivateOrSpecialHost, normalizeHost, resolvePublicAddresses } from './netGuard.ts';
+import { fileProblem, redactSecrets } from './fsStore.ts';
+import { createPinnedLookup, isPrivateOrSpecialHost, normalizeHost, PRIVATE_ENDPOINT, resolvePublicAddresses } from './netGuard.ts';
 import type { LabTag } from '../src/core/labTypes.ts';
-import { OPENROUTER_TAG, PROVIDER_ID, allowedServiceTier, affordableOutput, providerErrorMessage, outputLimitOf, spendingLimitMessage, upstreamErrorCode } from '../src/core/providers.ts';
+import { OPENROUTER_TAG, PROVIDER_ID, allowedServiceTier, affordableOutput, providerErrorMessage, outputLimitOf, spendingLimitMessage, tooLongMessage, upstreamErrorCode } from '../src/core/providers.ts';
 import { once } from 'node:events';
 import { CompletionStreamError, MAX_DISPLAY_REASONING_CHARS, MAX_PASSBACK_REASONING, boundedReasoningNote, consumeCompletionStream, emptyCompletionError, plainReasoning, readableReasoning } from './stream.ts';
 import { upstreamPost } from './transport.ts';
+import { Replies, REPLY_ID_HEADER } from './replies.ts';
+import type { ReplyLimits } from './replies.ts';
 import { bufferedToolCalls, CompletionProtocolError, isWireToolCall } from '../src/core/stream.ts';
 import { DEGENERATE_MESSAGE, DegenerateOutputError, checkComplete } from '../src/core/runaway.ts';
 import type { GenerateErr, GenerateFrame, GenerationAccounting } from '../src/core/types.ts';
@@ -59,6 +64,8 @@ export interface AppOptions {
   generationMaxMs?: number;
   /** Test seam: replaces the native-http provider POST for generation. */
   generationTransport?: typeof upstreamPost;
+  /** Test seam: how long a reply waits for a page that lost its connection, and how often a silent one is kept open. */
+  replyLimits?: ReplyLimits;
   /** Dev mode: a function handling non-API requests (Vite middleware). */
   devHandler?: (req: IncomingMessage, res: ServerResponse, next: () => void) => void;
   /** Key from NANOGPT_API_KEY / .env.local. Only sent to NanoGPT hosts, and only when the client sends no key. */
@@ -86,6 +93,9 @@ export interface AppOptions {
   customApiKey?: string;
   /** The normalized endpoint (CUSTOM_BASE_URL) the custom key belongs to. */
   customBaseUrl?: string;
+  /** Model servers on this computer or its network that other devices may use too, by their exact address. */
+  localModels?: readonly string[];
+  persistLocalModels?: (urls: readonly string[]) => Promise<void>;
   /** Guided remote access (home network HTTPS, Tailscale); the route is disabled when unset. */
   remote?: RemoteControl;
   /** Self-update from GitHub releases; the update routes are disabled when unset. */
@@ -248,7 +258,7 @@ async function customKeyRoute(req: IncomingMessage, res: ServerResponse, opts: A
   send(res, 200, { ok: true, customKeyUrl: ep.url });
 }
 
-async function remoteRoute(req: IncomingMessage, res: ServerResponse, opts: AppOptions): Promise<void> {
+async function remoteRoute(req: IncomingMessage, res: ServerResponse, opts: AppOptions, sessions: SessionStore): Promise<void> {
   const remote = opts.remote;
   if (!remote) return fail(res, 404, 'bad_request', 'Remote access setup is not available on this server.');
   // Without a passphrase only direct requests from this computer (not proxied or LAN devices, even in noAuth mode) may administer hosting.
@@ -278,6 +288,7 @@ async function remoteRoute(req: IncomingMessage, res: ServerResponse, opts: AppO
     noAuth: bool(body.noAuth),
     clearPassphrase: bool(body.clearPassphrase),
   });
+  if (r.ok && (typeof body.passphrase === 'string' || body.clearPassphrase === true)) await sessions.forgetSaved();
   return r.ok ? send(res, 200, r) : fail(res, r.status, r.code, r.message, r.enableUrl ? { enableUrl: r.enableUrl } : {});
 }
 
@@ -524,9 +535,20 @@ const hasTools = (b: Record<string, unknown>) => Array.isArray(b.tools) && b.too
 const toolName = /^[A-Za-z0-9_-]{1,64}$/;
 const CACHE_KEY_RE = /^[\x21-\x7e]{1,256}$/;
 
+/** localhost, 127.0.0.1 and [::1] are the same computer, and people write any of them. */
+const sameServer = (url: string) => url.replace(/^(https?:\/\/)(?:127\.0\.0\.1|\[::1\])(?=[:/]|$)/, '$1localhost');
+const isShared = (url: string, opts: AppOptions) => !!opts.localModels?.some((m) => sameServer(m) === sameServer(url));
+
+/** A model server that answered on this computer may be used from its other devices too. Everything else on its network stays out of their reach. */
+function shareLocalModel(req: IncomingMessage, url: string, opts: AppOptions): void {
+  if (!isDirectLocal(req) || !isPrivateOrSpecialHost(new URL(url).hostname) || isShared(url, opts)) return;
+  opts.localModels = [...(opts.localModels ?? []), url].slice(-8);
+  opts.persistLocalModels?.(opts.localModels).catch((e: unknown) => console.error(`Could not save the address of this model for your other devices: ${String(e)}`));
+}
+
 async function remoteEndpointAccess(req: IncomingMessage, targetUrl: string, opts: AppOptions): Promise<{ blocked: boolean; lookup?: LookupFunction }> {
   if (isDirectLocal(req)) return { blocked: false };
-  if (customKeyApplies(targetUrl, opts)) return { blocked: false };
+  if (customKeyApplies(targetUrl, opts) || isShared(targetUrl, opts)) return { blocked: false };
   try {
     const u = new URL(targetUrl);
     if (opts.customBaseUrl) {
@@ -658,7 +680,7 @@ async function modelsRoute(req: IncomingMessage, res: ServerResponse, opts: AppO
   if (typeof value.apiKey === 'string' && isPassphrase(opts, value.apiKey)) return fail(res, 400, 'invalid_key', PASSPHRASE_AS_KEY);
   const checkEp = validateEndpoint(value.baseUrl);
   if (checkEp.ok && await remoteEndpointBlocked(req, checkEp.url, opts)) {
-    return fail(res, 403, 'forbidden', 'Private or local network endpoints cannot be queried from another device unless saved on this computer.');
+    return fail(res, 403, 'forbidden', PRIVATE_ENDPOINT);
   }
   const typed = typeof value.apiKey === 'string' ? value.apiKey : '';
   const onOpenCode = checkEp.ok && isOpenCode(checkEp.url, opts.openCodeHosts, !opts.openCodeHosts);
@@ -683,6 +705,7 @@ async function modelsRoute(req: IncomingMessage, res: ServerResponse, opts: AppO
   } catch (e) {
     result = { ok: false, code: 'unreachable', message: e instanceof Error ? e.message : 'Could not reach OpenCode.' };
   }
+  if (result.ok && checkEp.ok) shareLocalModel(req, checkEp.url, opts);
   // An empty list means the workspace has no plan at all, not that its settings leave everything out.
   if (result.ok && k?.key && checkEp.ok && result.catalog.models.length) {
     const blocked = await opts.openCodeModels?.missing(openCodeRoot(checkEp.url), result.catalog.models.map((m) => m.id));
@@ -753,7 +776,7 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
   if (!ep.ok) return fail(res, 400, 'invalid_endpoint', ep.reason);
   const access = await remoteEndpointAccess(req, ep.url, opts);
   if (access.blocked) {
-    return fail(res, 403, 'forbidden', 'Private or local network endpoints cannot be called from another device unless saved on this computer.');
+    return fail(res, 403, 'forbidden', PRIVATE_ENDPOINT);
   }
   const typed = typeof parsed.apiKey === 'string' ? parsed.apiKey : '';
   if (typed && !/^[\x21-\x7e]{1,4096}$/.test(typed)) return fail(res, 400, 'bad_request', 'The API key contains invalid characters.');
@@ -856,6 +879,7 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
       await up.body?.cancel();
       return fail(res, 502, 'redirect_blocked', 'The provider tried to redirect the request. Redirects are blocked so credentials are never forwarded.', { upstreamStatus: up.status });
     }
+    if (up.ok) shareLocalModel(req, ep.url, opts);
     if (up.ok && wantsStream && up.headers.get('content-type')?.includes('text/event-stream') && up.body) {
       res.writeHead(200, {
         'content-type': 'application/x-ndjson; charset=utf-8',
@@ -905,9 +929,10 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
     if (!up.ok) {
       const code = isObj(parsed.body) && parsed.body.provider !== undefined ? upstreamErrorCode(buf) : null;
       const limit = outputLimitOf(buf);
-      const friendly = code ? providerErrorMessage(code) : limit
-        ? `This provider accepts at most ${limit.toLocaleString('en-US')} output tokens. Lower Output token limit in Chat settings.` : (!openCode ? null : up.status === 401 && onOpenCode?.account ? OPENCODE_ENDED : explainRefusal(up.status, buf, up.headers.get('retry-after'), [key, ...savedSecrets(opts)])) ?? spendingLimitMessage(buf);
-      return fail(res, 502, 'upstream_error', friendly ?? `The provider returned HTTP ${up.status}.`, { upstreamStatus: up.status, ...(friendly ? {} : { detail: scrub(buf, key) }) });
+      const tooLong = up.status === 402 || up.status === 429 ? null : tooLongMessage(buf, isObj(parsed.body) && parsed.body.max_tokens !== undefined);
+      const friendly = tooLong ?? (code ? providerErrorMessage(code) : limit
+        ? `This provider accepts at most ${limit.toLocaleString('en-US')} output tokens. Lower Output token limit in Chat settings.` : (!openCode ? null : up.status === 401 && onOpenCode?.account ? OPENCODE_ENDED : explainRefusal(up.status, buf, up.headers.get('retry-after'), [key, ...savedSecrets(opts)])) ?? spendingLimitMessage(buf));
+      return fail(res, 502, tooLong ? 'context_length' : 'upstream_error', friendly ?? `The provider returned HTTP ${up.status}.`, { upstreamStatus: up.status, ...(friendly ? {} : { detail: scrub(buf, key) }) });
     }
     let j: Record<string, unknown>;
     try {
@@ -1020,7 +1045,25 @@ async function readUpstream(up: Response, watch: (body: ReadableStream<Uint8Arra
   return Buffer.concat(parts).toString('utf8');
 }
 
-function serveStatic(req: IncomingMessage, res: ServerResponse, distDir: string): void {
+const PACKABLE = new Set(['.html', '.js', '.css', '.svg', '.json', '.webmanifest', '.txt', '.md']);
+const packed = new Map<string, { tag: string; bytes: Promise<Buffer> }>();
+
+/** One of the app's own files, compressed the first time somebody asks for it and again only when it changes. */
+function pack(file: string, tag: string): Promise<Buffer> {
+  const known = packed.get(file);
+  if (known?.tag === tag) return known.bytes;
+  const bytes = readFile(file).then((b) => promisify(gzip)(b, { level: 9 }));
+  packed.set(file, { tag, bytes });
+  bytes.catch(() => packed.delete(file));
+  return bytes;
+}
+
+function acceptsGzip(req: IncomingMessage): boolean {
+  const m = /(?:^|,)\s*gzip\s*(?:;\s*q=([\d.]+)\s*)?(?=,|$)/i.exec(String(req.headers['accept-encoding'] ?? ''));
+  return !!m && (m[1] === undefined || Number(m[1]) > 0);
+}
+
+async function serveStatic(req: IncomingMessage, res: ServerResponse, distDir: string): Promise<void> {
   let urlPath: string;
   try {
     urlPath = decodeURIComponent((req.url ?? '/').split('?')[0] ?? '/');
@@ -1034,23 +1077,39 @@ function serveStatic(req: IncomingMessage, res: ServerResponse, distDir: string)
     res.writeHead(403).end();
     return;
   }
-  if (!existsSync(file) || statSync(file).isDirectory()) {
-    if (extname(urlPath)) {
-      res.writeHead(404, { 'content-type': 'text/plain' }).end('Not found');
-      return;
-    }
+  let st = statSync(file, { throwIfNoEntry: false });
+  if ((!st || st.isDirectory()) && !extname(urlPath)) {
     file = join(root, 'index.html');
+    st = statSync(file, { throwIfNoEntry: false });
+  }
+  if (!st?.isFile()) {
+    res.writeHead(404, { 'content-type': 'text/plain' }).end('Not found');
+    return;
   }
   const type = MIME[extname(file)] ?? 'application/octet-stream';
-  const cache = file.includes(`${sep}assets${sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache';
-  res.writeHead(200, {
-    'content-type': type,
-    'cache-control': cache,
+  const packable = st.size >= 1024 && PACKABLE.has(extname(file));
+  // Weak, because it stands for the same file whether it is sent compressed or not.
+  const tag = `W/"${st.size.toString(36)}-${Math.round(st.mtimeMs).toString(36)}"`;
+  const headers = {
+    'cache-control': file.includes(`${sep}assets${sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache',
+    etag: tag,
+    ...(packable ? { vary: 'accept-encoding' } : {}),
     'content-security-policy': CSP,
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'no-referrer',
     'x-frame-options': 'DENY',
-  });
+  };
+  if (String(req.headers['if-none-match'] ?? '').split(',').some((x) => x.trim().replace(/^W\//, '') === tag.slice(2))) {
+    res.writeHead(304, headers).end();
+    return;
+  }
+  if (packable && acceptsGzip(req)) {
+    const bytes = await pack(file, tag);
+    res.writeHead(200, { ...headers, 'content-type': type, 'content-encoding': 'gzip', 'content-length': bytes.length });
+    res.end(req.method === 'HEAD' ? undefined : bytes);
+    return;
+  }
+  res.writeHead(200, { ...headers, 'content-type': type });
   if (req.method === 'HEAD') return void res.end();
   const stream = createReadStream(file);
   stream.on('error', () => {
@@ -1084,7 +1143,7 @@ async function login(req: IncomingMessage, res: ServerResponse, opts: AppOptions
     return fail(res, 401, 'unauthorized', 'Wrong passphrase.');
   }
   limiter.reset(ip);
-  const token = sessions.create();
+  const token = await sessions.create();
   send(res, 200, { ok: true, auth: 'required' }, { 'set-cookie': sessionCookie(req, token) });
 }
 
@@ -1134,6 +1193,7 @@ async function library(req: IncomingMessage, res: ServerResponse, path: string, 
   if (!originAllowed(req, opts)) return fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
   if (req.method === 'DELETE') {
     const r = await store.delete(id, parseBase(req));
+    if (r.ok && opts.dataDir) await deleteStoryLog(opts.dataDir, id);
     return r.ok ? send(res, 200, { ok: true }) : fail(res, r.status, r.code, r.message);
   }
   const ct = (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
@@ -1240,7 +1300,7 @@ async function conflictRoute(req: IncomingMessage, res: ServerResponse, path: st
 
 export function createApp(opts: AppOptions = {}): Server {
   const distDir = opts.distDir ?? 'dist';
-  const sessions = new SessionStore();
+  const sessions = new SessionStore(opts.passphrase && opts.dataDir ? { file: join(opts.dataDir, '.sessions.json'), passphrase: opts.passphrase } : null);
   const limiter = opts.loginLimiter ?? new RateLimiter();
   const store = opts.dataDir
     ? new LibraryStore(opts.dataDir, opts.maxStoryBytes ?? DEFAULT_MAX_STORY_BYTES, [opts.serverApiKey, opts.openRouterApiKey, opts.openCodeApiKey, opts.openRouterManagementKey, opts.customApiKey, ...(opts.openCodeAccount?.secrets() ?? [])], { maxMediaBytes: opts.maxMediaBytes, mediaGraceMs: opts.mediaGraceMs })
@@ -1250,9 +1310,12 @@ export function createApp(opts: AppOptions = {}): Server {
   const auth = opts.passphrase ? 'required' : 'none';
   const credits = createCreditsClient(() => opts.openRouterCreditsOrigin ?? OPENROUTER_CREDITS_ORIGIN, opts.upstreamTimeoutMs ?? 15_000);
   const mcp = new McpManager(opts.dataDir);
+  const replies = new Replies(opts.replyLimits);
   const isLocalAllowed = (req: IncomingMessage) => !!opts.passphrase || opts.noAuth === true || isDirectLocal(req);
   // Running local commands needs a request made on this computer, not one forwarded by tailscale serve or another proxy.
   const isStdioAllowed = (req: IncomingMessage) => isDirectLocal(req) || (opts.allowRemoteMcpStdio === true && !!opts.passphrase);
+  // Starting or calling one that is set up already also works for whoever signed in. Without a passphrase that is everybody on the network.
+  const isStdioUseAllowed = (req: IncomingMessage) => isDirectLocal(req) || !!opts.passphrase || opts.allowRemoteMcpStdio === true;
   const server = createHttp((req, res) => {
     void (async () => {
       try {
@@ -1270,7 +1333,7 @@ export function createApp(opts: AppOptions = {}): Server {
         if (path === '/api/logout') {
           if (req.method !== 'POST') return fail(res, 405, 'bad_request', 'Use POST.');
           if (!originAllowed(req, opts)) return fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
-          sessions.delete(readCookie(req, SESSION_COOKIE));
+          await sessions.delete(readCookie(req, SESSION_COOKIE));
           return send(res, 200, { ok: true }, opts.passphrase ? { 'set-cookie': clearedCookie(req) } : {});
         }
         if (path.startsWith('/api/') && opts.passphrase && !sessions.verify(readCookie(req, SESSION_COOKIE))) {
@@ -1278,7 +1341,30 @@ export function createApp(opts: AppOptions = {}): Server {
         }
         if (path === '/api/generate') {
           if (req.method !== 'POST') return fail(res, 405, 'bad_request', 'Use POST.', {});
-          return await generate(req, res, opts);
+          const id = req.headers[REPLY_ID_HEADER];
+          if (id === undefined) return await generate(req, res, opts);
+          const reply = replies.start(String(id), req, res);
+          if (!reply) return fail(res, 400, 'bad_request', 'Invalid reply id.');
+          try {
+            // It has everything that generate() uses of a response.
+            await generate(req, reply as unknown as ServerResponse, opts);
+          } finally {
+            if (!reply.writableEnded) reply.destroy();
+          }
+          return;
+        }
+        if (path.startsWith('/api/generate/')) {
+          // The rest of a reply whose connection was lost, or the end of one that nobody wants any more. Same checks as for generating.
+          if (req.method !== 'POST' && req.method !== 'DELETE') return fail(res, 405, 'bad_request', 'Use POST or DELETE.');
+          if (!originAllowed(req, opts)) return fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
+          const reply = replies.get(path.slice('/api/generate/'.length));
+          if (req.method === 'DELETE') {
+            reply?.destroy();
+            return send(res, 200, { ok: true });
+          }
+          const at = new URL(req.url ?? '/', 'http://x').searchParams.get('from') ?? '';
+          if (!/^\d{1,15}$/.test(at) || !reply?.attach(res, Number(at))) return fail(res, 404, 'not_found', 'This reply is not here any more.');
+          return;
         }
         if (path === '/api/generate-image') {
           return await imageGenRoute(req, res, {
@@ -1288,6 +1374,7 @@ export function createApp(opts: AppOptions = {}): Server {
             readBody,
             isPassphrase: (k) => isPassphrase(opts, k),
             remoteBlocked: (r, url) => remoteEndpointBlocked(r, url, opts),
+            secrets: () => savedSecrets(opts),
             credential: async (url, typed) => {
               const openCode = isOpenCode(url, opts.openCodeHosts, !opts.openCodeHosts) ? await openCodeKey(opts, typed).catch(() => null) : null;
               if (openCode?.key) return { key: openCode.key, headers: { ...openCode.headers, 'user-agent': clientName(opts.version) } };
@@ -1306,7 +1393,7 @@ export function createApp(opts: AppOptions = {}): Server {
         if (path === '/api/openrouter-balance') return await creditsRoute(req, res, opts, credits);
         if (path === '/api/server-key') return await serverKeyRoute(req, res, opts, store, credits);
         if (path === '/api/update') return await updateRoute(req, res, opts);
-        if (path === '/api/remote') return await remoteRoute(req, res, opts);
+        if (path === '/api/remote') return await remoteRoute(req, res, opts, sessions);
         if (path.startsWith('/api/web/')) {
           return await webBrowserRoute(req, res, path, {
             send,
@@ -1327,6 +1414,7 @@ export function createApp(opts: AppOptions = {}): Server {
             readBody,
             isLocalAllowed,
             isStdioAllowed,
+            isStdioUseAllowed,
           });
         }
         if ((path === '/api/extra-prompt' || path === '/api/saved-protagonist' || path === '/api/master-vault') && opts.dataDir) {
@@ -1364,13 +1452,23 @@ export function createApp(opts: AppOptions = {}): Server {
         if (path.startsWith('/api/')) return fail(res, 404, 'bad_request', 'Unknown API route.');
         if (req.method !== 'GET' && req.method !== 'HEAD') return fail(res, 405, 'bad_request', 'Method not allowed.');
         if (opts.devHandler) return opts.devHandler(req, res, () => res.writeHead(404).end());
-        serveStatic(req, res, distDir);
-      } catch {
-        fail(res, 500, 'bad_request', 'Internal error.');
+        await serveStatic(req, res, distDir);
+      } catch (e) {
+        const problem = fileProblem(e);
+        // A device that left in the middle of its request is no problem of this server.
+        if (problem || !res.destroyed) {
+          const detail = e instanceof Error ? (problem ? e.message : e.stack ?? e.message) : String(e);
+          console.error(redactSecrets(`${new Date().toLocaleTimeString('en-US')} ${req.method} ${(req.url ?? '/').split('?')[0]} failed: ${detail}`, savedSecrets(opts)));
+        }
+        if (problem) return fail(res, problem.status, problem.code, problem.message);
+        fail(res, 500, 'bad_request', 'Something went wrong in SillyNexus. Its window on the computer that runs it shows the details.');
       }
     })();
   });
   (server as unknown as { closeMcp?: () => Promise<void> }).closeMcp = () => mcp.close();
-  server.on('close', () => { void mcp.close(); });
+  server.on('close', () => {
+    replies.close();
+    void mcp.close();
+  });
   return server;
 }

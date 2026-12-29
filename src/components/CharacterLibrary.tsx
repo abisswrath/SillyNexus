@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   characterLibrary,
+  LIBRARY_OF_ANOTHER_VAULT,
   newLibraryCharacter,
   type CharacterLibraryController,
   type CharacterMediaSlot,
@@ -9,6 +10,7 @@ import {
 import { masterVault } from '../core/masterVault.ts';
 import { authoringLanguageOptions } from '../core/playStyle.ts';
 import { MasterVaultBanner } from './MasterVaultPanel.tsx';
+import { ConfirmDialog } from './VaultFlows.tsx';
 import { Field, handleTablistKeyDown } from './common.tsx';
 import { Icon } from './icons.tsx';
 import { CharacterContextControls, StartingSheetControls, setOpt } from './ContextControls.tsx';
@@ -17,6 +19,8 @@ import './CharacterLibrary.css';
 import './StoryStudio.css';
 
 const VN_READY_TARGET = 10;
+/** An imported text can be longer than the editor allows for a new one. It stays whole and can still be edited. */
+const room = (limit: number, text: string) => Math.max(limit, text.length);
 
 function CharCoverPreview({ char, lib, className }: { char: LibraryCharacter; lib: CharacterLibraryController; className?: string }) {
   const coverUrl = lib.mediaUrl(char.cover);
@@ -182,7 +186,8 @@ function CharacterEditor({
   encrypted: boolean;
   onSave: (char: LibraryCharacter) => Promise<void>;
   onCancel: () => void;
-  onExport?: () => void;
+  /** Downloads the character. Returns what went wrong, or null. */
+  onExport?: () => string | null;
 }) {
   const [char, setChar] = useState<LibraryCharacter>(initial);
   const [tab, setTab] = useState<'profile' | 'media' | 'package'>('profile');
@@ -285,7 +290,7 @@ function CharacterEditor({
             </div>
             <div className="studio-grid-2">
               <Field label="Role / Archetype">
-                <input maxLength={200} placeholder="e.g. Guild Arcanist, Childhood Friend" value={char.role} onChange={(e) => setChar({ ...char, role: e.target.value })} />
+                <input maxLength={room(200, initial.role)} placeholder="e.g. Guild Arcanist, Childhood Friend" value={char.role} onChange={(e) => setChar({ ...char, role: e.target.value })} />
               </Field>
               <Field label="Accent hue">
                 <div className="row tight" style={{ alignItems: 'center' }}>
@@ -295,7 +300,7 @@ function CharacterEditor({
               </Field>
             </div>
             <Field label="Description Summary" hint="Short blurb shown on character cards (not sent to the AI).">
-              <textarea rows={2} maxLength={280} placeholder="A sharp-tongued arcanist hiding a soft spot for outsiders." value={char.summary} onChange={(e) => setChar({ ...char, summary: e.target.value })} />
+              <textarea rows={2} maxLength={room(280, initial.summary)} placeholder="A sharp-tongued arcanist hiding a soft spot for outsiders." value={char.summary} onChange={(e) => setChar({ ...char, summary: e.target.value })} />
             </Field>
             <div className="row tight">
               <button type="button" className="iz-token-chip" onClick={() => insertToken('summary')}>{'{{user}}'}</button>
@@ -305,10 +310,10 @@ function CharacterEditor({
           <div className="iz-card">
             <div className="studio-grid-2">
               <Field label="Appearance">
-                <textarea rows={3} maxLength={2000} placeholder="Hair, eyes, clothing, distinctive visual details…" value={char.appearance} onChange={(e) => setChar({ ...char, appearance: e.target.value })} />
+                <textarea rows={3} maxLength={room(2000, initial.appearance)} placeholder="Hair, eyes, clothing, distinctive visual details…" value={char.appearance} onChange={(e) => setChar({ ...char, appearance: e.target.value })} />
               </Field>
               <Field label="Personality">
-                <textarea rows={3} maxLength={2000} placeholder="Voice, quirks, loyalties, fears, speech patterns…" value={char.personality} onChange={(e) => setChar({ ...char, personality: e.target.value })} />
+                <textarea rows={3} maxLength={room(2000, initial.personality)} placeholder="Voice, quirks, loyalties, fears, speech patterns…" value={char.personality} onChange={(e) => setChar({ ...char, personality: e.target.value })} />
               </Field>
             </div>
             <div className="iz-row-head">
@@ -326,7 +331,7 @@ function CharacterEditor({
               <textarea
                 ref={descRef}
                 rows={8}
-                maxLength={8000}
+                maxLength={room(8000, initial.description)}
                 placeholder={'Full Name:\nOccupation:\nSpeech style:\nLikes / Dislikes:\nBackstory & secrets:\nHow they treat {{user}}…'}
                 value={char.description}
                 onChange={(e) => setChar({ ...char, description: e.target.value })}
@@ -335,6 +340,11 @@ function CharacterEditor({
             <div className="row tight">
               <button type="button" className="iz-token-chip" onClick={() => insertToken('description')}>{'{{user}}'}</button>
             </div>
+            {(initial.notes || char.notes) && (
+              <Field label="Notes" hint="The narrator reads them after the description.">
+                <textarea rows={4} maxLength={room(4000, initial.notes)} value={char.notes} onChange={(e) => setChar({ ...char, notes: e.target.value })} />
+              </Field>
+            )}
             <StartingSheetField text={char.sheet} onChange={sheet => setChar({ ...char, sheet, sheetOptions: sheet ? char.sheetOptions : undefined })} />
             <CharacterContextControls name={char.name} isPlayer={char.isPersona} context={char.context} onChange={(context) => setChar(setOpt(char, 'context', context))} />
             {char.sheet?.trim() && <StartingSheetControls text={char.sheet} options={char.sheetOptions} onChange={(options) => setChar(setOpt(char, 'sheetOptions', options))} />}
@@ -410,7 +420,7 @@ function CharacterEditor({
           </p>
           <div className="row tight wrap">
             {onExport && (
-              <button type="button" className="ghost" onClick={onExport}>Download character package</button>
+              <button type="button" className="ghost" onClick={() => setError(onExport())}>Download character package</button>
             )}
             <button type="button" disabled={saving || !char.name.trim()} onClick={() => void submit()}>
               {saving ? 'Saving…' : 'Save Character'}
@@ -444,6 +454,7 @@ export function CharacterLibraryPage({
   const [editing, setEditing] = useState<LibraryCharacter | null>(null);
   const [notice, setNotice] = useState<{ text: string; warn?: boolean } | null>(null);
   const [importing, setImporting] = useState(false);
+  const [startingOver, setStartingOver] = useState(false);
   const importRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
 
@@ -460,18 +471,17 @@ export function CharacterLibraryPage({
     if (!snap.unlocked) setEditing(null);
   }, [snap.unlocked]);
 
-  const downloadPkg = (id: string) => {
-    const pkg = lib.exportPackage(id);
-    if (!pkg) {
-      setNotice({ text: 'Could not export this character package.', warn: true });
-      return;
-    }
+  const downloadPkg = (id: string): string | null => {
+    let pkg: ReturnType<CharacterLibraryController['exportPackage']>;
+    try { pkg = lib.exportPackage(id); } catch (e) { return e instanceof Error ? e.message : 'Could not export this character.'; }
+    if (!pkg) return 'This character is no longer in your library.';
     const url = URL.createObjectURL(pkg.blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = pkg.name;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return null;
   };
 
   const doImport = async (f: File | undefined) => {
@@ -481,7 +491,7 @@ export function CharacterLibraryPage({
     try {
       const r = await lib.importPackage(f);
       if (!mountedRef.current) return;
-      if (r.ok) setNotice({ text: `Imported “${r.character.name}” with ${r.character.foregrounds.length} sprites.` });
+      if (r.ok) setNotice({ text: [`Imported “${r.character.name}” with ${r.character.foregrounds.length} sprites.`, ...r.notes].join(' ') });
       else setNotice({ text: r.message, warn: true });
     } catch (e) {
       if (mountedRef.current) setNotice({ text: e instanceof Error ? e.message : 'Could not import character package.', warn: true });
@@ -503,7 +513,7 @@ export function CharacterLibraryPage({
           await lib.upsert(updated);
           if (!mountedRef.current) return;
           setEditing(null);
-          setNotice({ text: snap.mode === 'encrypted' ? `Saved “${updated.name}” (encrypted).` : `Saved “${updated.name}”${remoteOn ? ' (synced to server).' : ' (saved locally).'}` });
+          setNotice({ text: snap.mode === 'encrypted' ? `Saved “${updated.name}” (encrypted).` : `Saved “${updated.name}”${remoteOn ? '.' : ' (saved locally).'}` });
         }}
       />
     );
@@ -534,7 +544,7 @@ export function CharacterLibraryPage({
           <input
             ref={importRef}
             type="file"
-            accept="application/json,.json,application/zip,.zip"
+            accept="application/json,.json,application/zip,.zip,image/png,.png,.charx,.jsonl"
             hidden
             onChange={(e) => { void doImport(e.target.files?.[0]); e.target.value = ''; }}
           />
@@ -542,9 +552,9 @@ export function CharacterLibraryPage({
       </header>
 
       {!master.unlocked && (
-        <MasterVaultBanner secure={secure} busy={busy} onLockAll={onLockVault} showRecoveryKey={showRecoveryKey} />
+        <MasterVaultBanner secure={secure} remoteOn={remoteOn} busy={busy} onLockAll={onLockVault} showRecoveryKey={showRecoveryKey} />
       )}
-      {!snap.unlocked && (
+      {!snap.unlocked && !snap.error && (
         <div className="iz-card stack">
           <p className="note">
             {master.configured
@@ -556,11 +566,31 @@ export function CharacterLibraryPage({
       {snap.unlocked && snap.mode === 'local' && (
         <p className="note" role="status">
           {remoteOn
-            ? 'No password mode — characters and sprites are saved unencrypted and synced to your SillyNexus server. Set up a Master Vault above anytime to encrypt them.'
+            ? `No password mode — characters and sprites are saved unencrypted${snap.unsynced ? '' : ' and synced to your SillyNexus server'}. Set up a Master Vault above anytime to encrypt them.`
             : 'No password mode — stored unencrypted in this browser and synced once connected to your server. Set up a Master Vault above anytime to encrypt them.'}
         </p>
       )}
+      {snap.unlocked && remoteOn && snap.unsynced && (
+        <p className="warn" role="status">Your latest changes are only on this device so far. They are sent again with your next change, or when you open Characters again.</p>
+      )}
       {snap.error && <p className="warn" role="alert">{snap.error}</p>}
+      {snap.error === LIBRARY_OF_ANOTHER_VAULT && (
+        <div className="ch-actions"><button type="button" className="ghost" disabled={busy} onClick={() => setStartingOver(true)}>Start a new library…</button></div>
+      )}
+      {startingOver && (
+        <ConfirmDialog
+          title="Start a new Character Library?"
+          danger
+          confirmLabel="Start a new library"
+          body={<p>Nobody can open the encrypted one without its Master Vault. Starting again deletes it from this device and from your server. The new one begins with the characters you saved without a password.</p>}
+          onClose={() => setStartingOver(false)}
+          onConfirm={async () => {
+            await lib.startOver(remoteOn);
+            if (mountedRef.current) setStartingOver(false);
+            return null;
+          }}
+        />
+      )}
       {notice && <p className={notice.warn ? 'warn' : 'note'} role={notice.warn ? 'alert' : 'status'}>{notice.text}</p>}
 
       {snap.unlocked && (
@@ -592,7 +622,7 @@ export function CharacterLibraryPage({
             <div className="ch-empty">
               <h3>{snap.characters.length ? 'No matching characters' : 'Your Character Library is empty'}</h3>
               <p className="hint">
-                {snap.characters.length ? 'Try a different name or change the character type.' : 'Create a character from scratch or import a story package to add its cast.'}
+                {snap.characters.length ? 'Try a different name or change the character type.' : 'Create a character from scratch. A story or a character card you import in the Library can save its cast here too.'}
               </p>
               {!snap.characters.length && (
                 <button type="button" onClick={() => setEditing(newLibraryCharacter())}>Create your first character</button>
@@ -619,7 +649,7 @@ export function CharacterLibraryPage({
                     <p className="ch-card-summary">{c.summary || c.role || c.personality || 'No summary yet.'}</p>
                     <div className="ch-card-foot">
                       <button type="button" className="ghost" onClick={() => setEditing(c)}>Edit</button>
-                      <button type="button" className="ghost" onClick={() => downloadPkg(c.id)}>Export</button>
+                      <button type="button" className="ghost" onClick={() => { const problem = downloadPkg(c.id); setNotice(problem ? { text: problem, warn: true } : null); }}>Export</button>
                       <button
                         type="button"
                         className="ghost danger-text"

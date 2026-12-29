@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { join } from 'node:path';
-import { APP, PASSWORD, connect, createStory, finishReply, openLibrary, openNewStory, openSettings, closeSettings, requests, scanBrowser, scanServer, signIn, storyCard, uniqueMarker, unlockStory } from './support.ts';
+import { APP, PASSWORD, connect, createStory, finishReply, openLibrary, openNewStory, openSettings, closeSettings, requests, scanBrowser, scanServer, storyCard, uniqueMarker, unlockStory, start } from './support.ts';
 
 const pw = 'synthetic protagonist password 2026';
 const button = (p: Page, name: string) => p.getByRole('button', { name, exact: true });
@@ -10,7 +10,7 @@ async function showCard(p: Page) {
   if (await card(p).getAttribute('open') === null) await card(p).locator('summary').click();
 }
 async function inspectPlayer(p: Page, name: string | null, appearance = '') {
-  const closeLibrary = button(p, 'Close Stories');
+  const closeLibrary = button(p, 'Close Library');
   if (await closeLibrary.isVisible()) await closeLibrary.click();
   await openSettings(p);
   await p.getByRole('tab', { name: 'Overview', exact: true }).click();
@@ -36,7 +36,7 @@ for (const [platform, width, height] of [['desktop', 1440, 900], ['mobile', 390,
       opening: 'A folded letter arrives.', cast: [{ name: 'Source protagonist', isPlayer: true }] } };
     const jsonFile = { name: 'harbor.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(seed)) };
     try {
-      await signIn(p); await connect(p); await showCard(p);
+      await start(p); await showCard(p);
       await card(p).getByRole('button', { name: /^Set up/ }).click();
       const setup = p.getByRole('dialog', { name: 'Set up saved protagonist' });
       await setup.getByLabel('Protagonist name', { exact: true }).fill(name);
@@ -130,7 +130,7 @@ test('import reconciles conflicting story protagonist into per-story notes witho
   };
   const jsonFile = { name: 'conflict.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(conflictSeed)) };
   try {
-    await signIn(p); await connect(p); await showCard(p);
+    await start(p); await showCard(p);
     await card(p).getByRole('button', { name: /^Set up/ }).click();
     const setup = p.getByRole('dialog', { name: 'Set up saved protagonist' });
     await setup.getByLabel('Protagonist name', { exact: true }).fill(savedName);

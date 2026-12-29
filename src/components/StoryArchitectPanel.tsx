@@ -755,6 +755,7 @@ export function StoryArchitectPanel({
                     {m.stats.toolCalls > 0 ? ` · ${m.stats.toolCalls} call${m.stats.toolCalls === 1 ? '' : 's'} (${m.stats.batchedOps} ops)` : ''}
                     {m.stats.cacheHitPct !== null ? ` · ${m.stats.cacheHitPct}% cache` : ''}
                     {m.stats.costUsd > 0 ? ` · ${fmtUsd(m.stats.costUsd)}` : ''}
+                    {m.stats.changed ? '' : ' · draft not changed'}
                   </div>
                 )}
               </div>

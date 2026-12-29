@@ -24,6 +24,7 @@ import {
 import { generateStorySecret, masterVault } from '../core/masterVault.ts';
 import { castToLibrary, characterLibrary } from '../core/characterLibrary.ts';
 import { sameTitle } from '../core/importFile.ts';
+import { writeNames } from '../core/storyUpdate.ts';
 import { applyImport, applyPackage, endPackage, ImportSteps, importMessage, LinksList, newRun } from './ImportProgress.tsx';
 import type { RunState } from './ImportProgress.tsx';
 import { ProtagonistConflict } from './ProtagonistConflict.tsx';
@@ -111,7 +112,7 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
   const [protectionMode, setProtectionMode] = useState<ProtectionMode>(() => initialProtectionMode(masterUnlocked && !lab, encryptByDefault));
   const charLibReady = masterUnlocked || characterLibrary.getSnapshot().unlocked;
   const [importCastToLib, setImportCastToLib] = useState(charLibReady && !lab);
-  const [importedCharsCount, setImportedCharsCount] = useState(0);
+  const [savedCast, setSavedCast] = useState<{ count: number; notes: string[] } | null>(null);
   const [writing, setWriting] = useState<Record<string, WritingEdits>>({});
   const [secret, setSecret] = useState({ ...emptySecret });
   const [policy, setPolicy] = useState<PolicyChoice>(noPolicy);
@@ -305,6 +306,8 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
         return setError(x instanceof Error ? x.message : 'The saved protagonist could not be read.');
       }
     }
+    // Last, when the protagonist is known.
+    stories = stories.map(writeNames);
     const useAuto = !lab && !useLocal && protectionMode === 'master' && masterUnlocked;
     const password = useAuto ? generateStorySecret() : secret.password;
     let r: VaultResult<ImportedVaults>;
@@ -337,9 +340,11 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
     }
     if (!lab && charLibReady && importCastToLib && result.stories.some((s) => s.cast.length > 0)) {
       try {
-        const added = await castToLibrary(result.stories, result.media);
-        if (mountedRef.current) setImportedCharsCount(added);
-      } catch { /* non-fatal */ }
+        const saved = await castToLibrary(result.stories, result.media);
+        if (mountedRef.current) setSavedCast(saved);
+      } catch {
+        if (mountedRef.current) setSavedCast({ count: 0, notes: ['Its characters could not be saved to your Character Library.'] });
+      }
     }
     if (!mountedRef.current) return;
     setBusy(false);
@@ -392,8 +397,10 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
           <div className="stack">
             <p role="status" className={warned ? 'warn' : undefined} data-testid="import-result">
               {lab ? `Imported into the lab (${outcomes.outcomes?.reduce((a, x) => a + x.images, 0) ?? 0} images). It is readable and fully logged.` : importMessage(outcomes)}
-              {importedCharsCount > 0 ? ` Added ${importedCharsCount} ${importedCharsCount === 1 ? 'character' : 'characters'} & sprites to your Character Library.` : ''}
+              {savedCast && savedCast.count > 0 ? ` Added ${savedCast.count} ${savedCast.count === 1 ? 'character' : 'characters'} & sprites to your Character Library.` : ''}
+              {savedCast?.count === 0 && !savedCast.notes.length ? ' Your Character Library already had its characters.' : ''}
             </p>
+            {savedCast?.notes.map((note) => <p key={note} className="hint">{note}</p>)}
             <div className="row tight wrap vault-actions">
               <button type="button" data-testid="import-done" onClick={() => onImported(outcomes.ids.length, outcomes.recoveryKey, outcomes)}>Done</button>
             </div>
@@ -555,7 +562,7 @@ export function ImportPackageDialog({ file, prepared, endpoint, playStyle, onClo
                   <input type="checkbox" checked={importCastToLib} onChange={(e) => setImportCastToLib(e.target.checked)} />
                   <span>Also save cast ({result.stories.reduce((n, s) => n + s.cast.length, 0)}) &amp; linked sprites to Character Library</span>
                 </label>
-                {importCastToLib && <p className="hint">If two profiles share a name and both have context rules, the library keeps its own profile. The story keeps the imported one.</p>}
+                {importCastToLib && <p className="hint">A character your library already has is not added twice. A different one with the same name gets a number, such as Alice (2).</p>}
               </div>
             )}
             {error && <p className="warn" role="alert">{error}</p>}

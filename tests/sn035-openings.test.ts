@@ -108,7 +108,7 @@ describe('authored opening imports', () => {
       backgrounds: [{ label: 'Pier', image: 'images/pier.png' }], foregrounds: [{ label: 'Sail', image: 'images/sail.png' }],
     });
     const r = await readStoryPackage(zipManifest(json, [['images/pier.png', PNG], ['images/sail.png', PNG]]), {
-      codec: { size: async () => ({ width: 160, height: 200 }), encodeWebp: async () => null },
+      codec: { size: async () => ({ width: 160, height: 200 }), encode: async () => null },
     });
     const s = storyOf(r);
     expect(s.openings![0]!.scene).toEqual(s.scene);

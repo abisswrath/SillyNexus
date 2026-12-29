@@ -1,17 +1,18 @@
 import type { ChatBody, ChatMessage, CodexEdit, FateRoll, GenerateResponse, GenerationAccounting, GenerationDelta, MechReceipt, MediaOutcome, PanelAction, PassageContext, RoundInfo, RoundMechanics, Settings, SheetUpdateRecord, Snapshot, Story, Swipe, TextSheet, Turn, Usage } from './types.ts';
 import { afterCalls, buildRequest, codexBaseOf, continueRequest, firstDiff, liveFrom, prefixHash } from './prompts.ts';
+import { makeRoom } from './chapters.ts';
 import { clone, snapshotSheets, takeSnapshot } from './factory.ts';
 import { normalizeUsage } from './usage.ts';
 import { newId } from './ids.ts';
 import { statsFromRounds } from './stats.ts';
 import { DEFAULT_PROMPTS } from './defaults.ts';
-import { notesOn, repairReplyMarkup, visibleProseOnly } from './notes.ts';
+import { notesOn, repairReplyMarkup, splitThinking, visibleProseOnly } from './notes.ts';
 import { reportedSceneCast } from './sceneCast.ts';
 import { applyCodexTriggers, codexEdits, replayCodexEdits } from './lore.ts';
 import { MAX_HISTORY_ENTRIES, sheetContent, wakeWaitingSheets, type SheetEditScope } from './sheets.ts';
 import { executeNarratorCall, isSheetTool, lateReceipt, MAX_STALLED_ROUNDS, MAX_TOOL_CALLS, MAX_TOOL_ROUNDS, normalizeCalls, toolContinuation, type NarratorToolContext } from './narratorTools.ts';
 import { applyMediaResponse, buildMediaRequest, mediaFailureMessage } from './mediaPicker.ts';
-import { providerParameter } from './providers.ts';
+import { callableTools, providerParameter, withoutTools } from './providers.ts';
 import { storyOnConnection } from './modelChoice.ts';
 
 export type TransportResult = GenerateResponse | { aborted: true; accounting?: GenerationAccounting };
@@ -224,6 +225,7 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
   };
   const seen = new Set<string>();
   const context: PassageContext = {};
+  const callable = callableTools(first);
   let stalled = 0;
   let closed = 0;
   let body = first;
@@ -235,17 +237,21 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
     let thinking = '';
     const prior = joinReasoning(rounds);
     const calling = new Map<number, string>();
-    const progress = (complete = false) => opts.onProgress?.({
-      round, purpose: 'narration', complete, content: partial,
-      reasoning: prior ? `${prior}${thinking ? `\n\n${thinking}` : ''}` : thinking,
-      ...(calling.size || ctx.receipts.length ? { activity: { calling: [...calling.values()], staged: [...ctx.receipts] } } : {}),
-    });
+    const progress = (complete = false) => {
+      if (!opts.onProgress) return;
+      const said = splitThinking(partial, !complete);
+      opts.onProgress({
+        round, purpose: 'narration', complete, content: said.text,
+        reasoning: [prior, thinking, said.thinking].filter(Boolean).join('\n\n'),
+        ...(calling.size || ctx.receipts.length ? { activity: { calling: [...calling.values()], staged: [...ctx.receipts] } } : {}),
+      });
+    };
     opts.onRequest?.(body, requests.length, 'narration');
     progress();
     let res: TransportResult;
     try {
       res = await transport(body, opts.signal, delta => {
-        if (delta.tool && !partial.trim()) calling.set(delta.tool.index, delta.tool.name);
+        if (delta.tool && !splitThinking(partial, true).text.trim()) calling.set(delta.tool.index, delta.tool.name);
         partial += delta.content ?? '';
         thinking += delta.reasoning ?? '';
         progress();
@@ -262,14 +268,25 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
     const request: RunRequest = { body, response: res, purpose: 'narration' };
     requests.push(request);
     if (opts.signal?.aborted) return stopped(false);
+    if (!res.ok && first.tool_choice === 'none' && (res.error.upstreamStatus ?? 500) < 500 && /tool/i.test(res.error.detail ?? '')) {
+      // The functions only travelled so the provider could reuse what it had cached. This one refused them before generating anything.
+      requests.pop();
+      body = first = withoutTools(first);
+      round--;
+      continue;
+    }
     const outputLimit = () => `The provider stopped at its output token limit (finish_reason: length; ${first.max_tokens ? `requested maximum: ${first.max_tokens} tokens` : 'no maximum requested by SillyNexus'}). Reasoning can use this budget before narration. Check Chat settings → Output token limit or choose a model with more output capacity. No automatic retry was sent.`;
-    if (!res.ok) return fail(res.error.code === 'length' ? outputLimit() : res.error.message, res.error.detail);
-    const text = res.content.trim() ? res.content : partial;
-    const { calls, wire } = normalizeCalls(first.tools?.length ? res.toolCalls ?? [] : [], seen, round + 1);
+    if (!res.ok) {
+      const { code, message, detail } = res.error;
+      return fail(code === 'length' ? outputLimit() : code === 'context_length' ? `${message} ${makeRoom(story)}` : message, detail);
+    }
+    const written = res.content.trim() ? res.content : partial;
+    const { text, thinking: aside } = splitThinking(written);
+    const { calls, wire } = normalizeCalls(callable.length ? res.toolCalls ?? [] : [], seen, round + 1);
     // The passage is already written: keep it instead of paying for it twice. Its late calls do not run.
     const late = calls.length > 0 && (finishedPassage(work, text) || (closed > 0 && !!visibleProseOnly(text).trim()));
     model = res.model ?? first.model;
-    const reasoning = res.reasoning?.trim() ? res.reasoning : null;
+    const reasoning = [res.reasoning, aside].filter((r) => r?.trim()).join('\n\n') || null;
     if (first.tools?.length) request.mechanics = {
       catalogueChars: JSON.stringify(first.tools).length, sheetsChars: opts.sheetsChars ?? 0, omittedSheets: 0,
       calls: calls.length, resultsChars: body.messages.reduce((n, m) => n + (m.role === 'tool' ? m.content.length : 0), 0),
@@ -293,7 +310,10 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
         request.receipts = missed;
       }
       narration = repairReplyMarkup(text.trim());
-      if (!narration) return fail('The model returned no narration. Nothing was saved; try again.');
+      if (!narration) {
+        return fail(!aside ? 'The model returned no narration. Nothing was saved; try again.' : res.finishReason === 'length' ? outputLimit()
+          : 'The model sent only its reasoning and no narration. Nothing was saved; try again.');
+      }
       if (ctx.receipts.length && !visibleProseOnly(narration).trim()) {
         return fail('The narrator returned only private notes after the calls. Nothing was saved; retry the turn.');
       }
@@ -307,7 +327,7 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
       break;
     }
     if (closed >= 2) return fail('The narrator kept calling functions instead of writing the passage. Nothing was saved; retry the turn.');
-    const messages: ChatMessage[] = [...body.messages, toolContinuation({ ...res, content: text }, wire, opts.baseUrl)];
+    const messages: ChatMessage[] = [...body.messages, toolContinuation({ ...res, content: written }, wire, opts.baseUrl)];
     request.receipts = [];
     calling.clear();
     calls.forEach((c, i) => calling.set(i, c.function.name));
@@ -338,7 +358,7 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
   if (ctx.sheetScope) context.sentSheetIds = [...ctx.sheetScope.sheetIds];
   if (ctx.readIds.size) work.codex = applyCodexTriggers(work.codex, [...ctx.readIds]);
   const edits = codexEdits(story.codex, work.codex);
-  if (work.sheets && first.tools?.some(t => isSheetTool(t.function.name))) {
+  if (work.sheets && callable.some(t => isSheetTool(t.function.name))) {
     const rec = ctx.sheetUpdate;
     const changes = ctx.applied.filter(c => ['added', 'changed', 'created', 'removed', 'moved'].includes(c.result));
     if (changes.length) {
@@ -393,7 +413,7 @@ export async function runLoop(story: Story, first: ChatBody, transport: Transpor
       reasoning: null,
     });
     media = result.ok
-      ? applyMediaResponse(work, mediaBody.model, result.content, result.finishReason, mediaBody.max_tokens)
+      ? applyMediaResponse(work, mediaBody.model, splitThinking(result.content).text, result.finishReason, mediaBody.max_tokens)
       : result.error.code === 'aborted'
         ? { status: 'error', message: `${result.error.message} Your previous visuals were kept.` }
         : { status: 'error', message: mediaFailureMessage(mediaBody.model, result.error, mediaBody.max_tokens) };
@@ -412,21 +432,69 @@ export function rewindEffects(story: Story, from: number): void {
   if (story.sheets && reverted.size) story.sheets.history = story.sheets.history.filter(c => !c.turnId || !reverted.has(c.turnId));
 }
 
-/** Rewind values and scene activation, but never roll back the author's current sharing choices. */
-export function restoredSheets(current: readonly TextSheet[], saved: readonly TextSheet[]): TextSheet[] {
-  const byId = new Map(current.map((sh) => [sh.id, sh]));
-  return saved.map((sh) => {
-    const live = byId.get(sh.id);
-    if (!live) return { ...clone(sh), ...sheetContent(sh.text) };
-    const { context, aliases, send, aiUpdates } = live;
-    const status = live.status === 'archived' || sh.status === 'archived' ? live.status : sh.status;
-    return { ...sh, ...sheetContent(sh.text), status, context, aliases, send, aiUpdates };
-  });
+/** Undoes what the replies from `from` on did to the codex. Returns the sheets they had started, in any of their versions. */
+export function takeBack(story: Story, from: number): Set<string> {
+  const turns = story.turns.slice(from), ids = new Set(turns.map((t) => t.id));
+  const changes = [
+    ...(story.sheets?.history ?? []).filter((c) => c.turnId !== undefined && ids.has(c.turnId)),
+    ...turns.flatMap((t) => [t, ...(t.swipes ?? [])]).flatMap((version) => version.sheetUpdate?.changes ?? []),
+  ];
+  rewindEffects(story, from);
+  return new Set(changes.filter((c) => c.result === 'created' && c.before === undefined).map((c) => c.sheetId));
 }
 
+/** Rewind values and scene activation, but never roll back the author's current sharing choices. */
+function savedSheet(sh: TextSheet, live?: TextSheet): TextSheet {
+  if (!live) return { ...clone(sh), ...sheetContent(sh.text) };
+  const { context, aliases, send, aiUpdates } = live;
+  const status = live.status === 'archived' || sh.status === 'archived' ? live.status : sh.status;
+  return { ...sh, ...sheetContent(sh.text), status, context, aliases, send, aiUpdates };
+}
+
+/**
+ * Rewinds the values of the sheets there are now. Which ones exist, their names and whose they are is up to the player, so a sheet they
+ * added stays and one they deleted does not return. Only sheets started by a reply (`born`) go away, or come back, with that reply.
+ */
+export function restoredSheets(current: readonly TextSheet[], saved: readonly TextSheet[], born: ReadonlySet<string> = new Set()): TextSheet[] {
+  const byId = new Map(current.map((sh) => [sh.id, sh]));
+  const known = new Set(saved.map((sh) => sh.id));
+  return [
+    ...saved.flatMap((sh) => {
+      const live = byId.get(sh.id);
+      if (!live) return born.has(sh.id) ? [savedSheet(sh)] : [];
+      return [{ ...savedSheet(sh, live), name: live.name, castId: live.castId, isProtagonist: live.isProtagonist }];
+    }),
+    ...current.filter((sh) => !known.has(sh.id) && !born.has(sh.id)),
+  ];
+}
+
+/** An update saved after the snapshot goes away with the values it changed, so the replies it covered have to be read again. */
+export function rewindSheets(story: Story, snapshot: Snapshot, born?: ReadonlySet<string>): void {
+  const st = story.sheets, { sheets, readToTurn, readPart } = snapshot;
+  if (!st || !sheets) return;
+  const texts = new Map(sheets.map((sh) => [sh.id, sh.text]));
+  const undone = st.list.some((sh) => (texts.has(sh.id) ? texts.get(sh.id) !== sh.text : born?.has(sh.id)));
+  story.sheets = {
+    ...st, list: restoredSheets(st.list, sheets, born),
+    ...(undone && readToTurn !== undefined && readToTurn < st.readToTurn ? { readToTurn, readPart } : {}),
+  };
+}
+
+/** The state before a reply. What the player did since is not part of that reply and stays: characters they added, deleted or edited. */
+export function rewindTo(story: Story, snapshot: Snapshot, born: ReadonlySet<string>): void {
+  const s = clone(snapshot);
+  const then = new Map(s.cast.map((c) => [c.id, c]));
+  story.cast = story.cast.map((c) => {
+    const old = then.get(c.id);
+    return old ? { ...c, present: old.present, sheet: old.sheet } : c;
+  });
+  rewindSheets(story, s, born);
+  restoreScene(story, s);
+}
+
+/** The story exactly as it was, for a branch or a new playthrough. Only the profiles keep the player's later edits. */
 export function restoreSnapshot(story: Story, snapshot: Snapshot): void {
   const s = clone(snapshot);
-  // Rewind the scene and its sheets, not a player's edits to the writing instructions of a returning character.
   const current = new Map(story.cast.map(c => [c.id, c]));
   story.cast = s.cast.map(c => {
     const profile = current.get(c.id);
@@ -434,15 +502,19 @@ export function restoreSnapshot(story: Story, snapshot: Snapshot): void {
     const { name, role, appearance, personality, notes, context } = profile;
     return { ...c, name, role, appearance, personality, notes, context };
   });
-  if (s.codex && !story.sheets) story.codex = s.codex;
-  story.scene = s.scene;
   if (s.sheets && story.sheets) {
-    story.sheets = { ...story.sheets, list: restoredSheets(story.sheets.list, s.sheets) };
+    const live = new Map(story.sheets.list.map((sh) => [sh.id, sh]));
+    story.sheets = { ...story.sheets, list: s.sheets.map((sh) => savedSheet(sh, live.get(sh.id))), readToTurn: s.readToTurn ?? story.sheets.readToTurn, readPart: s.readPart };
   }
-  if (!story.sheets) {
-    if (s.mechanics) story.mechanics = s.mechanics;
-    else delete story.mechanics;
-  }
+  restoreScene(story, s);
+}
+
+function restoreScene(story: Story, s: Snapshot): void {
+  story.scene = s.scene;
+  if (story.sheets) return;
+  if (s.codex) story.codex = s.codex;
+  if (s.mechanics) story.mechanics = s.mechanics;
+  else delete story.mechanics;
 }
 
 export function swipeOf(turn: Turn, guidance: string, after: Snapshot | null, createdAt = turn.createdAt, kept?: Swipe): Swipe {
@@ -544,9 +616,9 @@ export function canUndo(story: Story): boolean {
 export function undoLast(story: Story): Story | null {
   if (!canUndo(story)) return null;
   const next = clone(story);
-  rewindEffects(next, next.turns.length - 1);
+  const born = takeBack(next, next.turns.length - 1);
   const last = next.turns.pop() as Turn;
-  restoreSnapshot(next, last.snapshot!);
+  rewindTo(next, last.snapshot!, born);
   if (last.sceneDirection && !next.sceneDirection) next.sceneDirection = last.sceneDirection;
   if (next.sheets) next.sheets = { ...next.sheets, readToTurn: Math.min(next.sheets.readToTurn, next.turns.length) };
   next.updatedAt = Date.now();

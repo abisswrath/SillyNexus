@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { isLoopback, MIN_PASSPHRASE } from './auth.ts';
+import { PRIVATE_DIR, PRIVATE_FILE } from './fsStore.ts';
 import { certCovers, createSelfSigned } from './selfsigned.ts';
 import { pickServePort, serveOnTailnet, tailscaleInfo, unserveOnTailnet } from './tailscale.ts';
 import type { Runner, ServePort, TailscaleInfo } from './tailscale.ts';
@@ -29,10 +30,10 @@ export function lanAddresses(ifaces = networkInterfaces()): string[] {
   return real.size ? [...real] : [...virtual];
 }
 
-function atomicWriteSync(file: string, content: string, mode?: number): void {
+function atomicWriteSync(file: string, content: string): void {
   const tmp = `${file}.${randomBytes(6).toString('hex')}.tmp`;
   try {
-    writeFileSync(tmp, content, mode !== undefined ? { encoding: 'utf8', mode } : 'utf8');
+    writeFileSync(tmp, content, { encoding: 'utf8', mode: PRIVATE_FILE });
     renameSync(tmp, file);
   } catch (e) {
     try { unlinkSync(tmp); } catch { /* ignore */ }
@@ -52,8 +53,8 @@ export function ensureLanCert(dir: string, names: readonly string[]): { key: str
     } catch { /* regenerate */ }
   }
   const made = createSelfSigned(names);
-  mkdirSync(dir, { recursive: true });
-  atomicWriteSync(keyFile, made.key, 0o600);
+  mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR });
+  atomicWriteSync(keyFile, made.key);
   atomicWriteSync(certFile, made.cert);
   return { key: made.key, cert: made.cert };
 }

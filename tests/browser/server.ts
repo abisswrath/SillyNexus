@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { createApp } from '../../server/app.ts';
@@ -8,6 +8,7 @@ import { upstreamPost } from '../../server/transport.ts';
 import type { ChatBody, ToolCall } from '../../src/core/types.ts';
 import { isWireToolCall } from '../../src/core/stream.ts';
 import { FakeOpenCode } from '../fakeOpenCode.ts';
+import { mine } from './ports.ts';
 
 /** Every file under `dir` that contains a needle as UTF-8 text, raw bytes, or inside any base64 run. */
 function scanDir(dir: string, needles: string[], bytes: Buffer[]): { files: string[]; found: Record<string, string[]> } {
@@ -37,11 +38,19 @@ function scanDir(dir: string, needles: string[], bytes: Buffer[]): { files: stri
   return { files: files.map((f) => relative(dir, f)), found };
 }
 
+const appPort = Number(process.env.SN_TEST_PORT ?? mine.SN_TEST_PORT), providerPort = Number(process.env.SN_TEST_PROVIDER_PORT ?? mine.SN_TEST_PROVIDER_PORT);
+const wait = (ms: number) => (ms > 0 ? new Promise<void>((resolve) => { setTimeout(resolve, ms); }) : undefined);
+
 // A loopback-only synthetic provider. Never loads .env.local or contacts a real model.
+/** The pieces of a reply leave one by one, without making the tests wait for a slow writer. */
+const next = () => new Promise<void>((resolve) => { setImmediate(resolve); });
 const calls: ChatBody[] = [];
 const toolReplies: Array<{ content: string; tool_calls: ToolCall[]; reasoning?: string }> = [];
-let gated = false;
-let releaseGate: (() => void) | null = null;
+/** Holds each reply after its first piece, or after every piece. */
+let gated: 'first' | 'each' | undefined;
+/** The replies being held. One that is stopped lets go of its own place only. */
+const held = new Set<() => void>();
+const letGo = () => { for (const go of held) go(); };
 let holdToolFragment = false;
 let releaseToolFragment: (() => void) | undefined;
 let malformedNext = false;
@@ -98,7 +107,7 @@ const systemSheet = [
 
 // OpenCode's address is fixed in the app. In this process it leads to a stand-in, so nothing reaches the real service.
 const openCode = new FakeOpenCode();
-const hereNotThere = (url: string) => url.replace(/^https:\/\/opencode\.ai\//, `http://127.0.0.1:${Number(process.env.SN_TEST_PROVIDER_PORT ?? 5194)}/`);
+const hereNotThere = (url: string) => url.replace(/^https:\/\/opencode\.ai\//, `http://127.0.0.1:${providerPort}/`);
 const realFetch = globalThis.fetch;
 globalThis.fetch = (input, init) => realFetch(typeof input === 'string' ? hereNotThere(input) : input, init);
 
@@ -129,11 +138,14 @@ const provider = createServer(async (req, res) => {
     toolReplies.length = 0;
     longPicker = false;
     holdToolFragment = false; releaseToolFragment?.(); releaseToolFragment = undefined;
-    calls.length = 0; malformedNext = false; says = []; limitedReasoning = false; omitCurrency = false; mediaReply = DEFAULT_MEDIA_REPLY; summaryMode = 'ok'; summaryDelay = 0; summaryFailAt = 0; summarySeen = 0; summaryCount = 0; summaryGated = false; releaseSummaries(); gated = false; releaseGate?.(); releaseGate = null; balanceUsd = DEFAULT_BALANCE_USD; balanceCalls = 0;
+    calls.length = 0; malformedNext = false; says = []; limitedReasoning = false; omitCurrency = false; mediaReply = DEFAULT_MEDIA_REPLY; summaryMode = 'ok'; summaryDelay = 0; summaryFailAt = 0; summarySeen = 0; summaryCount = 0; summaryGated = false; releaseSummaries(); gated = undefined; letGo(); balanceUsd = DEFAULT_BALANCE_USD; balanceCalls = 0;
     res.end('{}'); return;
   }
-  if (req.url === '/__test/gate' && req.method === 'POST') { gated = true; res.end('{}'); return; }
-  if (req.url === '/__test/release' && req.method === 'POST') { gated = false; releaseGate?.(); releaseGate = null; res.end('{}'); return; }
+  if (req.url === '/__test/gate' && req.method === 'POST') { gated = 'first'; res.end('{}'); return; }
+  // Holds after every piece of a reply; each step lets one more through.
+  if (req.url === '/__test/gate-each' && req.method === 'POST') { gated = 'each'; res.end('{}'); return; }
+  if (req.url === '/__test/step' && req.method === 'POST') { letGo(); res.end('{}'); return; }
+  if (req.url === '/__test/release' && req.method === 'POST') { gated = undefined; letGo(); res.end('{}'); return; }
   if (req.url === '/__test/gate-tool' && req.method === 'POST') { holdToolFragment = true; res.end('{}'); return; }
   if (req.url === '/__test/release-tool' && req.method === 'POST') { holdToolFragment = false; releaseToolFragment?.(); res.end('{}'); return; }
   if (req.url === '/__test/fail-next' && req.method === 'POST') { malformedNext = true; res.end('{}'); return; }
@@ -182,7 +194,7 @@ const provider = createServer(async (req, res) => {
     let text = '';
     for await (const chunk of req) text += String(chunk);
     const q = JSON.parse(text) as { needles?: string[]; bytes?: string[] };
-    res.end(JSON.stringify(scanDir(dataDir, q.needles ?? [], (q.bytes ?? []).map((b) => Buffer.from(b, 'base64')))));
+    res.end(JSON.stringify(scanDir(join(dataDir, 'data'), q.needles ?? [], (q.bytes ?? []).map((b) => Buffer.from(b, 'base64')))));
     return;
   }
   if (req.url === '/v1/models?detailed=true') {
@@ -204,7 +216,7 @@ const provider = createServer(async (req, res) => {
     const failNow = summaryMode === 'fail' || (summaryFailAt > 0 && ++summarySeen === summaryFailAt);
     if (summaryGated) await new Promise<void>((resolve) => { summaryWaiting.push(resolve); res.once('close', () => resolve()); });
     if (res.destroyed) return;
-    await new Promise((resolve) => setTimeout(resolve, 80 + summaryDelay));
+    await wait(summaryDelay);
     if (failNow) { res.statusCode = 500; res.end(JSON.stringify({ error: { message: 'synthetic summary failure' } })); return; }
     const cut = summaryMode === 'length';
     res.end(JSON.stringify({
@@ -226,7 +238,6 @@ const provider = createServer(async (req, res) => {
     ...(toolReply?.tool_calls.length ? { tool_calls: toolReply.tool_calls } : {}),
     reasoning_content: media || body.reasoning_effort === 'none' ? undefined : toolReply?.reasoning ?? 'Synthetic provider reasoning for display verification.',
   };
-  await new Promise((resolve) => setTimeout(resolve, 80));
   const completion = limitedPicker ? body.max_tokens! : media ? (longPicker ? 930 : 30) : 240;
   const usage = { prompt_tokens: media ? 400 : 1200, completion_tokens: completion, prompt_tokens_details: { cached_tokens: media ? 0 : 800 },
     ...(media && longPicker ? { completion_tokens_details: { reasoning_tokens: Math.min(completion, 900) } } : {}), cost: 0.0001, ...(omitCurrency ? {} : { currency: 'USD' }) };
@@ -244,7 +255,7 @@ const provider = createServer(async (req, res) => {
         releaseToolFragment = undefined;
         if (res.destroyed) return;
       }
-      await new Promise((resolve) => setTimeout(resolve, 18));
+      await next();
       emit({ tool_calls: toolReply.tool_calls.map((c, index) => ({ index, function: { arguments: c.function.arguments.slice(1) } })).reverse() }, finishReason);
       res.end(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: finishReason }], usage })}\n\ndata: [DONE]\n\n`);
       return;
@@ -259,12 +270,15 @@ const provider = createServer(async (req, res) => {
           res.end('data: {"error":{"message":"synthetic failure"}}\n\n');
           return;
         }
-        if (i === 0 && gated) {
-          await new Promise<void>((resolve) => { releaseGate = resolve; res.once('close', resolve); });
-          releaseGate = null;
+        if (gated === 'each' || (i === 0 && gated)) {
+          await new Promise<void>((resolve) => {
+            const go = () => { held.delete(go); resolve(); };
+            held.add(go);
+            res.once('close', go);
+          });
           if (res.destroyed) return;
         }
-        await new Promise((resolve) => setTimeout(resolve, 18));
+        await next();
       }
       emit({}, finishReason);
     }
@@ -277,22 +291,28 @@ const provider = createServer(async (req, res) => {
     usage,
   }));
 });
-provider.listen(Number(process.env.SN_TEST_PROVIDER_PORT ?? 5194), '127.0.0.1');
+provider.listen(providerPort, '127.0.0.1');
+// Panels open at once and the scenery stands still: a click waits for whatever moves, and without a graphics card moving scenery takes
+// most of the processor. Notices let clicks through, so nothing waits for one to leave (notices.pw.ts checks what they cover).
+const still = `*,*::before,*::after{transition-duration:0s!important;transition-delay:0s!important;animation-duration:1ms!important;animation-delay:0s!important;animation-iteration-count:1!important}
+.clouds,.bg-layer.on,.flicker,.star,.mist,.shimmer{animation:none!important}.toast{pointer-events:none!important}.toast :is(a,button){pointer-events:auto!important}`;
+const distDir = join(dataDir, 'dist');
+cpSync('dist', distDir, { recursive: true });
+for (const f of readdirSync(join(distDir, 'assets'))) if (/^index-.*\.css$/.test(f)) appendFileSync(join(distDir, 'assets', f), still);
 const app = createApp({
-  distDir: join(process.cwd(), 'dist'), dataDir,
+  distDir, dataDir: join(dataDir, 'data'),
   passphrase: 'synthetic-browser-passphrase',
   openCodeAccount: new OpenCodeAccount({ file: join(dataDir, '.env.opencode.json'), name: 'SillyNexus/test', usage: 'https://opencode.ai/inference/go/v1/usage' }),
   generationTransport: (url, ...rest) => upstreamPost(hereNotThere(url), ...rest),
   // The balance lookup goes to the synthetic provider, never to NanoGPT.
-  balanceOrigin: `http://127.0.0.1:${Number(process.env.SN_TEST_PROVIDER_PORT ?? 5194)}`,
+  balanceOrigin: `http://127.0.0.1:${providerPort}`,
 });
 // Playwright's request context reuses idle sockets and never retries. With Node's 5 s idle close, a
 // fixture call landing on a socket the server is just closing fails with ECONNRESET under load.
 // stop() still closes every connection.
 provider.keepAliveTimeout = 0;
 app.keepAliveTimeout = 0;
-const port = Number(process.env.SN_TEST_PORT ?? 5193);
-app.listen(port, '127.0.0.1', () => console.log(`Synthetic browser fixture ready on 127.0.0.1:${port}`));
+app.listen(appPort, '127.0.0.1', () => console.log(`Synthetic browser fixture ready on 127.0.0.1:${appPort}`));
 
 function stop() {
   app.closeAllConnections();

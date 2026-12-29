@@ -484,7 +484,7 @@ export function MemoryPanel({
                   )}
                   {confirmDeleteId === c.id && (
                     <div className="card stack tight" role="alert">
-                      <p className="hint">Deleting returns turns {c.fromTurn + 1}–{c.toTurn} verbatim: about {rawGrowth.toLocaleString('en-US')} more tokens in every message. Threads opened or closed only by this chapter are reverted.</p>
+                      <p className="hint">Deleting returns turns {c.fromTurn + 1}–{c.toTurn} verbatim: about {rawGrowth.toLocaleString('en-US')} more tokens in every message. Threads opened or closed only by this chapter are reverted.{m.auto && c.toTurn >= plan.frozen ? ' Automatic chapters switch to Manual, so these turns are not summarized again at once. To get a better summary, use Rewrite instead.' : ''}</p>
                       <div className="row tight">
                         <button type="button" className="danger small-btn" onClick={() => { update((s) => deleteChapter(s, c.id)); setConfirmDeleteId(null); }}>Delete chapter</button>
                         <button type="button" className="ghost small-btn" onClick={() => setConfirmDeleteId(null)}>Keep</button>

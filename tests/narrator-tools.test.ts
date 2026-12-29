@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { createSampleStory } from './fixtures.ts';
 import { DEFAULT_SETTINGS } from '../src/core/defaults.ts';
 import { newCharacter } from '../src/core/factory.ts';
-import { NANOGPT_BASE_URL, OPENROUTER_BASE_URL } from '../src/core/endpoint.ts';
+import { NANOGPT_BASE_URL, OPENCODE_BASE_URL, OPENROUTER_BASE_URL } from '../src/core/endpoint.ts';
 import { toolContinuation } from '../src/core/narratorTools.ts';
+import { EXPANSION_PACKS } from '../src/core/packs.ts';
 import { buildRequest, prefixHash } from '../src/core/prompts.ts';
 import { runTurn, undoLast, type Transport } from '../src/core/runTurn.ts';
 import { deleteFrom, forkStoryAtTurn, retryLast, selectSwipe } from '../src/core/actions.ts';
@@ -554,9 +555,38 @@ describe('native tools before narration', () => {
     const incomplete = await runTurn(s, settings, 'Go', async () => notes.shift()!);
     expect(incomplete).toMatchObject({ ok: false, aborted: false, message: expect.stringContaining('only private notes') });
     expect(s.codex[1]?.content).toBe('Unpaid');
-    expect(preview(s, '[OOC: clarify]').tools).toBeUndefined();
+  });
+
+  it('carries the same functions on Extend and OOC so the provider keeps its cache, but lets nobody call them', async () => {
+    const s = party();
+    s.packs!.narratorTools = true;
+    const turn = preview(s, 'Go');
     const extend = buildRequest(s, settings, '', { continue: true });
-    expect(extend.ok && extend.body.tools).toBeUndefined();
+    if (!extend.ok) throw new Error(extend.reason);
+    for (const body of [extend.body, preview(s, '[OOC: clarify]')]) {
+      expect([body.messages[0], body.tools, body.provider, body.tool_choice]).toEqual([turn.messages[0], turn.tools, turn.provider, 'none']);
+      expect(body.messages.at(-1)?.content).not.toMatch(/Codex directory|only the calls/);
+    }
+    // These would take the functions as permission to call them.
+    for (const other of [{ model: 'moonshotai/kimi-k3' }, { baseUrl: OPENCODE_BASE_URL }]) {
+      const b = buildRequest(s, { ...settings, ...other }, '[OOC: clarify]');
+      if (!b.ok) throw new Error(b.reason);
+      for (const key of ['tools', 'tool_choice', 'provider']) expect(b.body).not.toHaveProperty(key);
+    }
+    const answer = await runTurn(s, settings, '[OOC: clarify]', async () => reply('She is wary.', call('u', 'update_sheets', { changes: [gold] })));
+    if (!answer.ok) throw new Error('The answer was lost');
+    expect(answer.turn.narration).toBe('She is wary.');
+    expect(answer.turn.receipts).toBeUndefined();
+    expect(answer.story.sheets?.list.map(x => x.text)).toEqual(s.sheets?.list.map(x => x.text));
+    expect(answer.story.sheets?.readToTurn).toBe(s.sheets?.readToTurn);
+    const bodies: ChatBody[] = [];
+    const refused = await runTurn(s, settings, '[OOC: clarify]', async body => {
+      bodies.push(body);
+      return body.tools ? { ok: false, error: { code: 'upstream_error', message: 'The provider returned HTTP 400.', upstreamStatus: 400, detail: 'tool_choice "none" is not supported' } } : reply('Yes.');
+    });
+    expect(refused.ok && [refused.turn.narration, refused.requests.length]).toEqual(['Yes.', 1]);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toEqual({ ...bodies[0], tools: undefined, tool_choice: undefined, provider: undefined });
   });
 
   it('tells Retry+ which changes were undone, and keeps the rolls of the rewritten scene', async () => {
@@ -624,6 +654,10 @@ describe('native tools before narration', () => {
     expect(rounds).toBe(4);
     const stubborn = await runTurn(s, settings, 'Go', async () => reply('', raw(`d${rounds++}`, 'read_codex', '{"slug":"nowhere"}')));
     expect(stubborn).toMatchObject({ ok: false, message: expect.stringContaining('instead of writing') });
+    // What the pack card promises is what a turn that keeps finding things to roll really costs.
+    let n = 0;
+    const busy = await runTurn(s, settings, 'Go', async body => body.tool_choice === 'none' ? reply('Enough.') : reply('', call(`r${n}`, 'roll_dice', { check: `Check ${n++}`, notation: '1d20' })));
+    expect(EXPANSION_PACKS.find(p => p.id === 'narratorTools')?.callsNote).toContain(`up to ${busy.requests.length - 1}`);
   });
 
   it('uses the separate Sheet AI across off-scene sheets, without returning their private text or double billing', async () => {

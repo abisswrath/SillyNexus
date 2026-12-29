@@ -42,6 +42,7 @@ let snapshot: VaultSnapshot = {
   secure: view !== 'insecure',
   ready: view !== 'loading',
   remote: 'on',
+  listed: true,
   library: empty ? [] : library,
   legacy: empty ? [] : legacy,
   conflicts: empty ? [] : [{ name: 's-c.conflict-1763058000000.json', id: 's-c', title: 'Glass orchard', readable: false }],

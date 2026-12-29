@@ -659,11 +659,19 @@ export interface TextSheetsSettings {
   narrate: boolean;
 }
 
+/** The start of a passage, known by its length and hash: an edit or a new version of the reply no longer matches it. */
+export interface SheetReadPart {
+  chars: number;
+  hash: string;
+}
+
 export interface StorySheets {
   settings: TextSheetsSettings;
   list: TextSheet[];
   excluded: string[];
   readToTurn: number;
+  /** The turn at `readToTurn` was read before Extend added to it. Only what follows this part is new. */
+  readPart?: SheetReadPart;
   history: SheetChangeLog[];
   pendingActions: PanelAction[];
   manualFixes: string[];
@@ -1179,6 +1187,9 @@ export interface Snapshot {
   scene: Scene;
   /** Text character sheets prior to this turn (FIC-37). */
   sheets?: TextSheet[];
+  /** How far those sheets had read. An update saved later is undone with them, so its replies are read again. Absent before 0.22.0. */
+  readToTurn?: number;
+  readPart?: SheetReadPart;
   /** Legacy mechanics snapshot; kept inertly on old saves. */
   mechanics?: Mechanics | null;
 }
@@ -1384,8 +1395,8 @@ export interface Story {
   /** Legacy cached profile list. Never used to build requests. */
   profileBase?: ProfileBase[];
   /**
-   * The codex as rendered in the cached system message, refreshed at chapter freeze. Entries created,
-   * revealed, re-described, re-pinned or deleted after it travel in the current state instead.
+   * The pinned codex entries at the first generated turn or the last chapter freeze. Requests show their current text;
+   * this only tells which of them have been unpinned or deleted since.
    */
   codexBase?: CodexBaseEntry[];
   /** Last authored templates, separate from both the live state and the narrator's cache. */
@@ -1568,8 +1579,10 @@ export interface ChatBody {
   service_tier?: ServiceTier;
   /** SN-034 function catalogue; identical bytes on every request of a story while its settings are unchanged. */
   tools?: ToolSchema[];
-  /** Sent as "auto" with `tools`, except for routes that reject it (see providers.ts tool quirks). Never "none". */
-  /** 'none' closes the function phase without changing the cached tool list. */
+  /**
+   * Sent as "auto" with `tools`, except for routes that reject it (see providers.ts tool quirks). 'none' ends or skips the
+   * function phase without changing the cached tool list.
+   */
   tool_choice?: 'auto' | 'none';
   /** Stable per-story session key for OpenRouter sticky routing / Z.AI KV-cache affinity. */
   session_id?: string;

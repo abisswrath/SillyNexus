@@ -27,6 +27,12 @@ function png(text: Record<string, string>): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(parts.flatMap((p) => [...p]));
 }
 
+/** A lorebook entry as SillyTavern exports it: each one says `use_regex`, whatever its keys are. */
+const entry = (over: Record<string, unknown>, extensions: Record<string, unknown> = {}) => ({
+  keys: [], secondary_keys: [], comment: '', content: 'Text.', constant: false, selective: true, insertion_order: 100, enabled: true, position: 'before_char', use_regex: true,
+  extensions: { position: 0, depth: 4, probability: 100, useProbability: true, selectiveLogic: 0, group: '', sticky: 0, cooldown: 0, delay: 0, ...extensions }, ...over,
+});
+
 const V2 = {
   spec: 'chara_card_v2',
   spec_version: '2.0',
@@ -44,10 +50,10 @@ const V2 = {
     tags: ['fantasy'],
     character_book: {
       entries: [
-        { keys: ['lighthouse', 'lamp'], content: 'The lamp has burned for a century.', enabled: true, comment: 'The Lamp', insertion_order: 0 },
-        { keys: [], content: 'The sea is always cold.', enabled: true, constant: true, insertion_order: 1 },
-        { keys: ['ghost'], content: 'Disabled.', enabled: false, insertion_order: 2 },
-        { keys: ['/ghost/i'], content: 'Regex.', enabled: true, use_regex: true, insertion_order: 3 },
+        entry({ keys: ['lighthouse', 'lamp'], content: 'The lamp has burned for a century.', comment: 'The Lamp' }),
+        entry({ content: 'The sea is always cold.', constant: true }),
+        entry({ keys: ['ghost'], content: 'Disabled.', enabled: false }),
+        entry({ keys: ['/ghost(ly)?/i'], content: 'Regex.' }),
       ],
     },
   },
@@ -71,23 +77,54 @@ describe('character cards', () => {
   });
 
   it('maps the card to a story: macros, greetings, examples, instructions and lorebook', () => {
-    const card = parseCard(V2)!;
-    expect(card.skippedBook).toBe(2);
-    const { doc, warnings } = cardToStoryDocument(card, false);
+    const { doc, warnings } = cardToStoryDocument(parseCard(V2)!, false);
     const story = doc.story as Record<string, any>;
     expect(story.title).toBe('Seraphine');
-    expect(story.premise).toBe('you arrives at the lighthouse during a storm.');
-    expect(story.openings.map((o: any) => o.narration)).toEqual(['*Seraphine looks up.* Who are you?', '*The lamp gutters.* Again, you?']);
-    expect(story.cast[0]).toMatchObject({ name: 'Seraphine', personality: 'Wry, guarded, kind underneath.', notes: 'Seraphine is a lighthouse keeper who distrusts you.' });
+    // {{user}} waits for the protagonist, who is chosen in the import dialog or later.
+    expect(story.premise).toBe('{{user}} arrives at the lighthouse during a storm.');
+    expect(story.openings.map((o: any) => o.narration)).toEqual(['*Seraphine looks up.* Who are you?', '*The lamp gutters.* Again, {{user}}?']);
+    expect(story.cast[0]).toMatchObject({ name: 'Seraphine', personality: 'Wry, guarded, kind underneath.', notes: 'Seraphine is a lighthouse keeper who distrusts {{user}}.' });
     expect(story.cast[0].cover).toBeUndefined();
     const codex = story.codex as any[];
-    expect(story.cast[0].context.fields[0].text).toContain('---\nyou: Hello.\nSeraphine: Hm.');
+    expect(story.cast[0].context.fields[0].text).toContain('---\n{{user}}: Hello.\nSeraphine: Hm.');
     expect(JSON.stringify(codex)).not.toContain('Seraphine: Hm.');
     expect(codex.find((e) => e.title === 'Card instructions')).toMatchObject({ content: 'Keep Seraphine terse.', pinned: true });
     expect(codex.find((e) => e.title === 'The Lamp')).toMatchObject({ keywords: ['lighthouse', 'lamp'], pinned: false });
     expect(codex.find((e) => e.content === 'The sea is always cold.')).toMatchObject({ pinned: true });
-    expect(warnings.join(' ')).toMatch(/2 lorebook entries were left out/);
-    expect(warnings.join(' ')).toMatch(/creator notes/);
+    expect(warnings).toEqual([
+      '2 lorebook entries were left out: 1 disabled in the card, 1 with only regular expressions as trigger words.',
+      'SillyNexus does not use these parts of the card: creator notes.',
+    ]);
+  });
+
+  it('converts what a lorebook can say here and sums up the rest', () => {
+    const { doc, warnings } = cardToStoryDocument(parseCard({ ...V2, spec: 'chara_card_v3', data: { ...V2.data,
+      creator_notes: '', group_only_greetings: ['Hi, all.'],
+      assets: [{ type: 'icon', name: 'main', uri: 'ccdefault:', ext: 'png' }, { type: 'emotion', name: 'angry', uri: 'embeded://a.png', ext: 'png' }],
+      post_history_instructions: 'Stay in character.', extensions: { depth_prompt: { prompt: '{{char}} limps.', depth: 4, role: 'system' } },
+      character_book: { entries: [
+        entry({ keys: ['{{char}}', '/keeper|warden/i', 'keeper'], comment: 'Oath', secondary_keys: ['dream', 'story'], content: '{{char}} swore to stay.' }, { selectiveLogic: 2 }),
+        entry({ keys: ['storm'], comment: 'Storm', secondary_keys: ['ship'] }, { probability: 40 }),
+        entry({ keys: ['tide'], comment: 'Tide', secondary_keys: ['moon'] }, { selectiveLogic: 3, position: 4, sticky: 2, group: 'sea' }),
+      ] },
+    } })!, false);
+    const codex = (doc.story as Record<string, any>).codex as any[];
+    expect(codex.map((e) => [e.title, e.keywords, e.negativeKeywords])).toEqual([
+      ['Card instructions', undefined, undefined], ['Oath', ['Seraphine', 'keeper'], ['dream', 'story']], ['Storm', ['storm'], undefined], ['Tide', ['tide'], undefined],
+    ]);
+    expect(codex[0].content).toBe('Keep Seraphine terse.\n\nStay in character.\n\nSeraphine limps.');
+    expect(warnings).toEqual([
+      'Regular expressions do not work as trigger words here, so these were left out: /keeper|warden/i. Their entries keep their other trigger words.',
+      'SillyNexus does not use these parts of the card: 1 group greeting; 1 extra asset; in the lorebook, conditions on secondary keys (2 entries), trigger probability (1), insertion depth (1), sticky, cooldown or delay (1), inclusion groups (1).',
+    ]);
+  });
+
+  it('says when a long system prompt or lorebook entry was shortened', () => {
+    const long = 'x'.repeat(21_000);
+    const { doc, warnings } = cardToStoryDocument(parseCard({ ...V2, data: { ...V2.data, creator_notes: '', system_prompt: long,
+      character_book: { entries: [entry({ keys: ['a'], content: long })] } } })!, false);
+    expect((doc.story as Record<string, any>).codex.map((e: any) => e.content.length)).toEqual([20_000, 20_000]);
+    expect(warnings).toEqual([expect.stringMatching(/system prompt.*shortened to 20,000/), '1 lorebook entry was shortened to 20,000 characters.']);
   });
 
   it('keeps a long description in the character profile without a duplicate pinned entry', () => {

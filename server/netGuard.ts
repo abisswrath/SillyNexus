@@ -6,6 +6,9 @@ import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import type { LookupFunction } from 'node:net';
 
+/** Why another device cannot use a model server on this computer or its network yet, and what to do about it. */
+export const PRIVATE_ENDPOINT = 'This address belongs to the computer that runs SillyNexus, or to its network. Use it there once: open SillyNexus at localhost on that computer and test the connection or play a turn. After that it also works on your other devices.';
+
 export interface ValidatedAddress {
   address: string;
   family: 4 | 6;

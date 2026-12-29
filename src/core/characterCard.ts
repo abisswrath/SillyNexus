@@ -1,6 +1,6 @@
 // SillyTavern-style character cards (V1, V2 `chara_card_v2`, V3 `chara_card_v3`), as JSON or inside a PNG.
 // A card becomes an ordinary `sillynexus.story` v2 document, so it goes through the same schema and checks as a package.
-import { cleanKeys } from './lore.ts';
+import { cleanKeys, KEY_MAX, MAX_KEYS } from './lore.ts';
 
 /** Package path the card's own picture is given; the importer maps it to the stored image. */
 export const CARD_AVATAR = 'images/card-avatar.png';
@@ -74,6 +74,8 @@ export function readCardPng(bytes: Uint8Array): string | null {
 
 export interface CardBookEntry {
   keys: string[];
+  /** Words that keep the entry out: the secondary keys of "NOT ANY". */
+  notKeys: string[];
   content: string;
   title: string;
   constant: boolean;
@@ -90,9 +92,64 @@ export interface CharacterCard {
   exampleMessages: string;
   systemPrompt: string;
   postHistory: string;
-  creatorNotes: string;
+  /** The Character's Note. */
+  note: string;
   book: CardBookEntry[];
-  skippedBook: number;
+  /** Why lorebook entries were left out, and how many. */
+  leftOut: Map<string, number>;
+  /** Regular expressions among the trigger words of entries that have others. */
+  patterns: string[];
+  /** What the card has and SillyNexus does not use, in SillyTavern's words. */
+  unused: string[];
+}
+
+const keyList = (v: unknown): string[] =>
+  (Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : []).filter((k): k is string => typeof k === 'string' && !!k.trim()).map((k) => k.trim());
+
+/** SillyTavern takes a key as a regular expression when it is written like one: /ghost(ly)?/i. It marks every entry with `use_regex`. */
+function isPattern(key: string): boolean {
+  const body = /^\/(.+)\/[gimsuy]*$/s.exec(key)?.[1];
+  return body !== undefined && !/(?:^|[^\\])\//.test(body);
+}
+
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+function readBook(book: unknown): Pick<CharacterCard, 'book' | 'leftOut' | 'patterns'> & { unused: string[] } {
+  const out: CardBookEntry[] = [];
+  const leftOut = new Map<string, number>();
+  const unused = new Map<string, number>();
+  const patterns: string[] = [];
+  const add = (counts: Map<string, number>, what: string) => { counts.set(what, (counts.get(what) ?? 0) + 1); };
+  const entries = isRec(book) && book.entries && typeof book.entries === 'object' ? Object.values(book.entries) : [];
+  entries.forEach((e, i) => {
+    if (!isRec(e)) return;
+    const content = str(e.content).trim();
+    const constant = e.constant === true;
+    const all = keyList(e.keys);
+    const plain = all.filter((k) => !isPattern(k));
+    const keys = cleanKeys(plain);
+    if (e.enabled === false) return add(leftOut, 'disabled in the card');
+    if (!content) return add(leftOut, 'without text');
+    if (!constant && !keys.length) return add(leftOut, all.length ? 'with only regular expressions as trigger words' : 'without trigger words');
+
+    const ext = isRec(e.extensions) ? e.extensions : {};
+    const second = !constant && e.selective === true ? keyList(e.secondary_keys) : [];
+    // "NOT ALL" of a single word is the same as "NOT ANY". The rest ask for words we cannot require.
+    const not = ext.selectiveLogic === 2 || (ext.selectiveLogic === 1 && second.length === 1);
+    const notKeys = not ? cleanKeys(second.filter((k) => !isPattern(k))) : [];
+    if (notKeys.length < second.length) add(unused, 'conditions on secondary keys');
+    if (!constant) {
+      patterns.push(...all.filter(isPattern));
+      if (plain.length > MAX_KEYS || plain.some((k) => k.length > KEY_MAX)) add(unused, `trigger words beyond ${MAX_KEYS} per entry or ${KEY_MAX} characters`);
+    }
+    if (ext.useProbability !== false && typeof ext.probability === 'number' && ext.probability < 100) add(unused, 'trigger probability');
+    if (typeof ext.position === 'number' && ext.position > 1) add(unused, 'insertion depth');
+    if ([ext.sticky, ext.cooldown, ext.delay].some((n) => typeof n === 'number' && n > 0)) add(unused, 'sticky, cooldown or delay');
+    if (str(ext.group).trim()) add(unused, 'inclusion groups');
+    const title = (str(e.comment) || str(e.name) || keys[0] || `Entry ${i + 1}`).trim();
+    out.push({ keys, notKeys, content, title, constant });
+  });
+  return { book: out, leftOut, patterns, unused: [...unused].map(([what, n], i) => `${what} (${i ? n : `${n} ${n === 1 ? 'entry' : 'entries'}`})`) };
 }
 
 /** A parsed card, or null when the JSON is not a character card. */
@@ -103,18 +160,13 @@ export function parseCard(data: unknown): CharacterCard | null {
   if (!d || !str(d.name).trim()) return null;
   // A V1 card is a flat object: require the fields that make it recognisably one.
   if (!spec && !('first_mes' in d && ('description' in d || 'personality' in d))) return null;
-  const book: CardBookEntry[] = [];
-  let skippedBook = 0;
-  const rawBook = isRec(d.character_book) && Array.isArray(d.character_book.entries) ? d.character_book.entries : [];
-  rawBook.forEach((e, i) => {
-    if (!isRec(e)) return;
-    const content = str(e.content).trim();
-    const constant = e.constant === true;
-    const keys = cleanKeys(Array.isArray(e.keys) ? e.keys : []);
-    if (e.enabled === false || !content || e.use_regex === true || (!constant && !keys.length)) { skippedBook += 1; return; }
-    const title = (str(e.comment) || str(e.name) || keys[0] || `Entry ${i + 1}`).trim();
-    book.push({ keys, content, title, constant });
-  });
+  const ext = isRec(d.extensions) ? d.extensions : {};
+  const texts = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x.trim()) : []);
+  const { unused: bookUnused, ...book } = readBook(d.character_book);
+  const groupGreetings = texts(d.group_only_greetings).length;
+  // Every V3 card lists its own picture as an asset.
+  const assets = Array.isArray(d.assets) ? d.assets.filter((a) => isRec(a) && !(a.type === 'icon' && a.name === 'main')).length : 0;
+  const scripts = Array.isArray(ext.regex_scripts) ? ext.regex_scripts.length : 0;
   return {
     spec: spec ?? 'v1',
     name: str(d.name).trim(),
@@ -122,29 +174,36 @@ export function parseCard(data: unknown): CharacterCard | null {
     personality: str(d.personality),
     scenario: str(d.scenario),
     firstMessage: str(d.first_mes),
-    alternateGreetings: Array.isArray(d.alternate_greetings) ? d.alternate_greetings.filter((g): g is string => typeof g === 'string' && !!g.trim()) : [],
+    alternateGreetings: texts(d.alternate_greetings),
     exampleMessages: str(d.mes_example),
     systemPrompt: str(d.system_prompt),
     postHistory: str(d.post_history_instructions),
-    creatorNotes: str(d.creator_notes),
-    book,
-    skippedBook,
+    note: isRec(ext.depth_prompt) ? str(ext.depth_prompt.prompt) : '',
+    ...book,
+    unused: [
+      ...(str(d.creator_notes).trim() ? ['creator notes'] : []),
+      ...(groupGreetings ? [plural(groupGreetings, 'group greeting')] : []),
+      ...(assets ? [plural(assets, 'extra asset')] : []),
+      ...(scripts ? [plural(scripts, 'regex script')] : []),
+      ...(bookUnused.length ? [`in the lorebook, ${bookUnused.join(', ')}`] : []),
+    ],
   };
 }
 
-/** Card macros: {{char}} / <BOT> become the name, {{user}} / <USER> the second-person "you". */
+/** {{char}} and <BOT> become the character. {{user}} and <USER> wait for the protagonist, who may be chosen later. */
 function macros(text: string, name: string): string {
   return text
     .replace(/\{\{\s*original\s*\}\}/gi, '')
     .replace(/\{\{\s*char\s*\}\}|<bot>/gi, () => name)
-    .replace(/\{\{\s*user\s*\}\}|<user>/gi, 'you')
+    .replace(/\{\{\s*user\s*\}\}|<user>/gi, '{{user}}')
     .replace(/\r\n?/g, '\n')
     .trim();
 }
 
 const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
+const listed = (items: readonly string[], max: number) => (items.length > max ? `${items.slice(0, max).join(', ')} and ${items.length - max} more` : items.join(', '));
 
-interface CodexDoc { title: string; content: string; category: string; pinned: boolean; keys?: string[] }
+interface CodexDoc { title: string; content: string; category: string; pinned: boolean; keywords?: string[]; negativeKeywords?: string[] }
 
 /**
  * The story document for a card. `avatar` says whether the card's picture is available at CARD_AVATAR.
@@ -166,25 +225,35 @@ export function cardToStoryDocument(card: CharacterCard, avatar: boolean): { doc
   if (personality.length > 2000) addField('Personality', personality);
   const examples = m(card.exampleMessages.replace(/<START>/gi, '---'));
   if (examples) addField('Dialogue examples', `Style reference, not events of this story.\n\n${examples}`);
-  const instructions = [m(card.systemPrompt), m(card.postHistory)].filter(Boolean).join('\n\n');
+  const instructions = [card.systemPrompt, card.postHistory, card.note].map(m).filter(Boolean).join('\n\n');
   if (instructions) codex.push({ title: 'Card instructions', content: cut(instructions, 20000), category: 'rule', pinned: true });
-  card.book.forEach((e, i) => {
-    const title = m(e.title).trim() || `Entry ${i + 1}`;
-    codex.push({ title: cut(title, 200), content: cut(m(e.content), 20000), category: 'lore', pinned: e.constant, ...(e.constant ? {} : { keywords: e.keys }) });
+  if (instructions.length > 20000) warnings.push('The card’s system prompt and notes were shortened to 20,000 characters. The rest was left out.');
+  const lore = card.book.map((e) => ({ ...e, content: m(e.content) }));
+  lore.forEach((e, i) => {
+    codex.push({
+      title: cut(m(e.title) || `Entry ${i + 1}`, 200), content: cut(e.content, 20000), category: 'lore', pinned: e.constant,
+      ...(e.constant ? {} : { keywords: cleanKeys(e.keys.map(m)) }),
+      ...(e.notKeys.length ? { negativeKeywords: cleanKeys(e.notKeys.map(m)) } : {}),
+    });
   });
+  const long = lore.filter((e) => e.content.length > 20000).length;
+  if (long) warnings.push(`${long} lorebook ${long === 1 ? 'entry was' : 'entries were'} shortened to 20,000 characters.`);
   if (codex.length > 500) {
     warnings.push(`${codex.length - 500} lorebook entries beyond the limit of 500 were left out.`);
     codex.length = 500;
   }
-  if (card.skippedBook) warnings.push(`${card.skippedBook} lorebook ${card.skippedBook === 1 ? 'entry was' : 'entries were'} left out (disabled, empty, regular-expression keys, or no keys).`);
-  if (card.creatorNotes.trim()) warnings.push('The card’s creator notes are for readers, not the narrator, and were not imported.');
+  const out = [...card.leftOut.values()].reduce((n, x) => n + x, 0);
+  if (out) warnings.push(`${out} lorebook ${out === 1 ? 'entry was' : 'entries were'} left out: ${[...card.leftOut].map(([why, n]) => `${n} ${why}`).join(', ')}.`);
+  if (card.patterns.length) warnings.push(`Regular expressions do not work as trigger words here, so these were left out: ${listed(card.patterns, 3)}. Their entries keep their other trigger words.`);
+  if (card.unused.length) warnings.push(`SillyNexus does not use these parts of the card: ${card.unused.join('; ')}.`);
 
   const greetings = [card.firstMessage, ...card.alternateGreetings].map(m).filter(Boolean).slice(0, 20);
   if (card.alternateGreetings.length + 1 > 20) warnings.push('Only the first 20 greetings were imported.');
-  const leftover = [name, description, personality, examples, ...greetings, ...codex.map((c) => c.content)].join('\n').match(/\{\{[^{}]{1,40}\}\}/g);
-  if (leftover) warnings.push(`Card macros SillyNexus does not run were kept as text: ${[...new Set(leftover)].slice(0, 5).join(', ')}.`);
-
+  if (greetings.some((g) => g.length > 100000)) warnings.push('A greeting was shortened to 100,000 characters.');
   const premise = m(card.scenario) || `A story with ${name}.`;
+  const leftover = [name, description, personality, examples, premise, ...greetings, ...codex.map((c) => c.content)].join('\n').match(/\{\{(?!user\}\})[^{}]{1,300}\}\}/g);
+  if (leftover) warnings.push(`Card macros SillyNexus does not run were kept as text: ${[...new Set(leftover)].slice(0, 5).map((x) => (x.length > 40 ? `${x.slice(0, 36)}…}}` : x)).join(', ')}.`);
+
   const story: Rec = {
     title: cut(name, 200),
     premise: cut(premise, 20000),

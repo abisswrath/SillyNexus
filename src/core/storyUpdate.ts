@@ -3,6 +3,7 @@ import { MAX_BACKGROUNDS, MAX_CAST, MAX_FOREGROUNDS, snapshotSheets } from './fa
 import { fnv1a, newId } from './ids.ts';
 import { defaultStorySheets, mergeManualEdits, sheetContent } from './sheets.ts';
 import { fold } from './lines.ts';
+import { expandMacros, namesIn } from './macros.ts';
 import { resolveStoryPacks, toggleStoryPack } from './packs.ts';
 import { PROMPT_LABELS } from './defaults.ts';
 
@@ -62,6 +63,27 @@ export function packageBaseOf(story: Story): NonNullable<Story['packageBase']> {
   };
 }
 
+/**
+ * Fills in {{user}} in what a new story shows before its first turn: the premise and the opening. Profiles, the Codex and, until there
+ * is a named protagonist, the openings to choose from keep it, because they get the name when they are used.
+ */
+export function writeNames(story: Story): Story {
+  const [first, ...more] = story.turns;
+  if (more.length || (first && (first.kind !== 'opening' || first.source !== 'author'))) return story;
+  const names = namesIn(story);
+  const put = (text: string) => expandMacros(text, names);
+  const premise = put(story.premise);
+  const base = story.packageBase;
+  return {
+    ...story, premise,
+    ...(first ? { turns: [{ ...first, narration: put(first.narration) }] } : {}),
+    ...(names.user && story.openings ? { openings: story.openings.map(o => ({ ...o, narration: put(o.narration) })) } : {}),
+    // Remembered with the same words, or the next edition would take them for the player's own.
+    ...(base?.fields && base.fields['story:premise'] === mark(story.premise)
+      ? { packageBase: { ...base, fields: { ...base.fields, 'story:premise': mark(premise) } } } : {}),
+  };
+}
+
 export interface StoryUpdatePlan {
   story: Story;
   addedCast: string[];
@@ -93,7 +115,9 @@ function mergeGallery<T extends { label: string; media?: string }>(current: T[],
 }
 
 /** Overlay authored definitions only. A separately imported story has fresh IDs and is never a save-state replacement. */
-export function planStoryUpdate(current: Story, incoming: Story, keep: ReadonlySet<UpdateGroup> = new Set()): StoryUpdatePlan {
+export function planStoryUpdate(current: Story, edition: Story, keep: ReadonlySet<UpdateGroup> = new Set()): StoryUpdatePlan {
+  // The premise of a story has the names filled in, so an edition is compared the same way.
+  const incoming: Story = { ...edition, premise: expandMacros(edition.premise, namesIn(current)) };
   const warnings: string[] = [];
   const addedCast: string[] = [], protectedSheets: string[] = [], protectedRecords: string[] = [];
   if (current.turns.some(t => t.sheetUpdate?.status === 'review')) throw new Error('Apply or discard pending sheet reviews before updating.');

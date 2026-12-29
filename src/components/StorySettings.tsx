@@ -1,15 +1,16 @@
 import { Suspense, useEffect, useId, useState } from 'react';
 import type { ReactNode } from 'react';
-import { formatPerM, type Catalog, type CatalogResult } from '../core/models.ts';
+import { contextWarning, formatPerM, type Catalog, type CatalogResult } from '../core/models.ts';
 import type { ExpansionPackId, PlaySettings, PresentationSettings, Settings, Story, TextSheetsSettings } from '../core/types.ts';
 import { DEFAULT_MEDIA_MODEL, DEFAULT_PICKER_OUTPUT_LIMIT, DEFAULT_PRESENTATION, DEFAULT_PROMPTS, PICKER_OUTPUT_LIMITS, defaultPlay, pickerOutputLimit } from '../core/defaults.ts';
 import { isOpenRouter } from '../core/endpoint.ts';
 import { isSetAside, narrationModel, settingsOnConnection, storyOnConnection } from '../core/modelChoice.ts';
 import { defaultStorySheets } from '../core/sheets.ts';
 import { SHEET_AI_DEFAULT_MAX_TOKENS, estimateNextSheetUpdate, resolveSheetAiPricing, sheetAiModel } from '../core/sheetAi.ts';
-import { summaryModelCost } from '../core/chapters.ts';
+import { makeRoom, summaryModelCost } from '../core/chapters.ts';
 import { buildRequest, estimateTokens, isCustomAvoid } from '../core/prompts.ts';
 import { fmtUsd } from '../core/spend.ts';
+import { resolveOpeningUser } from '../core/openings.ts';
 import { TIMES } from '../core/scene.ts';
 import { Field, handleTablistKeyDown, Thumb } from './common.tsx';
 import { Icon, type IconKind } from './icons.tsx';
@@ -415,6 +416,16 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
   const setView = (patch: Partial<PresentationSettings>) => setSettings({ ...settings, presentation: { ...view, ...patch } });
   const request = buildRequest(story, settings, '');
   const context = request.ok ? estimateTokens(JSON.stringify(request.body)) : null;
+  const takes = catalog?.models.find((m) => m.id === model)?.contextLength ?? null;
+  const tight = request.ok && context !== null ? contextWarning(context, request.body.max_tokens ?? 0, takes) : null;
+  // Only a long story is worth asking the provider how much the model takes.
+  const longStory = (context ?? 0) >= 8000;
+  useEffect(() => {
+    if (tab !== 'overview' || !longStory || catalog) return;
+    const ac = new AbortController();
+    void loadModels(ac.signal).catch(() => {});
+    return () => ac.abort();
+  }, [tab, longStory, catalog, loadModels]);
   const packSummary = estimateStoryPackImpacts(story, request);
   const readingPalette = resolveReadingPalette(view.readingColors);
   const setReadingColors = (patch: Partial<NonNullable<PresentationSettings['readingColors']>>) => {
@@ -438,7 +449,7 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
         {story.cover && <Thumb id={story.cover} alt="" className="settings-cover-image" />}
         <div className="settings-cover-text">
           <h3>{story.title || 'Untitled story'}</h3>
-          <p>{story.premise || 'Your story, your direction.'}</p>
+          <p>{resolveOpeningUser(story.premise, story) || 'Your story, your direction.'}</p>
           <span>{story.turns.length} {story.turns.length === 1 ? 'turn' : 'turns'} · {packSummary.activeCount} {packSummary.activeCount === 1 ? 'pack' : 'packs'} active</span>
         </div>
       </div>
@@ -464,8 +475,9 @@ export function StorySettings({ story, update, settings, setSettings, initial, w
               limits={{ maxTokens: parsePosTokens(play.maxTokens, null), effort: effectiveReasoning?.mode === 'on' ? effectiveReasoning.effort : '' }} />
             <button type="button" className="context-preview ghost" title="Inspect requests, spending and telemetry" onClick={onInspect}>
               <Icon kind="inspect" />
-              <span>Next context <strong>{context === null ? 'unavailable' : `~${context.toLocaleString('en-US')} tokens`}</strong></span><span>Inspect request ›<strong>Telemetry</strong></span>
+              <span>Next context <strong>{context === null ? 'unavailable' : `~${context.toLocaleString('en-US')}${takes ? ` of ${takes.toLocaleString('en-US')}` : ''} tokens`}</strong></span><span>Inspect request ›<strong>Telemetry</strong></span>
             </button>
+            {tight && <p className="warn" role="status">{tight} {makeRoom(story)}</p>}
             <p className="hint">Estimated from character count. Each reply shows the usage your provider reports.</p>
             <h3>Story world</h3>
             {onPlaythroughs && <button type="button" className="ghost package-update" onClick={onPlaythroughs}><Icon kind="branch" size={18} />Playthroughs{story.playthroughs?.length ? ` (${story.playthroughs.length + 1})` : ''}…</button>}

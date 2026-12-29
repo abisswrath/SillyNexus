@@ -1,18 +1,22 @@
 import type { Character, PassageContext, SceneCast, Story, TextSheet } from './types.ts';
 import { MAX_CAST } from './factory.ts';
 import { fold } from './lines.ts';
+import type { MentionKey } from './lore.ts';
 import { notesOn, sceneCastLine } from './notes.ts';
 import { profileMode } from './contextSettings.ts';
+import { shortName } from './shortNames.ts';
 
 interface Identity {
   character?: Character;
   sheets: TextSheet[];
   names: string[];
+  /** What brings them into a passage: their names and aliases, and the short name when it is theirs alone. */
+  keys: MentionKey[];
 }
 
 /** One identity per character, even if both the sheet and the profile declare the same alias. */
 export function characterDirectory(cast: readonly Character[], sheets: readonly TextSheet[]) {
-  const people: Identity[] = cast.map(character => ({ character, sheets: [], names: [character.name, ...(character.context?.aliases ?? [])] }));
+  const people: Identity[] = cast.map(character => ({ character, sheets: [], names: [character.name, ...(character.context?.aliases ?? [])], keys: [] }));
   const byCast = new Map(cast.map((c, i) => [c.id, people[i]!]));
   const bySheet = new Map<string, Identity>();
   for (const sheet of sheets) {
@@ -24,7 +28,7 @@ export function characterDirectory(cast: readonly Character[], sheets: readonly 
       if (matches.length === 1) person = byCast.get(matches[0]!.id);
     }
     if (!person) {
-      person = { sheets: [], names: [] };
+      person = { sheets: [], names: [], keys: [] };
       people.push(person);
     }
     person.sheets.push(sheet);
@@ -33,18 +37,29 @@ export function characterDirectory(cast: readonly Character[], sheets: readonly 
   }
 
   const index = new Map<string, Identity | null>();
+  const add = (person: Identity, name: string) => {
+    const key = fold(name);
+    if (key) index.set(key, index.has(key) && index.get(key) !== person ? null : person);
+  };
+  const short = new Map<Identity, ReturnType<typeof shortName>>();
   for (const person of people) {
     const name = person.character?.name ?? person.sheets[0]!.name;
     const first = name.trim().split(/\s+/)[0];
-    if (first && first.length >= 2) person.names.push(first);
+    short.set(person, shortName(name));
     person.names = [...new Set(person.names.map(n => n.trim()).filter(Boolean))];
-    for (const n of person.names) {
-      const key = fold(n);
-      if (key) index.set(key, index.has(key) && index.get(key) !== person ? null : person);
-    }
+    for (const n of person.names) add(person, n);
+    // A list of names may say "Captain" for the only captain. Running text may not.
+    if (first && first.length >= 2) add(person, first);
   }
+  const taken = new Set(index.keys());
+  for (const [person, s] of short) if (s && !taken.has(fold(s.word))) add(person, s.word);
   const resolve = (name: string) => index.get(fold(name));
-  for (const person of people) person.names = person.names.filter(n => resolve(n) === person);
+  for (const person of people) {
+    const s = short.get(person);
+    person.names = person.names.filter(n => resolve(n) === person);
+    person.keys = [...person.names];
+    if (s && resolve(s.word) === person && !person.names.some(n => fold(n) === fold(s.word))) person.keys.push(s.key);
+  }
   return { people, byCast, bySheet, resolve };
 }
 

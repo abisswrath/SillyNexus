@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { setup, openSettings, closeSettings, selectModel, finishReveal, reloadAndUnlock, PROVIDER } from './support.ts';
+import { setup, openSettings, closeSettings, selectModel, finishReply, finishReveal, reloadAndUnlock, PROVIDER } from './support.ts';
 
 const OPENROUTER = 'https://openrouter.ai/api/v1';
 const OTHER = `${PROVIDER}/v1`;
@@ -97,8 +97,7 @@ for (const [name, viewport] of [
       await page.locator('#draft').fill(text);
       await page.getByRole('button', { name: 'Send message', exact: true }).click();
       await expect.poll(() => bodies.length).toBeGreaterThan(mark);
-      await expect(page.getByRole('button', { name: 'Stop request', exact: true })).toHaveCount(0, { timeout: 30000 });
-      await expect(page.getByRole('button', { name: 'Show full reply', exact: true })).toHaveCount(0, { timeout: 30000 });
+      await finishReply(page);
       return bodies.slice(mark);
     };
 
@@ -147,6 +146,7 @@ for (const [name, viewport] of [
 
     // Manual summary: its own tag, never the narrator route.
     await openMemory(page);
+    await page.getByRole('switch', { name: /^Chapter summaries/ }).uncheck();
     await page.locator('.memory-panel .model-card').click();
     await selectModel(page, 'acme/alpha-one');
     await page.getByLabel('Turns per chapter').fill('5');

@@ -18,5 +18,5 @@
     "noEmit": true,
     "types": ["node", "vite/client"]
   },
-  "include": ["server", "tests", "scripts", "vite.config.ts", "src/core"]
+  "include": ["server", "tests", "scripts", "vite.config.ts", "playwright.config.ts", "src/core"]
 }

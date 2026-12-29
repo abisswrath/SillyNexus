@@ -1,9 +1,10 @@
 import { test, expect } from '@playwright/test';
-import { APP, signIn } from './support.ts';
+import { readFileSync } from 'node:fs';
+import { APP, signIn, storyAction } from './support.ts';
 
 const SHOTS = 'test-results/visual-check';
 
-test('desktop: Master Vault + Story Studio + Character Panel + Theater VN mode + deleting linked story clears count', async ({ browser }) => {
+test('desktop: Master Vault + Create Storyline + Character Panel + Theater VN mode + deleting linked story clears count', async ({ browser }) => {
   test.setTimeout(180_000);
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, baseURL: APP });
   const page = await context.newPage();
@@ -35,8 +36,8 @@ test('desktop: Master Vault + Story Studio + Character Panel + Theater VN mode +
     await expect(page.getByText('AI Story Architect Agent inside Create Storyline')).toBeVisible();
     await page.getByRole('button', { name: 'Library', exact: true }).click();
 
-    // 2. Open Create Storyline via Story Studio button (full page, no drawer!), load a blueprint with Character Sheets, create in 1 click
-    await page.getByRole('button', { name: 'Story Studio' }).click();
+    // 2. Open Create Storyline from the Library (full page, no drawer!), load a blueprint with Character Sheets, create in 1 click
+    await page.getByRole('main').getByRole('button', { name: 'Create Storyline' }).click();
     await expect(page.getByTestId('storyline-creator')).toBeVisible();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await page.getByRole('button', { name: 'Templates / 1-Shot', exact: true }).click();
@@ -61,7 +62,7 @@ test('desktop: Master Vault + Story Studio + Character Panel + Theater VN mode +
     await page.locator('.layout-toggle').click();
 
     // 5. Return to Home Library (encrypted story stays unlocked in memory, linked count = 1), lock, reload, unlock once, and reopen in 1 click
-    await page.getByRole('button', { name: 'Open stories', exact: true }).click();
+    await page.getByRole('button', { name: 'Back to Library', exact: true }).click();
     await expect(page.getByText('1 story linked')).toBeVisible();
     await page.getByRole('button', { name: /Lock vault/ }).click();
     await expect(page.getByText('Master Vault locked')).toBeVisible();
@@ -79,7 +80,7 @@ test('desktop: Master Vault + Story Studio + Character Panel + Theater VN mode +
     await expect(page.locator('.turn .prose').first()).toContainText('Astral Harbor');
 
     // 6. Lock vault again, then click Unlock directly on the story card using the Master Vault password (1-step unlock + open)
-    await page.getByRole('button', { name: 'Open stories', exact: true }).click();
+    await page.getByRole('button', { name: 'Back to Library', exact: true }).click();
     await page.getByRole('button', { name: /Lock vault/ }).click();
     await expect(page.getByText('Master Vault locked')).toBeVisible();
     await page.locator('[data-testid="story-list"] li').filter({ hasText: 'Chronicles of the Rift' }).getByRole('button', { name: 'Unlock', exact: true }).click();
@@ -120,16 +121,36 @@ test('desktop: Master Vault + Story Studio + Character Panel + Theater VN mode +
     await page.getByRole('button', { name: 'Unlock Master Vault' }).click();
     await reUnlock.getByLabel('Password', { exact: true }).fill('master-vault-aurora-2026');
     await reUnlock.getByRole('button', { name: 'Unlock', exact: true }).click();
+    let copy = Buffer.alloc(0), password = '';
     for (const title of titles) {
       const imported = page.locator('[data-testid="story-list"] li').filter({ hasText: title });
       await imported.getByRole('button', { name: 'Open', exact: true }).click();
       await expect(page.locator('.turn .prose').first()).toContainText(`${title} wakes.`);
       await page.getByRole('button', { name: 'Lock story', exact: true }).click();
-      await imported.locator('details.library-more summary').click();
-      await imported.getByRole('button', { name: 'Delete…', exact: true }).click();
+      if (title === titles[1]) {
+        // The vault made up this password and is about to forget it, so the export shows it.
+        const download = page.waitForEvent('download');
+        await (await storyAction(imported, 'Export')).click();
+        copy = readFileSync(await (await download).path());
+        const shown = page.getByRole('dialog', { name: 'Save this password', exact: true });
+        password = (await shown.getByTestId('recovery-key').textContent())!;
+        await shown.getByLabel('I saved it').check();
+        await shown.getByRole('button', { name: 'Done', exact: true }).click();
+      }
+      await (await storyAction(imported, 'Delete…')).click();
       await page.getByRole('dialog', { name: `Delete “${title}”?` }).getByRole('button', { name: 'Delete story', exact: true }).click();
       await expect(imported).toHaveCount(0);
     }
+
+    // 9. With the story and its key gone from the vault, the exported copy opens on its own.
+    await page.getByRole('button', { name: /Lock vault/ }).click();
+    await page.getByTestId('import-drop').locator('input[type=file]').setInputFiles({ name: 'orchard.json', mimeType: 'application/json', buffer: copy });
+    const restored = page.locator('[data-testid="story-list"] li').filter({ hasText: titles[1]! });
+    await restored.getByRole('button', { name: 'Unlock', exact: true }).click();
+    const own = page.getByRole('dialog', { name: `Unlock “${titles[1]}”`, exact: true });
+    await own.getByLabel('Password', { exact: true }).fill(password);
+    await own.getByRole('button', { name: 'Unlock', exact: true }).click();
+    await expect(page.locator('.turn .prose').first()).toContainText(`${titles[1]} wakes.`);
     expect(errors).toEqual([]);
   } finally {
     await context.close();

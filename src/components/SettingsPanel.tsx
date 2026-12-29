@@ -486,7 +486,7 @@ export function SettingsPanel({ updatesCard, pageMode = false, initialSection, o
           />
         </Field>
       </div>
-      <Field label="History sent per request" hint="Only the last N turns are included. 0 sends the whole story.">
+      <Field label="History sent per request" hint="At most the last N turns are included. 0 sends the whole story.">
         <input inputMode="numeric" value={settings.historyLimit} onChange={(e) => change({ historyLimit: Math.min(1000, Number(e.target.value.replace(/\D/g, '')) || 0) })} />
       </Field>
       <label className="switch">

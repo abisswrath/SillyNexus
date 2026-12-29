@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { DEFAULT_PROMPTS, DEFAULT_SETTINGS } from '../../src/core/defaults.ts';
 import type { ChatBody } from '../../src/core/types.ts';
-import { setup, reloadAndUnlock, connect, finishReply, requests, PROVIDER } from './support.ts';
+import { setup, reloadAndUnlock, connect, finishReply, playTurns, requests, PROVIDER } from './support.ts';
 
 const fixture = (page: Page, action: string, data?: string) => page.request.post(`${PROVIDER}/__test/${action}`, data ? { data } : undefined);
 const isSummary = (r: ChatBody) => !!r.messages[0]?.content?.includes('Turns to summarize:');
@@ -22,8 +22,10 @@ async function closePanel(page: Page) {
   await page.keyboard.press('Escape');
   await expect(page.getByLabel('Turns per chapter')).toHaveCount(0);
 }
+/** A new story writes its chapters by itself. These scenarios package them by hand. */
 async function configure(page: Page, opts: { high?: boolean }) {
   await openMemory(page);
+  await page.getByRole('switch', { name: /^Chapter summaries/ }).uncheck();
   await page.getByLabel('Turns per chapter').fill('5');
   await page.getByLabel('Turns per chapter').blur();
   await expect(page.getByLabel('Turns per chapter')).toHaveValue('5');
@@ -36,9 +38,10 @@ async function playTo(page: Page, total: number, after?: (turns: number) => Prom
   await page.getByRole('button', { name: 'Begin the story', exact: true }).click();
   await finishReply(page);
   await after?.(1);
+  if (!after) return playTurns(page, Array.from({ length: total - 1 }, (_, i) => `Scene ${i + 2}`));
   for (let k = 2; k <= total; k++) {
     await send(page, `Scene ${k}`);
-    await after?.(k);
+    await after(k);
   }
 }
 async function send(page: Page, text: string) {
@@ -85,9 +88,10 @@ for (const [name, viewport] of [
       await fixture(page, 'reset');
     });
 
-    test(`defaults, no automatic summary traffic, manual compression (${name})`, async ({ page }, testInfo) => {
+    test(`defaults, no summary traffic once manual, manual compression (${name})`, async ({ page }, testInfo) => {
       await setup(page, `chapters-pause-${name}`);
       await openMemory(page);
+      await expect(page.getByRole('switch', { name: 'Chapter summaries: Automatic', exact: true })).toBeChecked();
       await expect(page.getByLabel('Turns per chapter')).toHaveValue('20');
       await expect(page.getByRole('radio', { name: /Balanced/ })).toBeChecked();
       await expect(page.getByRole('checkbox', { name: /automatically/i })).toHaveCount(0);

@@ -206,9 +206,15 @@ jobs:
           docker rm -f sn-ci-1 sn-ci-2 >/dev/null 2>&1 || true
           docker volume rm -f sn-ci-data >/dev/null 2>&1 || true
 
+  # Nothing is published from code that fails the checks. Pull requests run them on their own.
+  checks:
+    name: Checks
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/ci.yml
+
   publish:
     name: Build & Push Multi-Arch Image (GHCR)
-    needs: verify
+    needs: [verify, checks]
     if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:

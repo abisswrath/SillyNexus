@@ -1,15 +1,11 @@
 import { authoredOpening, clone, takeSnapshot } from './factory.ts';
+import { expandMacros, namesIn } from './macros.ts';
 import { visibleProseOnly } from './notes.ts';
 import { wakeWaitingSheets } from './sheets.ts';
 import type { AuthoredOpening, Story, Swipe, Turn } from './types.ts';
 
-/** Expands `{{user}}` in authored opening prose using the protagonist's name (or "you" when unnamed) (F20). */
-export function resolveOpeningUser(text: string, story: Story): string {
-  if (!text.includes('{{user}}')) return text;
-  const protag = story.cast.find((c) => c.isPlayer)?.name?.trim();
-  const replacement = protag || (story.play?.perspective === 'third' ? 'the protagonist' : 'you');
-  return text.replace(/\{\{user\}\}/g, replacement);
-}
+/** Fills in `{{user}}` in the author's own words, for the story as it is now. */
+export const resolveOpeningUser = (text: string, story: Story): string => expandMacros(text, namesIn(story));
 
 export function hasOpeningChoice(story: Story): story is Story & { openings: AuthoredOpening[] } {
   return story.turns.length === 0 && (story.openings?.length ?? 0) > 0;

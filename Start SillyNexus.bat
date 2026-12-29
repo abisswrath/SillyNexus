@@ -41,6 +41,7 @@ if %NODE_MAJOR% LSS 24 (
 )
 
 rem Started from here, the app can restart itself (updates, other-device settings): it exits with code 75 and this loop starts it again.
+rem SN_BUILD tells the app that it has just been built from these files
 set "SILLYNEXUS_LAUNCHER=1"
 set "SN_OPENED="
 
@@ -50,14 +51,14 @@ set "SN_UPDATE="
 if exist ".update-pending" (
   echo  Installing the update, this takes a minute...
   call npm.cmd install --no-audit --no-fund
-  if errorlevel 1 ( echo  Install failed. & pause & exit /b 1 )
+  if errorlevel 1 goto install_failed
   set "SN_UPDATE=1"
   set "SN_BUILD=1"
 )
 if not exist "node_modules\" (
   echo  First run: installing components, this takes a minute...
   call npm.cmd install --no-audit --no-fund
-  if errorlevel 1 ( echo  Install failed. & pause & exit /b 1 )
+  if errorlevel 1 goto install_failed
   set "SN_BUILD=1"
 )
 if not exist "dist\index.html" set "SN_BUILD=1"
@@ -65,7 +66,7 @@ if not exist "dist\index.html" set "SN_BUILD=1"
 if defined SN_BUILD (
   echo  Preparing the app...
   call npx.cmd vite build --logLevel error
-  if errorlevel 1 ( echo  Build failed. & pause & exit /b 1 )
+  if errorlevel 1 goto build_failed
 )
 if defined SN_UPDATE if exist ".update-pending" del ".update-pending"
 
@@ -91,13 +92,33 @@ echo  Close it to stop the app.
 echo.
 if not defined SN_OPENED start "" cmd /c "timeout /t 2 >nul & start "" http://127.0.0.1:%SN_PORT%"
 set "SN_OPENED=1"
-node server/index.ts
-if errorlevel 75 if not errorlevel 76 (
-  echo.
-  echo  Restarting SillyNexus...
-  echo.
-  goto run
+(
+  node server/index.ts
+  if errorlevel 75 if not errorlevel 76 (
+    echo.
+    echo  Restarting SillyNexus...
+    echo.
+    goto run
+  )
 )
+rem Keep the brackets: Windows reads all lines between them at once, so an update can replace this file while the app runs.
+rem Launchers up to 0.21 have none and go on at byte 3445 of the new file, which has to be the start of the line after "node".
+rem When you change something above, change the comment about code 75 by as many characters. A test checks it.
 echo.
 echo  SillyNexus stopped.
 pause
+exit /b
+
+:install_failed
+echo.
+echo  The components could not be installed. Check your internet connection, then start SillyNexus again.
+echo  Your stories are safe.
+pause
+exit /b 1
+
+:build_failed
+echo.
+echo  The app could not be prepared; the lines above say why. Start SillyNexus again.
+echo  If it fails again, download the latest release and unzip it over this folder. Your stories are safe.
+pause
+exit /b 1

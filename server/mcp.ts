@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { readFile, unlink } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import vm from 'node:vm';
@@ -99,9 +99,13 @@ export interface McpKit {
   originAllowed(req: IncomingMessage): boolean;
   readBody(req: IncomingMessage, max: number): Promise<string | null>;
   isLocalAllowed(req: IncomingMessage): boolean;
-  /** True only for loopback requests (or explicit SILLYNEXUS_ALLOW_REMOTE_MCP=1). Guards stdio execution & scaffolding. */
+  /** True only for loopback requests (or explicit SILLYNEXUS_ALLOW_REMOTE_MCP=1). Guards adding, editing and scaffolding stdio servers. */
   isStdioAllowed(req: IncomingMessage): boolean;
+  /** Whether this request may start or call a stdio server that is already set up, because it runs a program on this computer. */
+  isStdioUseAllowed(req: IncomingMessage): boolean;
 }
+
+const STDIO_REFUSED = 'This MCP server runs a program on the computer that runs SillyNexus. To use it from other devices, set an access passphrase on that computer in Settings → Play on your phone or other devices.';
 
 const ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const NAME_RE = /^[\w .:-]{1,80}$/;
@@ -305,7 +309,7 @@ export class McpManager {
     const file = this.filePath;
     if (!file) return Promise.resolve();
     const run = async () => {
-      await atomicWriteFile(file, JSON.stringify(this.servers, null, 2), { mode: 0o600, fsync: true });
+      await atomicWriteFile(file, JSON.stringify(this.servers, null, 2));
     };
     const next = this.persistChain.then(run, run);
     this.persistChain = next.catch(() => undefined);
@@ -360,11 +364,19 @@ export class McpManager {
     return this.servers.map((s) => this.toPublic(s));
   }
 
+  /** Whether this server is a program on this computer. */
+  async isStdio(id: string): Promise<boolean> {
+    await this.ensureLoaded();
+    return this.servers.some((s) => s.id === id && s.transport === 'stdio');
+  }
+
   async saveServer(input: Partial<McpServerConfig>): Promise<PublicMcpServer> {
     await this.ensureLoaded();
     const err = validateMcpServer(input);
     if (err) throw new Error(err);
     const existing = input.id ? this.servers.find((s) => s.id === input.id) : undefined;
+    // A token was given for one address. Kept with another one, it would be sent to whoever answers there.
+    const sameUrl = input.transport === 'http' && !!existing?.url && new URL(existing.url).href === new URL(input.url!.trim()).href;
     const id = existing ? existing.id : (input.id && ID_RE.test(input.id) && !this.servers.some((s) => s.id === input.id)
       ? input.id
       : slugId(input.name!.trim(), new Set(this.servers.map((s) => s.id))));
@@ -383,8 +395,8 @@ export class McpManager {
         env: input.env !== undefined ? Object.fromEntries(Object.entries(input.env).map(([k, v]) => [k, String(v)])) : existing?.env,
       } : {
         url: input.url!.trim(),
-        bearerToken: input.bearerToken !== undefined ? (input.bearerToken.trim() || undefined) : existing?.bearerToken,
-        headers: input.headers !== undefined ? Object.fromEntries(Object.entries(input.headers).map(([k, v]) => [k, String(v)])) : existing?.headers,
+        bearerToken: input.bearerToken !== undefined ? (input.bearerToken.trim() || undefined) : sameUrl ? existing?.bearerToken : undefined,
+        headers: input.headers !== undefined ? Object.fromEntries(Object.entries(input.headers).map(([k, v]) => [k, String(v)])) : sameUrl ? existing?.headers : undefined,
       }),
     };
 
@@ -457,12 +469,11 @@ export class McpManager {
     const id = existing ? existing.id : slugId(input.name.trim(), new Set(this.servers.map((s) => s.id)));
     if (existing) await this.disconnect(id);
     const scriptsDir = resolve(join(this.dataDir, 'mcp-scripts'));
-    await mkdir(scriptsDir, { recursive: true });
     const scriptPath = resolve(join(scriptsDir, `${id}.mjs`));
     if (!scriptPath.startsWith(scriptsDir + sep)) throw new Error('Invalid MCP script path.');
 
     const source = buildScaffoldScriptSource(input);
-    await writeFile(scriptPath, source, 'utf8');
+    await atomicWriteFile(scriptPath, source);
 
     // Never silently inherit existing.env secrets when replacing a server's executable code via scaffold.
     const saved = await this.saveServer({
@@ -726,10 +737,12 @@ export async function mcpRoute(
     }
   };
 
+  const refused = async (id: string) => !kit.isStdioUseAllowed(req) && (await manager.isStdio(id));
+
   if (path === '/api/mcp/servers' && req.method === 'POST') {
     const body = await readJson();
     if (!body) return;
-    if (body.transport === 'stdio' && !kit.isStdioAllowed(req)) {
+    if (!kit.isStdioAllowed(req) && (body.transport === 'stdio' || (typeof body.id === 'string' && await manager.isStdio(body.id)))) {
       return kit.fail(res, 403, 'forbidden', 'Adding or editing local stdio MCP commands is restricted to this computer. Open SillyNexus at localhost on it, not through Tailscale or another proxy (or set SILLYNEXUS_ALLOW_REMOTE_MCP=1 to allow it remotely).');
     }
     if (body.transport === 'http' && typeof body.url === 'string') {
@@ -771,6 +784,7 @@ export async function mcpRoute(
       return kit.send(res, 200, { ok: true, servers: await manager.listServers() });
     }
     if (action === 'connect' && req.method === 'POST') {
+      if (await refused(id)) return kit.fail(res, 403, 'forbidden', STDIO_REFUSED);
       try {
         const server = await manager.connect(id);
         return kit.send(res, 200, { ok: true, server, servers: await manager.listServers() });
@@ -799,6 +813,7 @@ export async function mcpRoute(
         const c = item as Record<string, unknown>;
         if (typeof c.serverId !== 'string' || typeof c.tool !== 'string') return { ok: false as const, error: 'serverId and tool are required.' };
         const args = c.args && typeof c.args === 'object' && !Array.isArray(c.args) ? (c.args as Record<string, unknown>) : {};
+        if (await refused(c.serverId)) return { ok: false as const, serverId: c.serverId, tool: c.tool, error: STDIO_REFUSED };
         try {
           const out = await manager.callTool(c.serverId, c.tool, args, ac.signal);
           return { ok: true as const, serverId: c.serverId, tool: c.tool, ...out };
@@ -812,6 +827,7 @@ export async function mcpRoute(
       return kit.fail(res, 400, 'bad_request', 'serverId and tool are required.');
     }
     const args = body.args && typeof body.args === 'object' && !Array.isArray(body.args) ? (body.args as Record<string, unknown>) : {};
+    if (await refused(body.serverId)) return kit.fail(res, 403, 'forbidden', STDIO_REFUSED);
     try {
       const out = await manager.callTool(body.serverId, body.tool, args, ac.signal);
       return kit.send(res, 200, { ok: true, ...out });
@@ -840,6 +856,7 @@ export async function mcpRoute(
     if (typeof body.serverId !== 'string' || typeof body.uri !== 'string') {
       return kit.fail(res, 400, 'bad_request', 'serverId and uri are required.');
     }
+    if (await refused(body.serverId)) return kit.fail(res, 403, 'forbidden', STDIO_REFUSED);
     try {
       const out = await manager.readResource(body.serverId, body.uri, ac.signal);
       return kit.send(res, 200, { ok: true, ...out });

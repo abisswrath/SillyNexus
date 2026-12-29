@@ -1,9 +1,6 @@
 import { test, expect } from '@playwright/test';
 import type { Browser, Page } from '@playwright/test';
-import {
-  APP, closeSettings, connect, decodedImages, expectSaved, finishReply, lockStory, openGallery, openLibrary, openNewStory, openSettings, PASSWORD, png, reloadAndUnlock, requests, scanServer, setup, signIn,
-  storyAction, storyCard, syncNow, uniqueMarker, unlockStory,
-} from './support.ts';
+import { APP, closeSettings, decodedImages, expectSaved, finishReply, lockStory, openGallery, openLibrary, openNewStory, openSettings, PASSWORD, png, reloadAndUnlock, requests, scanServer, setup, storyAction, storyCard, syncNow, uniqueMarker, unlockStory, start } from './support.ts';
 
 const say = async (page: Page, text: string) => {
   await page.locator('#draft').fill(text);
@@ -22,8 +19,7 @@ async function pair(browser: Browser) {
   const errors: string[] = [];
   for (const page of [pc, phone]) { page.setDefaultTimeout(20_000); page.on('pageerror', (e) => errors.push(e.message)); }
   const title = `Two devices ${uniqueMarker('Pair')}`;
-  await signIn(pc);
-  await connect(pc);
+  await start(pc);
   const form = await openNewStory(pc);
   await form.getByLabel('Title', { exact: true }).fill(title);
   await form.getByLabel(/^Premise/).fill('A synthetic crossing.');
@@ -32,8 +28,7 @@ async function pair(browser: Browser) {
   await expect(pc.locator('.reader-title')).toHaveText(title);
   await say(pc, 'SHAREDROAD We set out.');
   await expectSaved(pc);
-  await signIn(phone);
-  await connect(phone);
+  await start(phone);
   await openLibrary(phone);
   await hears(phone, () => expect(storyCard(phone, title)).toBeVisible({ timeout: 1000 }));
   await storyCard(phone, title).getByRole('button', { name: 'Open', exact: true }).click();

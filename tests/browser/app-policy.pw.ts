@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { PASSWORD, PREMISE, APP, PROVIDER, closeSettings, connect, expectSaved, finishReply, openLibrary, openNewStory, openSettings, reloadAndUnlock, requests, scanBrowser, scanServer, signIn, syncNow, uniqueMarker } from './support.ts';
+import { PASSWORD, PREMISE, APP, PROVIDER, closeSettings, expectSaved, finishReply, openLibrary, openNewStory, openSettings, reloadAndUnlock, requests, scanBrowser, scanServer, signIn, syncNow, uniqueMarker, start } from './support.ts';
 
 const SHOTS = 'test-results/app-policy';
 const EXTRA_PW = 'synthetic policy password 2026';
@@ -66,8 +66,7 @@ for (const vp of [{ name: 'desktop', width: 1440, height: 900 }, { name: 'phone'
     const shot = (name: string) => page.screenshot({ path: `${SHOTS}/${vp.name}-${name}.png`, animations: 'disabled' });
     try {
       await fixture(page, 'reset');
-      await signIn(page);
-      await connect(page);
+      await start(page);
       await openCard(page);
       await expect(card(page)).toContainText('Not set');
 
@@ -192,8 +191,7 @@ test('app global policy: Create Storyline, story without a password and an old c
   const marker = uniqueMarker('CREATOR'), text = `Policy ${marker}.`;
   try {
     await fixture(page, 'reset');
-    await signIn(page);
-    await connect(page);
+    await start(page);
     await openCard(page);
     await setUp(page, text);
 
@@ -245,8 +243,7 @@ test('app global policy syncs between two browsers and removal propagates', asyn
   const pb = await b.newPage();
   try {
     await fixture(pa, 'reset');
-    await signIn(pa);
-    await connect(pa);
+    await start(pa);
     await openCard(pa);
     await setUp(pa, `Synthetic ${uniqueMarker('SYNC')}`);
     await signIn(pb);

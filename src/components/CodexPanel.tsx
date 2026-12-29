@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import type { CodexCategory, CodexEntry, CodexSuggestion, Story } from '../core/types.ts';
 import { CODEX_CATEGORIES } from '../core/types.ts';
 import { newId } from '../core/ids.ts';
 import { uniqueSlug } from '../core/factory.ts';
 import { Field, handleTablistKeyDown } from './common.tsx';
-import { cleanKeys, MAX_KEYS, resolveCodexUser } from '../core/lore.ts';
+import { KeysField } from './KeysField.tsx';
+import { MAX_KEYS, resolveCodexUser } from '../core/lore.ts';
 import { estimateTokens } from '../core/prompts.ts';
 import './CodexPanel.css';
 
@@ -371,38 +372,5 @@ export function CodexPanel({ story, update }: { story: Story; update: Update }) 
         </section>
       ))}
     </div>
-  );
-}
-
-/** Comma-separated trigger words. The typed text stays as is while editing; the cleaned list is saved. */
-function KeysField({
-  label,
-  hint,
-  placeholder,
-  keys,
-  onChange,
-}: {
-  label: string;
-  hint: string;
-  placeholder: string;
-  keys: string[];
-  onChange: (keys: string[]) => void;
-}) {
-  const joined = keys.join(', ');
-  const [draft, setDraft] = useState(joined);
-  const focused = useRef(false);
-  useEffect(() => {
-    if (!focused.current) setDraft(joined);
-  }, [joined]);
-  return (
-    <Field label={label} hint={hint}>
-      <input
-        value={draft}
-        placeholder={placeholder}
-        onFocus={() => { focused.current = true; }}
-        onChange={(ev) => { setDraft(ev.target.value); onChange(cleanKeys(ev.target.value)); }}
-        onBlur={() => { focused.current = false; setDraft(cleanKeys(draft).join(', ')); }}
-      />
-    </Field>
   );
 }

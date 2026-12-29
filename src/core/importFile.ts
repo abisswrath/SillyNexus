@@ -1,5 +1,5 @@
 // Reads any file the Library can import, and runs an import of many files one by one.
-import { MAX_IMPORT_BYTES, type MediaExport } from './storage.ts';
+import { isSaveText, MAX_IMPORT_BYTES, type MediaExport } from './storage.ts';
 import { parseStoryImport } from './storyImport.ts';
 import { NOT_A_CARD, readCardImage, readStoryPackage, type PackageOptions } from './storyPackage.ts';
 import type { Story } from './types.ts';
@@ -34,9 +34,10 @@ export async function readImportFile(file: File, kind: ImportKind, opts: Package
     return r.ok ? { ok: true, kind: 'stories', stories: r.stories, media: r.media, warnings: r.warnings, images: r.stats.images } : { ok: false, reason: r.reason, errors: r.errors };
   }
   if (file.size > MAX_BUNDLE_BYTES) return tooLarge(MAX_BUNDLE_BYTES);
-  // Only protected bundles may exceed the readable-file limit: check the head before reading a large file.
-  const sealed = isEnvelopeText(await file.slice(0, 4096).text());
-  if (!sealed && file.size > MAX_IMPORT_BYTES) return tooLarge(MAX_IMPORT_BYTES);
+  // Only what the app exports itself may exceed the limit of a written story: check the head before reading a large file.
+  const head = await file.slice(0, 4096).text();
+  const sealed = isEnvelopeText(head);
+  if (!sealed && !isSaveText(head) && file.size > MAX_IMPORT_BYTES) return tooLarge(MAX_IMPORT_BYTES);
   if (sealed) return { ok: true, kind: 'protected', text: opts.checkOnly ? '' : await file.text() };
   const r = parseStoryImport(await file.text(), undefined, opts.endpoint, opts.playStyle);
   return r.ok
