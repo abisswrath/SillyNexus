@@ -144,7 +144,7 @@ describe('self-update', () => {
     expect(bat.replace(/\r\n/g, '')).not.toMatch(/[\r\n]/);
     const start = '\r\n(\r\n  node server/index.ts\r\n';
     expect(bat.split(start)).toHaveLength(2);
-    // The launchers of 0.12.0 to 0.21.1 read on at this byte of the file that replaced them.
+    // The launchers of 0.12.0 to 0.21.0 read on at this byte of the file that replaced them.
     expect(bat.indexOf(start) + start.length).toBe(3445);
     expect(bat.slice(3445)).toMatch(/^ {2}if errorlevel 75 if not errorlevel 76 \([^)]*goto run\r\n {2}\)\r\n\)\r\n/);
   });
