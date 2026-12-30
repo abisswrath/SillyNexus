@@ -3,9 +3,9 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseStoryImport, collectImagePaths } from '../src/core/storyImport.ts';
-import { DEFAULT_PROMPTS } from '../src/core/defaults.ts';
+import { DEFAULT_PROMPTS, V022_SYSTEM } from '../src/core/defaults.ts';
 import { hydrateStory, parseStory, serializeSave } from '../src/core/storage.ts';
-import { planStoryUpdate } from '../src/core/storyUpdate.ts';
+import { packageBaseOf, planStoryUpdate } from '../src/core/storyUpdate.ts';
 import { takeSnapshot } from '../src/core/factory.ts';
 
 const dir = new URL('../public/story-authoring/', import.meta.url);
@@ -139,6 +139,19 @@ describe('updating an open story from an authored package', () => {
     expect(kept.localRules?.[0]?.text).toBe('My toll');
     // From now on the package is on record, so nothing needs asking.
     expect(planStoryUpdate(hydrateStory(structuredClone(kept))!, incoming).unknown).toEqual({});
+  });
+
+  it('does not take a prompt that the app has renewed for a change of the player', () => {
+    const saved = (edit = '') => {
+      const s = imported({});
+      s.prompts.system = V022_SYSTEM;
+      s.packageBase = packageBaseOf(s);
+      s.prompts.system += edit;
+      return hydrateStory(structuredClone(s))!;
+    };
+    const edition = imported({ prompts: { system: 'A new voice.' } });
+    expect(planStoryUpdate(saved(), edition).story.prompts.system).toBe('A new voice.');
+    expect(planStoryUpdate(saved('\nMine.'), edition).story.prompts.system).toBe(`${V022_SYSTEM}\nMine.`);
   });
 
   it('recognises renames, deletions, own images and revised memories from the last package', () => {
@@ -331,6 +344,15 @@ describe('SN-008J story import', () => {
     fail(doc({ ...minimal, cast: Array.from({ length: 41 }, (_, i) => ({ name: `C${i}` })) }));
     fail(doc({ ...minimal, backgrounds: Array.from({ length: 201 }, (_, i) => ({ label: `b${i}`, image: `b${i}.png` })) }));
     fail(doc({ ...minimal, turns: Array.from({ length: 2001 }, () => ({ narration: 'x' })) }));
+  });
+
+  it('imports a Codex of any size', () => {
+    const words = Array.from({ length: 50 }, (_, i) => `${'w'.repeat(80)} ${i}`);
+    const big = { title: 't'.repeat(400), description: 'd'.repeat(400), content: 'c'.repeat(30_000), callWhen: 'w'.repeat(400), lockedHint: 'h'.repeat(400), keywords: words, negativeKeywords: words };
+    const r = parseStoryImport(JSON.stringify({ format: 'sillynexus.story', version: 3, story: { ...minimal, codex: [big, ...Array.from({ length: 700 }, (_, i) => ({ title: `Entry ${i}` }))] } }));
+    if (!r.ok) throw new Error(r.errors.join('; '));
+    expect(r.stories[0]!.codex).toHaveLength(701);
+    expect(r.stories[0]!.codex[0]).toMatchObject(big);
   });
 
   it('rejects prototype keys', () => {

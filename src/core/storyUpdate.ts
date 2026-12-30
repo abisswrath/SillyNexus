@@ -1,6 +1,6 @@
 import { EXPANSION_PACK_IDS, type Character, type CodexEntry, type SheetUpdateRecord, type Snapshot, type Story, type TextSheet } from './types.ts';
 import { MAX_BACKGROUNDS, MAX_CAST, MAX_FOREGROUNDS, snapshotSheets } from './factory.ts';
-import { fnv1a, newId } from './ids.ts';
+import { fnv1a, mark, newId } from './ids.ts';
 import { defaultStorySheets, mergeManualEdits, sheetContent } from './sheets.ts';
 import { fold } from './lines.ts';
 import { expandMacros, namesIn } from './macros.ts';
@@ -8,7 +8,6 @@ import { resolveStoryPacks, toggleStoryPack } from './packs.ts';
 import { PROMPT_LABELS } from './defaults.ts';
 
 const key = (s: string) => s.trim().toLowerCase();
-const mark = (value: unknown) => fnv1a(JSON.stringify(value));
 
 /** Parts of a story the player can keep when nothing records what the last package said. */
 export const UPDATE_GROUPS = ['writing', 'characters', 'rules', 'codex', 'settings', 'images'] as const;
@@ -297,7 +296,6 @@ export function planStoryUpdate(current: Story, edition: Story, keep: ReadonlySe
       ...(previous.spoiler ? { spoiler: true } : {}),
     };
   }
-  if (codex.length > 500) throw new Error('The merged Codex exceeds 500 entries. Resolve unmatched slugs first.');
 
   const st = current.sheets ?? defaultStorySheets(false);
   const templates = new Map(current.packageBase?.sheets.map(s => [s.id, s.text]));

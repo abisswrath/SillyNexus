@@ -48,10 +48,11 @@ function receipt(v: unknown, auditLimit: number, customTools?: ReadonlySet<strin
   const knownTool = isObj(v) && typeof v.tool === 'string'
     && (MECH_TOOLS.some((name) => name === v.tool) || NARRATOR_TOOLS.some(name => name === v.tool)
       || (!!customTools?.has(v.tool) && CUSTOM_TOOL_NAME_RE.test(v.tool)));
+  const codex = isObj(v) && v.tool === 'update_codex';
   if (!isObj(v) || !seq(v.id) || !bounded(v.tool, auditLimit) || typeof v.ok !== 'boolean'
     || (!knownTool && (v.ok || (v.code !== 'unknown_function' && v.code !== 'call_limit' && v.code !== 'turn_limit')))
     || (v.callId !== null && !bounded(v.callId, auditLimit))
-    || !int(v.round, 1, 1000000) || !bounded(v.args, v.ok ? MAX_ARGS_BYTES : auditLimit) || !bounded(v.result, auditLimit) || !bounded(v.key, 2 * MAX_ARGS_BYTES)
+    || !int(v.round, 1, 1000000) || !bounded(v.args, v.ok && !codex ? MAX_ARGS_BYTES : auditLimit) || !bounded(v.result, auditLimit) || !bounded(v.key, codex ? auditLimit : 2 * MAX_ARGS_BYTES)
     || !Array.isArray(v.lines) || v.lines.length > 64 || !v.lines.every((l) => bounded(l, 65536))
     || (!v.ok && (!bounded(v.code, 64) || !v.code)) || (v.duplicateOf !== undefined && !seq(v.duplicateOf))) return null;
   const rolls = parseRolls(v.rolls);

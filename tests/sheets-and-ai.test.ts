@@ -1107,6 +1107,16 @@ describe('Phase 2 — Text sheet parsing and Table 7.4 operations', () => {
     expect(estProj.estimatedOutputTokens).toBe(120);
   });
 
+  it('gives Sheet AI the pinned rules whole when it builds the sheets', () => {
+    const s = createSampleStory(true), rule = { ...s.codex[0]!, category: 'rule' as const, pinned: true };
+    s.sheets = defaultStorySheets(true);
+    s.premise = 'The town. '.repeat(1000);
+    s.codex = [1, 2].map((n) => ({ ...rule, id: `x_rule${n}`, slug: `rule-${n}`, title: `Rule ${n}`, content: `${'Detail. '.repeat(800)}END OF RULE ${n}` }));
+    const r = buildSheetUpdateRequest(s, 0, s.turns.length, 'https://api.example/v1', true, 'm1', { buildFromStory: true });
+    if (!r.ok) throw new Error(r.reason);
+    for (const n of [1, 2]) expect(JSON.stringify(r.body.messages)).toContain(`END OF RULE ${n}`);
+  });
+
   it('allows arbitrarily long character sheets (>20,000 chars) on import and hydration without truncation', () => {
     const hugeSheet = `Vitals:\nHP: 999/999\n\nSkills:\n${Array.from({ length: 420 }, (_, i) => `!Tier ${i + 1} Spell - Detailed arcane formula and casting conditions for entry ${i + 1}`).join('\n')}`;
     expect(hugeSheet.length).toBeGreaterThan(25_000);

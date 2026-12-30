@@ -7,20 +7,20 @@ import type {
 } from './types.ts';
 import { CODEX_CATEGORIES, COMPRESSION_LEVELS, MAX_CHAPTER_EVIDENCE, MAX_OPENINGS, MAX_POLICIES, OPENING_TITLE_MAX } from './types.ts';
 import type { DiceRollView, MemorySettings } from './types.ts';
-import { LEGACY_SUMMARY, V010_NOTES, V010_RETRY, V010_SUMMARY, V010_SUMMARY_DETAILED, V010_SUMMARY_HIGH, V011_IMPERSONATE, V015_AVOID, V015_CONTROL, V015_MENUS, V015_SHEETS, V015_SHEET_UPDATE, V015_SYSTEM, V016_SUMMARY, V016_SUMMARY_DETAILED, V090_RETRY, SN029_CODEX, SN029_MEDIA_PROMPT, SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM, V070_SYSTEM, LEGACY_STORYTELLERS, SN035_REMINDER, SN039_MECHANICS_RECORD, SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_CHARACTERS, SN051_MECHANICS, SN051_MECHANICS_TOOLS, SN052_MECHANICS_TOOLS, defaultMemory } from './defaults.ts';
+import { LEGACY_SUMMARY, V010_NOTES, V010_RETRY, V010_SUMMARY, V010_SUMMARY_DETAILED, V010_SUMMARY_HIGH, V011_IMPERSONATE, V015_AVOID, V015_CONTROL, V015_MENUS, V015_SHEETS, V015_SHEET_UPDATE, V015_SYSTEM, V016_SUMMARY, V016_SUMMARY_DETAILED, V022_FULL_STORYTELLER, V022_SUMMARY_EXTRAS, V022_SYSTEM, V090_RETRY, SN029_CODEX, SN029_MEDIA_PROMPT, SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM, V070_SYSTEM, LEGACY_STORYTELLERS, SN035_REMINDER, SN039_MECHANICS_RECORD, SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_CHARACTERS, SN051_MECHANICS, SN051_MECHANICS_TOOLS, SN052_MECHANICS_TOOLS, defaultMemory } from './defaults.ts';
 import { parseMenuSettings } from './menus.ts';
 import { defaultSheetsSettings, MAX_HISTORY_ENTRIES, migrateLegacyMechanics, sheetContent } from './sheets.ts';
-import { DEFAULTS_VERSION, parseResponseLength, DEFAULT_MEDIA_MODEL, DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, LEGACY_CONTROL, LEGACY_MEDIA_PROMPT, LEGACY_MEDIA_TURN, LEGACY_OPENING, LEGACY_REMINDER, SN021_REMINDER, SN046_CONTROL, PRE_PACING_ADVANCE, PRE_PACING_CONTROL, PRE_PACING_EXTEND, PRE_PACING_REMINDER, SN060_CONTROL, SN060_REMINDER, V050_ADVANCE, V050_CONTROL, defaultPlay, validPickerLimit } from './defaults.ts';
+import { DEFAULTS_VERSION, parseResponseLength, DEFAULT_MEDIA_MODEL, DEFAULT_PROMPTS, DEFAULT_SETTINGS, DEFAULT_PRESENTATION, FULL_STORYTELLER_PROMPT, LEGACY_CONTROL, LEGACY_MEDIA_PROMPT, LEGACY_MEDIA_TURN, LEGACY_OPENING, LEGACY_REMINDER, SN021_REMINDER, SN046_CONTROL, PRE_PACING_ADVANCE, PRE_PACING_CONTROL, PRE_PACING_EXTEND, PRE_PACING_REMINDER, SN060_CONTROL, SN060_REMINDER, V050_ADVANCE, V050_CONTROL, defaultPlay, validPickerLimit } from './defaults.ts';
 import { SCENERIES, TIMES } from './scene.ts';
 import { parseSceneNames } from './sceneCast.ts';
-import { newId } from './ids.ts';
+import { mark, newId } from './ids.ts';
 import { GALLERY_LABEL_MAX, MAX_BACKGROUNDS, MAX_CAST, MAX_FOREGROUNDS, defaultRpg, emptySheet, slugify } from './factory.ts';
 import { statsFromRounds } from './stats.ts';
 import { backfillLedger, pricingOf, storedTokens, usdFromRaw } from './spend.ts';
 import { isReasoningEffort } from './reasoning.ts';
 import { allowedServiceTier, providerIdValid, providerKind } from './providers.ts';
 import { cleanLanguage, cleanUnitSampler, parseAntiSlop, parseFlavor, parseFraming, parseFriction, parseNotesMode, parsePlayStyle, parseProse, parseStylePrompts, parseTonalStability } from './playStyle.ts';
-import { cleanKeys, MAX_LORE_PER_TURN } from './lore.ts';
+import { cleanKeys } from './lore.ts';
 import { collectStoryMediaRefs } from './mediaRefs.ts';
 import { parseTelemetryLog, parseTelemetrySettings } from './telemetryLog.ts';
 import { parseStoryPacks } from './packs.ts';
@@ -132,9 +132,11 @@ function parsePrompts(v: unknown, version: number): Prompts {
   for (const k of Object.keys(DEFAULT_PROMPTS) as (keyof Prompts)[]) out[k] = txt(r[k], DEFAULT_PROMPTS[k]);
   if (version < 2) out.context = migrateContext(out.context);
   out.narrator = upgradeLegacy(out.narrator, LEGACY_STORYTELLERS, DEFAULT_PROMPTS.narrator);
+  out.narrator = upgradeLegacy(out.narrator, V022_FULL_STORYTELLER, FULL_STORYTELLER_PROMPT);
   out.summary = upgradeLegacy(out.summary, [LEGACY_SUMMARY, V010_SUMMARY, V016_SUMMARY], DEFAULT_PROMPTS.summary);
   out.summaryHigh = upgradeLegacy(out.summaryHigh, V010_SUMMARY_HIGH, DEFAULT_PROMPTS.summaryHigh);
   out.summaryDetailed = upgradeLegacy(out.summaryDetailed, [V010_SUMMARY_DETAILED, V016_SUMMARY_DETAILED], DEFAULT_PROMPTS.summaryDetailed);
+  out.summaryExtras = upgradeLegacy(out.summaryExtras, V022_SUMMARY_EXTRAS, DEFAULT_PROMPTS.summaryExtras);
   out.reminder = upgradeLegacy(out.reminder, [LEGACY_REMINDER, SN021_REMINDER, SN035_REMINDER, PRE_PACING_REMINDER, SN060_REMINDER], DEFAULT_PROMPTS.reminder);
   out.opening = upgradeLegacy(out.opening, LEGACY_OPENING, DEFAULT_PROMPTS.opening);
   out.control = upgradeLegacy(out.control, [LEGACY_CONTROL, SN046_CONTROL, PRE_PACING_CONTROL, SN060_CONTROL, V050_CONTROL, V015_CONTROL], DEFAULT_PROMPTS.control);
@@ -146,7 +148,7 @@ function parsePrompts(v: unknown, version: number): Prompts {
   out.menus = upgradeLegacy(out.menus, V015_MENUS, DEFAULT_PROMPTS.menus);
   out.sheets = upgradeLegacy(out.sheets, V015_SHEETS, DEFAULT_PROMPTS.sheets);
   out.sheetUpdate = upgradeLegacy(out.sheetUpdate, V015_SHEET_UPDATE, DEFAULT_PROMPTS.sheetUpdate);
-  out.system = upgradeLegacy(out.system, [SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM, V070_SYSTEM, V015_SYSTEM], DEFAULT_PROMPTS.system);
+  out.system = upgradeLegacy(out.system, [SN029_SYSTEM_PROMPT, SN030_PREV_SYSTEM, V070_SYSTEM, V015_SYSTEM, V022_SYSTEM], DEFAULT_PROMPTS.system);
   out.avoid = upgradeLegacy(out.avoid, V015_AVOID, DEFAULT_PROMPTS.avoid);
   out.codex = upgradeLegacy(out.codex, SN029_CODEX, DEFAULT_PROMPTS.codex);
   out.mechanicsTools = upgradeLegacy(out.mechanicsTools, [SN039_MECHANICS_TOOLS, SN040_MECHANICS_TOOLS, SN051_MECHANICS_TOOLS, SN052_MECHANICS_TOOLS], DEFAULT_PROMPTS.mechanicsTools);
@@ -466,10 +468,11 @@ function parseUsage(v: unknown): Usage | null {
 const nameOr = (name: unknown, fallback: string): string => (typeof name === 'string' && name.trim() ? name : fallback);
 const anyText = (...texts: unknown[]): boolean => texts.some((t) => typeof t === 'string' && !!t.trim());
 
+/** Whole, whatever its size: the Codex has no limits. */
 function parseCodex(v: unknown): CodexEntry[] {
   const out: CodexEntry[] = [];
   const slugs = new Set<string>();
-  for (const x of arr(v, 500)) {
+  for (const x of arr(v, Infinity)) {
     const r = rec(x);
     if (!r || !anyText(r.title, r.content, r.description)) continue;
     const title = nameOr(r.title, 'Untitled');
@@ -478,12 +481,12 @@ function parseCodex(v: unknown): CodexEntry[] {
     slugs.add(slug);
     const keywords = cleanKeys(r.keywords ?? r.keys);
     const negativeKeywords = cleanKeys(r.negativeKeywords);
-    const lockedHint = str(r.lockedHint, 240);
+    const lockedHint = txt(r.lockedHint), callWhen = txt(r.callWhen).trim();
     out.push({
       id: idOf(r, 'x'),
       slug,
-      title: title.slice(0, 200),
-      description: str(r.description, 300),
+      title,
+      description: txt(r.description),
       content: txt(r.content),
       category: CODEX_CATEGORIES.includes(r.category as CodexCategory) ? (r.category as CodexCategory) : 'lore',
       writable: r.writable === true,
@@ -492,7 +495,7 @@ function parseCodex(v: unknown): CodexEntry[] {
       revealed: r.revealed !== false,
       ...(keywords.length ? { keywords } : {}),
       ...(negativeKeywords.length ? { negativeKeywords } : {}),
-      ...(str(r.callWhen, 240).trim() ? { callWhen: str(r.callWhen, 240).trim() } : {}),
+      ...(callWhen ? { callWhen } : {}),
       ...(r.autoExpand === true ? { autoExpand: true } : {}),
       ...(r.readOnce === true ? { readOnce: true } : {}),
       ...(r.consumed === true ? { consumed: true } : {}),
@@ -709,7 +712,7 @@ function parseThreads(v: unknown): OpenThread[] | undefined {
 function parseCodexSuggestions(v: unknown): CodexSuggestion[] | undefined {
   if (!Array.isArray(v) || !v.length) return undefined;
   const out: CodexSuggestion[] = [];
-  for (const raw of v.slice(0, 100)) {
+  for (const raw of v) {
     const r = rec(raw);
     if (!r || typeof r.content !== 'string' || !r.content.trim()) continue;
     const cat = CODEX_CATEGORIES.includes(r.category as CodexCategory) && r.category !== 'character'
@@ -720,9 +723,9 @@ function parseCodexSuggestions(v: unknown): CodexSuggestion[] | undefined {
       chapterId,
       chapterLabel: str(r.chapterLabel, 80),
       category: cat,
-      title: nameOr(r.title, 'Untitled').trim().slice(0, 160),
+      title: nameOr(r.title, 'Untitled').trim(),
       keywords: cleanKeys(r.keywords),
-      content: r.content.trim().slice(0, 4000),
+      content: r.content.trim(),
       createdAt: nnum(r.createdAt) ?? Date.now(),
     });
   }
@@ -1125,7 +1128,7 @@ function passageContext(r: Record<string, unknown>): PassageContext {
 
 function storedCodexEdits(value: unknown): { codexEdits?: CodexEdit[] } {
   const codexEdits: CodexEdit[] = [];
-  for (const item of arr(value, 500)) {
+  for (const item of arr(value, Infinity)) {
     const r = rec(item);
     const id = refOf(r?.id, 'x'), before = rec(r?.before), after = rec(r?.after);
     if (!id || !before || !after) continue;
@@ -1173,7 +1176,7 @@ function parseSwipes(v: unknown, keepAfter: boolean, customTools?: ReadonlySet<s
 
 /** Lore blocks exactly as sent; a malformed list is dropped whole rather than altered. */
 function parseLore(v: unknown): string[] | undefined {
-  return Array.isArray(v) && v.length && v.length <= MAX_LORE_PER_TURN && v.every((x) => typeof x === 'string' && x.length <= 30000) ? v.slice() : undefined;
+  return Array.isArray(v) && v.length && v.every((x) => typeof x === 'string') ? v.slice() : undefined;
 }
 
 function parseTurns(v: unknown, customTools?: ReadonlySet<string>): Turn[] {
@@ -1469,7 +1472,7 @@ function readStory(raw: unknown, version: number): Story | null {
   const threads = parseThreads(r.threads);
   const coreMemories = Array.isArray(r.coreMemories) ? strs(r.coreMemories, 16, 300) : [];
   const codexSuggestions = parseCodexSuggestions(r.codexSuggestions);
-  const ignoredSuggestions = Array.isArray(r.ignoredSuggestions) && r.ignoredSuggestions.length ? strs(r.ignoredSuggestions, 200, 160) : undefined;
+  const ignoredSuggestions = Array.isArray(r.ignoredSuggestions) && r.ignoredSuggestions.length ? strs(r.ignoredSuggestions, Infinity, Infinity) : undefined;
   const sheets = parseStorySheets(r.sheets, turns.length);
   const base = rec(r.packageBase);
   const fields = rec(base?.fields);
@@ -1482,7 +1485,7 @@ function readStory(raw: unknown, version: number): Story | null {
       const row = rec(raw), id = refOf(row?.id, 'sh');
       return id && typeof row?.text === 'string' ? [{ id, text: row.text }] : [];
     }),
-    codex: arr(base.codex, 500).flatMap(raw => {
+    codex: arr(base.codex, Infinity).flatMap(raw => {
       const row = rec(raw), id = refOf(row?.id, 'x');
       const own = rec(row?.fields);
       return id && validMark(row?.signature)
@@ -1500,6 +1503,12 @@ function readStory(raw: unknown, version: number): Story | null {
     }).slice(0, 512)) } : {}),
     ...(Array.isArray(base.coreMemories) ? { coreMemories: strs(base.coreMemories, 16, 300) } : {}),
   } : undefined;
+  const prompts = parsePrompts(r.prompts, version), savedPrompts = rec(r.prompts);
+  // A prompt that this version of the app has just renewed is not one the player changed.
+  for (const [name, text] of Object.entries(prompts)) {
+    const at = `prompts:${name}`, saved = savedPrompts?.[name];
+    if (packageBase?.fields && saved !== text && packageBase.fields[at] === mark(saved)) packageBase.fields[at] = mark(text);
+  }
   const sceneDirection = parseSceneDirection(r.sceneDirection);
   // Only the app's own saved stories may carry a policy: an imported file could otherwise bring hidden instructions.
   const policy = keepIds ? parsePolicy(r.app_global_policy) : undefined;
@@ -1514,7 +1523,7 @@ function readStory(raw: unknown, version: number): Story | null {
     title: str(r.title, 200, 'Untitled story') || 'Untitled story',
     engine,
     premise: txt(r.premise),
-    prompts: parsePrompts(r.prompts, version),
+    prompts,
     ...(policy ? { app_global_policy: policy } : {}),
     scene,
     cast,
@@ -1572,13 +1581,13 @@ function remapTurnMechanics(turns: Turn[], memo: Map<string, string>): void {
 /** Kept only on an id-preserving reload, like the profile base: an import regenerates entry ids. */
 function parseCodexBase(v: unknown): CodexBaseEntry[] {
   const out: CodexBaseEntry[] = [];
-  for (const raw of arr(v, 500)) {
+  for (const raw of arr(v, Infinity)) {
     const r = rec(raw);
     if (!r || typeof r.id !== 'string' || !STORED_ID_RE.test(r.id)) continue;
     out.push({
       id: r.id,
       slug: str(r.slug, 120),
-      title: str(r.title, 200),
+      title: txt(r.title),
       line: typeof r.line === 'string' ? r.line : null,
       pinned: typeof r.pinned === 'string' ? r.pinned : null,
     });

@@ -44,7 +44,8 @@ export const SHEET_AI_TIMEOUT_MS = 300_000;
 export const SHEET_AI_DEFAULT_MAX_TOKENS = 8192;
 export const MAX_BATCH_TURNS = 5;
 export const MAX_BATCH_CHARS = 40_000;
-const MAX_WORLD_CHARS = 8_000;
+/** Of the premise. The pinned rules of the Codex go whole. */
+const MAX_PREMISE_CHARS = 8_000;
 const MAX_PROFILE_CHARS = 1_200;
 const MAX_PROFILES = 5;
 
@@ -303,7 +304,8 @@ export function buildSheetUpdateRequest(
   let world = '';
   if (needHero || opts.buildFromStory || opts.task?.kind === 'reconcile') {
     const ruleEntries = story.packs?.codex === false ? [] : story.codex.filter((e) => e.pinned && e.category === 'rule').map((e) => `### ${e.title}\n${e.content.trim()}`);
-    world = expandMacros([story.premise.trim(), ...ruleEntries].filter(Boolean).join('\n\n'), namesIn(story)).slice(0, MAX_WORLD_CHARS);
+    const names = namesIn(story);
+    world = [expandMacros(story.premise.trim(), names).slice(0, MAX_PREMISE_CHARS), ...ruleEntries.map((e) => expandMacros(e, names))].filter(Boolean).join('\n\n');
   }
 
   // PROFILES: characters mentioned in passage without a sheet (and not excluded), or receiving their first read (FIC-17)
@@ -535,7 +537,7 @@ export function estimateNextSheetUpdate(
     sheetsIncluded = projectedSheets.length;
     const sheetsChars = projectedSheets.reduce((sum, s) => sum + s.name.length + sheetContextText(s, true, recentText).length + 6, 0);
     const ruleChars = needHero && story.packs?.codex !== false ? story.codex.filter((e) => e.pinned && e.category === 'rule').reduce((n, e) => n + e.title.length + e.content.length + 6, 0) : 0;
-    const worldChars = needHero ? Math.min(MAX_WORLD_CHARS, story.premise.length + ruleChars) : 0;
+    const worldChars = needHero ? Math.min(MAX_PREMISE_CHARS, story.premise.length) + ruleChars : 0;
     const passageChars = Math.min(MAX_BATCH_CHARS, avgTurnChars * turnsCovered);
     const overheadChars = 140 + passageMenus(story.play?.menus, recentText).length;
     userTokens = estimateTokens('x'.repeat(sheetsChars + worldChars + passageChars + overheadChars));

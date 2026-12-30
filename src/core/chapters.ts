@@ -37,7 +37,6 @@ export const ARC_GROUP = 5;
 export const ARC_WORD_RATIO = 0.33;
 export const MAX_OPEN_THREADS_SENT = 30;
 export const MAX_NEW_THREADS_PER_CHAPTER = 4;
-export const MAX_LORE_SUGGESTIONS = 3;
 
 /** Half-open turn range [from, to), zero-based like Chapter.fromTurn/toTurn. */
 export interface Block { from: number; to: number }
@@ -318,14 +317,13 @@ export function parseSummaryResponse(raw: string): ParsedSummaryResponse {
       }
     } else if (heading === 'lore') {
       for (const line of body.split(/\r?\n/)) {
-        if (lore.length >= MAX_LORE_SUGGESTIONS) break;
         const l = line.replace(/^[-*•]\s*/, '').replace(/^\|+/, '').replace(/\|+$/, '').trim();
         if (!l || !l.includes('|')) continue;
         const parts = l.split('|').map((x) => x.trim());
         if (parts.length < 3) continue;
         const catRaw = parts[0]!.toLowerCase();
         if (catRaw === 'character' || !ALLOWED_LORE_CATS.has(catRaw as Exclude<CodexCategory, 'character'>)) continue;
-        const itemTitle = parts[1]!.slice(0, 160);
+        const itemTitle = parts[1]!;
         let keywordsRaw = parts[2]!;
         let content = parts.slice(3).join(' | ').trim();
         if (!content && keywordsRaw.includes(':')) {
@@ -334,7 +332,6 @@ export function parseSummaryResponse(raw: string): ParsedSummaryResponse {
           keywordsRaw = keywordsRaw.slice(0, colon).trim();
         }
         const keywords = cleanKeys(keywordsRaw);
-        content = content.slice(0, 2000);
         if (!itemTitle || !content) continue;
         lore.push({
           category: catRaw as Exclude<CodexCategory, 'character'>,
@@ -415,7 +412,7 @@ export function buildChapterRequest(
     const known = suggestLore ? knownLoreTitles(story) : [];
     const extras = render(extrasTemplate, {
       threads: threadsList,
-      maxLore: String(MAX_LORE_SUGGESTIONS),
+      maxLore: '3', // Only a prompt customised before 0.22.1 still asks for a number.
       knownLore: known.length ? known.join(', ') : '(none)',
     }).trim();
     if (extras) content = `${content}\n\n${extras}`;

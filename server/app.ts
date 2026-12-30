@@ -457,7 +457,8 @@ async function creditsRoute(req: IncomingMessage, res: ServerResponse, opts: App
 }
 
 const MAX_BODY = 2 * 1024 * 1024;
-const MAX_GENERATION_WITH_REPLAY = 32 * 1024 * 1024;
+/** More text than any model reads: what bounds a story and its Codex is the model, not this server. */
+const MAX_GENERATION = 32 * 1024 * 1024;
 const MAX_UPSTREAM = 64 * 1024 * 1024;
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -744,8 +745,7 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
   if (!originAllowed(req, opts)) return fail(res, 403, 'forbidden', 'Cross-origin requests are not allowed.');
   const ct = (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
   if (ct !== 'application/json') return fail(res, 415, 'unsupported_media_type', 'Content-Type must be application/json.');
-  // A tool continuation can contain prior rounds' exact reasoning. Catalogue/other routes keep their smaller limits.
-  const text = await readBody(req, MAX_GENERATION_WITH_REPLAY);
+  const text = await readBody(req, MAX_GENERATION);
   if (text === null) return fail(res, 413, 'payload_too_large', 'Request body is too large.');
   // From here on, a reply that is stopped is never sent, even while a sign-in is being renewed.
   const ac = new AbortController();
@@ -759,18 +759,6 @@ async function generate(req: IncomingMessage, res: ServerResponse, opts: AppOpti
     parsed = p as Record<string, unknown>;
   } catch {
     return fail(res, 400, 'bad_request', 'Body is not valid JSON.');
-  }
-  if (Buffer.byteLength(text) > MAX_BODY) {
-    const b = parsed.body;
-    if (!isObj(b) || !hasTools(b) || !Array.isArray(b.messages)) return fail(res, 413, 'payload_too_large', 'Request body is too large.');
-    const messages = b.messages.map((m: unknown) => {
-      if (!isObj(m) || m.role !== 'assistant' || !Array.isArray(m.tool_calls)) return m;
-      const { reasoning: _plain, reasoning_content: _native, reasoning_details: _details, ...withoutReplay } = m;
-      return withoutReplay;
-    });
-    if (Buffer.byteLength(JSON.stringify({ ...parsed, body: { ...b, messages } })) > MAX_BODY) {
-      return fail(res, 413, 'payload_too_large', 'Request body is too large even without function-round reasoning.');
-    }
   }
   const ep = typeof parsed.baseUrl === 'string' ? validateEndpoint(parsed.baseUrl) : { ok: false as const, reason: 'baseUrl is required.' };
   if (!ep.ok) return fail(res, 400, 'invalid_endpoint', ep.reason);

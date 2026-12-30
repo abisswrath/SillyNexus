@@ -119,12 +119,15 @@ describe('character cards', () => {
     ]);
   });
 
-  it('says when a long system prompt or lorebook entry was shortened', () => {
-    const long = 'x'.repeat(21_000);
-    const { doc, warnings } = cardToStoryDocument(parseCard({ ...V2, data: { ...V2.data, creator_notes: '', system_prompt: long,
-      character_book: { entries: [entry({ keys: ['a'], content: long })] } } })!, false);
-    expect((doc.story as Record<string, any>).codex.map((e: any) => e.content.length)).toEqual([20_000, 20_000]);
-    expect(warnings).toEqual([expect.stringMatching(/system prompt.*shortened to 20,000/), '1 lorebook entry was shortened to 20,000 characters.']);
+  it('brings a long system prompt and a lorebook of any size, whole', () => {
+    const long = 'x'.repeat(21_000), keys = Array.from({ length: 40 }, (_, i) => `${'k'.repeat(80)} ${i}`);
+    const { doc, warnings } = cardToStoryDocument(parseCard({ ...V2, data: { ...V2.data, creator_notes: '', post_history_instructions: '', system_prompt: long,
+      character_book: { entries: Array.from({ length: 600 }, () => entry({ keys, content: long })) } } })!, false);
+    const codex = (doc.story as Record<string, any>).codex as any[];
+    expect(codex).toHaveLength(601);
+    expect(codex.every((e) => e.content === long)).toBe(true);
+    expect(codex[600].keywords).toEqual(keys);
+    expect(warnings).toEqual([]);
   });
 
   it('keeps a long description in the character profile without a duplicate pinned entry', () => {

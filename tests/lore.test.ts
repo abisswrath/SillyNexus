@@ -30,7 +30,16 @@ describe('keyword lore', () => {
   it('cleans trigger words', () => {
     expect(cleanKeys(' Marrow  Quay, quay ,,Lantern\u0007Guild ')).toEqual(['Marrow Quay', 'quay', 'Lantern Guild']);
     expect(cleanKeys(['A', 'a', 3, 'B'])).toEqual(['A', 'B']);
-    expect(cleanKeys(Array.from({ length: 30 }, (_, i) => `k${i}`))).toHaveLength(20);
+    const many = Array.from({ length: 60 }, (_, i) => `the ${i}th door of the long gallery behind the old customs house`);
+    expect(cleanKeys(many)).toEqual(many);
+  });
+
+  it('sends every entry a message mentions, whatever they add up to, and a save keeps them', async () => {
+    const codex = Array.from({ length: 40 }, (_, i) => entry(`Place ${i}`, [`place ${i}`], i ? {} : { content: 'Long. '.repeat(6000) }));
+    const r = await runTurn(withLore(...codex), settings, codex.map((e) => e.title).join(', '), makeScriptedTransport('x', 1));
+    if (!r.ok) throw new Error();
+    expect(r.story.turns.at(-1)!.lore).toEqual(codex.map((e) => loreBlock(e)));
+    expect(hydrateStory(JSON.parse(JSON.stringify(r.story)))!.turns.at(-1)!.lore).toEqual(codex.map((e) => loreBlock(e)));
   });
 
   it('matches whole words in spaced scripts and anywhere in others', () => {
@@ -39,6 +48,7 @@ describe('keyword lore', () => {
     expect(firstMention({ keywords: ['Ñandú'] }, 'un ñandú corre')).toBe(3);
     expect(firstMention({ keywords: ['港'] }, '私たちは港に着いた')).toBe(4);
     expect(firstMention({ keywords: ['a.b'] }, 'axb')).toBe(-1);
+    expect(firstMention({ keywords: ['straße'] }, 'IN DER STRAẞE')).toBe(7);
   });
 
   it('sends a mentioned entry once, with the turn that mentions it, then keeps it in the cached history', async () => {

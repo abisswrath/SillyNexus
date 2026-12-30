@@ -503,6 +503,16 @@ describe('native tools before narration', () => {
     expect(JSON.stringify(metrics)).not.toMatch(/may sail|opaque-payload|Unpaid|exact replay/);
   });
 
+  it('lets a LIVE entry grow as long as it needs, and keeps the change through a save', async () => {
+    const s = ledger(), content = `Paid. ${'Another line of the ledger. '.repeat(2000)}`.trim();
+    const queue = [reply('', call('a', 'update_codex', { slug: 'toll', content })), reply('The clerk closes the book.')];
+    const r = await runTurn(s, settings, 'Pay.', async () => queue.shift()!);
+    if (!r.ok) throw new Error(JSON.stringify(r));
+    const back = hydrateStory(JSON.parse(JSON.stringify(r.story)))!;
+    expect(back.codex[1]!.content).toBe(content);
+    expect(back.turns.at(-1)!.receipts).toMatchObject([{ tool: 'update_codex', ok: true }]);
+  });
+
   it('denies suppressed, read-only and unregistered calls without executing any legacy tools', async () => {
     const s = ledger();
     s.codex[1]!.callWhen = 'Track the fare';

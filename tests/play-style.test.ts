@@ -8,7 +8,7 @@ import { isNotesOnlyReply, narratorNotes, narratorPlan, repairReplyMarkup, visib
 import { loadSettings, parsePlay, parseStory } from '../src/core/storage.ts';
 import { parseStoryImport } from '../src/core/storyImport.ts';
 import { DEFAULT_PLAY_STYLE, FLAVOR_OPTIONS, FRAMING_OPTIONS, PLAY_PRESETS, PROSE_OPTIONS, authoringLanguageOptions, cleanLanguage, composerPlaceholder, defaultStylePrompt, parsePlayStyle, presetOf, resolveStylePrompt, styleOf, withStylePromptOverride } from '../src/core/playStyle.ts';
-import { ANTI_SLOP_PROMPTS, COMPACT_SYSTEM_PROMPT, DEFAULT_PROMPTS, DEFAULT_SETTINGS, V016_SUMMARY, V016_SUMMARY_DETAILED, parseResponseLength } from '../src/core/defaults.ts';
+import { ANTI_SLOP_PROMPTS, COMPACT_SYSTEM_PROMPT, DEFAULT_PROMPTS, DEFAULT_SETTINGS, V016_SUMMARY, V016_SUMMARY_DETAILED, V022_SUMMARY_EXTRAS, parseResponseLength } from '../src/core/defaults.ts';
 import type { PlayStyle, Story } from '../src/core/types.ts';
 
 const withStyle = (style: Partial<PlayStyle>): Story => {
@@ -338,9 +338,12 @@ describe('preset-inspired upgrades (Packages A, B & C)', () => {
     const legacy = JSON.parse(JSON.stringify(createSampleStory())) as Record<string, any>;
     legacy.prompts.summary = V016_SUMMARY;
     legacy.prompts.summaryDetailed = V016_SUMMARY_DETAILED;
+    legacy.prompts.summaryExtras = V022_SUMMARY_EXTRAS;
     const migrated = parseStory(legacy)!;
     expect(migrated.prompts.summary).toBe(DEFAULT_PROMPTS.summary);
     expect(migrated.prompts.summaryDetailed).toBe(DEFAULT_PROMPTS.summaryDetailed);
+    expect(V022_SUMMARY_EXTRAS).toContain('Up to {{maxLore}} places');
+    expect(migrated.prompts.summaryExtras).toBe(DEFAULT_PROMPTS.summaryExtras);
     expect(DEFAULT_PROMPTS.summary).toContain('who knows which secrets');
   });
 

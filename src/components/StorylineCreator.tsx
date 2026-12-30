@@ -1234,7 +1234,7 @@ function CreatorForm({
                   onChange={(keywords) => setDraft({ ...draft, codex: draft.codex.map((x, idx) => (idx === i ? { ...x, keywords } : x)) })}
                 />
                 <Field label="Call when" hint="For on-demand lookup with Narrator Tools. Pinned entries are already in context.">
-                  <input maxLength={240} value={entry.callWhen ?? ''} onChange={e => setDraft({ ...draft, codex: draft.codex.map((x, idx) => idx === i ? { ...x, callWhen: e.target.value } : x) })} />
+                  <input value={entry.callWhen ?? ''} onChange={e => setDraft({ ...draft, codex: draft.codex.map((x, idx) => idx === i ? { ...x, callWhen: e.target.value } : x) })} />
                 </Field>
                 <div className="row tight wrap">
                   <label><input type="checkbox" checked={entry.pinned} onChange={e => setDraft({ ...draft, codex: draft.codex.map((x, idx) => idx === i ? { ...x, pinned: e.target.checked } : x) })} /> Pinned</label>

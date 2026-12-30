@@ -27,10 +27,48 @@ export const CATEGORY_META: Record<ChangelogCategory, { label: string; tone: str
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: '0.22.1',
+    headline: 'A Codex without limits',
+    summary: 'Every entry a message mentions is sent, and a Codex can have as many entries, trigger words and text as you want. What fits now depends only on your model.',
+    status: 'current',
+    highlights: [
+      'Send every Codex entry a message mentions, not only six',
+      'Write as many entries and trigger words as you want, as long as you want',
+      'Get a proposal for every entry worth keeping when a chapter closes',
+    ],
+    items: [
+      {
+        category: 'improvement', title: 'Every entry a message mentions',
+        detail: 'Only the first six were sent, and nothing told you about the rest. Every entry sent costs tokens and stays in the story, so a very common trigger word can be expensive. You are still warned before a story outgrows its model.',
+        tags: ['Codex'],
+      },
+      {
+        category: 'improvement', title: 'A Codex of any size',
+        detail: 'A story could have 500 entries, and an entry 20 trigger words. Cards with a larger lorebook lost the rest, and packages were refused. SillyNexus also refused requests of more than 2 MB, about 500,000 tokens; now it takes up to 32 MB.',
+        tags: ['Codex', 'Import'],
+      },
+      {
+        category: 'improvement', title: 'More Codex written by the AI',
+        detail: 'Chapters propose every entry worth keeping, not three at most, and nothing enters your Codex without your click. If you changed that prompt, yours stays as it is. The Story Architect and Create Storyline no longer stop at 40 entries at a time, nor Narrator Tools at 20,000 characters in a LIVE entry.',
+        tags: ['Memory', 'Story Architect', 'Narrator Tools'],
+      },
+      {
+        category: 'improvement', title: 'A large Codex stays quick',
+        detail: 'On a PC slowed to a phone’s speed, Story settings open in 0.6 seconds with 300 entries instead of 1.6, and in 0.7 with 1,000.',
+        tags: ['Codex', 'Performance'],
+      },
+      {
+        category: 'fix', title: 'The base prompt matches your story',
+        detail: 'Its examples were always in the past tense, while a story is told in the present by default. They now follow the tense of your story. It also cited a plot guideline that does not exist. Nothing else in it has changed, and a prompt you edited stays as it is.',
+        tags: ['Prompts'],
+      },
+    ],
+  },
+  {
     version: '0.22.0',
     headline: 'Smooth long stories, and what you play is kept',
     summary: 'The whole app was reviewed, and this version fixes what was found: replies lost with the connection, slow long stories, changes lost with Undo or between devices, and cards that arrived without their lorebook.',
-    status: 'current',
+    status: 'released',
     highlights: [
       'Get the rest of a reply after your phone sleeps or changes networks',
       'Keep what arrived when a reply stops halfway, and extend it',
@@ -77,8 +115,8 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
         tags: ['Memory'],
       },
       {
-        category: 'improvement', title: 'Long games cost less',
-        detail: 'In a test story with a history limit of 20 turns, about 2,900 tokens per reply were charged at full price instead of 8,300. Extend and OOC with Narrator Tools, and Codex entries pinned in the middle of a story, are much cheaper too.',
+        category: 'improvement', title: 'Some long games cost less',
+        detail: 'An existing story with the default settings costs the same. With a history limit of 20 turns, a test story was charged about 2,900 tokens per reply at full price instead of 8,300. Extend and OOC with Narrator Tools are much cheaper too. If you pin a Codex entry in the middle of a story, the next reply costs more and the following ones less. New stories write chapters by themselves: in a test they cost 14% more after 40 turns and 29% less after 200.',
         tags: ['Costs'],
       },
       {

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { continueLast, retryLast } from '../src/core/actions.ts';
 import { attachPolicy, currentPolicy, detachPolicy, forgetPolicy, hidePolicy, POLICY_MAX_CHARS, policyPreset, policyReady, policyVersion, resolvePolicy, storytellerTail, withoutPolicy } from '../src/core/appPolicy.ts';
-import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, LEGACY_STORYTELLERS, V070_SYSTEM } from '../src/core/defaults.ts';
+import { DEFAULT_PROMPTS, DEFAULT_SETTINGS, FULL_STORYTELLER_PROMPT, LEGACY_STORYTELLERS, V022_FULL_STORYTELLER, V022_SYSTEM, V070_SYSTEM } from '../src/core/defaults.ts';
 import { createLocalStoryController, createMemoryLocalStoryBackend } from '../src/core/localStories.ts';
 import { masterVault } from '../src/core/masterVault.ts';
 import { buildMediaRequest } from '../src/core/mediaPicker.ts';
@@ -189,9 +189,30 @@ describe('system prompt contradictions', () => {
     expect(p).toContain("What is the user's latest message asking for this turn?");
     expect(p).toContain('except an OOC answer'); expect(p).toContain('blockquotes of System notices');
   });
+  it('tells its examples in the tense of the story and cites no guide that does not exist', () => {
+    const sent = (tense: 'present' | 'past', own = '') => {
+      const s = rich();
+      s.play = { ...s.play!, tense };
+      s.prompts = { ...s.prompts, system: DEFAULT_PROMPTS.system + own, narrator: FULL_STORYTELLER_PROMPT + own };
+      return buildSystem(s);
+    };
+    const inPresent = /"Hello," she says\.|The door creaks open as you step inside|you," she says|You feel your heart race\. This is it/g;
+    const inPast = /"Hello," she said\.|The door creaked open as you stepped inside|you," she said|You felt your heart race\. This was it/g;
+    expect(sent('present').match(inPresent)).toHaveLength(8);
+    expect(sent('present')).not.toMatch(inPast);
+    expect(sent('past').match(inPast)).toHaveLength(8);
+    expect(sent('past')).not.toMatch(inPresent);
+    expect(sent('past', '\nMine.').match(inPresent)).toHaveLength(8);
+    expect(sent('present')).not.toContain('plot guideline');
+    expect(sent('present')).toContain('\n7. Do not end the story');
+  });
   it('upgrades a story saved with the exact old prompt and leaves edited ones alone', () => {
-    expect(createHash('sha256').update(V070_SYSTEM).digest('hex')).toBe('f30ea36f3a8169b025df8eb7ce91f077eb36b5ed4fe83506714d445694bc80fa');
+    const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+    expect(digest(V070_SYSTEM)).toBe('f30ea36f3a8169b025df8eb7ce91f077eb36b5ed4fe83506714d445694bc80fa');
+    expect(digest(V022_FULL_STORYTELLER)).toBe('dfc8f73a75191071fe135c40a1557366bcc6cacb1624a7706b7cdf75fea5f10f');
     const s = rich();
+    expect(hydrateStory({ ...s, prompts: { ...s.prompts, system: V022_SYSTEM, narrator: V022_FULL_STORYTELLER } })!.prompts)
+      .toMatchObject({ system: DEFAULT_PROMPTS.system, narrator: FULL_STORYTELLER_PROMPT });
     expect(hydrateStory({ ...s, prompts: { ...s.prompts, system: V070_SYSTEM } })!.prompts.system).toBe(DEFAULT_PROMPTS.system);
     expect(hydrateStory({ ...s, prompts: { ...s.prompts, system: `${V070_SYSTEM}Mine.` } })!.prompts.system).toBe(`${V070_SYSTEM}Mine.`);
   });

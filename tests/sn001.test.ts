@@ -115,6 +115,13 @@ describe('mocked provider (T1)', () => {
       expect(j.usage.prompt_tokens).toBe(5);
     });
   });
+  it('sends a story of several MB as it is: the model sets the limit', async () => {
+    await withServers(ok, 5000, async ({ app, up, seen }) => {
+      const long = { ...body, messages: [{ role: 'system', content: 'Codex. '.repeat(500_000) }, ...body.messages] };
+      expect((await post(app, { baseUrl: `http://127.0.0.1:${up}/v1`, apiKey: 'k', body: long })).status).toBe(200);
+      expect(seen.body === JSON.stringify(long)).toBe(true);
+    });
+  });
   it('reports upstream errors without the key', async () => {
     await withServers((_r, _s, res) => { res.statusCode = 401; res.end('bad key sk-secret-123'); }, 5000, async ({ app, up }) => {
       const r = await post(app, { baseUrl: `http://127.0.0.1:${up}/v1`, apiKey: 'sk-secret-123', body });
@@ -164,7 +171,7 @@ describe('mocked provider (T1)', () => {
       expect((await post(app, { baseUrl: base, body: { ...body, prompt_caching: true } })).status).toBe(400);
       expect((await post(app, { baseUrl: 'http://example.com/v1', body })).status).toBe(400);
       expect((await post(app, { baseUrl: 'https://u:p@example.com/v1', body })).status).toBe(400);
-      const bigBody = { baseUrl: base, body: { model: 'm', messages: [{ role: 'user', content: 'x'.repeat(3 * 1024 * 1024) }] } };
+      const bigBody = { baseUrl: base, body: { model: 'm', messages: [{ role: 'user', content: 'x'.repeat(33 * 1024 * 1024) }] } };
       expect((await post(app, bigBody)).status).toBe(413);
       const status = await new Promise<number>((resolve, reject) => {
         const rq = httpRequest({ host: '127.0.0.1', port: app, path: '/api/health', headers: { host: 'evil.example' } }, (res) => {

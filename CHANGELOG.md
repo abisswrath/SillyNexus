@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.22.1 — A Codex without limits
+
+- **Every Codex entry a message mentions is sent.** Only the first six were, and nothing told you about the rest.
+- **As many entries and trigger words as you want, as long as you want.** A story could have 500 entries, and an entry 20 trigger words. Cards with a larger lorebook lost the rest, and packages were refused.
+- **Chapters propose every entry worth keeping**, not three at most. Nothing enters your Codex without your click. If you changed that prompt, yours stays as it is.
+- **The AI writes as much Codex as it needs.** The Story Architect and **Create Storyline** took 40 entries at a time, and Narrator Tools could not take a **LIVE** entry past 20,000 characters.
+- **A large Codex stays quick.** On a PC slowed to a phone's speed, Story settings open in 0.6 seconds with 300 entries instead of 1.6, and in 0.7 with 1,000.
+
+What fits now depends only on your model. Every entry sent costs tokens and stays in the story, so a very common trigger word can be expensive. You are still warned before a story outgrows its model. SillyNexus also refused requests of more than 2 MB, about 500,000 tokens; now it takes up to 32 MB.
+
+**Also in this version**
+
+- **The base prompt matches your story.** Its examples were always in the past tense, while a story is told in the present by default. They now follow the tense of your story. It also cited a plot guideline that does not exist. Nothing else in it has changed, and a prompt you edited stays as it is.
+- **A correction.** The notes of 0.22.0 said that long stories cost less. That is true only in some cases, and they now say which.
+
 ## 0.22.0 — Smooth long stories, and what you play is kept
 
 The whole app was reviewed, from importing a card to reply number 600, and this version fixes what was found. Most of these problems had been there for several versions. It also contains 0.21.1, which was never published on its own.
@@ -19,7 +34,7 @@ The whole app was reviewed, from importing a card to reply number 600, and this 
 - **They open at the end, and stay smooth.** Measured with 600 replies on a PC slowed to a phone's speed: the story opens in 0.9 seconds instead of 2.4, and text arrives twice as smoothly.
 - **New stories summarize their older chapters by themselves**, so they keep fitting in the model. Your existing stories do not change: turn it on in **Memory → Chapter summaries**.
 - **You are warned before a story outgrows its model**, and a request that is too long says what to do.
-- **They cost less.** In a test story with a history limit of 20 turns, about 2,900 tokens per reply were charged at full price instead of 8,300. Extend and OOC with Narrator Tools, and Codex entries pinned in the middle of a story, are much cheaper too.
+- **Some cost less.** An existing story with the default settings costs the same. With a history limit of 20 turns, a test story was charged about 2,900 tokens per reply at full price instead of 8,300. Extend and OOC with Narrator Tools are much cheaper too. If you pin a Codex entry in the middle of a story, the next reply costs more and the following ones less. New stories write chapters by themselves, so they cost more at first and less later: in a test, 14% more after 40 turns and 29% less after 200.
 - **A bad summary no longer replaces part of your story.** Refused, filtered, cut or far too short ones are not used.
 - **Words like "the" or "captain" no longer bring in a character's profile or sheet.** The coach no longer believes that every story takes place at a harbor at dusk.
 
