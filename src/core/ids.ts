@@ -12,6 +12,9 @@ export function newId(prefix: string): string {
   return `${prefix}_${rnd}`;
 }
 
+/** A short fingerprint, to know later whether a value has changed. */
+export const mark = (value: unknown): string => fnv1a(JSON.stringify(value));
+
 export function fnv1a(s: string): string {
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) {

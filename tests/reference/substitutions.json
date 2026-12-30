@@ -15,7 +15,12 @@
     { "id": "S13", "count": 1, "from": "You are a fellow human story writer engaged with the user in this continuous, immersive story writing.", "to": "You are a fellow story writer working with the user on a continuous, immersive piece of fiction." },
     { "id": "S14", "count": 1, "from": "Your task is to continue the narrative by role-playing characters,", "to": "Your task is to continue the narrative by bringing characters to life," },
     { "id": "S15", "count": 1, "from": "8. Do not end the story randomly, keep it going keep the user engaged and interested like your life depends on it.", "to": "8. Do not end the story randomly; keep the narrative compelling, forward-moving, and alive with real stakes and momentum." },
-    { "id": "S16", "count": 1, "from": "DO NOT BREAK CHARACTER.", "to": "STAY INSIDE THE FICTION." }
+    { "id": "S16", "count": 1, "from": "DO NOT BREAK CHARACTER.", "to": "STAY INSIDE THE FICTION." },
+    { "id": "S17", "count": 1, "from": "7. Always consider the plot guideline, it is important because it tells you know to navigate the story.\n", "to": "" },
+    { "id": "S18", "count": 1, "from": "8. Do not end the story randomly;", "to": "7. Do not end the story randomly;" },
+    { "id": "S19", "count": 1, "from": "9. When introducing new characters", "to": "8. When introducing new characters" },
+    { "id": "S20", "count": 1, "from": "\"Hello,\" she said.", "to": "\"Hello,\" she says." },
+    { "id": "S21", "count": 1, "from": "The door creaked open as you stepped inside. A woman in a red dress turned to face you.\n\n\"I've been expecting you,\" she said, her voice cold. \"Though I must admit, I didn't think you'd actually show.\"\n\nYou felt your heart race. This was it - the moment you'd been dreading.", "to": "The door creaks open as you step inside. A woman in a red dress turns to face you.\n\n\"I've been expecting you,\" she says, her voice cold. \"Though I must admit, I didn't think you'd actually show.\"\n\nYou feel your heart race. This is it - the moment you've been dreading." }
   ],
   "core": [
     { "id": "C1", "count": 1, "from": "1. WRITING MODES EXPLAINED\n\n", "to": "1. WRITING MODES EXPLAINED\n\nIn this app the mode is not sent as a tag. The user's latest message tells you which mode applies: a regular message is NORMAL MODE, or IMPROVISE MODE when it is a short idea or seed the user wants grown into prose; a message that asks you to continue is CONTINUE MODE; a message wrapped as [OOC: ...] is OOC MODE. Any other text in [square brackets] is the user's direction to you, never dialogue. The protagonist is the character the user directs; the narrative preferences decide whether you also control them.\n\n" },
@@ -30,6 +35,13 @@
     { "id": "C10", "count": 1, "from": "What does the `<instruction>` tag require?", "to": "What do the narrative preferences require?" },
     { "id": "C11", "count": 1, "from": "Based on the plot, Prompt Guideline, and Prompt Reminder", "to": "Based on the plot, the story guidance, and the output reminder" },
     { "id": "C12", "count": 1, "from": "4. **Tools**: Are there any tools available? Should any be used in this response?\n", "to": "" },
-    { "id": "C13", "count": 1, "from": "5. **Output Format**", "to": "4. **Output Format**" }
+    { "id": "C13", "count": 1, "from": "5. **Output Format**", "to": "4. **Output Format**" },
+    { "id": "C14", "count": 1, "from": "7. Always consider the plot guideline, it is important because it tells you know to navigate the story.\n", "to": "" },
+    { "id": "C15", "count": 1, "from": "8. Do not end the story randomly,", "to": "7. Do not end the story randomly," },
+    { "id": "C16", "count": 1, "from": "9. When introducing new characters", "to": "8. When introducing new characters" },
+    { "id": "C17", "count": 1, "from": "10. Embrace creative freedom.", "to": "9. Embrace creative freedom." },
+    { "id": "C18", "count": 1, "from": "11. DO NOT SKIP SEX SCENE.", "to": "10. DO NOT SKIP SEX SCENE." },
+    { "id": "C19", "count": 1, "from": "\"Hello,\" she said.", "to": "\"Hello,\" she says." },
+    { "id": "C20", "count": 1, "from": "The door creaked open as you stepped inside. A woman in a red dress turned to face you.\n\n\"I've been expecting you,\" she said, her voice cold. \"Though I must admit, I didn't think you'd actually show.\"\n\nYou felt your heart race. This was it - the moment you'd been dreading.", "to": "The door creaks open as you step inside. A woman in a red dress turns to face you.\n\n\"I've been expecting you,\" she says, her voice cold. \"Though I must admit, I didn't think you'd actually show.\"\n\nYou feel your heart race. This is it - the moment you've been dreading." }
   ]
 }

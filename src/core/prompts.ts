@@ -1,5 +1,5 @@
 import type { CastReference, ChatBody, ChatMessage, Character, CodexBaseEntry, CodexEntry, FateRoll, ProfileBase, ResponseLength, SceneCast, Settings, Story, Turn } from './types.ts';
-import { DEFAULT_PROMPTS, PARAGRAPH_BUDGET, POLICY_MAX_CHARS, PRE_PACING_ADVANCE, V015_AVOID, V050_ADVANCE, WORLD_ADVANCE, paragraphBounds, paragraphRange, defaultPlay } from './defaults.ts';
+import { DEFAULT_PROMPTS, PARAGRAPH_BUDGET, POLICY_MAX_CHARS, PRE_PACING_ADVANCE, V015_AVOID, V050_ADVANCE, WORLD_ADVANCE, paragraphBounds, paragraphRange, defaultPlay, FULL_STORYTELLER_PROMPT, withPastExamples } from './defaults.ts';
 import { parseNarration } from './markdown.ts';
 import { latestNotes, notesOn, ongoingNotes, planOn, retryNotes, visibleProseOnly, withNotes } from './notes.ts';
 import { sceneCastAt, sceneCastNames, sceneTracking } from './sceneCast.ts';
@@ -258,11 +258,16 @@ function preProsePlanSection(story: Story): string {
   ].join('\n');
 }
 
+/** The app's own prompts tell their examples in the tense of the story. One the player edited is sent as written. */
+const inStoryTense = (story: Story, prompt: string, stock: string): string => (prompt === stock && story.play?.tense === 'past' ? withPastExamples(prompt) : prompt);
+export const systemPrompt = (story: Story): string => inStoryTense(story, story.prompts.system, DEFAULT_PROMPTS.system);
+export const storytellerPrompt = (story: Story): string => inStoryTense(story, story.prompts.narrator, FULL_STORYTELLER_PROMPT);
+
 export function buildSystem(story: Story, cast?: CastPlan): string {
   const systemBase = story.play?.compactCore && story.prompts.system === DEFAULT_PROMPTS.system
     ? resolveStylePrompt(story.play, 'compactCore').trim()
-    : story.prompts.system.trim();
-  const parts: string[] = [systemBase, notesOn(story) ? story.prompts.notes.trim() : '', preProsePlanSection(story), story.prompts.narrator.trim(), resolveAvoidBlock(story)];
+    : systemPrompt(story).trim();
+  const parts: string[] = [systemBase, notesOn(story) ? story.prompts.notes.trim() : '', preProsePlanSection(story), storytellerPrompt(story).trim(), resolveAvoidBlock(story)];
   parts.push(narrativePreferences(story));
   parts.push(narratorGuide(story), localRules(story));
   if (sceneTracking(story) && story.sheets?.settings.enabled && story.packs?.sheets !== false) {

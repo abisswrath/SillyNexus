@@ -3,9 +3,9 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseStoryImport, collectImagePaths } from '../src/core/storyImport.ts';
-import { DEFAULT_PROMPTS } from '../src/core/defaults.ts';
+import { DEFAULT_PROMPTS, V022_SYSTEM } from '../src/core/defaults.ts';
 import { hydrateStory, parseStory, serializeSave } from '../src/core/storage.ts';
-import { planStoryUpdate } from '../src/core/storyUpdate.ts';
+import { packageBaseOf, planStoryUpdate } from '../src/core/storyUpdate.ts';
 import { takeSnapshot } from '../src/core/factory.ts';
 
 const dir = new URL('../public/story-authoring/', import.meta.url);
@@ -139,6 +139,19 @@ describe('updating an open story from an authored package', () => {
     expect(kept.localRules?.[0]?.text).toBe('My toll');
     // From now on the package is on record, so nothing needs asking.
     expect(planStoryUpdate(hydrateStory(structuredClone(kept))!, incoming).unknown).toEqual({});
+  });
+
+  it('does not take a prompt that the app has renewed for a change of the player', () => {
+    const saved = (edit = '') => {
+      const s = imported({});
+      s.prompts.system = V022_SYSTEM;
+      s.packageBase = packageBaseOf(s);
+      s.prompts.system += edit;
+      return hydrateStory(structuredClone(s))!;
+    };
+    const edition = imported({ prompts: { system: 'A new voice.' } });
+    expect(planStoryUpdate(saved(), edition).story.prompts.system).toBe('A new voice.');
+    expect(planStoryUpdate(saved('\nMine.'), edition).story.prompts.system).toBe(`${V022_SYSTEM}\nMine.`);
   });
 
   it('recognises renames, deletions, own images and revised memories from the last package', () => {

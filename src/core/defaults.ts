@@ -21,8 +21,25 @@ export const COMPACT_SYSTEM_PROMPT = [
   '',
   'STAY INSIDE THE FICTION.',
 ].join('\n');
+/** Both prompts above tell their examples in the present, as a story is told by default. */
+const EXAMPLES: readonly (readonly [present: string, past: string])[] = [
+  ['"Hello," she says.', '"Hello," she said.'],
+  ['The door creaks open as you step inside. A woman in a red dress turns to face you.', 'The door creaked open as you stepped inside. A woman in a red dress turned to face you.'],
+  ['expecting you," she says,', 'expecting you," she said,'],
+  ["You feel your heart race. This is it - the moment you've been dreading.", "You felt your heart race. This was it - the moment you'd been dreading."],
+];
+/** The same prompt for a story told in the past. */
+export const withPastExamples = (prompt: string): string => EXAMPLES.reduce((text, [present, past]) => text.replace(present, past), prompt);
+/** Through 0.22.0 the examples were always in the past, and a rule cited a plot guideline that does not exist. */
+const upTo0220 = (prompt: string): string => withPastExamples(prompt)
+  .replace('\n7. Do not end', '\n7. Always consider the plot guideline, it is important because it tells you know to navigate the story.\n8. Do not end')
+  .replace('\n8. When introducing', '\n9. When introducing')
+  .replace('\n9. Embrace creative', '\n10. Embrace creative')
+  .replace('\n10. DO NOT SKIP', '\n11. DO NOT SKIP');
+export const V022_SYSTEM = upTo0220(SYSTEM_PROMPT);
+export const V022_FULL_STORYTELLER = upTo0220(FULL_STORYTELLER_PROMPT);
 /** The system prompt shipped through 0.15.1, before roleplay/pleasing-the-user wording was neutralized. */
-export const V015_SYSTEM = SYSTEM_PROMPT
+export const V015_SYSTEM = V022_SYSTEM
   .replace('You are a fellow story writer working with the user on a continuous, immersive piece of fiction.', 'You are a fellow human story writer engaged with the user in this continuous, immersive story writing.')
   .replace('Your task is to continue the narrative by bringing characters to life,', 'Your task is to continue the narrative by role-playing characters,')
   .replace('8. Do not end the story randomly; keep the narrative compelling, forward-moving, and alive with real stakes and momentum.', '8. Do not end the story randomly, keep it going keep the user engaged and interested like your life depends on it.')

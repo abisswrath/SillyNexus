@@ -57,6 +57,11 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
         detail: 'On a PC slowed to a phone’s speed, Story settings open in 0.6 seconds with 300 entries instead of 1.6, and in 0.7 with 1,000.',
         tags: ['Codex', 'Performance'],
       },
+      {
+        category: 'fix', title: 'The base prompt matches your story',
+        detail: 'Its examples were always in the past tense, while a story is told in the present by default. They now follow the tense of your story. It also cited a plot guideline that does not exist. Nothing else in it has changed, and a prompt you edited stays as it is.',
+        tags: ['Prompts'],
+      },
     ],
   },
   {
@@ -110,8 +115,8 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
         tags: ['Memory'],
       },
       {
-        category: 'improvement', title: 'Long games cost less',
-        detail: 'In a test story with a history limit of 20 turns, about 2,900 tokens per reply were charged at full price instead of 8,300. Extend and OOC with Narrator Tools, and Codex entries pinned in the middle of a story, are much cheaper too.',
+        category: 'improvement', title: 'Some long games cost less',
+        detail: 'An existing story with the default settings costs the same. With a history limit of 20 turns, a test story was charged about 2,900 tokens per reply at full price instead of 8,300. Extend and OOC with Narrator Tools are much cheaper too. If you pin a Codex entry in the middle of a story, the next reply costs more and the following ones less. New stories write chapters by themselves: in a test they cost 14% more after 40 turns and 29% less after 200.',
         tags: ['Costs'],
       },
       {
